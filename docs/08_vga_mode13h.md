@@ -618,3 +618,28 @@ height; at 240 or more the panel gives it all 240 rows (`x86_vga_modex_rows`)
 and `vga13_blit` drops rows to fit. When the split leaves a short strip below
 it, the strip keeps every row -- dots with rows missing are not digits -- and
 the part above takes the squash alone (317 -> 207).
+
+## Mode 10h (640x350, 16 colours) and "do not clear" -- 2026-11-24, branch `lemmings`
+
+Lemmings draws its logo and main menu in 10h and its levels in 0Dh, and sets
+both with AL bit 7 (`90h`, `8Dh`).
+
+- 10h is a row of `vmodes[]` on the VIRTUAL EGA card (`VM_EGA4`), at 0Eh's
+  pitch: 80 bytes a row, 28,000 a plane. `blit_ega16_wide` halves the columns
+  as it does for 0Eh and squashes the 350 rows onto the panel's 240, the way
+  the tall Mode X picture is squashed. No band: the picture fills the panel.
+  CRTC preset as a VGA BIOS leaves it (09=40 12=5D 13=28).
+- The default ATTRIBUTE palette is the BIOS's, not the identity: 00-05,14h,07,
+  38h-3Fh in 10h, with the 64-colour EGA DAC behind it (`dac_load_ega64()`),
+  and 00-07,10h-17h in 0Dh/0Eh. A VGA title leaves that palette alone and
+  programs the DAC entries it points at -- Lemmings writes entries 10h-17h, and
+  with the identity palette half its colours never reached the screen.
+  `ega_sync_palette` compares the sixteen resolved colours; the DAC shadow it
+  used covered entries 0-15 only.
+- AL bit 7 between two 16-colour planar modes keeps the card: nothing is
+  disarmed, released, re-placed or cleared (`x86_video_set_mode_ex(mode, keep)`,
+  `mode_select`). Lemmings loads its skill panel into video memory in one mode
+  and shows it in the other; cleared, the panel's icons were black. From or to
+  any other kind of mode the bit is still ignored and the memory cleared.
+
+Not done: 10h's read mode 1, and the bit for text and 256-colour modes.
