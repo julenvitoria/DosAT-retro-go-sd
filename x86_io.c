@@ -976,6 +976,8 @@ static void pit_write_control(uint8_t v)
 /* Channel 0's data port. Same three access modes as channel 2 and for the same
    reasons; the divisor it leaves behind is read by the frame loop, which is
    where the guest's tick rate actually comes from. */
+uint32_t x86_pit_cut_left;          /* see the load below, and src/main.c */
+
 static void pit_write_ch0(uint8_t v)
 {
     int loaded = 1;                  /* the count is complete after this byte */
@@ -1008,6 +1010,12 @@ static void pit_write_ch0(uint8_t v)
            INT 08h reloads the count at each vertical retrace so that the next
            tick lands just before the next one. */
         x86_pit0_restarts++;
+        /* What the run still had to go, for the frame loop's books (src/main.c,
+           "WHAT RAN, NOT WHAT WAS PLANNED"). The first cut of a run is the
+           one that counts; a second load before the exit changes nothing. */
+        x86_pit_sync();
+        if (!x86_pit_cut_left)
+            x86_pit_cut_left = cpu_state_ptr->pit_counter;
         x86_pit_counter_forced(1);
     }
     x86_pit0_writes++;

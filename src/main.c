@@ -684,6 +684,7 @@ static uint32_t tick_last_ms;
 static uint32_t pit_restarts_seen;
 extern uint8_t x86_pit_ch_mode[3];
 extern uint8_t x86_oneshot_block;
+extern uint32_t x86_pit_cut_left;
 /* PHASE MODE. After the guest loads PIT channel 0 the ticks follow THAT
    period's phase, in instructions, across frame boundaries, instead of being
    spread over each frame from the real-time count -- see tick_phase_plan(). It
@@ -5729,7 +5730,6 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
              * BSOD_WATCHDOG (boot_magic 0xbad00005) inside this stage. */
             uint32_t asm_start_ms = abi->HAL_GetTick();
             abi->wdog_refresh();
-            uint32_t insns_in = x86_pit_insns;
             x86_cpu_interp_asm();
             X86_ZONE_EXIT();                        /* ZONES */
             /*
@@ -5795,11 +5795,18 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                    `cycles = 2200` it executed 1.07 M instructions a second
                    instead of 2.5 M, one IRQ 0 per panel frame, and its logos
                    took 15 s each against 6 s on a PC (owner's recording,
-                   2026-11-24). x86_pit_sync() above has just counted the run. */
-                {
-                    uint32_t ran = x86_pit_insns - insns_in;
-                    if (ran < run)
-                        run = ran;
+                   2026-11-24).
+                   x86_pit_cut_left is what the count still held at that load.
+                   NOT "instructions since this call began": a run is many
+                   calls when the guest makes HLE requests, and counting only
+                   the last one left a DOS key wait (INT 21h AH=07h spins in
+                   its stub) with a budget that never ran out -- 120 ms a
+                   frame, 8 fps, on Lemmings' first screen. */
+                if (x86_pit_cut_left) {
+                    uint32_t left = x86_pit_cut_left;
+                    x86_pit_cut_left = 0;
+                    if (left > 1u && left <= run)
+                        run -= left - 1u;
                 }
                 /* The budget was spent, so that much of the debt is paid. */
                 guest_insn_debt -= (guest_insn_debt < run)
