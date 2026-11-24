@@ -337,7 +337,7 @@ int x86_bios_video(uint8_t func)
         /* Bit 7 of AL is "do not clear the display" (EGA and later); the mode
            number is the low seven bits. */
         uint8_t mode = (uint8_t)(cpu_state_ptr->regs[0] & 0x7F);
-        x86_video_set_mode(mode);
+        x86_video_set_mode_ex(mode, (cpu_state_ptr->regs[0] & 0x80) != 0);
         /* Publish what the renderer actually adopted, not what was asked for:
            a mode we cannot render leaves the previous one up, and the BDA has
            to agree with the screen or the next frame's BDA re-read undoes it. */

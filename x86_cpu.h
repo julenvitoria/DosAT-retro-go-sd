@@ -428,6 +428,7 @@ extern uint8_t x86_video_mode_byte;   /* current BIOS video mode */
 extern uint8_t x86_sb_enabled;        /* .cfg `sbtype`: 0 = no Sound Blaster */
 void x86_video_set_beam(uint32_t frac);
 void x86_video_set_mode(uint8_t mode);
+void x86_video_set_mode_ex(uint8_t mode, int keep);   /* AL bit 7 */
 uint8_t x86_video_mode(void);
 int x86_video_is_text(void);
 /* Active text column count: 80 for modes 2/3, 40 for 0/1 and for the TTY grid

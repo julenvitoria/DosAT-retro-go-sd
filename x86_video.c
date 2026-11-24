@@ -1948,6 +1948,8 @@ void x86_video_policy_tick(void)
     (void)ega_card_extend();
 }
 
+static uint8_t mode_keep;          /* x86_video_set_mode_ex(): AL bit 7 */
+
 static int mode_select(uint8_t mode)
 {
     const x86_vmode *d = vmode_find(mode);
@@ -1962,6 +1964,21 @@ static int mode_select(uint8_t mode)
        came out black with only the ball on it (console, 2026-11-24). */
     if (d == cur_desc && mode == video_mode && d->kind != VM_VGA8)
         return 1;
+    /* BIT 7 OF AL: "do not clear the display". Between two 16-colour planar
+       modes that is the same card with the same contents at another pitch --
+       so nothing is disarmed, released or re-placed, which is what clears it.
+       Lemmings loads its skill panel into video memory and then sets 8Dh for
+       the level (and 90h for the menu): cleared, the panel's icons were black
+       (console, 2026-11-24). */
+    if (mode_keep && d->kind == VM_EGA4 && cur_desc->kind == VM_EGA4
+        && x86_vga_planar_active()) {
+        x86_video_log_event(1, d->cols, mode);
+        cur_desc = d;
+        video_mode = mode;
+        x86_vga_crtc_preset(mode);
+        x86_video_refresh_palette();
+        return 1;
+    }
     /* 0Dh <-> 0Eh is the same card at another pitch: arming is idempotent,
        so drop it first or the new mode inherits the old one's planes. */
     if (d->kind == VM_EGA4 && cur_desc->kind == VM_EGA4)
@@ -2062,6 +2079,12 @@ void x86_video_set_mode(uint8_t mode)
         dac_load_ega64();
     else if (cur_desc->kind == VM_EGA4 || mode == 0x12)
         dac_load_ega200();              /* the BIOS reloads it; see above */
+    if (mode_keep) {
+        /* The palette and the registers are set as usual; the memory is not
+           touched. Only the planar-to-planar case above really keeps it. */
+        x86_video_refresh_palette();
+        return;
+    }
     if (mode == 0x12)
         x86_vga_modey_clear();          /* the whole card, not just page 0 */
     cur_row = cur_col = 0;
@@ -2604,4 +2627,12 @@ void x86_video_render(uint8_t *dst, uint32_t stride)
     X86_VPROF_BEGIN(rn);
     video_render_body(dst, stride);
     X86_VPROF_END(rn, render);
+}
+
+/* INT 10h AH=00 with AL bit 7: the mode set that does not clear. */
+void x86_video_set_mode_ex(uint8_t mode, int keep)
+{
+    mode_keep = keep ? 1u : 0u;
+    x86_video_set_mode(mode);
+    mode_keep = 0;
 }
