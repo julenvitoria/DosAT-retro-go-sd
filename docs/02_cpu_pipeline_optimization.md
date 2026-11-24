@@ -198,3 +198,19 @@ lands in this row; or D-cache misses; or mispredicts on the compare chain.
 that decides the change -- a sub-op jump table (all arms), a CALL FAR without
 the double fetch and with one 4-byte push (the 21%), or nothing in `FF` at all
 if the cost is the scaler fetch.
+
+**Built on 2026-11-24 (`f6bc5dc`, tier 1 green, WOLF3D 0.000%, tier 3
+UNMEASURED):** the sub-op is one `TBB` into an 8-entry table (PUSH was the last
+of seven compares), and the far CALL/JMP takes the offset `GRP5_MEM` already
+loaded instead of folding and loading it again. ITCM -256 B. A new case per
+GRP5 arm through memory; swapping two table entries fails two of them.
+
+### What is left, and what each one needs from the owner (2026-11-24)
+
+| lever | est. | blocker |
+|---|---|---|
+| table-driven 16-bit ModRM (A3) | ~10 host insns per memory operand | ~600-800 B of ITCM; 352 B are free. Cold handlers (protected-mode group ~2.5 KB, `PUSHA`/`POPA` 1.8 KB, 0F bit/shift 1.7 KB, `cga_mode4_blit` 1.5 KB) cannot simply leave ITCM: from RAM_EMU no branch reaches `.fetch_decode_loop`, so every exit needs a trampoline, and RAM_EMU growth costs pager frames |
+| register file at offset 0 of `X86CPUState` (A2) | 2 host insns per register operand, ITCM ~-700 B | changes the layout save states are written in: old saves would not load |
+| seam flush through the PIT slow path (A5) | 2 host insns per instruction | interacts with guest-time accounting and the `MOV SS` interrupt shadow; not without a console to check it |
+| flag macros rescheduled for dual issue (A4) | a few cycles per ALU op | instruction count unchanged; whether the M7 pairs the new order is a tier-3 question |
+| `REP STOS` fill of a whole run in one pass | ~1-2% of wall in Wolf3D | none; the batch already exists (`998e7fb`), each element still calls the store |
