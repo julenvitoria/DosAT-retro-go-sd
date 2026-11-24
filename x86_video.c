@@ -154,7 +154,15 @@ static const x86_vmode *vmode_find(uint8_t mode)
        difference is that this one depends on an allocation. */
     if (mode == 0x13 && !x86_vga13_ok)
         return 0;
-    if (mode == 0x12 && (!x86_vga13_ok || !x86_vga_modey_flat))
+    /* ...the flat card it HAS, or the one this title's .cfg will get it at the
+       mode set. The pages are claimed on entering a 256-colour mode and given
+       back on leaving it, so asking only "is it flat NOW" refused 12h to a
+       game arriving from TEXT mode: Pinball Fantasies, when a key cuts its
+       logos short, goes 13h -> 03h -> 12h, was refused, and drew its 640x480
+       menu into mode 13h -- dots on black (owner's photo, 2026-11-24).
+       mode_select() checks that the claim really produced the card. */
+    if (mode == 0x12 && (!x86_vga13_ok
+                         || !(x86_vga_modey_flat || x86_video_modey_layout_flat())))
         return 0;                       /* needs the flat card: see vmodes[] */
     /* EGA 0Dh needs plane storage out of the arena, and a REFUSAL MUST BE LOUD:
        "EGA needs N more bytes than exist" is actionable, "the screen is blank"
@@ -566,7 +574,8 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
     unsigned band = (240u - CGA_HEIGHT) / 2u;
     /* Mode X at 240 rows fills the panel: no letterbox (vga13_blit). */
     if (cur_desc && cur_desc->kind == VM_VGA8 && x86_vga_is_unchained()
-        && (x86_vga_modex_rows() == 240u || video_mode == 0x12))
+        && (x86_vga_modex_rows() == 240u || video_mode == 0x12
+            || x86_vga_planar16()))
         band = 0;
     int aa = X86_TEXT_AA && x86_video_is_text() && x86_text_aa;
     /* Index 0 is CGA black everywhere EXCEPT under a per-frame anti-aliased
@@ -912,7 +921,10 @@ void x86_vga_dac_set_block(unsigned first, unsigned count, const uint8_t *rgb)
  * title ran at 34 fps with half the CPU in here). Colours go through the attribute palette and Colour Select
  * (x86_vga_attr16) into DAC indices, and the panel's CLUT is the DAC.
  */
-static void blit_vga12(uint8_t *dst, uint32_t stride)
+/* In RAM_UC, not RAM_EMU: 400 bytes that RAM_EMU did not have left after the
+   hand-built-12h and same-mode-set fixes of 2026-11-24, and that segment had
+   800 spare below its page boundary. Same memory, same speed. */
+X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
 {
     const unsigned pitch = x86_vga_row_pitch();
     uint32_t addr = x86_vga_crtc_start();
@@ -996,7 +1008,7 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
      * a non-zero CRTC display start and a non-standard Offset render correctly.
      * At start 0 and Offset 40 it reduces to the loop above exactly.
      */
-    if (video_mode == 0x12) {
+    if (video_mode == 0x12 || x86_vga_planar16()) {
         blit_vga12(dst, stride);
         return;
     }
@@ -1929,7 +1941,12 @@ static int mode_select(uint8_t mode)
         x86_video_log_event(5, mode, video_mode);   /* refused; old mode stays */
         return 0;
     }
-    if (d == cur_desc && mode == video_mode)
+    /* ...except a 256-colour mode, which is set again IN FULL: the registers
+       are what a title left them, and a BIOS mode set promises its own. After
+       Pinball Fantasies' hand-built 640x480x16 menu its table program sets
+       13h, which was already "up": the card stayed planar at 640 and the table
+       came out black with only the ball on it (console, 2026-11-24). */
+    if (d == cur_desc && mode == video_mode && d->kind != VM_VGA8)
         return 1;
     /* 0Dh <-> 0Eh is the same card at another pitch: arming is idempotent,
        so drop it first or the new mode inherits the old one's planes. */
@@ -1937,6 +1954,13 @@ static int mode_select(uint8_t mode)
         x86_vga_planar_arm(0);
 
     planar_storage_follow(d->kind);
+    if (mode == 0x12 && !x86_vga_modey_flat) {
+        /* The claim did not fund the flat card after all: refuse, with the
+           storage back where the mode we are staying in wants it. */
+        planar_storage_follow(cur_desc->kind);
+        x86_video_log_event(5, mode, video_mode);
+        return 0;
+    }
     /* Disarm FIRST, unconditionally: leaving Mode Y armed into a text mode set
        would put every 0xB8000-adjacent store through the adapter. Then arm 0Dh
        -- and if the adapter cannot take it even now, refuse rather than adopt a

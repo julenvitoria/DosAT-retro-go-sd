@@ -799,6 +799,24 @@ unsigned x86_vga_split_row(void)
     return row < rows ? row : 0xFFFFu;
 }
 
+/* THE UNCHAINED CARD IS SHOWING 16 COLOURS, NOT 256: Graphics Mode bit 6 (the
+   256-colour shift) is clear. Mode 12h by the BIOS leaves it clear; so does a
+   title that builds 640x480x16 out of mode 13h by hand (and clears the
+   Attribute Controller's 8-bit-colour bit with it). Pinball Fantasies
+   does exactly that when a key cuts its logos short -- it never asks for 12h
+   on that path -- and the menu was drawn as Mode X: dots on black (owner's
+   photo, 2026-11-24). Mode X keeps the bit set, as the 13h preset leaves it. */
+X86_UC_TEXT(x86_vga_planar16) int x86_vga_planar16(void)
+{
+    /* BOTH bits, the Attribute Controller's 8-bit-colour one as well: Mode X
+       code that sets a write mode with `mov ax,0105h` drops Graphics Mode
+       bit 6 in passing (tests/test_video.py's Mode Y guest does, and a real
+       VGA forgives it for as long as nothing is scanned out that way), but
+       nobody running 256 colours clears the attribute bit. */
+    return x86_vga_is_unchained() && !(vga_regs.gc[5] & 0x40u)
+        && !(vga_regs.attr[0x10] & 0x40u);
+}
+
 /* Scanlines per row of the picture: 2 when the CRTC doubles (bit 7 of the
    Maximum Scan Line register, or a cell two scanlines high). */
 unsigned x86_vga_scan_per_row(void) { return vga_scan_per_row(); }

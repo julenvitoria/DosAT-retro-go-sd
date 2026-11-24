@@ -5729,6 +5729,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
              * BSOD_WATCHDOG (boot_magic 0xbad00005) inside this stage. */
             uint32_t asm_start_ms = abi->HAL_GetTick();
             abi->wdog_refresh();
+            uint32_t insns_in = x86_pit_insns;
             x86_cpu_interp_asm();
             X86_ZONE_EXIT();                        /* ZONES */
             /*
@@ -5786,6 +5787,20 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             guest_exit_reason = reason;
             if (reason == X86_EXIT_TIMER) {
                 cpu_state_ptr->exit_reason = 0;
+                /* WHAT RAN, NOT WHAT WAS PLANNED. A load of channel 0 ends the
+                   run at once (x86_io.c forces the count to 1 so the rest of
+                   the frame can be re-planned), and charging the whole `run`
+                   then threw the unexecuted part of the frame away. Pinball
+                   Fantasies loads a one-shot from its INT 08h every tick: at
+                   `cycles = 2200` it executed 1.07 M instructions a second
+                   instead of 2.5 M, one IRQ 0 per panel frame, and its logos
+                   took 15 s each against 6 s on a PC (owner's recording,
+                   2026-11-24). x86_pit_sync() above has just counted the run. */
+                {
+                    uint32_t ran = x86_pit_insns - insns_in;
+                    if (ran < run)
+                        run = ran;
+                }
                 /* The budget was spent, so that much of the debt is paid. */
                 guest_insn_debt -= (guest_insn_debt < run)
                                  ? guest_insn_debt : run;
@@ -5993,7 +6008,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                        only the guest's own flips, so this is the half of the
                        paint budget no counter has ever shown. */
                     X86_VPROF_COUNT(x86_vprof_paint_loop);
-                    if (x86_video_mode_byte == 0x12)
+                    if (x86_video_mode_byte == 0x12 || x86_vga_planar16())
                         modey_paint_bufs = 1;
                     modey_paint_both(abi);
                     modey_paint_bufs = 2;

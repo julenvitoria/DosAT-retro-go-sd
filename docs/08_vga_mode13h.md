@@ -590,6 +590,24 @@ It is not a new adapter, it is the unchained card with another shifter:
 
 Not done: read mode 1 on the flat card, BIOS text/pixel services in 12h.
 
+### 12h without asking for it, and a mode set that is "already up" (2026-11-24)
+
+- A title can reach 640x480x16 with no `INT 10h AX=0012h`: Pinball Fantasies,
+  when a key cuts its logos short, programs the registers itself from mode
+  13h. The renderer therefore does not key on the BIOS mode number alone:
+  `x86_vga_planar16()` is "unchained, Graphics Mode bit 6 clear AND Attribute
+  Mode Control bit 6 clear". Both bits, because Mode X code that writes
+  `mov ax,0105h` drops the first in passing (`tests/test_video.py`'s Mode Y
+  guest does) and nobody running 256 colours clears the second.
+- 12h asked for from TEXT mode is accepted when the title's `.cfg` will fund
+  the flat card (`x86_video_modey_layout_flat()`), not only when it is
+  already flat; `mode_select()` refuses afterwards if the claim failed.
+- A BIOS set of a 256-colour mode that is already the current one is carried
+  out IN FULL (disarm, CRTC/sequencer/GC preset). It used to adopt nothing,
+  and a table program setting 13h after that hand-built menu inherited a
+  planar 640 card: a black table.
+- `blit_vga12` lives in RAM_UC (`X86_UC_TEXT`); RAM_EMU had no room left.
+
 ### A picture taller than the panel (2026-11-23)
 
 Pinball Fantasies' tables are unchained 320x350 (Vertical Display End 0x15D, no
