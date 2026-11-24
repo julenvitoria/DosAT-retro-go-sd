@@ -123,6 +123,11 @@ static const x86_vmode vmodes[] = {
        card is the virtual one (x86_video_planar.c), so 16,000 visible offsets
        fit the same way Keen 4's 64 KB scrolling plane does. */
     { 0x0E, VM_EGA4, 80 },
+    /* 640x350x16 on the same virtual card, at 0Eh's pitch: 28,000 offsets a
+       page. Lemmings puts its logo and its main menu in it (and was refused:
+       it then drew them into 0Dh, colours wrong and the menu mostly missing).
+       blit_ega16_wide squashes the 350 rows onto the panel's 240. */
+    { 0x10, VM_EGA4, 80 },
     /* 12h, 640x480x16 (2026-11-21). Pinball Fantasies puts its title and its
        table menu in it; refused, the title stayed in Mode X and drew 16-colour
        planes into a 256-colour screen -- sparse dots on black. It is the
@@ -170,7 +175,7 @@ static const x86_vmode *vmode_find(uint8_t mode)
        so this cannot pass here and fail at the claim below. If the claim is
        already held (we are re-entering 0Dh) the dry run accounts for that --
        re-claiming an id releases the old claim first. */
-    if ((mode == 0x0D || mode == 0x0E)
+    if ((mode == 0x0D || mode == 0x0E || mode == 0x10)
         && (!x86_vga13_ok
             || !x86_arena_would_fit(X86_ARENA_ID_EGA, 1,
                                     4u * X86_EGA_PLANE_OFFSETS))) {
@@ -203,8 +208,6 @@ static uint8_t  *vga_aperture;      /* 64 KB at guest 0xA0000, or NULL       */
 static uint8_t  *vga_dac;           /* 768 B: 256 x (r,g,b), 6 bits each     */
 /* EGA 0Dh palette staging. Last (attribute palette, DAC) pair pushed, so the
    32-entry CLUT is rebuilt only when the guest actually changes one of them. */
-static uint8_t  ega_attr_shadow[16];
-static uint8_t  ega_dac_shadow[16 * 3];
 static uint8_t  ega_clut_valid;
 static uint32_t *vga_clut256;       /* 1 KB: ARGB8888, what the LTDC scans   */
 static void text_render(uint8_t *dst, uint32_t stride);
@@ -577,6 +580,8 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
         && (x86_vga_modex_rows() == 240u || video_mode == 0x12
             || x86_vga_planar16()))
         band = 0;
+    if (cur_desc && cur_desc->kind == VM_EGA4 && video_mode == 0x10)
+        band = 0;                       /* 350 rows fill the panel */
     int aa = X86_TEXT_AA && x86_video_is_text() && x86_text_aa;
     /* Index 0 is CGA black everywhere EXCEPT under a per-frame anti-aliased
        allocation, where entry 0 is level 0 of whichever pair happened to rank
@@ -641,7 +646,7 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
         vga13_blit(top, stride);
         break;
     case VM_EGA4:
-        if (video_mode == 0x0E)
+        if (video_mode == 0x0E || video_mode == 0x10)
             blit_ega16_wide(top, stride);
         else
             blit_ega16(top, stride);
@@ -1117,7 +1122,7 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
 #define EGA_ROWS      200u
 #define EGA_ROWBYTES  (EGA_WIDTH / 8u)   /* 40 bytes per plane per row */
 
-/* (ega_attr_shadow / ega_dac_shadow / ega_clut_valid are declared up with the
+/* (ega_clut_valid is declared up with the
    other mode statics: x86_video_refresh_palette() invalidates the flag, and it
    runs long before this section.) */
 
@@ -1138,18 +1143,21 @@ X86_UC_TEXT(ega_sync_palette) static void ega_sync_palette(void)
 
     if (!cga_clut || !vga_dac)
         return;
-    if (ega_clut_valid
-        && memcmp(ega_attr_shadow, attr, sizeof ega_attr_shadow) == 0
-        && memcmp(ega_dac_shadow, vga_dac, sizeof ega_dac_shadow) == 0)
-        return;
-
-    memcpy(ega_attr_shadow, attr, sizeof ega_attr_shadow);
-    memcpy(ega_dac_shadow, vga_dac, sizeof ega_dac_shadow);
-
+    /* Compared on the sixteen colours themselves, not on shadows of the
+       registers: the shadow of the DAC covered entries 0-15 only, which is all
+       an identity palette reads, and mode 10h's palette (14h, 38h-3Fh) reads
+       past it -- a fade of those entries would never have reached the panel. */
+    int same = (int)ega_clut_valid;
     for (unsigned i = 0; i < 16; i++) {
         const uint8_t *e = vga_dac + (attr[i] & 0x3Fu) * 3u;
-        cga_clut[i] = dac_expand(e[0], e[1], e[2]);
+        const uint32_t c = dac_expand(e[0], e[1], e[2]);
+        if (cga_clut[i] != c) {
+            cga_clut[i] = c;
+            same = 0;
+        }
     }
+    if (same)
+        return;
     /* 16-31 are the FIXED CGA colours, not a mirror of 0-15: a 4-bit pixel
        never reaches them, so they are free to be what host UI drawn over the
        picture needs -- the on-screen keyboard's blue caps and yellow cursor
@@ -1224,18 +1232,24 @@ static void blit_ega16_wide(uint8_t *dst, uint32_t stride)
     uint8_t *const *ptab = x86_vga_ega_ptab();
     const unsigned pitch = x86_vga_row_pitch();
     const unsigned pan   = x86_vga_pel_panning();
-    unsigned addr = x86_vga_crtc_start();
+    const unsigned start = x86_vga_crtc_start();
+    /* Mode 10h: the guest's rows (350, or what its CRTC says) squashed onto
+       all 240 of the panel by dropping rows, as the tall Mode X picture is. */
+    const unsigned rows  = video_mode == 0x10 ? 240u : EGA_ROWS;
+    const unsigned grows = video_mode == 0x10 ? x86_vga_guest_rows() : EGA_ROWS;
 
     ega_sync_palette();
-    x86_vga_ega_frame(addr, pitch, EGA_ROWS);
+    x86_vga_ega_frame(start, pitch, grows);
     if (!ptab) {
-        for (unsigned y = 0; y < EGA_ROWS; y++)
+        for (unsigned y = 0; y < rows; y++)
             memset(dst + y * stride, 0, EGA_WIDTH);
         return;
     }
-    for (unsigned y = 0; y < EGA_ROWS; y++, dst += stride, addr = (addr + pitch) & 0xFFFFu) {
+    for (unsigned y = 0; y < rows; y++, dst += stride) {
         uint32_t line[(2u * EGA_WIDTH + 8u) / 4u];
         const uint8_t *l;
+        const unsigned addr = (start + (grows > rows ? y * grows / rows : y)
+                                       * pitch) & 0xFFFFu;
 
         ega16_row(line, addr, EGA_WIDE_ROWBYTES + 1u, ptab);
         l = (const uint8_t *)line + pan;
@@ -2014,6 +2028,20 @@ static void dac_load_ega200(void)
     }
 }
 
+/* Mode 10h's DAC: the 64 colours of an EGA on its own monitor -- bits 0-2 are
+   blue, green, red at two thirds, bits 3-5 the same at one third. */
+static void dac_load_ega64(void)
+{
+    if (!vga_dac)
+        return;
+    for (unsigned i = 0; i < 64; i++) {
+        uint8_t *e = vga_dac + i * 3u;
+        e[0] = (uint8_t)(((i >> 2) & 1u) * 0x2Au + ((i >> 5) & 1u) * 0x15u);
+        e[1] = (uint8_t)(((i >> 1) & 1u) * 0x2Au + ((i >> 4) & 1u) * 0x15u);
+        e[2] = (uint8_t)((i & 1u) * 0x2Au + ((i >> 3) & 1u) * 0x15u);
+    }
+}
+
 /*
  * INT 10h AH=00. The mode set half: adopt the mode AND clear the display, which
  * is what the call promises and what mode_select() deliberately does not do.
@@ -2030,7 +2058,9 @@ void x86_video_set_mode(uint8_t mode)
     x86_video_log_event(6, mode, video_mode);
     if (!mode_select(mode))
         return;
-    if (cur_desc->kind == VM_EGA4 || mode == 0x12)
+    if (mode == 0x10)
+        dac_load_ega64();
+    else if (cur_desc->kind == VM_EGA4 || mode == 0x12)
         dac_load_ega200();              /* the BIOS reloads it; see above */
     if (mode == 0x12)
         x86_vga_modey_clear();          /* the whole card, not just page 0 */

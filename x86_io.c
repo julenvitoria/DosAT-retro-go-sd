@@ -856,7 +856,8 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
 {
     vga_regs.crtc[0x0C] = 0;
     vga_regs.crtc[0x0D] = 0;
-    vga_regs.crtc[0x13] = (mode == 0x13 || mode == 0x0E || mode == 0x12) ? 0x28 : 0x14;
+    vga_regs.crtc[0x13] = (mode == 0x13 || mode == 0x0E || mode == 0x12
+                           || mode == 0x10) ? 0x28 : 0x14;
     /* The vertical registers the Mode X geometry reads (x86_vga_modex_rows,
        x86_vga_split_row), at a VGA BIOS's values: 400 scanlines, every row
        twice (0Dh: 0xC0 doubles too), Line Compare 0x3FF = no split. Left at
@@ -865,6 +866,11 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
     vga_regs.crtc[0x09] = (mode == 0x13) ? 0x41 : 0xC0;
     vga_regs.crtc[0x12] = 0x8F;
     vga_regs.crtc[0x18] = 0xFF;
+    if (mode == 0x10) {
+        /* 350 scanlines, one per row (Vertical Display End 0x15D). */
+        vga_regs.crtc[0x09] = 0x40;
+        vga_regs.crtc[0x12] = 0x5D;
+    }
     if (mode == 0x12) {
         /* 480 scanlines, one per row, as the VGA BIOS sets them. blit_vga12
            reads the doubling bit: a title that turns it on wants 640x240. */
@@ -880,6 +886,28 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
        mode 13h. */
     for (unsigned i = 0; i < 16; i++)
         vga_regs.attr[i] = (uint8_t)i;
+    if (mode == 0x0D || mode == 0x0E) {
+        /* ...and the 200-line 16-colour modes get IBM's too: 00-07, 10h-17h.
+           Against dac_load_ega200() that is the SAME sixteen colours the
+           identity gave (bit 3 and bit 4 both count as intensity there), so
+           an EGA title sees no change; but a VGA title that leaves the
+           palette alone and programs the DAC writes entries 10h-17h for its
+           bright colours, and with the identity those went unread: Lemmings'
+           levels came out green and purple (console, 2026-11-24). */
+        for (unsigned i = 8; i < 16; i++)
+            vga_regs.attr[i] = (uint8_t)(0x08u + i);
+    }
+    if (mode == 0x10) {
+        /* ...EXCEPT mode 10h, which gets IBM's numbers and the 64-colour EGA
+           DAC to go with them (x86_video.c, dac_load_ega64): 00-05, 14h, 07,
+           38h-3Fh. A VGA title in this mode leaves the palette registers
+           alone and programs THOSE DAC entries -- Lemmings does -- so with an
+           identity palette colours 6 and 8-15 read entries nobody wrote and
+           its wooden signs came out blue, yellow and magenta. */
+        vga_regs.attr[6] = 0x14;
+        for (unsigned i = 8; i < 16; i++)
+            vga_regs.attr[i] = (uint8_t)(0x30u + i);
+    }
     vga_regs.attr[0x13] = 0;            /* no pel panning until asked */
 
     /* THE REST OF WHAT A VGA BIOS LEAVES, BECAUSE TITLES READ IT BACK. The
