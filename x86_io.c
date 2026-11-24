@@ -416,6 +416,10 @@ int  x86_pic_in_service(unsigned level)       { return (pic_isr >> level) & 1u; 
    dispatcher with the ISR reading 0, was taken for a CPU exception with an
    error code, and its frame was unwound four bytes off: #GP at the IRETD
    (Doom, I_StartupTimer, gwemu 2026-11-07). */
+/* Set by an EOI that found NO level taken while channel 0 is a one-shot, and
+   cleared by the next channel 0 load: no IRQ 0 in between. See below. */
+uint8_t x86_oneshot_block;
+
 X86_UC_TEXT(x86_pic_eoi_nonspecific) void x86_pic_eoi_nonspecific(void)
 {
     uint8_t eff = pic_isr;
@@ -424,6 +428,27 @@ X86_UC_TEXT(x86_pic_eoi_nonspecific) void x86_pic_eoi_nonspecific(void)
     case 0x09u: eff &= (uint8_t)~0x02u; break;
     case 0x0Du: eff &= (uint8_t)~0x20u; break;
     default: break;
+    }
+    /* AN EOI WITH NOTHING IN SERVICE IS A HANDLER SOMEBODY CALLED. Pinball
+       Fantasies' driver watches for its raster IRQ 0: when the retrace has
+       come and INT 08h has not run, its main loop issues `int 8` itself
+       (driver:02D7). The handler sends its EOI first and re-enables
+       interrupts -- and our real IRQ 0 for the same event, armed a few
+       hundred instructions late, was taken right there, inside it: the
+       handler ran twice for one event, its pointer left the event table and
+       the next interrupt called a null handler (console, 2026-11-24: the
+       pointer sampled at every entry read 6F09, 6F09, 6F1B on all four dead
+       launches). A real 8259 has the same race and a real PC never loses it,
+       because there the IRQ is microseconds late, not hundreds of
+       instructions. So: the one-shot the game has just serviced by hand is
+       not delivered as well; the handler's own load starts the next. */
+    if (!eff && x86_pit_ch_mode[0] == 0u) {
+        x86_oneshot_block = 1;
+        if (cpu_state_ptr->hard_int_pending == 0x08u) {
+            cpu_state_ptr->hard_int_pending = 0;
+            pic_isr &= (uint8_t)~0x01u;
+            pit_irq_armed = 0;
+        }
     }
     pic_isr &= (uint8_t)~(eff & (uint8_t)(0u - eff));
 }
@@ -955,6 +980,7 @@ static void pit_write_ch0(uint8_t v)
         break;
     }
     if (loaded) {
+        x86_oneshot_block = 0;
         pit_ch_loaded(0);
         /* A loaded count RESTARTS the period -- even the same divisor -- and
            ends the sub-slice so the frame loop can re-plan the rest of the
