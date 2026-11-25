@@ -617,6 +617,10 @@ static void osk_code(uint8_t sc)
  * closing -- lets it go first.
  */
 X86_UC_BSS(osk_up) static uint8_t osk_up[4], osk_up_n;
+/* ...and for no less than this: a 50 ms tap fell between two turns of
+   Lemmings' menu (console, 2026-11-25). */
+#define OSK_MIN_DOWN_MS 150u
+X86_UC_BSS(osk_up) static uint32_t osk_down_ms;
 
 X86_UC_TEXT(osk_release) static void osk_release(void)
 {
@@ -789,7 +793,8 @@ void x86_osk_input(uint32_t buttons)
 {
     uint32_t went = buttons & ~osk_prev;
     osk_prev = buttons;
-    if (!(buttons & (X86_OSK_A | X86_OSK_B)))
+    if (!(buttons & (X86_OSK_A | X86_OSK_B))
+        && (!osk_now_ms || osk_now_ms - osk_down_ms >= OSK_MIN_DOWN_MS))
         osk_release();
 
     /* Mouse mode is taken BEFORE the edge early-out, and that is load-bearing:
