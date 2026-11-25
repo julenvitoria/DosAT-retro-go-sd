@@ -821,7 +821,7 @@ const uint32_t *x86_video_clut256(void)
 /* --- DAC ports, called from x86_io.c ------------------------------------- */
 
 static void ega_split_note(void);
-void x86_vga_dac_set_write_index(uint8_t idx)
+X86_UC_TEXT(x86_vga_dac_set_write_index) void x86_vga_dac_set_write_index(uint8_t idx)
 {
     vga_dac_wr = (uint16_t)idx * 3u;
     if (video_mode == 0x10)
@@ -1167,8 +1167,8 @@ X86_UC_TEXT(ega_resolve) static int ega_resolve(unsigned base)
  * without one drop it. While armed, entries 0-15 are the top palette and 16-31
  * the bottom one, so the on-screen keyboard's fixed colours are the bottom's.
  */
-static uint8_t  ega_split_hits, ega_split_age, ega_split_low;
-static uint16_t ega_split_line;
+X86_UC_BSS(ega_split) static uint8_t  ega_split_hits, ega_split_age, ega_split_low;
+X86_UC_BSS(ega_split) static uint16_t ega_split_line;
 
 X86_UC_TEXT(ega_split_note) static void ega_split_note(void)
 {

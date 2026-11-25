@@ -552,7 +552,7 @@ static uint32_t vga_frame_ticks = VGA_FRAME_TICKS_70;
 
 /* Lines of guest time since 0x3DA last read "in vertical retrace": on the same
    clock the hblank bit runs on, so it is what a guest counting hblanks counts. */
-static uint32_t vga_retrace_seen;
+X86_UC_BSS(vga_retrace_seen) static uint32_t vga_retrace_seen;
 X86_UC_TEXT(x86_vga_lines_since_retrace) uint32_t x86_vga_lines_since_retrace(void)
 {
     return (uint32_t)(x86_pit_ticks() - vga_retrace_seen) / 38u;   /* VGA_LINE_TICKS */
