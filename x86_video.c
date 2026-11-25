@@ -941,8 +941,10 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
     uint32_t addr = x86_vga_crtc_start();
     uint8_t lut[16];
 
+    unsigned cs, cs2;
+    const unsigned split = x86_vga_cs_split(240u, &cs, &cs2);
     for (unsigned i = 0; i < 16u; i++)
-        lut[i] = (uint8_t)x86_vga_attr16(i);
+        lut[i] = (uint8_t)x86_vga_attr16(i, cs);
     /* A plane byte's four EVEN pixels, one per byte. Built per paint, on the
        stack: 2,560 shifts against 19,200 cells that each needed sixteen, and
        RAM_EMU has no kilobyte to keep it in. The odd pixels are the same
@@ -959,6 +961,9 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
     for (unsigned y = 0; y < 240u; y++, dst += stride, addr += step) {
         unsigned x = 0;
 
+        if (y == split)
+            for (unsigned i = 0; i < 16u; i++)
+                lut[i] = (uint8_t)x86_vga_attr16(i, cs2);
         while (x < 80u) {
             const uint8_t *pb, *c;
             uint32_t a, n;

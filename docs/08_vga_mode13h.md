@@ -608,6 +608,15 @@ Not done: read mode 1 on the flat card, BIOS text/pixel services in 12h.
   planar 640 card: a black table.
 - `blit_vga12` lives in RAM_UC (`X86_UC_TEXT`); RAM_EMU had no room left.
 
+### Two colour banks in one 640x480 picture (2026-11-25)
+
+Pinball Fantasies' table menu sets Colour Select (attribute 14h) to 1 at the
+retrace and to 0 at line 231 of 449, from its raster IRQ 0: each table shown has
+its own sixteen colours. `blit_vga12` read the register once, so the menu
+flipped between the banks. `cs_split_note()` files the beam line of each write;
+the paint changes its table at that row. Eight paints without a mid-frame write
+and the register alone rules again.
+
 ### A picture taller than the panel (2026-11-23)
 
 Pinball Fantasies' tables are unchained 320x350 (Vertical Display End 0x15D, no

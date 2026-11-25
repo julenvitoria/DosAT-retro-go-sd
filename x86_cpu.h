@@ -769,7 +769,8 @@ extern uint32_t (*x86_io_time_ms)(void);
 extern void *(*x86_io_alloc)(uint32_t bytes);  /* host buffers (SB direct DAC) */
 void x86_vga_ega_ss_save(void);
 void x86_vga_modey_clear(void);
-unsigned x86_vga_attr16(unsigned n);
+unsigned x86_vga_attr16(unsigned n, unsigned cs);
+unsigned x86_vga_cs_split(unsigned rows, unsigned *top, unsigned *bot);
 unsigned x86_vga_scan_per_row(void);
 extern volatile uint32_t x86_vga_modey_flat;
 void x86_vga_ega_ss_loaded(void);

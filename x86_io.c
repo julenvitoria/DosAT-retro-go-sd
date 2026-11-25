@@ -830,12 +830,52 @@ X86_UC_TEXT(x86_vga_planar16) int x86_vga_planar16(void)
 unsigned x86_vga_scan_per_row(void) { return vga_scan_per_row(); }
 
 
+/*
+ * COLOUR SELECT MOVED MID-FRAME: two sixteen-colour banks in one picture.
+ * Pinball Fantasies' table menu (640x480x16) sets bank 1 at the retrace and
+ * bank 0 at line 231 of 449, from its raster IRQ 0, every frame: each of the
+ * two tables shown has its own colours. The paint reads the register once, so
+ * the whole menu took whichever bank was in at that moment and flipped between
+ * the two. `cs_age` counts paints since a mid-frame write; eight without one
+ * and the register alone rules again.
+ */
+X86_UC_BSS(cs_split) static uint8_t cs_top, cs_bot, cs_age;
+X86_UC_BSS(cs_split) static uint16_t cs_line;
+
+X86_UC_TEXT(cs_split_note) static void cs_split_note(uint8_t v)
+{
+    uint32_t line;
+
+    x86_pit_sync();
+    line = (pit_rt % VGA_FRAME_TICKS) / VGA_LINE_TICKS;
+    if (line >= 400u || line < 8u) {
+        cs_top = v;
+    } else {
+        cs_bot = v;
+        cs_line = (uint16_t)line;
+        cs_age = 9;
+    }
+}
+
+/* For one paint of `rows` rows: the first row of the second bank (or `rows`)
+   and the Colour Select values of the two parts. */
+X86_UC_TEXT(x86_vga_cs_split) unsigned x86_vga_cs_split(unsigned rows, unsigned *top, unsigned *bot)
+{
+    *top = *bot = vga_regs.attr[0x14];
+    if (!cs_age)
+        return rows;
+    cs_age--;
+    *top = cs_top;
+    *bot = cs_bot;
+    return (unsigned)cs_line * VGA_LINE_TICKS * rows / VGA_FRAME_TICKS;
+}
+
 /* Pixel value n of a 16-colour mode as a DAC index: the attribute palette,
    with Colour Select supplying bits 7-6 always and bits 5-4 when the Mode
    Control register says so (bit 7). */
-unsigned x86_vga_attr16(unsigned n)
+unsigned x86_vga_attr16(unsigned n, unsigned cs)
 {
-    unsigned v = vga_regs.attr[n & 15u] & 0x3Fu, cs = vga_regs.attr[0x14];
+    unsigned v = vga_regs.attr[n & 15u] & 0x3Fu;
 
     if (vga_regs.attr[0x10] & 0x80u)
         v = (v & 0x0Fu) | ((cs & 3u) << 4);
@@ -3636,6 +3676,8 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         else
             vga_regs.attr[vga_regs.attr_idx & (VGA_ATTR_REGS - 1)] =
                 (uint8_t)value;
+        if (vga_regs.attr_flipflop && (vga_regs.attr_idx & 31u) == 0x14u)
+            cs_split_note((uint8_t)value);
         vga_regs.attr_flipflop ^= 1u;
         break;
     case 0x3C2:

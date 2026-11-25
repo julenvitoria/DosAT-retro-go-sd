@@ -3223,7 +3223,8 @@ X86_UC_BSS(x86_vsync_lock_slices) volatile uint32_t x86_vsync_lock_slices;
 static void sound_cards_apply(void)
 {
     x86_vga_set_hz((unsigned)x86_settings_get(X86_SET_VGA_HZ));
-    x86_vsync_lock = (uint32_t)x86_settings_get(X86_SET_VSYNC_LOCK);
+    /* 2 = the exact `cycles` (cpu profile code below) without the lock */
+    x86_vsync_lock = x86_settings_get(X86_SET_VSYNC_LOCK) == 1;
     x86_retrace_skip = (uint32_t)x86_settings_get(X86_SET_RETRACE_SKIP);
     x86_sb_enabled = (uint8_t)(x86_settings_get(X86_SET_SB) != 0);
     x86_opl_set_rate((unsigned)x86_settings_get(X86_SET_OPL_RATE));
@@ -3538,7 +3539,9 @@ static void cpu_profile_init(const gw_firmware_abi_t *abi)
        rung: the lock sizes every slice from this number, and the rate that
        fits a title in one panel frame is rarely a rung (Pinball Dreams 2:
        1200 leaves it short, 2500 drops 30% of frames, 1800 fits; silicon,
-       2026-11-10). The menu still shows the nearest rung, and choosing a
+       2026-11-10). `vsync_lock = 2` is the exact rate alone, no lock: Pinball
+       Fantasies is short of host time at 2500 with a ball in play (43-53 fps)
+       and holds 60 at 1800 (console, 2026-11-25). The menu still shows the nearest rung, and choosing a
        rung there replaces this. Only with the lock, so no existing .cfg
        changes speed. */
     if (x86_settings_get(X86_SET_VSYNC_LOCK)
