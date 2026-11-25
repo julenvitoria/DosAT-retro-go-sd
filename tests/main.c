@@ -2800,8 +2800,8 @@ static void osk_test_run(void)
     (void)osk_frame(X86_OSK_UP);
     (void)osk_frame(0);
     osk_r[7] = osk_frame(X86_OSK_A);             /* expect 0x0340 ('@')      */
+    (void)osk_frame(0);                          /* the break waits for this */
     osk_r[8] = (uint32_t)test_ram[0x400 + 0x17]; /* BDA shift flags: 0 again */
-    (void)osk_frame(0);
 
     /* The ':' cap (same layout as the XTulator core's keyboard): Shift+';' in
        ONE press, with no sticky Shift latched first. From '2' two DOWNs land on
@@ -2820,8 +2820,8 @@ static void osk_test_run(void)
             (void)osk_frame(0);
         }
         osk_r[20] = osk_frame(X86_OSK_A);        /* expect 0x273A (':')      */
-        osk_r[21] = (uint32_t)test_ram[0x400 + 0x17];   /* 0 again          */
         (void)osk_frame(0);
+        osk_r[21] = (uint32_t)test_ram[0x400 + 0x17];   /* 0 again          */
     }
 
     /* Shift's three states, from TIME (the Shf cap shares the code): one press
@@ -2843,8 +2843,8 @@ static void osk_test_run(void)
         (void)osk_frame(X86_OSK_TIME);
         (void)osk_frame(0);
         osk_r[24] = osk_frame(X86_OSK_A);        /* expect 0x273B (';')      */
-        osk_r[25] = (uint32_t)test_ram[0x400 + 0x17];   /* 0 again          */
         (void)osk_frame(0);
+        osk_r[25] = (uint32_t)test_ram[0x400 + 0x17];   /* 0 again          */
 
         /* The A: cap opens the disk menu (mode 3) -- empty here, the harness
            has no frontend list -- and B goes back to the keyboard without

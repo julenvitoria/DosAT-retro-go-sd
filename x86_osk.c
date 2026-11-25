@@ -294,10 +294,13 @@ static uint16_t mouse_held[4];
  * Mode transitions -- the only place the mode changes
  * ------------------------------------------------------------------------- */
 
+static void osk_release(void);
+
 static void osk_set_mode(uint32_t m)
 {
     if (m == x86_osk_mode)
         return;
+    osk_release();
     x86_osk_mode = m;
 
     if (m != MODE_MOUSE && mouse_buttons) {
@@ -605,20 +608,38 @@ static void osk_code(uint8_t sc)
  * character arrives unmodified. The controller queue is FIFO, so pushing in
  * this order is the whole of it.
  */
+/*
+ * THE BREAK WAITS FOR THE BUTTON. Make and break used to go out together, a key
+ * down for no time at all: a guest whose INT 09h keeps a table of keys that are
+ * DOWN, and looks at it once per turn of its menu (Lemmings' F1 and F2), saw
+ * one press in many. The key now stays down while the console button does, as a
+ * game button's does, and whatever comes next -- another key, the keyboard
+ * closing -- lets it go first.
+ */
+X86_UC_BSS(osk_up) static uint8_t osk_up[4], osk_up_n;
+
+X86_UC_TEXT(osk_release) static void osk_release(void)
+{
+    for (unsigned i = 0; i < osk_up_n; i++)
+        osk_code(osk_up[i]);
+    osk_up_n = 0;
+}
+
 static void osk_send(const osk_key_t *k)
 {
     uint8_t shift = (osk_sticky & STICKY_SHIFT) != 0;
 
+    osk_release();
     if (osk_sticky & STICKY_CTRL) osk_code(0x1D);
     if (osk_sticky & STICKY_ALT)  osk_code(0x38);
     if (shift)                    osk_code(0x2A);
 
     osk_code(k->sc);
-    osk_code((uint8_t)(k->sc | 0x80));
+    osk_up[osk_up_n++] = (uint8_t)(k->sc | 0x80);
 
-    if (shift)                    osk_code(0xAA);
-    if (osk_sticky & STICKY_ALT)  osk_code(0xB8);
-    if (osk_sticky & STICKY_CTRL) osk_code(0x9D);
+    if (shift)                    osk_up[osk_up_n++] = 0xAA;
+    if (osk_sticky & STICKY_ALT)  osk_up[osk_up_n++] = 0xB8;
+    if (osk_sticky & STICKY_CTRL) osk_up[osk_up_n++] = 0x9D;
 
     {
         uint8_t a = x86_kbd_ascii(k->sc, shift);
@@ -768,6 +789,8 @@ void x86_osk_input(uint32_t buttons)
 {
     uint32_t went = buttons & ~osk_prev;
     osk_prev = buttons;
+    if (!(buttons & (X86_OSK_A | X86_OSK_B)))
+        osk_release();
 
     /* Mouse mode is taken BEFORE the edge early-out, and that is load-bearing:
        the grid is edge-driven because a key must not repeat, but a pointer is
@@ -863,6 +886,7 @@ void x86_osk_set_now_ms(uint32_t ms)
 void x86_osk_reset(void)
 {
     osk_now_ms = osk_hold_dir = osk_repeat_at = 0;
+    osk_up_n = 0;
     x86_osk_mode  = MODE_OFF;
     osk_row = 2;                        /* home row, on 'a' */
     osk_col = 1;

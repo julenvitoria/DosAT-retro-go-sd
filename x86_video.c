@@ -820,7 +820,13 @@ const uint32_t *x86_video_clut256(void)
 
 /* --- DAC ports, called from x86_io.c ------------------------------------- */
 
-void x86_vga_dac_set_write_index(uint8_t idx) { vga_dac_wr = (uint16_t)idx * 3u; }
+static void ega_split_note(void);
+void x86_vga_dac_set_write_index(uint8_t idx)
+{
+    vga_dac_wr = (uint16_t)idx * 3u;
+    if (video_mode == 0x10)
+        ega_split_note();
+}
 void x86_vga_dac_set_read_index(uint8_t idx)  { vga_dac_rd = (uint16_t)idx * 3u; }
 void x86_vga_dac_set_mask(uint8_t m)          { vga_dac_mask = m; }
 uint8_t x86_vga_dac_get_mask(void)            { return vga_dac_mask; }
@@ -1126,6 +1132,66 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
    other mode statics: x86_video_refresh_palette() invalidates the flag, and it
    runs long before this section.) */
 
+/* The sixteen colours the registers say NOW, into CLUT entries base..base+15.
+   Nonzero when any of them moved. */
+X86_UC_TEXT(ega_resolve) static int ega_resolve(unsigned base)
+{
+    const uint8_t *attr = x86_vga_attr_palette();
+    int moved = 0;
+
+    for (unsigned i = 0; i < 16; i++) {
+        const uint8_t *e = vga_dac + (attr[i] & 0x3Fu) * 3u;
+        const uint32_t c = dac_expand(e[0], e[1], e[2]);
+        if (cga_clut[base + i] != c) {
+            cga_clut[base + i] = c;
+            moved = 1;
+        }
+    }
+    return moved;
+}
+
+/*
+ * TWO PALETTES IN ONE FRAME (mode 10h only). Lemmings' level briefing waits for
+ * the retrace to end, loads one palette, counts 60 horizontal blanks and loads
+ * another: the level preview on top in one set of sixteen colours, the text
+ * below in the other. One palette a frame showed whichever was loaded last.
+ *
+ * Noted at each DAC index write, by how many lines of guest time have passed
+ * since 0x3DA last read "in retrace": near zero is the top load, 16 or more is
+ * the second. Three frames of the pair in a row arm it; eight painted frames
+ * without one drop it. While armed, entries 0-15 are the top palette and 16-31
+ * the bottom one, so the on-screen keyboard's fixed colours are the bottom's.
+ */
+static uint8_t  ega_split_hits, ega_split_age, ega_split_low;
+static uint16_t ega_split_line;
+
+X86_UC_TEXT(ega_split_note) static void ega_split_note(void)
+{
+    const uint32_t line = x86_vga_lines_since_retrace();
+
+    if (!vga_dac || !cga_clut)
+        return;
+    if (line < 16u) {
+        if (ega_split_low && ega_split_hits >= 3u && ega_resolve(16))
+            cga_clut_dirty = 1;         /* what the bottom was left showing */
+        ega_split_low = 0;
+    } else if (line < 340u && !ega_split_low) {
+        ega_split_low = 1;
+        ega_split_line = (uint16_t)line;
+        ega_split_age = 0;
+        if (ega_split_hits < 3u)
+            ega_split_hits++;
+        else if (ega_resolve(0))
+            cga_clut_dirty = 1;
+    }
+}
+
+/* The guest line the second palette starts at, 0 = no split. */
+static unsigned ega_split_row(void)
+{
+    return video_mode == 0x10 && ega_split_hits >= 3u ? ega_split_line : 0u;
+}
+
 /*
  * Pixel value -> Attribute Controller palette register -> DAC entry -> RGB.
  * BOTH indirections are real and a game can repaint by writing either.
@@ -1139,23 +1205,15 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
  */
 X86_UC_TEXT(ega_sync_palette) static void ega_sync_palette(void)
 {
-    const uint8_t *attr = x86_vga_attr_palette();
-
     if (!cga_clut || !vga_dac)
         return;
+    if (ega_split_row())
+        return;                         /* both halves are kept by the note */
     /* Compared on the sixteen colours themselves, not on shadows of the
        registers: the shadow of the DAC covered entries 0-15 only, which is all
        an identity palette reads, and mode 10h's palette (14h, 38h-3Fh) reads
        past it -- a fade of those entries would never have reached the panel. */
-    int same = (int)ega_clut_valid;
-    for (unsigned i = 0; i < 16; i++) {
-        const uint8_t *e = vga_dac + (attr[i] & 0x3Fu) * 3u;
-        const uint32_t c = dac_expand(e[0], e[1], e[2]);
-        if (cga_clut[i] != c) {
-            cga_clut[i] = c;
-            same = 0;
-        }
-    }
+    const int same = !ega_resolve(0) && ega_clut_valid;
     if (same)
         return;
     /* 16-31 are the FIXED CGA colours, not a mirror of 0-15: a 4-bit pixel
@@ -1238,7 +1296,12 @@ static void blit_ega16_wide(uint8_t *dst, uint32_t stride)
     const unsigned rows  = video_mode == 0x10 ? 240u : EGA_ROWS;
     const unsigned grows = video_mode == 0x10 ? x86_vga_guest_rows() : EGA_ROWS;
 
+    if (ega_split_hits && ++ega_split_age > 8u) {
+        ega_split_hits = ega_split_low = 0;
+        ega_clut_valid = 0;
+    }
     ega_sync_palette();
+    const unsigned split = ega_split_row();
     x86_vga_ega_frame(start, pitch, grows);
     if (!ptab) {
         for (unsigned y = 0; y < rows; y++)
@@ -1253,8 +1316,9 @@ static void blit_ega16_wide(uint8_t *dst, uint32_t stride)
 
         ega16_row(line, addr, EGA_WIDE_ROWBYTES + 1u, ptab);
         l = (const uint8_t *)line + pan;
+        const uint8_t hi = split && y * grows / rows >= split ? 16u : 0u;
         for (unsigned x = 0; x < EGA_WIDTH; x++, l += 2)
-            dst[x] = l[0] ? l[0] : l[1];
+            dst[x] = (uint8_t)((l[0] ? l[0] : l[1]) + hi);
     }
 }
 

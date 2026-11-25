@@ -643,3 +643,17 @@ both with AL bit 7 (`90h`, `8Dh`).
   any other kind of mode the bit is still ignored and the memory cleared.
 
 Not done: 10h's read mode 1, and the bit for text and 256-colour modes.
+
+### Two palettes in one frame (2026-11-25)
+
+Lemmings' level briefing waits for the retrace to end, loads one palette,
+counts 60 horizontal blanks and loads another: the level preview on top in one
+set of sixteen colours, the text below in the other. One palette a frame showed
+whichever was loaded last -- right or a pink-and-white noise, by chance.
+`ega_split_note()` runs at each DAC index write in mode 10h and measures how
+many lines of guest time have passed since `0x3DA` last read "in retrace"
+(`x86_vga_lines_since_retrace`, the clock the hblank bit runs on, so it counts
+what the guest counts). Three frames of a pair arm it, eight painted frames
+without one drop it; the panel's rows past the line use CLUT entries 16-31. The
+on-screen keyboard's fixed colours live there too and are off while it is armed.
+Console: line 59 found for the game's 60, three captures identical.

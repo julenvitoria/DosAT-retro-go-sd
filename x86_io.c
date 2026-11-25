@@ -550,6 +550,14 @@ static uint32_t vga_frame_ticks = VGA_FRAME_TICKS_70;
 #define VGA_FRAME_TICKS     vga_frame_ticks
 #define VGA_VRETRACE_TICKS  (VGA_FRAME_TICKS / 16u)
 
+/* Lines of guest time since 0x3DA last read "in vertical retrace": on the same
+   clock the hblank bit runs on, so it is what a guest counting hblanks counts. */
+static uint32_t vga_retrace_seen;
+X86_UC_TEXT(x86_vga_lines_since_retrace) uint32_t x86_vga_lines_since_retrace(void)
+{
+    return (uint32_t)(x86_pit_ticks() - vga_retrace_seen) / 38u;   /* VGA_LINE_TICKS */
+}
+
 X86_UC_TEXT(x86_vga_set_hz) void x86_vga_set_hz(unsigned hz)
 {
     if (hz < 50u || hz > 75u)
@@ -3319,8 +3327,10 @@ static uint32_t port_read_inner(uint32_t port)
             if (x86_retrace_skip)
                 retrace_skip_run();
             uint32_t t = x86_pit_ticks();       /* also syncs pit_rt */
-            if (pit_rt % VGA_FRAME_TICKS >= VGA_FRAME_TICKS - VGA_VRETRACE_TICKS)
+            if (pit_rt % VGA_FRAME_TICKS >= VGA_FRAME_TICKS - VGA_VRETRACE_TICKS) {
+                vga_retrace_seen = t;
                 return 0x08u | 0x01u;           /* vertical retrace */
+            }
             if (t % VGA_LINE_TICKS >= VGA_LINE_TICKS - VGA_HBLANK_TICKS)
                 v |= 0x01u;                     /* horizontal retrace */
             return v;
