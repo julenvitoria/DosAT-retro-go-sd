@@ -3225,6 +3225,15 @@ static void sound_cards_apply(void)
     x86_vga_set_hz((unsigned)x86_settings_get(X86_SET_VGA_HZ));
     /* 2 = the exact `cycles` (cpu profile code below) without the lock */
     x86_vsync_lock = x86_settings_get(X86_SET_VSYNC_LOCK) == 1;
+    /* vsync_lock = 1: the PANEL runs at the guest's retrace rate, so a title at
+       70 Hz gets one panel frame per guest frame at full speed instead of being
+       slowed to 60 (Pinball Fantasies: at 70 against 60 one panel frame in six
+       carried two guest frames, the ball's ten jumps a second; measured on the
+       console 2026-11-30). The firmware puts the panel back to 60 at the next
+       boot, which is how leaving a title works. */
+    if (x86_vsync_lock)
+        gw_firmware_abi()->lcd_set_refresh_rate(
+            (uint32_t)x86_settings_get(X86_SET_VGA_HZ));
     x86_retrace_skip = (uint32_t)x86_settings_get(X86_SET_RETRACE_SKIP);
     x86_sb_enabled = (uint8_t)(x86_settings_get(X86_SET_SB) != 0);
     x86_opl_set_rate((unsigned)x86_settings_get(X86_SET_OPL_RATE));
