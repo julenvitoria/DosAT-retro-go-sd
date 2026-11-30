@@ -3107,7 +3107,7 @@ static size_t settings_slurp(const char *path, unsigned char *buf, size_t cap)
 #ifndef X86_CFG_DIR
 #define X86_CFG_DIR "/cores/dosat"
 #endif
-static int settings_path(char *out, size_t cap, const char *suffix)
+X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const char *suffix)
 {
     size_t n = 0, cut, dir = 0;
 
@@ -4223,6 +4223,9 @@ static void dma2d_sync(void) { }
  * milliseconds. When it goes, one more call lets the firmware give back the
  * CLUT slots it borrowed, and a repaint wipes the bars.
  */
+X86_UC_BSS(fb_single) static uint8_t fb_single;   /* single_enter(), below */
+X86_UC_BSS(fb_single_clut) static uint8_t fb_single_clut; /* a palette was staged this frame */
+X86_UC_BSS(fb_single_hold) static uint8_t fb_single_hold; /* frames before single_enter may run again */
 #define HUD_COPY_X 260u
 #define HUD_COPY_W (FRAME_W - HUD_COPY_X)
 #define HUD_COPY_H 142u
@@ -4233,13 +4236,16 @@ static void modey_hud_draw(const gw_firmware_abi_t *abi)
     uint8_t *a = (uint8_t *)abi->lcd_get_active_buffer();
     uint8_t *b = (uint8_t *)abi->lcd_get_inactive_buffer();
     abi->common_ingame_overlay();
-    if (!a || !b)
+    if (!a || !b || fb_single)
         return;
     for (unsigned y = 0; y < HUD_COPY_H; y++)
         memcpy(b + y * FRAME_W + HUD_COPY_X, a + y * FRAME_W + HUD_COPY_X,
                HUD_COPY_W);
 }
 
+#ifdef X86_DBG_BEAM
+uint32_t x86_dbg_beam[32];   /* beam line/16 at paint start [0..15] and end [16..31], single buffer */
+#endif
 static void modey_paint_both(const gw_firmware_abi_t *abi);
 
 /* Once a frame while the screen is unchained, painted or not. */
@@ -4269,7 +4275,11 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
        mode-check work around them. See x86_vprof.h on why these three are
        deliberately not exclusive. */
     X86_VPROF_BEGIN(pt);
-    for (unsigned which = 0; which < modey_paint_bufs; which++) {
+#ifdef X86_DBG_BEAM
+    if (fb_single) x86_dbg_beam[((*(volatile uint32_t *)0x50001044u) & 0xFFFFu) >> 4 & 15u]++;
+#endif
+    /* fb_single: the second buffer is guest memory (single_enter) */
+    for (unsigned which = 0; which < (fb_single ? 1u : modey_paint_bufs); which++) {
         uint8_t *fb = (uint8_t *)(which ? abi->lcd_get_inactive_buffer()
                                         : abi->lcd_get_active_buffer());
         if (!fb)
@@ -4286,6 +4296,9 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
     }
     if (common_emu_state.overlay)
         modey_hud_draw(abi);
+#ifdef X86_DBG_BEAM
+    if (fb_single) x86_dbg_beam[16u + (((*(volatile uint32_t *)0x50001044u) & 0xFFFFu) >> 4 & 15u)]++;
+#endif
     X86_VPROF_END(pt, paint);
 }
 
@@ -4312,6 +4325,18 @@ unsigned x86_video_modey_extra_pages(void)
 void x86_video_page_flip(void)
 {
 #if X86_MODEY_PRESENT_ON_FLIP
+    /* `vsync_lock = 3` ends every slice in the part of the guest's frame where
+       it draws nothing, so the frame loop's own paint -- at the panel's vblank
+       -- already shows a complete picture (0 of 2,497 mid-draw, measured). A
+       present here instead lands wherever the beam happens to be: on Pinball
+       Fantasies' table 383 of 2,659 paints started on lines 48-143 of the
+       panel, each one a frame cut in two, and the policy then skips the loop's
+       paint for the frames after it. frame_owes_paint() paints every frame. */
+    {
+        extern uint8_t x86_vga_lock_early;
+        if (x86_vga_lock_early)
+            return;
+    }
     /* VPROF: this call is reached from INSIDE x86_cpu_interp_asm(), so every
        cycle it costs is charged to the GUEST zone by x86_zones.h. That is the
        whole reason this instrument exists -- see x86_vprof.h. */
@@ -4328,7 +4353,11 @@ void x86_video_page_flip(void)
 static int frame_owes_paint(void)
 {
 #if X86_MODEY_PRESENT_ON_FLIP
-    return x86_video_modey_paint_due();
+    {
+        extern uint8_t x86_vga_lock_early;
+        const int due = x86_video_modey_paint_due();   /* keeps the policy's state */
+        return x86_vga_lock_early ? 1 : due;           /* see x86_video_page_flip() */
+    }
 #else
     return 1;
 #endif
@@ -4392,6 +4421,155 @@ static void poll_buttons_mid(const gw_firmware_abi_t *abi)
         }
 }
 
+
+/*
+ * ONE FRAMEBUFFER, AND THE OTHER LENT TO THE GUEST (`vsync_lock = 3`).
+ *
+ * Pinball Fantasies' table touches 70-86 pages a window but a few more than
+ * the 107 frames the flat card leaves it over a minute, and every page the
+ * pager then writes to the card is 20-47 ms: the whole picture stops for one
+ * to three refreshes, about once a second for the first minute (console,
+ * 2026-11-30). The LUT8 framebuffer pair is 2 x 76,800 B; under the lock the
+ * paint lands right after the vblank and outruns the beam, so ONE buffer is
+ * enough and the second is 18 pager frames.
+ *
+ *  - entering: lcd_setup_framebuffers() leaves fb1 both shown and "active",
+ *    and with no lcd_swap() it stays so -- the firmware's own HUD draws into
+ *    fb1 as well. fb2 is made cacheable (MPU regions 3-6 cover fb1 alone:
+ *    64+8+2+1 KB) and lent to the pager.
+ *  - every frame: lcd_wait_for_vblank() instead of the swap and its wait.
+ *  - PAUSE/SET or POWER pressed: the pager takes its frames back (written to
+ *    the pagefile), fb2's cache lines are cleaned out and lcd_setup_framebuffers()
+ *    restores the firmware's layout BEFORE common_emu_input_loop() can open
+ *    the menu, which draws into fb2. The next frame lends it again.
+ */
+#define FB_LUT8_BYTES (320u * 240u)
+
+X86_UC_TEXT(mpu_fb1_only) static void mpu_fb1_only(void)
+{
+    static const uint32_t base[4] = { 0x24000000u, 0x24010000u, 0x24012000u, 0x24012800u };
+    static const uint8_t  size[4] = { 15u, 12u, 10u, 9u };    /* 64K 8K 2K 1K */
+    volatile uint32_t *const mpu = (volatile uint32_t *)0xE000ED94u;  /* CTRL */
+    uint32_t ctrl;
+
+    __asm volatile ("dmb" ::: "memory");
+    ctrl = mpu[0];
+    mpu[0] = 0;
+    for (uint32_t i = 0; i < 4u; i++) {
+        mpu[1] = 3u + i;                                       /* RNR  */
+        mpu[2] = base[i];                                      /* RBAR */
+        mpu[3] = (3u << 24) | ((uint32_t)size[i] << 1) | 1u;   /* RASR: RW, strongly ordered */
+    }
+    mpu[0] = ctrl;
+    __asm volatile ("dsb\n isb" ::: "memory");
+}
+
+#define FB_LOW 0x24000000u          /* the buffer mpu_fb1_only() covers */
+
+X86_UC_TEXT(fb_single_clean) static void fb_single_clean(uint32_t a)
+{
+    const uint32_t end = a + FB_LUT8_BYTES;
+    __asm volatile ("dsb" ::: "memory");
+    for (a &= ~31u; a < end; a += 32u)
+        *(volatile uint32_t *)0xE000EF70u = a;                 /* DCCIMVAC */
+    __asm volatile ("dsb\n isb" ::: "memory");
+}
+
+X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
+{
+    extern uint8_t x86_vga_lock_early;
+    uint8_t *fb2;
+
+    if (fb_single || !x86_vga_lock_early)
+        return;
+    if (fb_single_hold) {
+        fb_single_hold--;
+        return;
+    }
+    while (abi->lcd_is_swap_pending())
+        ;
+    abi->lcd_setup_framebuffers(1 /* LCD_MODE_LUT8 */);
+    /* mpu_fb1_only() is hard-wired to the LOW buffer, so that one must be the
+       buffer we draw in and the panel shows. setup does NOT reset the
+       firmware's draw buffer: after retro-go's menu (which swaps) it is the
+       HIGH one, and sfb9 then drew into fb2, lent fb1 to the pager and left
+       the panel on stale RAM -- the garbage after PAUSE/SET. One lcd_swap()
+       flips the draw buffer back. */
+    if ((uintptr_t)abi->lcd_get_active_buffer() != FB_LOW) {
+        if ((uintptr_t)abi->lcd_get_inactive_buffer() != FB_LOW)
+            return;                          /* not the layout we know: stay double */
+        abi->lcd_swap();
+        while (abi->lcd_is_swap_pending())
+            ;
+        if ((uintptr_t)abi->lcd_get_active_buffer() != FB_LOW)
+            return;
+    }
+    /* The panel goes on scanning whichever buffer the last swap left it on;
+       point it at the low one and let the reload land at the next vblank,
+       as lcd_swap() does. */
+    *(volatile uint32_t *)0x500010ACu = FB_LOW;                                           /* L1CFBAR */
+    *(volatile uint32_t *)0x50001024u = 2u;                                               /* SRCR: VBR */
+    abi->lcd_wait_for_vblank();
+    abi->lcd_wait_for_vblank();
+    fb2 = (uint8_t *)abi->lcd_get_inactive_buffer();
+    mpu_fb1_only();
+    if (x86_pager_lend(fb2, FB_LUT8_BYTES) != 0) {
+        abi->lcd_setup_framebuffers(1);
+        return;
+    }
+    fb_single = 1;
+    cga_clut_dirty = 1;
+    clut256_pushed = (const uint32_t *)1;   /* setup lost the panel's CLUT: push it again */
+}
+
+X86_UC_TEXT(single_leave) static void single_leave(const gw_firmware_abi_t *abi)
+{
+    uint32_t a;
+
+    if (!fb_single)
+        return;
+    x86_pager_unlend();
+    /* The lent buffer is whichever of the pair is NOT the low one (single_enter
+       guarantees that); asking the firmware which is "inactive" here is not. */
+    a = (uint32_t)(uintptr_t)abi->lcd_get_inactive_buffer();
+    if (a == FB_LOW)
+        a = (uint32_t)(uintptr_t)abi->lcd_get_active_buffer();
+    fb_single_clean(a);                 /* pager's dirty lines out, before the MPU flips */
+    fb_single = 0;
+    abi->lcd_setup_framebuffers(1);
+    fb_single_clean(a);                 /* and setup's memset, if it went through the cache */
+    cga_clut_dirty = 1;
+    clut256_pushed = (const uint32_t *)1;
+}
+
+/* The frame's vsync: the swap's own wait, or the panel's vblank with one buffer. */
+X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
+{
+    single_enter(abi);
+    if (fb_single) {
+        abi->lcd_wait_for_vblank();
+    }
+    else
+        swap_wait(abi);
+}
+
+/* The menu (PAUSE/SET) and POWER draw into fb2: take it back first. */
+X86_UC_TEXT(single_before_menu) static void single_before_menu(const gw_firmware_abi_t *abi,
+                                                               const odroid_gamepad_state_t *pad)
+{
+    /* The firmware opens its menu on the RELEASE of PAUSE/SET (common.c,
+       `pause_pressed && !VOLUME`), not on the press. Leaving on the press and
+       re-entering on the next frame put the menu, drawn on the panel's other
+       buffer, straight onto guest memory. Stay out while either key is down
+       and for half a second after. */
+    if (pad->values[ODROID_INPUT_VOLUME] || pad->values[ODROID_INPUT_POWER]
+        || common_emu_state.pause_after_frames > 0) {
+        fb_single_hold = 35;
+        if (fb_single)
+            single_leave(abi);
+    }
+}
+
 static void poll_input(const gw_firmware_abi_t *abi)
 {
     odroid_gamepad_state_t pad;
@@ -4413,6 +4591,7 @@ static void poll_input(const gw_firmware_abi_t *abi)
 #endif
         ODROID_DIALOG_CHOICE_LAST,
     };
+    single_before_menu(abi, &pad);
     abi->common_emu_input_loop(&pad, options, core_repaint);
 
     input_polls++;
@@ -6016,7 +6195,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
            before anything is drawn, does the loop wait for it. See
            swap_wait(). */
         X86_ZONE_ENTER(X86_ZONE_SWAP);
-        swap_wait(abi);
+        frame_vsync(abi);
         X86_ZONE_EXIT();
 #endif
         FRAME_PHASE(X86_PHASE_VIDEO);
@@ -6040,7 +6219,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                        only the guest's own flips, so this is the half of the
                        paint budget no counter has ever shown. */
                     X86_VPROF_COUNT(x86_vprof_paint_loop);
-                    if (x86_video_mode_byte == 0x12 || x86_vga_planar16())
+                    if (fb_single || x86_video_mode_byte == 0x12 || x86_vga_planar16())
                         modey_paint_bufs = 1;
                     modey_paint_both(abi);
                     modey_paint_bufs = 2;
@@ -6123,17 +6302,17 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         if (ext != clut256_pushed) {
             /* Entering or leaving a 256-colour mode. */
             if (ext)
-                abi->lcd_set_clut(ext, 256);
+                fb_single_clut = 1, abi->lcd_set_clut(ext, 256);
             else
-                abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
+                fb_single_clut = 1, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
             clut256_pushed = ext;
             clut256_hash = h;
             cga_clut_dirty = 0;
         } else if (cga_clut_dirty) {
             if (!ext)
-                abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
+                fb_single_clut = 1, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
             else if (cga_clut_dirty != 2u || h != clut256_hash)
-                abi->lcd_set_clut(ext, 256);
+                fb_single_clut = 1, abi->lcd_set_clut(ext, 256);
             clut256_hash = h;
             cga_clut_dirty = 0;
         }
@@ -6175,7 +6354,23 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
            part of the residual. */
         FRAME_PHASE(X86_PHASE_SWAP);
         X86_ZONE_ENTER(X86_ZONE_SWAP);
-        abi->lcd_swap();
+        if (!fb_single)
+            abi->lcd_swap();
+        else if (fb_single_clut) {
+            /* THE PALETTE, with one buffer. The LTDC takes a CLUT only from
+               the firmware's own flush, in the reload interrupt lcd_swap()
+               arms -- the owner's photos of sfb11: every new screen wore the
+               PREVIOUS screen's colours until PAUSE/SET made the firmware
+               reload, and CLUTWR stores of ours (in the blanking, paced or
+               not) changed nothing. So swap twice: the first reload flushes
+               the staged CLUT and leaves the draw buffer on the lent one, the
+               second puts it back, and the panel address the second one
+               staged (the lent buffer) is replaced before its vblank. */
+            abi->lcd_swap();
+            abi->lcd_swap();
+            *(volatile uint32_t *)0x500010ACu = FB_LOW;         /* L1CFBAR */
+        }
+        fb_single_clut = 0;
 #if !X86_SWAP_WAIT_LATE
         swap_wait(abi);
 #endif

@@ -139,7 +139,7 @@ typedef int (*x86_pg_write_fn)(uint32_t slot, const void *src);
 /* Frames the pager can ever hold (x86_pager.c's arrays), and one 32-bit
    content hash per frame after the three per-page arrays -- see
    x86_pager.c, "A FILE PAGE THAT DID NOT CHANGE". */
-#define X86_PG_MAX_FRAMES 160u   /* the pool is 160 frames at most (656,640 B); every frame here is 8 B of DTCM */
+#define X86_PG_MAX_FRAMES 180u   /* the pool is 160 frames at most (656,640 B); every frame here is 8 B of DTCM */
 /* ... and the frame -> page and free-list arrays (two uint16 per frame), plus
    four bytes of alignment slack. */
 #define X86_PG_TABLE_BYTES (3u * X86_PG_PAGES + 8u * X86_PG_MAX_FRAMES + 4u)
@@ -307,6 +307,13 @@ uint32_t x86_pager_donate_upto(uint32_t max_bytes, uint32_t min_bytes);
 /* Take the donated extent back. No-op (and counted) if the arena still has a
    claim inside it -- the frames stay lent until the display lets go. */
 int x86_pager_reclaim_from_arena(void);
+/* LENT FRAMES: memory that is not ours to keep (the LCD's second framebuffer,
+   src/main.c single_fb). lend() adds it as frames -- the first call takes new
+   indices, later ones put the same indices back; unlend() evicts whatever the
+   guest put there and takes the extent out again. 0 on success. */
+int x86_pager_lend(void *base, uint32_t bytes);
+int x86_pager_unlend(void);
+extern volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
 
 /* ---- the donation POLICY -------------------------------------------------
  *

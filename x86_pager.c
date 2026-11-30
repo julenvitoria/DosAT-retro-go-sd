@@ -149,7 +149,7 @@ static uint32_t ws_prev, ws_ev_mark, ws_ev_prev;
  * and whatever the LCD bonus pool has left are disjoint.
  */
 #define MAX_FRAMES X86_PG_MAX_FRAMES
-#define MAX_EXTENTS 4u
+#define MAX_EXTENTS 6u   /* 4 + the lent framebuffer and its split (src/main.c single_fb) */
 
 typedef struct { uint8_t *base; uint32_t first, count; } extent_t;
 static extent_t extents[MAX_EXTENTS];
@@ -796,15 +796,20 @@ static int frame_live(uint32_t f)
     return frame_addr(f) != NULL;
 }
 
-static void rebuild_free_list(void)
+X86_UC_TEXT(rebuild_free_list) static void rebuild_free_list(void)
 {
+    uint32_t live = 0;
+
     free_count = 0;
     for (uint32_t f = 0; f < frame_count; f++) {
-        if (frame_page[f] == NO_FRAME && frame_live(f))
+        if (!frame_live(f))
+            continue;               /* lent out: to the arena or back to its owner */
+        live++;
+        if (frame_page[f] == NO_FRAME)
             free_list[free_count++] = (uint16_t)f;
     }
     x86_pg_frames_free = free_count;
-    x86_pg_frames_total = frame_count - donated_frames;
+    x86_pg_frames_total = live;
 }
 
 /* Merge extents that are adjacent in BOTH frame index and address. A mode
@@ -1400,4 +1405,62 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
     fold_install(page, host);
 
     return (uint32_t)(uintptr_t)host + (lin & (X86_PG_SIZE - 1u));
+}
+
+/* ---- lent frames (x86_pager.h) ------------------------------------------ */
+volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
+static uint8_t  *lend_base;
+static uint32_t  lend_first, lend_count;
+
+X86_UC_TEXT(x86_pager_lend) int x86_pager_lend(void *base, uint32_t bytes)
+{
+    if (lend_count) {
+        if (extent_count >= MAX_EXTENTS)
+            return -1;
+        extents[extent_count].base  = lend_base;
+        extents[extent_count].first = lend_first;
+        extents[extent_count].count = lend_count;
+        extent_count++;
+        for (uint32_t i = 0; i < lend_count; i++)
+            frame_page[lend_first + i] = NO_FRAME;
+    } else {
+        const uint32_t first = frame_count;
+        if (x86_pager_add_frames(base, bytes) != 0)
+            return -1;
+        lend_base  = extents[extent_count - 1u].base;
+        lend_first = first;
+        lend_count = frame_count - first;
+    }
+    rebuild_free_list();
+    x86_pg_lent = lend_count;
+    return 0;
+}
+
+X86_UC_TEXT(x86_pager_unlend) int x86_pager_unlend(void)
+{
+    uint32_t e;
+
+    for (e = 0; e < extent_count; e++)
+        if (extents[e].base == lend_base && extents[e].first == lend_first)
+            break;
+    if (!lend_count || e == extent_count)
+        return 0;
+    for (uint32_t f = lend_first; f < lend_first + lend_count; f++) {
+        const uint32_t p = frame_page[f];
+        if (p == NO_FRAME)
+            continue;
+        /* A pinned page is display storage or a locked XMS/EMS block; none of
+           the titles this serves has one here, and the counter says if one
+           ever does. It is written out like any other. */
+        if (p < X86_PG_PAGES && x86_page_is_pinned(p))
+            x86_pg_lend_pinned++;
+        evict_frame(f);
+    }
+    for (uint32_t i = e + 1u; i < extent_count; i++)
+        extents[i - 1u] = extents[i];
+    extent_count--;
+    victim_hand = 0;
+    rebuild_free_list();
+    x86_pg_lent = 0;
+    return 0;
 }
