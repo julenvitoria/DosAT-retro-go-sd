@@ -3220,11 +3220,17 @@ static void sound_cards_claim(const gw_firmware_abi_t *abi)
 X86_UC_BSS(x86_vsync_lock) volatile uint32_t x86_vsync_lock;
 X86_UC_BSS(x86_vsync_lock_slices) volatile uint32_t x86_vsync_lock_slices;
 
-static void sound_cards_apply(void)
+/* `[video] vsync_lock`, applied once per launch: cold, so in RAM_UC. */
+X86_UC_TEXT(vsync_lock_apply) static void vsync_lock_apply(void)
 {
-    x86_vga_set_hz((unsigned)x86_settings_get(X86_SET_VGA_HZ));
-    /* 2 = the exact `cycles` (cpu profile code below) without the lock */
-    x86_vsync_lock = x86_settings_get(X86_SET_VSYNC_LOCK) == 1;
+    {
+        /* 1 = the lock at the end of the retrace, 3 = the same lock ending 14/64
+           of a frame earlier (x86_vga_lock_early), 2 = exact cycles only */
+        extern uint8_t x86_vga_lock_early;
+        const unsigned v = (unsigned)x86_settings_get(X86_SET_VSYNC_LOCK);
+        x86_vsync_lock = v & 1u;
+        x86_vga_lock_early = (uint8_t)((v >> 1) * 14u);
+    }
     /* vsync_lock = 1: the PANEL runs at the guest's retrace rate, so a title at
        70 Hz gets one panel frame per guest frame at full speed instead of being
        slowed to 60 (Pinball Fantasies: at 70 against 60 one panel frame in six
@@ -3234,6 +3240,13 @@ static void sound_cards_apply(void)
     if (x86_vsync_lock)
         gw_firmware_abi()->lcd_set_refresh_rate(
             (uint32_t)x86_settings_get(X86_SET_VGA_HZ));
+}
+
+static void sound_cards_apply(void)
+{
+    x86_vga_set_hz((unsigned)x86_settings_get(X86_SET_VGA_HZ));
+    /* 2 = the exact `cycles` (cpu profile code below) without the lock */
+    vsync_lock_apply();
     x86_retrace_skip = (uint32_t)x86_settings_get(X86_SET_RETRACE_SKIP);
     x86_sb_enabled = (uint8_t)(x86_settings_get(X86_SET_SB) != 0);
     x86_opl_set_rate((unsigned)x86_settings_get(X86_SET_OPL_RATE));

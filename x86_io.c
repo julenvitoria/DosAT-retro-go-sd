@@ -569,11 +569,20 @@ X86_UC_TEXT(x86_vga_set_hz) void x86_vga_set_hz(unsigned hz)
    the next vertical retrace, 1..VGA_FRAME_TICKS, and the frame length. The
    frame loop sizes a paced slice to land there, so every iteration closes on
    the same beam phase however its slices were cut short. Syncs pit_rt. */
+/* `vsync_lock = 3`: aim this many 64ths of a frame BEFORE the end of the
+   retrace. A title that erases and redraws its sprites in place right after
+   the retrace (Pinball Fantasies: its stores fall in 60..14 and 26..36 of 64,
+   none in 38..59) is otherwise painted at the one moment its ball is gone --
+   the owner's photo of the left flipper, 2026-11-30. */
+X86_UC_BSS(x86_vga_lock_early) uint8_t x86_vga_lock_early;
+
+
 uint32_t x86_vga_ticks_to_frame_end(uint32_t *frame)
 {
     x86_pit_sync();
     *frame = VGA_FRAME_TICKS;
-    return VGA_FRAME_TICKS - pit_rt % VGA_FRAME_TICKS;
+    return VGA_FRAME_TICKS
+         - (pit_rt + x86_vga_lock_early * (VGA_FRAME_TICKS / 64u)) % VGA_FRAME_TICKS;
 }
 
 /*

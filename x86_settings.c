@@ -109,7 +109,7 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "vga_hz",       70, 50, 75 },
 
     /* vsync_lock: one guest frame per panel frame (paced cycles only). */
-    { "vsync_lock",   0, 0, 2 },
+    { "vsync_lock",   0, 0, 3 },
 
     /* retrace_skip: the 0x3DA retrace spin costs no host time (paced only). */
     { "retrace_skip", 0, 0, 1 },
