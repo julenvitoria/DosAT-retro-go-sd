@@ -3220,62 +3220,11 @@ static void sound_cards_claim(const gw_firmware_abi_t *abi)
 X86_UC_BSS(x86_vsync_lock) volatile uint32_t x86_vsync_lock;
 X86_UC_BSS(x86_vsync_lock_slices) volatile uint32_t x86_vsync_lock_slices;
 
-/*
- * PAINT WHERE THE GUEST IS NOT DRAWING (`vsync_lock = 2`). Pinball Fantasies
- * erases and redraws its ball in place, in VRAM the panel shows: on a PC from
- * the retrace, ahead of the beam. Our paint took the card at whatever moment a
- * slice ended, so about one in six (70 Hz against 60) caught the ball with some
- * planes gone -- stripes, or no ball (owner's video, 2026-11-25). Measured, in
- * 64ths of the guest's frame (320,000 stores): it draws in 60..14 and 26..36
- * and stands still in 18..25 and 38..59. A paced slice is stretched or cut, by
- * 3 ms at most, to end there; what is run ahead is owed back next frame, so the
- * rate does not change.
- */
-X86_UC_BSS(paint_quiet) static uint8_t  paint_quiet;
-X86_UC_BSS(modey_bufs_rest) static uint8_t modey_bufs_rest;
-X86_UC_BSS(paint_quiet) static uint32_t paint_ahead;
-
-/* What was run ahead comes off what is owed now. */
-X86_UC_TEXT(paint_quiet_debt) static uint32_t paint_quiet_debt(uint32_t debt)
-{
-    const uint32_t t = paint_ahead < debt ? paint_ahead : debt;
-
-    paint_ahead -= t;
-    return debt - t;
-}
-
-/* The slice to run, and *debt raised by whatever of it is not owed yet. */
-X86_UC_TEXT(paint_quiet_slice) static uint32_t paint_quiet_slice(uint32_t slice, uint32_t kips, uint32_t *debt)
-{
-    uint32_t frame, now, ph;
-    int32_t d = 0, n;
-
-    if (!paint_quiet)
-        return slice;
-    now = x86_vga_ticks_to_frame_end(&frame);
-    ph = ((frame - now + slice * 1193u / kips) % frame) * 64u / frame;
-    if (ph > 56u)                   d = 56 - (int32_t)ph;
-    else if (ph < 6u)               d = -8 - (int32_t)ph;
-    else if (ph < 19u)              d = 19 - (int32_t)ph;
-    else if (ph > 24u && ph <= 31u) d = 24 - (int32_t)ph;
-    else if (ph > 31u && ph < 40u)  d = 40 - (int32_t)ph;
-    n = (int32_t)slice + d * (int32_t)(frame / 64u) * (int32_t)kips / 1193;
-    if (n <= (int32_t)kips)
-        return slice;
-    if ((uint32_t)n > *debt) {
-        paint_ahead += (uint32_t)n - *debt;
-        *debt = (uint32_t)n;
-    }
-    return (uint32_t)n;
-}
-
 static void sound_cards_apply(void)
 {
     x86_vga_set_hz((unsigned)x86_settings_get(X86_SET_VGA_HZ));
     /* 2 = the exact `cycles` (cpu profile code below) without the lock */
     x86_vsync_lock = x86_settings_get(X86_SET_VSYNC_LOCK) == 1;
-    paint_quiet = x86_settings_get(X86_SET_VSYNC_LOCK) == 2;
-    modey_bufs_rest = (uint8_t)(2u - paint_quiet);
     x86_retrace_skip = (uint32_t)x86_settings_get(X86_SET_RETRACE_SKIP);
     x86_sb_enabled = (uint8_t)(x86_settings_get(X86_SET_SB) != 0);
     x86_opl_set_rate((unsigned)x86_settings_get(X86_SET_OPL_RATE));
@@ -4289,8 +4238,6 @@ static void modey_hud_frame(const gw_firmware_abi_t *abi)
    every frame, so the active buffer alone is enough and the swap carries it
    -- the rule every non-aliased mode already follows. Painting both cost the
    640x480 title half its CPU. */
-/* modey_bufs_rest: 1 for a paint_quiet title, painted every frame too -- the
-   second buffer is the one the panel is SCANNING. */
 static uint8_t modey_paint_bufs = 2;
 
 static void modey_paint_both(const gw_firmware_abi_t *abi)
@@ -5487,7 +5434,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                    number to read is guest_ips_achieved. */
                 guest_insn_deficit = 0;
             } else {
-                uint32_t debt = paint_quiet_debt(guest_insn_debt + dt * kips);
+                uint32_t debt = guest_insn_debt + dt * kips;
                 uint32_t debt_max = kips * GUEST_DEBT_MAX_MS;
                 if (debt > debt_max) {
                     /* Written off, and COUNTED. This is the emulated CPU
@@ -5503,7 +5450,6 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 if (slice < kips)
                     slice = kips;              /* always make a millisecond's
                                                   worth of progress */
-                slice = paint_quiet_slice(slice, kips, &debt);
                 guest_insn_debt = debt;
 
                 /* vsync_lock: run to the end of the next retrace instead of
@@ -6075,7 +6021,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                     if (x86_video_mode_byte == 0x12 || x86_vga_planar16())
                         modey_paint_bufs = 1;
                     modey_paint_both(abi);
-                    modey_paint_bufs = modey_bufs_rest;
+                    modey_paint_bufs = 2;
                     x86_video_modey_presented(0);
                 } else {
                     x86_video_render(fb, FRAME_W);
