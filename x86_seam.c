@@ -85,6 +85,19 @@ volatile uint32_t x86_seam_writes   = 0;
 volatile uint32_t x86_seam_overflow = 0;
 volatile uint32_t x86_seam_flushes  = 0;
 
+#ifdef X86_DBG_SEAM
+/* TEMP-DBG: the first 16 refusals, {reason, lin, linear EIP (R10), k, k1}. */
+uint32_t x86_dbg_seam[16 * 5];
+static uint32_t dbg_seam_eip;
+#define SEAM_OVF(r) do { uint32_t i_ = x86_seam_overflow; if (i_ < 16u) { \
+    uint32_t *e_ = &x86_dbg_seam[i_ * 5u]; e_[0] = (r); e_[1] = lin; e_[2] = dbg_seam_eip; \
+    e_[3] = guest_page_table_ptr[lin >> FOLD_SHIFT]; \
+    e_[4] = ((lin >> FOLD_SHIFT) + 1u < FOLD_ENTRIES) ? guest_page_table_ptr[(lin >> FOLD_SHIFT) + 1u] : 0; } \
+    x86_seam_overflow++; } while (0)
+#else
+#define SEAM_OVF(r) (x86_seam_overflow++)
+#endif
+
 /*
  * STICKY POOL EXHAUSTION, and it is here because the prior port measured what
  * happens without it: a single unservable boundary re-asked an empty pool once
@@ -122,6 +135,9 @@ static void seam_sync_body(uint32_t lin)
 void x86_seam_sync(uint32_t lin)
 #endif
 {
+#ifdef X86_DBG_SEAM
+    __asm volatile ("mov %0, r10" : "=r"(dbg_seam_eip));
+#endif
     uint32_t page = lin >> FOLD_SHIFT;
 
     if (page + 1u >= FOLD_ENTRIES)
@@ -163,12 +179,12 @@ void x86_seam_sync(uint32_t lin)
        instruction may store through it. */
     if (k == FOLD_INVALID) {
         if (seam_pool_full && !x86_pg_frames_free) {
-            x86_seam_overflow++;         /* already known empty: do not re-ask */
+            SEAM_OVF(1);         /* already known empty: do not re-ask */
             return;
         }
         if (!x86_pager_fault(lin, 1)) {
             seam_pool_full = 1;
-            x86_seam_overflow++;
+            SEAM_OVF(2);
             return;
         }
         seam_pool_full = 0;
@@ -178,7 +194,7 @@ void x86_seam_sync(uint32_t lin)
     if (!slack) {
         /* No frame, so no eight bytes that belong to nobody: a fixed mapping or
            a NOR-backed page. Refused and COUNTED -- see the block at the top. */
-        x86_seam_overflow++;
+        SEAM_OVF(3);
         return;
     }
 
@@ -187,18 +203,18 @@ void x86_seam_sync(uint32_t lin)
        fills a frame and installs an entry. */
     if (k1 == FOLD_INVALID) {
         if (seam_pool_full && !x86_pg_frames_free) {
-            x86_seam_overflow++;
+            SEAM_OVF(4);
             return;
         }
         if (!x86_pager_fault((page + 1u) << FOLD_SHIFT, 1)) {
             seam_pool_full = 1;
-            x86_seam_overflow++;
+            SEAM_OVF(5);
             return;
         }
         seam_pool_full = 0;
         k1 = guest_page_table_ptr[page + 1u];
         if (k1 == FOLD_INVALID) {
-            x86_seam_overflow++;
+            SEAM_OVF(6);
             return;
         }
     }
@@ -215,7 +231,7 @@ void x86_seam_sync(uint32_t lin)
             return;
 
     if (n >= X86_SEAM_SLOTS) {
-        x86_seam_overflow++;
+        SEAM_OVF(7);
         return;
     }
 
@@ -248,7 +264,7 @@ void x86_seam_flush(void)
         if (k1 == FOLD_INVALID) {
             /* The neighbour went away between the pull and the push. Nothing
                can be pushed; say so rather than write through a sentinel. */
-            x86_seam_overflow++;
+            { uint32_t lin = nb - 1u; SEAM_OVF(8); }
             continue;
         }
         uint8_t *dst = (uint8_t *)x86_fold_ptr(nb, k1);

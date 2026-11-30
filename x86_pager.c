@@ -1289,6 +1289,16 @@ uint8_t *x86_pager_slack(uint32_t page)
     if (page >= X86_HMA_FIRST_PAGE && page < X86_HMA_FIRST_PAGE + X86_HMA_PAGES)
         return NULL;
 #endif
+    /* A20 MASKED: the sixteen pages at 1 MB are the alias of the bottom of
+       memory, and fold_install() points them at the LOW page's frame -- so the
+       slack is the low page's too. Asking for the alias page's own flags said
+       "not resident" and the seam refused every straddle through the wrap.
+       Measured: Rick Dangerous' loader, the walk through FF26h described in
+       x86_pager_fault() below, straddled 0x102FFE, 0x106FFC and 0x10AFFC and
+       left x86_seam_overflow at 3 on every boot (tier 2 and the console). */
+    if (!x86_io.a20_open && page >= X86_HMA_FIRST_PAGE
+        && page < X86_HMA_FIRST_PAGE + X86_HMA_PAGES)
+        page -= X86_HMA_FIRST_PAGE;
     if (!pg_flags || page >= X86_PG_PAGES || !(pg_flags[page] & PG_RESIDENT))
         return NULL;
     uint8_t *host = frame_addr(pg_frame[page]);
