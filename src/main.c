@@ -1151,9 +1151,17 @@ static void run_benchmark(void)
 static void sound_cards_claim(const gw_firmware_abi_t *abi);
 static void mods_claim(void);
 
-void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
+/*
+ * EVERYTHING BEFORE THE POOL IS CLAIMED, in the ONCE section (x86_modules.h):
+ * it runs once, returns, and mods_claim() -- its last call -- has already
+ * moved ram_start down over it, so the frame pool that is claimed next takes
+ * these bytes for the guest. It must RETURN before the first allocation after
+ * mods_claim(), which reuses this memory; sound_cards_claim() is that
+ * allocation and stays in app_main() for that reason. Everything it leaves for
+ * the rest of start-up is in globals (bonus_pool_base/size, guest_vram, ...).
+ */
+X86_ONCE_TEXT static void app_init_once(uint8_t load_state, int8_t save_slot)
 {
-    (void)start_paused;
 
     ram_start = (uint32_t)&__CORE_BSS_END__;
     core_magic = CORE_MAGIC;      /* we are alive and this is our RAM_EMU */
@@ -1291,6 +1299,17 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
        A zero answer from an older firmware falls through to asking for the
        full size -- i.e. precisely the old behaviour. */
     mods_claim();
+}
+
+void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
+{
+    (void)start_paused;
+    app_init_once(load_state, save_slot);
+
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    uint8_t *bonus = (uint8_t *)(uintptr_t)bonus_pool_base;
+    size_t bonus_sz = bonus_pool_size;
+
     sound_cards_claim(abi);
     {
         uint8_t *probe = (uint8_t *)abi->mem_ctl(GW_MEM_OP_ALLOC,

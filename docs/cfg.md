@@ -165,14 +165,17 @@ detrás**:
 | 2 | Coprocesador | `[cpu] fpu = false` | 2,7 KB |
 | 1 | XMS | `[dos] xms = false` | 2,2 KB |
 
-Páginas que tiene el juego (medido en el emulador del PC):
+Páginas que tiene el juego (medido en el emulador del PC con Alley Cat). La
+memoria del juego empieza en una frontera de 4 KB, así que solo se gana una
+página cuando lo liberado cruza una de esas fronteras:
 
 | Qué quita el `.cfg` | Páginas |
 |---|---|
 | Nada | 157 |
-| `ems = false` | 158 |
+| `ems = false` | 157 |
 | `ems = false` y `sbtype = none` | 158 |
-| Las cuatro | 159 |
+| `ems`, `sbtype` y `fpu = false` | 159 |
+| Las cuatro | 160 (los 640 KB enteros) |
 
 Ejemplo: un juego antiguo que no usa ni memoria extra, ni Sound Blaster, ni
 decimales (Alley Cat, Rick Dangerous…) puede llevar las cuatro líneas. Un juego
