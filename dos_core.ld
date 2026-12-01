@@ -130,6 +130,9 @@ SECTIONS
     __MOD_XMS_START__ = .;
     *x86_xms.o(.text .text.* .rodata*)
     . = ALIGN(8);
+    __MOD_SB_START__ = .;
+    *(.mods_sb.*)
+    . = ALIGN(8);
     __MOD_EMS_START__ = .;
     *x86_ems.o(.text .text.* .rodata*)
     . = ALIGN(8);

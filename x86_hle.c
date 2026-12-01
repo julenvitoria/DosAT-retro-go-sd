@@ -22,7 +22,7 @@
 #include "x86_xms.h"
 #include "x86_modules.h"
 
-uint8_t x86_mod_xms = 1, x86_mod_ems = 1;
+uint8_t x86_mod_xms = 1, x86_mod_sb = 1, x86_mod_ems = 1;
 #include "x86_ems.h"
 #include "x86_mouse.h"
 #include "font8x8.h"
@@ -445,12 +445,13 @@ int x86_hle_dispatch(uint8_t vector)
         /* Expanded memory. Reached through the stub at 0064:0020, which the
            IVT points at only while EMS has backing -- so this arm is not
            reachable at all on a machine with no pagefile. */
-        return x86_ems_int67();
+        return x86_mod_ems ? x86_ems_int67() : 1;   /* module gone: a stale
+                                                       vector does nothing */
     case X86_HLE_SEL_XMS:
         /* Not a vector: the XMS control function, entered by CALL FAR through
            the stub at 0060:00C0. Its stub ends RETF, so nothing here may touch
            the stacked FLAGS -- there is none. */
-        return x86_xms_control();
+        return x86_mod_xms ? x86_xms_control() : 1;
     case 0x20:
         return x86_dos_terminate();
     case 0x27:

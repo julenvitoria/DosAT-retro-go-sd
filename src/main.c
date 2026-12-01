@@ -3186,7 +3186,8 @@ volatile uint32_t sound_opl_bytes = 0;    /* bytes the FM chip was given, 0 = no
  */
 
 X86_UC_BSS(x86_mods_freed) volatile uint32_t x86_mods_freed;   /* bytes */
-extern uint8_t __MOD_XMS_START__[], __MOD_EMS_START__[], __MOD_ONCE_START__[];
+extern uint8_t __MOD_XMS_START__[], __MOD_SB_START__[], __MOD_EMS_START__[],
+               __MOD_ONCE_START__[];
 
 X86_ONCE_TEXT static void mods_claim(void)
 {
@@ -3206,16 +3207,24 @@ X86_ONCE_TEXT static void mods_claim(void)
     if (settings_path(path, sizeof(path), ".cfg") == 0
         && (n = settings_slurp(path, cfgbuf, sizeof(cfgbuf))) != 0
         && x86_cfg_parse(cfgbuf, (unsigned long)n, &res) == X86_CFG_OK) {
+        /* Only a key the .cfg actually SETS can drop a module: an absent key
+           keeps the default, which is on for all three. */
         const int xms_said = x86_settings_base_is_set(X86_SET_XMS_KB);
+        const int sb_said  = x86_settings_base_is_set(X86_SET_SB);
         const int ems_said = x86_settings_base_is_set(X86_SET_EMS_KB);
 
         x86_settings_reset();
+        /* Tail first: a module goes only when every one after it has gone. */
         if (ems_said && !x86_settings_get(X86_SET_EMS_KB)) {
             x86_mod_ems = 0;
             end = (uint32_t)__MOD_EMS_START__;
-            if (xms_said && !x86_settings_get(X86_SET_XMS_KB)) {
-                x86_mod_xms = 0;
-                end = (uint32_t)__MOD_XMS_START__;
+            if (sb_said && !x86_settings_get(X86_SET_SB)) {
+                x86_mod_sb = 0;
+                end = (uint32_t)__MOD_SB_START__;
+                if (xms_said && !x86_settings_get(X86_SET_XMS_KB)) {
+                    x86_mod_xms = 0;
+                    end = (uint32_t)__MOD_XMS_START__;
+                }
             }
         }
     }
@@ -3255,7 +3264,7 @@ static void sound_cards_claim(const gw_firmware_abi_t *abi)
         x86_cfg_parse(NULL, 0, &res);   /* settings_load() does it for real */
     }
 
-    x86_sb_enabled = (uint8_t)sb_on;
+    x86_sb_enabled = (uint8_t)(sb_on && x86_mod_sb);   /* module gone: no SB */
     if (opl_on) {
         void *m = x86_opl_static_mem();
         if (!m)
@@ -3310,7 +3319,7 @@ static void sound_cards_apply(void)
     /* 2 = the exact `cycles` (cpu profile code below) without the lock */
     vsync_lock_apply();
     x86_retrace_skip = (uint32_t)x86_settings_get(X86_SET_RETRACE_SKIP);
-    x86_sb_enabled = (uint8_t)(x86_settings_get(X86_SET_SB) != 0);
+    x86_sb_enabled = (uint8_t)(x86_settings_get(X86_SET_SB) != 0 && x86_mod_sb);
     x86_opl_set_rate((unsigned)x86_settings_get(X86_SET_OPL_RATE));
     if (!x86_settings_get(X86_SET_OPL))
         x86_opl_set_mem(NULL);
@@ -5341,7 +5350,8 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
            music's sub-bass, and speech kept its body without it -- the owner
            heard the MI2 talkie voices better in a build that had no filter
            (2026-11-04). */
-        x86_sb_render_mix(abuf, audio_frames, SAMPLE_RATE, amp);
+        if (x86_mod_sb)
+            x86_sb_render_mix(abuf, audio_frames, SAMPLE_RATE, amp);
 #endif
         x86_audio_submits++;
         int32_t pk = 0;
@@ -5982,7 +5992,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                sub-slice boundary, and not once per frame. The card's line stays
                asserted until the guest reads 0x22E, so a refusal costs nothing
                but a retry. */
-            x86_sb_raise_irq(cpu_state_ptr);
+            if (x86_mod_sb)
+                x86_sb_raise_irq(cpu_state_ptr);
             /* Re-entering the guest is the one moment at which no host pointer
                into guest memory can still be live: every HLE service that took
                one has returned. Clearing the ring here is what keeps it from

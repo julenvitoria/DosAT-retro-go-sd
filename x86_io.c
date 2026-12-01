@@ -1636,6 +1636,12 @@ static uint8_t kbd_read_data(void)
  * transfer could be started and never finish; it can finish now, so it is set.
  */
 #define SB_BASE       0x220u
+/* The Sound Blaster is an optional module (x86_modules.h): its code goes to
+   the tail of the image and is handed to the guest when the title's .cfg says
+   `sbtype = none`. Every way in is behind x86_sb_enabled, which is forced to 0
+   when the module is gone (x86_mod_sb). noinline so none of it is copied into
+   a caller that stays. */
+#define X86_SB_TEXT(name) __attribute__((section(".mods_sb." #name), noinline))
 #define OPL_T1_STEP   96u    /* 80 us at 1.193182 MHz -- 95.45, rounded  */
 #define OPL_T2_STEP   382u   /* 320 us                                   */
 
@@ -2008,7 +2014,7 @@ static uint8_t sb_irq_kind;       /* mixer 0x82: b0 = 8-bit, b1 = 16-bit   */
 static uint8_t sb_irq_pending_line(void) { return sb_irq_line; }
 static uint8_t pic_isr_bits(void)        { return pic_isr; }
 
-static void sb_irq_assert(void)
+X86_SB_TEXT(sb_irq_assert) static void sb_irq_assert(void)
 {
     sb_irq_kind |= (uint8_t)(sbp.bits16 ? 0x02u : 0x01u);
     sb_irq_line = 1;
@@ -2027,7 +2033,7 @@ static void sb_irq_assert(void)
  * unenforced because they are unmasked in 0xB8 anyway and because changing
  * their delivery is a separate piece of work with its own evidence.
  */
-int x86_sb_raise_irq(X86CPUState *cpu)
+X86_SB_TEXT(x86_sb_raise_irq) int x86_sb_raise_irq(X86CPUState *cpu)
 {
     if (!sb_irq_line)
         return 0;
@@ -2078,7 +2084,7 @@ int x86_sb_raise_irq(X86CPUState *cpu)
 static const uint8_t *sb_win_p;
 static uint32_t sb_win_lin, sb_win_end;
 
-static const uint8_t *sb_map(uint32_t lin)
+X86_SB_TEXT(sb_map) static const uint8_t *sb_map(uint32_t lin)
 {
     if (sb_win_end && lin >= sb_win_lin && lin < sb_win_end)
         return sb_win_p + (lin - sb_win_lin);
@@ -2095,10 +2101,10 @@ static const uint8_t *sb_map(uint32_t lin)
     return p;
 }
 
-static void sb_win_drop(void) { sb_win_end = 0; }
+X86_SB_TEXT(sb_win_drop) static void sb_win_drop(void) { sb_win_end = 0; }
 
 /* One DMA unit: a byte on an 8-bit channel, a word on a 16-bit one. */
-static uint32_t sb_dma_unit(void)
+X86_SB_TEXT(sb_dma_unit) static uint32_t sb_dma_unit(void)
 {
     dma_chan_t *c = &dma_ch[sbp.bits16 ? sbp.dma16 : sbp.dma8];
     if (c->masked)
@@ -2207,7 +2213,7 @@ static const uint8_t adpcm2_adjust[24] = {
     252, 0, 252, 0
 };
 
-static uint8_t adpcm_step_one(uint8_t code, const int8_t *scale,
+X86_SB_TEXT(adpcm_step_one) static uint8_t adpcm_step_one(uint8_t code, const int8_t *scale,
                               const uint8_t *adjust, unsigned top)
 {
     int idx = (int)code + (int)sbp.adpcm_step;
@@ -2222,7 +2228,7 @@ static uint8_t adpcm_step_one(uint8_t code, const int8_t *scale,
 }
 
 /* One DMA byte -> 2, 3 or 4 decoded unsigned-8 samples in sbp.adpcm_out. */
-static void adpcm_expand(uint8_t b)
+X86_SB_TEXT(adpcm_expand) static void adpcm_expand(uint8_t b)
 {
     switch (sbp.adpcm_fmt) {
     case 4:
@@ -2256,7 +2262,7 @@ static void adpcm_expand(uint8_t b)
     sbp.adpcm_i = 0;
 }
 
-static int32_t sb_decode(uint32_t u)
+X86_SB_TEXT(sb_decode) static int32_t sb_decode(uint32_t u)
 {
     if (sbp.bits16)
         return sbp.sign ? (int32_t)(int16_t)(uint16_t)u
@@ -2269,7 +2275,7 @@ static int32_t sb_decode(uint32_t u)
    sample frame, for ADPCM it is a DMA BYTE -- the 2.x ADPCM commands carry
    their length in bytes, not in decoded samples, so a decoder that ticked per
    OUTPUT sample would interrupt two to four times too early. */
-static void sb_block_tick(void)
+X86_SB_TEXT(sb_block_tick) static void sb_block_tick(void)
 {
     if (sbp.blk_left && --sbp.blk_left == 0u) {
         x86_sb_blocks++;
@@ -2282,7 +2288,7 @@ static void sb_block_tick(void)
 }
 
 /* Advance the source by one SAMPLE FRAME. Returns 0 when the source is dry. */
-static int sb_next_sample(void)
+X86_SB_TEXT(sb_next_sample) static int sb_next_sample(void)
 {
     if (!sbp.active)
         return 0;
@@ -2367,7 +2373,7 @@ volatile uint32_t x86_sb_dac_writes;    /* 10h samples accepted (free-running) *
 static uint8_t *sb_dac_buf;
 static uint32_t sb_dac_read;            /* render position, same counter base */
 
-static void sb_dac_put(uint8_t v)
+X86_SB_TEXT(sb_dac_put) static void sb_dac_put(uint8_t v)
 {
     if (!sb_dac_buf && x86_io_alloc)
         sb_dac_buf = (uint8_t *)x86_io_alloc(SB_DAC_FIFO);
@@ -2403,7 +2409,7 @@ static uint32_t sb_dac_pos;             /* fraction into the current sample, 0.1
 static uint32_t sb_dac_idle;
 static uint32_t sb_dac_wins;            /* windows since the stream started */
 
-static void sb_dac_render(int16_t *dst, unsigned frames, int16_t amplitude)
+X86_SB_TEXT(sb_dac_render) static void sb_dac_render(int16_t *dst, unsigned frames, int16_t amplitude)
 {
     uint32_t wr = x86_sb_dac_writes;
     uint32_t arr = wr - sb_dac_seen, fill = wr - sb_dac_read;
@@ -2511,7 +2517,7 @@ static uint32_t sb_ring_w, sb_ring_r;
 static int32_t  sb_prev;                /* the sample before sbp.last */
 static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp in */
 
-unsigned x86_sb_render_mix(int16_t *dst, unsigned frames, unsigned sample_rate,
+X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned frames, unsigned sample_rate,
                            int16_t amplitude)
 {
     sb_dac_render(dst, frames, amplitude);
@@ -2574,13 +2580,13 @@ done:
     return n;
 }
 
-int x86_sb_playing(void) { return sbp.active && !sbp.paused; }
+X86_SB_TEXT(x86_sb_playing) int x86_sb_playing(void) { return sbp.active && !sbp.paused; }
 
-static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
+X86_SB_TEXT(sb_start_fmt) static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
                          uint8_t sign, uint8_t silent, uint32_t samples,
                          uint8_t adpcm_fmt, uint8_t ref);
 
-static void sb_start(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
+X86_SB_TEXT(sb_start) static void sb_start(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
                      uint8_t sign, uint8_t silent, uint32_t samples)
 {
     sb_start_fmt(bits16, autoinit, stereo, sign, silent, samples, 0, 0);
@@ -2588,7 +2594,7 @@ static void sb_start(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
 
 /* The full form. adpcm_fmt is 0 / 2 / 3 / 4 and `ref` says the first byte of
    the transfer is the absolute reference sample. */
-static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
+X86_SB_TEXT(sb_start_fmt) static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
                          uint8_t sign, uint8_t silent, uint32_t samples,
                          uint8_t adpcm_fmt, uint8_t ref)
 {
@@ -2642,7 +2648,7 @@ static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
     }
 }
 
-static void sb_stop(void)
+X86_SB_TEXT(sb_stop) static void sb_stop(void)
 {
     sbp.active = 0;
     sbp.paused = 0;
@@ -2668,7 +2674,7 @@ static void sb_stop(void)
 static uint8_t mixer_idx;
 static uint8_t mixer_regs[0x40];
 
-static void mixer_reset(void)
+X86_SB_TEXT(mixer_reset) static void mixer_reset(void)
 {
     memset(mixer_regs, 0, sizeof(mixer_regs));
     mixer_regs[0x04] = 0xCC;          /* voice  L/R, legacy pair            */
@@ -2690,7 +2696,7 @@ static void mixer_reset(void)
     sbp.dma16 = 5;
 }
 
-static uint32_t mixer_read(void)
+X86_SB_TEXT(mixer_read) static uint32_t mixer_read(void)
 {
     switch (mixer_idx) {
     case 0x80: return 0x02u;                       /* IRQ 5                 */
@@ -2707,7 +2713,7 @@ static uint32_t mixer_read(void)
     }
 }
 
-static void mixer_write(uint8_t v)
+X86_SB_TEXT(mixer_write) static void mixer_write(uint8_t v)
 {
     switch (mixer_idx) {
     case 0x00: mixer_reset(); return;
@@ -2731,7 +2737,7 @@ static void mixer_write(uint8_t v)
     }
 }
 
-static void dsp_push(uint8_t v)
+X86_SB_TEXT(dsp_push) static void dsp_push(uint8_t v)
 {
     uint8_t next = (uint8_t)((dsp.out_tail + 1u) & 7u);
     if (next == dsp.out_head)
@@ -2740,7 +2746,7 @@ static void dsp_push(uint8_t v)
     dsp.out_tail = next;
 }
 
-static uint32_t dsp_read_data(void)
+X86_SB_TEXT(dsp_read_data) static uint32_t dsp_read_data(void)
 {
     if (dsp.out_head == dsp.out_tail) {
         x86_sb_reads_empty++;
@@ -2763,7 +2769,7 @@ static uint32_t dsp_read_data(void)
  * driver does after detection. The version constant and this table have to move
  * together, and they did.
  */
-static uint8_t dsp_cmd_args(uint8_t c)
+X86_SB_TEXT(dsp_cmd_args) static uint8_t dsp_cmd_args(uint8_t c)
 {
     if (c >= 0xB0u && c <= 0xCFu)
         return 3;                     /* SB16: mode byte, then length-1 LE */
@@ -2789,12 +2795,12 @@ static uint8_t dsp_cmd_args(uint8_t c)
 
 /* The 8-bit block length, in SAMPLES, from a 2.x transfer command's arguments
    -- or, for an auto-init command that carries none, from the 0x48 block. */
-static uint32_t dsp_len(void)
+X86_SB_TEXT(dsp_len) static uint32_t dsp_len(void)
 {
     return (uint32_t)dsp.args[0] | ((uint32_t)dsp.args[1] << 8);
 }
 
-static void dsp_exec(uint8_t c)
+X86_SB_TEXT(dsp_exec) static void dsp_exec(uint8_t c)
 {
     /*
      * The SB16 generic block. One command byte encodes the whole transfer:
@@ -3009,7 +3015,7 @@ static void dsp_exec(uint8_t c)
     }
 }
 
-static void dsp_write_cmd(uint8_t v)
+X86_SB_TEXT(dsp_write_cmd) static void dsp_write_cmd(uint8_t v)
 {
     if (dsp.args_left) {
         unsigned i = (unsigned)(dsp.nargs - dsp.args_left);
@@ -3035,7 +3041,7 @@ static void dsp_write_cmd(uint8_t v)
     }
 }
 
-static void dsp_write_reset(uint8_t v)
+X86_SB_TEXT(dsp_write_reset) static void dsp_write_reset(uint8_t v)
 {
     if (v & 1u) {
         dsp.reset_armed = 1;
