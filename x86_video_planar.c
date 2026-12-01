@@ -595,10 +595,15 @@ extern volatile uint32_t x86_vga_fold_trap_armed;
 static uint8_t *vga_cell(uint32_t a);
 extern volatile uint32_t x86_vga_fold_trap_armed;
 
+/* readfix's borrowed aperture bytes (see readfix_settle, below). */
+static uint8_t  readfix_keep[8];
+static uint32_t readfix_keep_a, readfix_keep_n;
+
 /* Every plane byte the unchained card has, to zero: a planar mode set (12h)
    promises a blank card, and only page 0 is the aperture the 13h set clears. */
 void x86_vga_modey_clear(void)
 {
+    readfix_keep_n = 0;                 /* the whole card is about to be zero */
     if (x86_vga_planar_aperture)
         memset(x86_vga_planar_aperture, 0, X86_VGA_APERTURE_BYTES);
     for (unsigned i = 0; i < 2u; i++)
@@ -642,6 +647,42 @@ volatile uint32_t x86_vga_readfix;
 volatile uint32_t x86_vga_readfix_reads;
 static uint8_t readfix_stage[8];
 
+/*
+ * A READ HANDS OUT THE WINDOW ADDRESS, NOT THE STAGE (2026-12-01).
+ *
+ * Every read-modify-write site in the interpreter -- `or [di],al`, ADD/AND/
+ * XOR/SUB to memory, the shifts, INC/DEC, NOT/NEG -- resolves its operand with
+ * the READ trap and then stores through the SAME pointer, finished by VGA_ST.
+ * VGA_ST only recognises a pointer inside the aperture. Handing the site the
+ * stage made the load right and the store vanish into the stage: Pinball
+ * Fantasies draws the text of its options and hi-score lists with
+ * `mov al,[si]` / `or [di],al`, one plane at a time, and every letter was
+ * lost -- the lists stayed black (owner, 2026-12-01).
+ *
+ * So a read gets `ap + a`, the pointer a store would get, and the eight plane
+ * bytes it must see are put THERE for the instruction. The bytes they cover
+ * are interleaved storage of other offsets, so they are kept in readfix_keep
+ * and put back by readfix_settle() before anything else touches the card: the
+ * next aperture access (on the flat card EVERY access, store or load, comes
+ * through here first), the blit and a mode-set clear. The store of the same
+ * instruction runs the hook before that, which is safe because the borrowed
+ * bytes are cells of offsets a/4..(a+7)/4 and the hook touches only the cells
+ * of a..a+3 -- disjoint from offset 8 up. A store through the pointer never
+ * lands raw -- VGA_ST replaces it with the hook -- so the stage bytes are only
+ * ever read.
+ */
+
+static void readfix_settle(void)
+{
+    if (readfix_keep_n) {
+        uint8_t *ap = x86_vga_planar_aperture;
+        if (ap)
+            for (uint32_t i = 0; i < readfix_keep_n; i++)
+                ap[readfix_keep_a + i] = readfix_keep[i];
+        readfix_keep_n = 0;
+    }
+}
+
 static inline uint8_t *modey_flat_cell(uint32_t a);
 static void ega_stale_access(uint32_t a);
 int x86_vga_slow_access(uint32_t lin, int write)
@@ -664,6 +705,7 @@ int x86_vga_slow_access(uint32_t lin, int write)
     }
     if (!x86_vga_readfix || a >= 0x10000u || !ap || !cpu_state_ptr)
         return 0;
+    readfix_settle();
     if (write) {
         cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)(ap + a);
         return 1;
@@ -689,8 +731,28 @@ int x86_vga_slow_access(uint32_t lin, int write)
         }
     }
     x86_vga_readfix_reads++;
+    /* Below offset 8 the borrowed bytes would include the CELL of the offset
+       itself (cell a is ap + 4a), which the store hook and its latch reload
+       read and write before anything settles -- the hook is in ITCM and has
+       no room for the check. Those three offsets keep the old stage: a read
+       is right there, a read-modify-write is not. */
+    if (a < 8u) {
+        cpu_state_ptr->vga_latch = (uint32_t)(uintptr_t)(ap + a);
+        cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)readfix_stage;
+        return 1;
+    }
+    {
+        const uint32_t n = (0x10000u - a < sizeof readfix_stage)
+                         ? 0x10000u - a : (uint32_t)sizeof readfix_stage;
+        for (uint32_t i = 0; i < n; i++) {
+            readfix_keep[i] = ap[a + i];
+            ap[a + i] = readfix_stage[i];
+        }
+        readfix_keep_a = a;
+        readfix_keep_n = n;
+    }
     cpu_state_ptr->vga_latch = (uint32_t)(uintptr_t)(ap + a);
-    cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)readfix_stage;
+    cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)(ap + a);
     return 1;
 }
 
@@ -818,6 +880,9 @@ uint32_t x86_vga_modey_row(uint32_t a)
     const uint8_t *base = x86_vga_planar_aperture;
     const uint8_t *c;
 
+    if (readfix_keep_n)
+        readfix_settle();
+
     if (!base)
         return ~0u;
     c = vga_cell(a);
@@ -842,6 +907,9 @@ uint32_t x86_vga_modey_row(uint32_t a)
 int x86_vga_modey_row_at(uint32_t a, const uint8_t **base, uint32_t *off)
 {
     uint32_t pg, o;
+
+    if (readfix_keep_n)
+        readfix_settle();
 
     if (!x86_vga_planar_aperture || !x86_vga_modey_armed)
         return 0;

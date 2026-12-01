@@ -1425,6 +1425,97 @@ static void modeypage_test_run(void)
     planar_test_unmap();
 }
 
+/* ===========================================================================
+ * THE FLAT CARD'S READ-MODIFY-WRITE (2026-12-01).
+ *
+ * On the flat card (`vga_pages = 3`) every aperture access is a fold miss
+ * served by x86_vga_slow_access(). The interpreter's read-modify-write sites
+ * (`or [di],al`, ADD/AND/XOR to memory, shifts, INC/DEC, NOT/NEG) resolve
+ * their operand with the READ trap and then store through the SAME pointer,
+ * which VGA_ST hands to the planar hook only if it lies inside the aperture
+ * (`ptr - cpu->vga_base < 0x10000`). The read used to return a private stage:
+ * the load was right and the store vanished. Pinball Fantasies draws its
+ * option and hi-score text with `mov al,[si]` / `or [di],al`, one plane at a
+ * time, and the lists stayed black.
+ *
+ * The arm replays exactly what the site does, through the same entry points:
+ * resolve for READ, load through the pointer, then VGA_ST's own test and
+ * the hook it would call, then any later access. Asserted: the pointer is
+ * the window address VGA_ST recognises, the load sees the Read Map plane,
+ * the store reaches that plane, and the aperture bytes lent to the load are
+ * back afterwards.
+ */
+volatile uint32_t run_flatrmw_flag = 0;
+volatile uint32_t flatrmw_r[12];
+
+static void flatrmw_test_run(void)
+{
+    uint8_t *p1 = test_ram + MODEYPG_OFF;
+    uint8_t *p2 = p1 + X86_MODEY_PAGE_BYTES;
+    const uint32_t d = 0xAE40u;        /* a display page's offset, chunk 2   */
+    const uint32_t s0 = 0x4B10u;       /* a font cell's offset, chunk 1      */
+    uint8_t keep[8];
+    unsigned i;
+
+    for (i = 0; i < 12; i++)
+        flatrmw_r[i] = 0;
+    planar_test_init();
+    x86_vga_modey_arm(0);
+    x86_vga_modey_set_pages(p1, p2);
+    x86_vga_modey_arm(1);
+    x86_vga_modey_set_flat(1);
+    x86_vga_planar_fold_refresh();
+    flatrmw_r[0] = x86_vga_modey_flat;
+    flatrmw_r[1] = x86_vga_readfix;
+
+    /* Plane 2 only, read map 2: Pinball Fantasies' second pass. */
+    x86_vga_planar_seq_write(2u, 0x04u);
+    x86_vga_planar_gc_write(4u, 2u);
+    x86_vga_planar_store(d, 0x0Fu, 1);      /* the destination's old pixels */
+    x86_vga_planar_store(s0, 0xA0u, 1);     /* a glyph row in the "font"    */
+
+    /* mov al,[si] -- a plain read, then put back by the next access */
+    x86_vga_slow_access(0xA0000u + s0, 0);
+    flatrmw_r[2] = *(const uint8_t *)(uintptr_t)cpu_state_ptr->nor_ptr;    /* 0xA0 */
+
+    for (i = 0; i < 8u; i++)
+        keep[i] = x86_vga_planar_aperture[d + i];
+
+    /* or [di],al */
+    x86_vga_slow_access(0xA0000u + d, 0);
+    {
+        uint8_t *ptr = (uint8_t *)(uintptr_t)cpu_state_ptr->nor_ptr;
+        uint32_t rel = (uint32_t)(uintptr_t)ptr - cpu_state_ptr->vga_base;
+        flatrmw_r[3] = rel;                             /* == d: VGA_ST sees it */
+        flatrmw_r[4] = *ptr;                            /* 0x0F: plane 2 of d   */
+        if (rel < 0x10000u)                             /* VGA_ST's own test    */
+            x86_vga_planar_store(rel, (uint32_t)(*ptr | 0xA0u), 1);
+        else
+            *ptr = (uint8_t)(*ptr | 0xA0u);             /* the raw store: lost  */
+    }
+
+    x86_vga_slow_access(0xA0000u + 0x0100u, 0);         /* any later access     */
+    {
+        const uint8_t *base;
+        uint32_t off;
+        flatrmw_r[5] = x86_vga_modey_row_at(d, &base, &off)
+                     ? base[4u * off + 2u] : 0xFFFFFFFFu;  /* 0xAF */
+    }
+    {
+        uint32_t same = 1;
+        for (i = 0; i < 8u; i++)
+            if (x86_vga_planar_aperture[d + i] != keep[i])
+                same = 0;
+        flatrmw_r[6] = same;                            /* 1: lent bytes back   */
+    }
+
+    x86_vga_modey_set_flat(0);
+    x86_vga_planar_fold_refresh();
+    x86_vga_modey_set_pages(NULL, NULL);
+    x86_vga_modey_arm(0);
+    planar_test_unmap();
+}
+
 /* Put guest 0xA0000/0xB8000 back on test_ram, so an arm that runs after this
    one sees the identity map the harness set up at reset. */
 static void planar_test_unmap(void)
@@ -7817,6 +7908,10 @@ void Reset_Handler(void) {
         if (run_modeypage_flag == 1) {
             modeypage_test_run();
             run_modeypage_flag = 0;
+        }
+        if (run_flatrmw_flag == 1) {
+            flatrmw_test_run();
+            run_flatrmw_flag = 0;
         }
         if (run_planar_flag == 3) {
             planar_test_unmap();

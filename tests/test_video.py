@@ -1431,6 +1431,46 @@ def modeyfit_checks(b, syms):
     return True
 
 
+def flatrmw_checks(b, syms):
+    """The flat card's read-modify-write: `or [di],al` must reach the plane.
+
+    Pinball Fantasies draws the text of its options and hi-score lists with
+    `mov al,[si]` / `or [di],al` into the flat card (vga_pages = 3), and the
+    lists stayed black: the read trap handed the site a private stage, so the
+    load was right and the store never reached VGA_ST's hook. See
+    flatrmw_test_run() in tests/main.c.
+    """
+    for n in ("run_flatrmw_flag", "flatrmw_r"):
+        if n not in syms:
+            print(f"missing symbol {n}")
+            return False
+    b.write_uint32(syms["run_flatrmw_flag"], 1)
+    if not wait_flag(b, syms["run_flatrmw_flag"], 0, "flat RMW arm hung"):
+        return False
+    r = [b.read_uint32(syms["flatrmw_r"] + 4 * i) for i in range(12)]
+    checks = [
+        ("the flat card is armed",                    r[0], 1),
+        ("  ... and reads go through readfix",        r[1], 1),
+        ("a plain read sees the Read Map plane",      r[2], 0xA0),
+        ("the RMW pointer is the window address",     r[3], 0xAE40),
+        ("  ... and loads the Read Map plane",        r[4], 0x0F),
+        ("the store REACHED the plane (0x0F|0xA0)",   r[5], 0xAF),
+        ("the bytes lent to the load are back",       r[6], 1),
+    ]
+    bad = 0
+    for name, got, want in checks:
+        ok = got == want
+        bad += not ok
+        print(f"  {'PASS' if ok else 'FAIL'}: {name}: {got:#x}"
+              + ("" if ok else f" (expected {want:#x})"))
+    if bad:
+        print(f"FAIL: flat-card read-modify-write: {bad} of {len(checks)} checks")
+        return False
+    print(f"PASS: flat-card read-modify-write ({len(checks)} checks): "
+          f"`or [di],al` lands in the plane")
+    return True
+
+
 def modeypage_checks(b, syms):
     """Mode Y's REAL page storage, and the property no pixel test can see.
 
@@ -1888,6 +1928,8 @@ def main(args):
         # is the only arm that asserts what the pixel arms structurally cannot
         # see -- that the three display pages are three PLACES.
         if not modeypage_checks(b, syms):
+            return False
+        if not flatrmw_checks(b, syms):
             return False
         if not ega_checks(b, syms):
             return False
