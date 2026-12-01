@@ -1946,6 +1946,13 @@ with retro-go spinning in `show_corrupted_installation_screen()`.
 ## Harnesses (`tests/`)
 
 ```bash
+python3 scripts/run_tests.py             # ALL of them, sequentially: PASS/FAIL,
+                                         # rc, time and last line each; logs in
+                                         # build/run/tests/<stamp>/; exit 1 on any
+                                         # failure. Sets GUEST_DSK (ALLEYCAT.dsk)
+                                         # and puts ~/gwemu/build and mtools on
+                                         # PATH -- no setup by hand
+python3 scripts/run_tests.py seam paging # only names containing these
 python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
                                          # 16-bit, 66/67, interrupts, speaker
 python3 tests/test_alu_fuzz.py           # DIFFERENTIAL fuzz vs Unicorn, 16-bit
@@ -2893,8 +2900,32 @@ python3 scripts/console_play.py watch build/core/dos_core.elf -n 7 -i 10
 python3 scripts/console_play.py death build/core/dos_core.elf   # a STOPPED guest:
         # the CPU's own CS:EIP, SS:SP and exit info (`probe.py --reg r10` is
         # stale once the interpreter has left)
+python3 scripts/console_play.py measure build/core/dos_core.elf play.tl build/artifacts/m.png
+        # counters before/after the tool PLAYS play.tl (or step's inline
+        # events): fps, M insns/s, evictions, seam refusals -- then a capture
+python3 scripts/console_play.py sweep build/core/dos_core.elf KEEN4.dsk RICK.dsk ...
+        # launch each, two samples --gap 6 s apart after --wait 40 s, a capture
+        # each in --outdir: does every title still REACH its first screens?
+python3 scripts/console_play.py panel build/core/dos_core.elf build/artifacts/p.png
+        # what L1CFBAR really points at: L8 through the core's palette, or
+        # RGB565 (the launcher). No reset, no wait for the core to draw
+python3 scripts/console_play.py status      # /CONFIG vs the saved original, preselect, off.sav
+python3 scripts/console_play.py offsav      # copy /data/off.sav to build/run/console_play/
+                                            # off.sav.<timestamp>, then remove it
 python3 scripts/console_play.py restore-config       # LAST: verified byte for byte
 ```
+
+- `launch NAME` with no extension adds `.dsk`: `/CONFIG` names the file, and a
+  bare `PINFANT` preselected nothing while the run went on measuring the menu.
+- A rate is only a rate of PLAY when the tool played: `measure` exists because
+  a table measured with the ball standing still read 70 fps and no paging.
+  `sweep` proves a title boots, not that it plays.
+- `panel` decodes with the CORE's palette (the LTDC CLUT RAM cannot be read
+  back): a frame whose colours are wrong only on the panel still looks right
+  here. Judge colour by eye on the device.
+- `status` and `offsav` start gnwmanager, which RESETS the console -- run them
+  from the launcher. `offsav` is for the firmware's resume file: POWER pressed
+  inside a game writes `/data/off.sav` and every later launch resumes it.
 
 - The ELF must be the one whose `dosat.bin` is on the card
   (`deploy_device.py --no-firmware --core ...`).

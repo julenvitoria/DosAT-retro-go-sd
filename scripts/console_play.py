@@ -14,7 +14,36 @@ masked tiles black; Dark Forces "loading for three minutes" was sitting at
     console_play.py shot ELF out.png       # capture the panel, nothing else
     console_play.py watch ELF [-n 12] [-i 10]   # speed / pager / SD, sparsely
     console_play.py death ELF              # a stopped guest: CS:EIP, SS:SP, bytes
+    console_play.py measure ELF TL out.png # counters across a played timeline
+    console_play.py sweep ELF A.dsk B.dsk  # launch each, rate it, capture it
+    console_play.py panel ELF out.png      # what the panel scans, game OR menu
+    console_play.py status                 # /CONFIG vs the saved original, off.sav
+    console_play.py offsav                 # copy /data/off.sav here, then remove it
     console_play.py restore-config         # LAST: put the owner's /CONFIG back
+
+`measure` is the honest way to say "it plays at N fps": counters before and
+after a timeline the tool itself plays (a .tl file, or `step`'s inline
+events), so the rate is over input the title actually took -- a still table
+measured "70 fps, no paging" while the ball was not moving. `sweep` is the
+boot check across a library: it says a title REACHES its first screens, not
+that it plays.
+
+`panel` reads LTDC L1CFBAR and decodes what the panel is really scanning: an
+L8 frame through the core's own palette (the 256-entry VGA one when a 256-colour
+mode is up), or RGB565 when the CLUT is off, which is retro-go's launcher.
+screenshot.py waits for the core to draw and cannot show the launcher; this
+needs neither, never resets, and is how the single-framebuffer work found the
+panel on the wrong buffer. The PALETTE is the core's, not the LTDC's (the CLUT
+RAM cannot be read back), so a frame whose colours are wrong only on the panel
+looks right here: judge colours by eye.
+
+`offsav` exists because POWER pressed inside a game makes the firmware write
+/data/off.sav, and every later launch then RESUMES it instead of starting the
+title. It copies the file to build/run/console_play/off.sav.<timestamp> (never
+overwriting an earlier copy -- the first version of this did, once) and removes
+it only after the copy reads back identical. `status` and `offsav` start the
+gnwmanager stub, which RESETS the console: run them from the launcher, not
+under a game somebody is playing.
 
 `step` attaches, replays the events (times in seconds from the attach; the
 verbs are the timeline's own: press / hold KEY SECONDS), then captures what the
@@ -107,6 +136,12 @@ def cmd_restore_config(_):
 def cmd_launch(a):
     if not os.path.exists(ORIG):
         sys.exit("no saved /CONFIG: run save-config first")
+    if not os.path.splitext(a.rom)[1]:
+        # /CONFIG names the FILE: "PINFANT" preselected nothing, the launcher
+        # stayed on whatever tab it was on, and the run silently measured the
+        # menu. Seen 2026-11-30.
+        a.rom += ".dsk"
+        print(f"no extension given: launching {a.rom}")
     r = py("scripts/deploy_device.py", "--no-firmware", "--no-core",
            "--preselect", a.rom, "--oc-level", str(a.oc),
            "--volume", str(a.volume), capture_output=True)
@@ -217,6 +252,161 @@ def cmd_death(a):
                capture_output=True)
         print("\n".join(l for l in r.stdout.splitlines() if "+00" in l or "CSIP" in l))
 
+MEASURE = ("guest_uptime_ms,frames_rendered,guest_insns_total,x86_pg_evictions,"
+           "guest_halted,x86_seam_overflow,x86_pg_io_errors,x86_video_mode_byte")
+
+
+def _sample(elf, watch):
+    """One probe sample of `watch` (attach only, no reset) -> {name: int}."""
+    r = py("scripts/probe.py", "--retrogo", "--target", "hardware", "--no-flash",
+           "--elf", elf, *FW, "--interval", "1", "--samples", "1",
+           "--watch", watch, capture_output=True)
+    rows = [l for l in r.stdout.splitlines() if re.match(r"\s*t\+", l)]
+    return {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", rows[-1])} if rows else {}
+
+
+def _rates(a, b):
+    def d(k):
+        return b.get(k, 0) - a.get(k, 0)
+    dt = d("guest_uptime_ms") / 1000 or 1
+    return (f"{dt:3.0f} s: {d('frames_rendered') / dt:5.1f} fps,"
+            f" {d('guest_insns_total') / dt / 1e6:5.2f} M insns/s,"
+            f" evictions {d('x86_pg_evictions')},"
+            f" mode {b.get('x86_video_mode_byte', 0):#x}, halted {b.get('guest_halted', 0)},"
+            f" seam refusals +{d('x86_seam_overflow')},"
+            f" io errors {b.get('x86_pg_io_errors', 0)}")
+
+
+def cmd_measure(a):
+    if os.path.exists(a.timeline):
+        tl, temp = a.timeline, None
+        events = [l.split() for l in open(tl) if l.strip() and l[0] != "#"]
+    else:                                   # step's inline form
+        lines = [e.strip() for e in a.timeline.split(";") if e.strip()]
+        events = [l.split() for l in lines]
+        os.makedirs(RUN, exist_ok=True)
+        temp = tl = os.path.join(RUN, f"measure-{os.getpid()}.tl")
+    end = max(float(e[0]) + (float(e[3]) if e[1] == "hold" else 0.3)
+              for e in events if e[1] != "quit")
+    try:
+        if temp:
+            with open(temp, "w") as fh:
+                fh.write("\n".join(" ".join(e) for e in events)
+                         + f"\n{end + 0.5:.1f} quit\n")
+        before = _sample(a.elf, MEASURE)
+        py("scripts/probe.py", "--retrogo", "--target", "hardware", "--no-flash",
+           "--elf", a.elf, *FW, "--timeline", tl, "--interval",
+           str(int(math.ceil(end)) + 1), "--samples", "1",
+           "--watch", "frames_rendered", capture_output=True)
+        after = _sample(a.elf, MEASURE)
+    finally:
+        if temp and os.path.exists(temp):
+            os.remove(temp)
+    print(_rates(before, after) if before and after else "NO SAMPLES")
+    shot(a.elf, a.out)
+
+
+def cmd_sweep(a):
+    os.makedirs(a.outdir, exist_ok=True)
+    for rom in a.roms:
+        cmd_launch(argparse.Namespace(rom=rom, wait=a.wait, oc=0, volume=0))
+        first = _sample(a.elf, MEASURE)
+        import time
+        time.sleep(a.gap)
+        second = _sample(a.elf, MEASURE)
+        name = os.path.splitext(os.path.basename(rom))[0]
+        print(f"== {name:10s} " + (_rates(first, second) if first and second
+                                    else "NO SAMPLES (core not running?)"))
+        shot(a.elf, os.path.join(a.outdir, name + ".png"))
+
+
+def cmd_panel(a):
+    import struct
+    from PIL import Image as PILImage
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from common.elf import get_symbols
+    from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
+    L1CR, L1CFBAR = 0x50001084, 0x500010AC
+    syms = get_symbols(a.elf)
+    b = OpenOCDBackend()
+    b.open()
+    try:
+        b.halt()
+        cr, cfbar = b.read_uint32(L1CR), b.read_uint32(L1CFBAR)
+        clut_on = bool(cr & 0x10)
+        pal, src = None, "RGB565 (CLUT off: retro-go's launcher or menu)"
+        if clut_on:
+            p = b.read_uint32(syms["vga_clut256"]) if "vga_clut256" in syms else 0
+            if p:
+                pal, src = b.read_memory(p, 1024), "core vga_clut256"
+            else:
+                pal, src = b.read_memory(syms["core_clut"], 128), "core core_clut"
+        pix = bytes(b.read_memory(cfbar, 320 * 240 * (1 if clut_on else 2)))
+    finally:
+        b.resume()
+        b.close()
+    img = PILImage.new("RGB", (320, 240))
+    if clut_on:
+        n = len(pal) // 4
+        cl = struct.unpack(f"<{n}I", bytes(pal))
+        img.putdata([((c >> 16) & 255, (c >> 8) & 255, c & 255)
+                     for c in (cl[i] if i < n else 0 for i in pix)])
+    else:
+        px = struct.unpack("<76800H", pix)
+        img.putdata([((v >> 11) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3) for v in px])
+    img.save(a.out)
+    print(f"L1CFBAR {cfbar:#010x}  L1CR {cr:#x}  palette: {src}  -> {a.out}")
+
+
+def _card():
+    b, g = sd()
+    return b, g
+
+
+def cmd_status(_):
+    b, g = _card()
+    try:
+        cur = g.sd_read_file("/CONFIG")
+        try:
+            off = len(g.sd_read_file("/data/off.sav"))
+        except Exception:
+            off = None
+    finally:
+        b.reset_and_halt()
+        b.resume()
+        b.close()
+    pre = re.findall(rb"/roms/[\x20-\x7e]{3,}", cur)
+    orig = open(ORIG, "rb").read() if os.path.exists(ORIG) else None
+    print("/CONFIG", "== saved original" if cur == orig else
+          ("DIFFERS from the saved original" if orig else "(no saved original)"),
+          f"; preselects {pre[0].decode()}" if pre else "; preselects nothing")
+    print("/data/off.sav", f"PRESENT ({off} B): the next launch RESUMES it"
+          if off is not None else "absent")
+
+
+def cmd_offsav(_):
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    os.makedirs(RUN, exist_ok=True)
+    dest = os.path.join(RUN, f"off.sav.{stamp}")
+    b, g = _card()
+    try:
+        try:
+            data = g.sd_read_file("/data/off.sav")
+        except Exception:
+            print("/data/off.sav is absent: nothing to do")
+            return
+        with open(dest, "xb") as fh:            # "x": never overwrite a copy
+            fh.write(data)
+        if open(dest, "rb").read() != data:
+            sys.exit(f"copy {dest} does not read back identical: NOT removing")
+        g.sd_unlink("/data/off.sav")
+    finally:
+        b.reset_and_halt()
+        b.resume()
+        b.close()
+    print(f"copied {len(data)} B to {os.path.relpath(dest, ROOT)} and removed "
+          f"/data/off.sav")
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -246,6 +436,26 @@ def main():
     p = sub.add_parser("death")
     p.add_argument("elf")
     p.set_defaults(fn=cmd_death)
+    p = sub.add_parser("measure")
+    p.add_argument("elf")
+    p.add_argument("timeline", help="a .tl file, or step's inline events")
+    p.add_argument("out")
+    p.set_defaults(fn=cmd_measure)
+    p = sub.add_parser("sweep")
+    p.add_argument("elf")
+    p.add_argument("roms", nargs="+")
+    p.add_argument("--wait", type=float, default=40.0,
+                   help="seconds from launch to the first sample")
+    p.add_argument("--gap", type=float, default=6.0,
+                   help="seconds between the two samples a rate is taken over")
+    p.add_argument("--outdir", default=os.path.join(RUN, "sweep"))
+    p.set_defaults(fn=cmd_sweep)
+    p = sub.add_parser("panel")
+    p.add_argument("elf")
+    p.add_argument("out")
+    p.set_defaults(fn=cmd_panel)
+    sub.add_parser("status").set_defaults(fn=cmd_status)
+    sub.add_parser("offsav").set_defaults(fn=cmd_offsav)
     p = sub.add_parser("watch")
     p.add_argument("elf")
     p.add_argument("-n", "--samples", type=int, default=7)
