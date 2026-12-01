@@ -303,6 +303,14 @@ def main():
         # own menu comes back black -- so the picture cannot be verified here.
         # What CAN be verified is that the guest ran, the blitter produced the
         # right palette indices, and the CLUT reached the firmware.
+        # core_ready is set before DOS has booted, and the frame loop banks
+        # frames_rendered only once a frame completes -- the first ones wait
+        # on the .dsk. One second after core_ready used to read 0 -> 0. Wait
+        # for the loop to be running, then measure a second of it.
+        deadline = time.time() + min(20.0, args.timeout)
+        while (time.time() < deadline
+               and runner.backend.read_uint32(syms["frames_rendered"]) < 3):
+            time.sleep(0.25)
         frames_a = runner.backend.read_uint32(syms["frames_rendered"])
         time.sleep(1.0)
         frames_b = runner.backend.read_uint32(syms["frames_rendered"])
@@ -325,9 +333,9 @@ def main():
         print(f"HLE calls        {hle_calls}")
 
         loop_ok = True
-        # The demo guest makes exactly two service calls, INT 10h AH=0Eh and
-        # INT 21h AH=30h, through planted 0F 0B stubs. Zero would mean the
-        # stubs or the IVT never took.
+        # A DOS boot makes many service calls through the planted 0F 0B
+        # stubs (the old built-in demo guest made exactly two). Fewer than two
+        # means the stubs or the IVT never took.
         if hle_calls < 2:
             print(f"FAIL: expected at least 2 HLE calls, saw {hle_calls}")
             loop_ok = False
@@ -338,20 +346,23 @@ def main():
         if frames_b <= frames_a:
             print("FAIL: frame counter is not advancing")
             loop_ok = False
-        if guest_ram != 640 * 1024:
-            print(f"FAIL: expected 640 KB of guest RAM, got {guest_ram}")
+        # Not 640 KB exactly: the pool is sized at runtime from what RAM_EMU
+        # has left (157 frames = 643,072 B on this tree, by design -- see
+        # tests/budgets.json and scripts/budget_gate.py, which is the real
+        # gate on the count). This only catches a claim that failed outright.
+        if guest_ram < 512 * 1024:
+            print(f"FAIL: guest RAM claim failed or tiny: {guest_ram} bytes")
             loop_ok = False
         if not vram_ok:
             print("FAIL: VRAM was not allocated")
             loop_ok = False
-        # The demo guest fills VRAM with 0x6C1B, whose low byte 0x1B is
-        # 00 01 10 11 -> palette indices 0,1,2,3 left to right.
-        if fb_sample != 0x03020100:
-            print(f"FAIL: blitter wrote 0x{fb_sample:08x}, expected 0x03020100")
-            loop_ok = False
-        # Palette 1 high intensity, colour 1 = light cyan.
-        if clut_sample != 0xFF55FFFF:
-            print(f"FAIL: clut[1] was 0x{clut_sample:08x}, expected 0xff55ffff")
+        # The picture itself is graded pixel by pixel against the guest's own
+        # VRAM by tests/test_screen.py; the fixed 0x6C1B fill and its 0,1,2,3
+        # indices checked here belonged to the old built-in demo guest. What
+        # stays is that the core's CLUT was built: entry 1 is the fixed CGA
+        # blue every mode shares (0-15 are the text palette, x86_video.c).
+        if clut_sample != 0xFF0000AA:
+            print(f"FAIL: clut[1] was 0x{clut_sample:08x}, expected 0xff0000aa")
             loop_ok = False
 
         loop_ok = check_input(runner, syms) and loop_ok
