@@ -148,20 +148,22 @@ def cmd_launch(a):
     print("\n".join(l for l in r.stdout.splitlines()
                     if "preselect" in l or "rror" in l))
     # deploy_device.py just saved the card's /CONFIG -- as it was BEFORE this
-    # preselect -- to BACKUP. If that is the owner's own (it preselects no ROM,
-    # which every /CONFIG this tool writes does) and it is newer than ORIG, it
-    # IS the original now: keep it, archiving the old one. Without this the
-    # copy below overwrote it with a stale ORIG and restore-config gave the
-    # owner back a week-old /CONFIG -- 2026-12-01, a session that skipped
-    # save-config after he had played.
+    # preselect -- to BACKUP. If it differs from the saved original, KEEP IT,
+    # timestamped, and say so; never decide whose it is. Guessing went wrong
+    # both ways on 2026-12-01: overwriting lost the owner's newer /CONFIG (a
+    # session that skipped save-config), and "adopt it when it names no ROM"
+    # then adopted the /CONFIG retro-go itself rewrites after launching a game
+    # (volume 7, the test's). With every pre-launch /CONFIG on disk, either
+    # case is one copy away from being undone.
     if os.path.exists(BACKUP):
         cur = open(BACKUP, "rb").read()
-        if cur != open(ORIG, "rb").read() and b"/roms/" not in cur:
+        if cur != open(ORIG, "rb").read():
             stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-            shutil.copy(ORIG, f"{ORIG}.bak-{stamp}")
-            open(ORIG, "wb").write(cur)
-            print(f"the card's /CONFIG was newer than the saved original: "
-                  f"kept it as the original (old one -> {os.path.basename(ORIG)}.bak-{stamp})")
+            keep = f"{ORIG}.card-{stamp}"
+            open(keep, "wb").write(cur)
+            print(f"the card's /CONFIG differed from the saved original: kept "
+                  f"it as {os.path.basename(keep)} (run save-config at the "
+                  f"start of a session so the original is the owner's)")
     shutil.copy(ORIG, BACKUP)       # --restore-config must give back the owner's
     reset()
     import time
