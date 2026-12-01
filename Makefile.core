@@ -36,7 +36,7 @@ x86_osk.c \
 x86_hle.c \
 x86_bios.c \
 x86_dos.c \
-x86_ems.c \
+x86_ems.c x86_xms.c \
 x86_settings.c \
 x86_cfg.c \
 x86_pad.c \

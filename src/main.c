@@ -54,6 +54,7 @@
 #include "x86_pgfile.h"
 #include "x86_xms.h"
 #include "x86_ems.h"
+#include "x86_modules.h"
 #include "x86_settings.h" /* per-title settings: the format and the policy   */
 #include "x86_cfg.h"      /* per-title settings: the DOSBox-syntax .cfg      */
 #include "x86_pad.h"      /* per-title [gamepad] mapping + typematic repeat  */
@@ -1148,6 +1149,7 @@ static void run_benchmark(void)
 }
 
 static void sound_cards_claim(const gw_firmware_abi_t *abi);
+static void mods_claim(void);
 
 void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
 {
@@ -1288,6 +1290,7 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
        the pool this claim comes from, so it is answerable here (unlike DTCM).
        A zero answer from an older firmware falls through to asking for the
        full size -- i.e. precisely the old behaviour. */
+    mods_claim();
     sound_cards_claim(abi);
     {
         uint8_t *probe = (uint8_t *)abi->mem_ctl(GW_MEM_OP_ALLOC,
@@ -2727,18 +2730,21 @@ static void guest_reset(void)
            title with no .cfg gets X86_XMS_DEFAULT_KB, unchanged, as it does
            today. The pagefile still has the final veto: no file, no XMS,
            whatever a .cfg asked for (the else branch below). */
+        if (x86_mod_xms) {
         x86_xms_set_backing(xms_open, xms_close, xms_read, xms_write,
                             x86_settings_base_is_set(X86_SET_XMS_KB)
                                 ? (uint32_t)x86_settings_get(X86_SET_XMS_KB)
                                 : X86_XMS_DEFAULT_KB);
         x86_xms_set_yield(xms_audio_yield);
+        }
     } else {
         x86_pager_set_backing(NULL, NULL);
         /* No file, no extended memory, and INT 2Fh AX=4300h then answers
            "absent". Advertising XMS with nowhere to put a byte is the failure
            this project keeps hitting: the guest believes it, allocates, moves,
            and dies somewhere unrelated. */
-        x86_xms_set_backing(NULL, NULL, NULL, NULL, 0);
+        if (x86_mod_xms)
+            x86_xms_set_backing(NULL, NULL, NULL, NULL, 0);
     }
     x86_video_map();
 
@@ -2818,7 +2824,8 @@ static void guest_reset(void)
             if (pages > X86_EMS_PAGES)
                 pages = X86_EMS_PAGES;
         }
-        x86_ems_set_backing(pgf_ready ? pages : 0u);
+        if (x86_mod_ems)
+            x86_ems_set_backing(pgf_ready ? pages : 0u);
     }
 
     /* Everything above 1 MB wraps to the bottom, as it does with A20 masked. */
@@ -3169,6 +3176,53 @@ X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const
  * machine.
  */
 volatile uint32_t sound_opl_bytes = 0;    /* bytes the FM chip was given, 0 = none */
+
+/*
+ * OPTIONAL MODULES (x86_modules.h). The .cfg is read here for `[dos] xms` and
+ * `ems` alone, before the pool is claimed; settings_load() parses it for real.
+ * The pool starts at the first module the title does not want -- unless
+ * something has already been taken from it, in which case nothing is given
+ * back (the code is simply left there, unused).
+ */
+
+X86_UC_BSS(x86_mods_freed) volatile uint32_t x86_mods_freed;   /* bytes */
+extern uint8_t __MOD_XMS_START__[], __MOD_EMS_START__[], __MOD_ONCE_START__[];
+
+X86_ONCE_TEXT static void mods_claim(void)
+{
+    char path[sizeof(dsk_path) + 24];
+    unsigned char cfgbuf[X86_CFG_MAX_BYTES + 1];   /* stack: see settings_load */
+    x86_cfg_result_t res;
+    uint32_t end = (uint32_t)__MOD_ONCE_START__;
+    size_t n;
+
+    if (ram_start != (uint32_t)&__CORE_BSS_END__)
+        return;
+    ram_start = end;
+    if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
+        return;
+    strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
+    x86_cfg_parse(NULL, 0, &res);
+    if (settings_path(path, sizeof(path), ".cfg") == 0
+        && (n = settings_slurp(path, cfgbuf, sizeof(cfgbuf))) != 0
+        && x86_cfg_parse(cfgbuf, (unsigned long)n, &res) == X86_CFG_OK) {
+        const int xms_said = x86_settings_base_is_set(X86_SET_XMS_KB);
+        const int ems_said = x86_settings_base_is_set(X86_SET_EMS_KB);
+
+        x86_settings_reset();
+        if (ems_said && !x86_settings_get(X86_SET_EMS_KB)) {
+            x86_mod_ems = 0;
+            end = (uint32_t)__MOD_EMS_START__;
+            if (xms_said && !x86_settings_get(X86_SET_XMS_KB)) {
+                x86_mod_xms = 0;
+                end = (uint32_t)__MOD_XMS_START__;
+            }
+        }
+    }
+    x86_cfg_parse(NULL, 0, &res);
+    x86_mods_freed = (uint32_t)&__CORE_BSS_END__ - end;
+    ram_start = end;
+}
 
 static void sound_cards_claim(const gw_firmware_abi_t *abi)
 {

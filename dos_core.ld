@@ -62,12 +62,12 @@ SECTIONS
     . = ALIGN(4);
     /* `.text.__uc.*` (X86_UC_TEXT, x86_cpu.h) is NOT matched here: cold code
        that goes to the RAM_UC segment below, as .bss.__uc.* does. */
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text.[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text._[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text.__[!u]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text.__u[!c]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .rodata*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text.[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text._[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text.__[!u]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text.__u[!c]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .rodata*)
     /* emu8950's DECIMATED renderers (oplrate, emu8950.c _d1): only a title
        that asks for half-rate FM runs them, and RAM_UC has no room for them
        without costing the video arena a 4 KB step. */
@@ -88,12 +88,10 @@ SECTIONS
   {
     __CORE_DATA_START__ = .;   /* savestates: the first byte of core state */
     *(.data*)
-  } >RAM_EMU :data
 
-  __CORE_CODE_END__ = .;
-
-  .bss (NOLOAD) :
-  {
+    /* .bss IS LOADED TOO, as zeros (8 KB of file), in this same section: the
+       modules come after it, the flat payload has no gap to give, and the SDK's
+       Makefile extracts .core_entry and .data only. */
     . = ALIGN(8);
     /* `.bss.__uc.*` (X86_UC_BSS, x86_cpu.h) is NOT matched here: those cold
        debug logs go to the RAM_UC segment below. `[!_]` keeps the pattern
@@ -126,8 +124,23 @@ SECTIONS
     *(.dtcm_bss)
     *(.dtcm_bss.*)
     . = ALIGN(8);
+
+    /* The optional modules (x86_modules.h), most needed first. */
+    . = ALIGN(8);
+    __MOD_XMS_START__ = .;
+    *x86_xms.o(.text .text.* .rodata*)
+    . = ALIGN(8);
+    __MOD_EMS_START__ = .;
+    *x86_ems.o(.text .text.* .rodata*)
+    . = ALIGN(8);
+    /* Start-up code, done with by the time the pool is claimed: always given
+       to the guest (X86_ONCE_TEXT). */
+    __MOD_ONCE_START__ = .;
+    *(.mods_once*)
+    . = ALIGN(8);
   } >RAM_EMU :data
 
+  __CORE_CODE_END__ = .;
   __CORE_BSS_END__ = .;
 
   ASSERT(__CORE_BSS_END__ <= __RAM_EMU_END__,

@@ -20,6 +20,9 @@
 #include "x86_cpu.h"
 #include "x86_probe.h"
 #include "x86_xms.h"
+#include "x86_modules.h"
+
+uint8_t x86_mod_xms = 1, x86_mod_ems = 1;
 #include "x86_ems.h"
 #include "x86_mouse.h"
 #include "font8x8.h"
@@ -417,7 +420,7 @@ int x86_hle_dispatch(uint8_t vector)
            subfunction comes back with the guest's registers untouched, which is
            exactly what the bare IRET this replaces did. Do not widen this arm
            without deciding what "absent" means for the subfunction you add. */
-        return x86_xms_int2f();
+        return x86_mod_xms ? x86_xms_int2f() : 1;
     case 0x33:
         /* The mouse driver (x86_mouse.h). Opt-in per title: with the .cfg not
            asking, it returns without touching a register -- the bare IRET this
