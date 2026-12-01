@@ -4643,6 +4643,28 @@ X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
     single_enter(abi);
     if (fb_single) {
         abi->lcd_wait_for_vblank();
+        /* The on-screen keyboard's TOP band never showed (owner's photo of
+           Pinball Fantasies, 2026-12-01): the paint below outruns the beam
+           with the GAME picture, the keyboard is drawn over it only after the
+           whole render, and by then the beam has scanned rows 0-19 -- every
+           refresh. With the keyboard up, start the paint once the beam is
+           past that band instead: the render then lands BEHIND the beam
+           there and the keyboard is back before the next refresh reaches it,
+           and the bottom band is still drawn before the beam gets down to it.
+           LTDC CPSR.CYPOS counts from the vsync; BPCR.AVBP is where the
+           active area starts. The spin is bounded: a stalled LTDC must not
+           hang the core. */
+        if (x86_osk_visible()) {
+            const volatile uint32_t *ltdc = (const volatile uint32_t *)0x50001000u;
+            const uint32_t from = (ltdc[0x0C / 4] & 0x7FFu) + 1u + 24u;
+            uint32_t n = 0;
+            /* the vblank may be reported at the bottom of the frame: let the
+               line wrap first, then reach the band's end */
+            while (n++ < 2000000u && (ltdc[0x44 / 4] & 0xFFFFu) >= from)
+                ;
+            while (n++ < 4000000u && (ltdc[0x44 / 4] & 0xFFFFu) < from)
+                ;
+        }
     }
     else
         swap_wait(abi);
