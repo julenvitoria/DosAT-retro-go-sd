@@ -146,6 +146,7 @@ _Static_assert(X86_EMS_HDR_LIN + 0x12u <= X86_EMS_ENTRY_LIN,
    rather than asking, so they have to exist as memory. */
 #define BIOS_ROM_LIN  0xFF000u
 #define BIOS_FONT_LIN 0xFF000u   /* F000:F000 -- the 8x8 glyphs live here */
+#define BIOS_CGA_FONT_OFF 0xA6Eu     /* F000:FA6E, the CGA 8x8 font (lower 128) */
 #define BIOS_DATE_OFF 0xFF5u         /* F000:FFF5, "MM/DD/YY" */
 #define BIOS_MODEL_OFF 0xFFEu        /* F000:FFFE, model byte */
 
@@ -337,9 +338,19 @@ int x86_bios_rom_install(void)
        the glyphs are. INT 10h AH=11h AL=30h hands
        a program a pointer to it, and a program that asks then READS through
        that pointer -- so it has to be real memory with the real glyphs, not a
-       plausible-looking address. 2 KB of the page we already map. */
-    memcpy(rom, font8x8_basic, 128 * 8);
-    memset(rom + 128 * 8, 0, 128 * 8);
+       plausible-looking address. 2 KB of the page we already map.
+       And the first 128 again at F000:FA6E, the CGA font's FIXED address in
+       every PC BIOS: Pinball Fantasies reads its menu text from there with no
+       call at all ("F1 - PARTYLAND", the hi-score lists), and the 0xFF filler
+       drew every letter as a solid block -- the empty black bars.
+       A BIOS font has the leftmost pixel in bit 7; font8x8.h has it in bit 0
+       (the OSK's order), so each row is bit-reversed on the way in. */
+    for (unsigned i = 0; i < 256u * 8u; i++) {
+        const uint8_t b = (uint8_t)(__builtin_arm_rbit(font8x8_basic[i >> 3][i & 7u]) >> 24);
+        rom[i] = b;
+        if (i < 128u * 8u)
+            rom[BIOS_CGA_FONT_OFF + i] = b;
+    }
 
     memcpy(rom + BIOS_DATE_OFF, "01/01/90", 8);
     rom[BIOS_MODEL_OFF] = 0xFC;      /* AT-class machine */
