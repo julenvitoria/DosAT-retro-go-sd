@@ -275,6 +275,18 @@ X86_UC_TEXT(x86_hle_install) int x86_hle_install(const uint8_t *vectors, unsigne
         ivt[v * 4 + 3] = (uint8_t)(STUB_SEG >> 8);
     }
 
+    /* INT 1Fh and INT 43h are not handlers but POINTERS TO FONTS: the upper
+       128 glyphs of the 8x8 graphics font, and the whole graphics font. A
+       program that draws text itself reads its glyphs through them, so the
+       default IRET stub above handed it 0060:00FC -- the stub's CF and the
+       zeros after it -- and every letter came out blank. Both point into the
+       BIOS page (x86_bios_rom_install): 43h at the CGA font's fixed F000:FA6E,
+       1Fh at the second half of the F000:F000 copy. */
+    ivt[0x1F * 4 + 0] = 0x00; ivt[0x1F * 4 + 1] = 0xF4;     /* F000:F400 */
+    ivt[0x1F * 4 + 2] = 0x00; ivt[0x1F * 4 + 3] = 0xF0;
+    ivt[0x43 * 4 + 0] = 0x6E; ivt[0x43 * 4 + 1] = 0xFA;     /* F000:FA6E */
+    ivt[0x43 * 4 + 2] = 0x00; ivt[0x43 * 4 + 3] = 0xF0;
+
     /* NO MOUSE MEANS NO DRIVER IN THE VECTOR. With `mouse` off the INT 33h
        stub returned with the registers untouched, but the vector still
        pointed at our 0F 0B stub -- and Wolfenstein 3D, like much id-era

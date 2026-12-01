@@ -1429,8 +1429,22 @@ def main(args):
                 off = ivt[v * 4] | (ivt[v * 4 + 1] << 8)
                 seg = ivt[v * 4 + 2] | (ivt[v * 4 + 3] << 8)
                 lin = seg * 16 + off
-                if lin >= arena_lin:
+                # INT 1Fh and 43h are not handlers but FONT POINTERS, into the
+                # BIOS page at F000 -- ROM, which no program is handed. The
+                # rule is about memory DOS allocates, so the BIOS page (and
+                # only it) is exempt.
+                if lin >= arena_lin and not 0xF0000 <= lin < 0x100000:
                     bad.append((v, seg, off, lin))
+            # ...and those two must point AT the font: a program that draws its
+            # own text reads the glyphs through them (Pinball Fantasies' lists
+            # came out blank while they held the IRET stub).
+            for v, want in ((0x43, (0xF000, 0xFA6E)), (0x1F, (0xF000, 0xF400))):
+                got = (ivt[v * 4 + 2] | (ivt[v * 4 + 3] << 8),
+                       ivt[v * 4] | (ivt[v * 4 + 1] << 8))
+                if got != want:
+                    print(f"FAIL: INT {v:02X}h -> {got[0]:04x}:{got[1]:04x}, "
+                          f"want the BIOS font at {want[0]:04x}:{want[1]:04x}")
+                    ok = False
             if bad:
                 v, seg, off, lin = bad[0]
                 print(f"FAIL: {len(bad)} IVT entries point into the DOS arena, "
@@ -1439,7 +1453,7 @@ def main(args):
                 ok = False
             else:
                 print(f"\nall 256 IVT entries land below the arena "
-                      f"(0x{arena_lin:05x})")
+                      f"(0x{arena_lin:05x}) or in the BIOS page")
 
         if not file_test(b, syms):
             ok = False
