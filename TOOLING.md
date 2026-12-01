@@ -1171,7 +1171,8 @@ as writing no flags. It emits, per slot: reached vs `.exit_loop`, the handler
 symbol, dual vs AGN, the reachable flag macros, and mechanical `REVIEW:`
 markers (no width primitive, open-coded stack, ModRM decoder called by symbol).
 It also extracts the `CMP`/`BEQ` group dispatch chains, which is what decides
-whether a `/reg` is reachable at all.
+whether a `/reg` is reachable at all -- and reads `CMP #n`/`BLS` as every
+`/reg` from 0 to n (Grp3 sends TEST's `/1` alias to TEST that way).
 
 **It never claims a handler is correct.** Semantic questions — is this flag
 computation right, is the segment base applied in the right place — are not

@@ -648,8 +648,8 @@ to `.exit_loop`. The chains below are extracted from the source.
 
 | Dispatch | /reg reached | /reg falling to `.exit_loop` |
 |---|---|---|
-| `GRP3_F6_DISPATCH` | /0 -> `GRP3_F6_TEST`, /2 -> `GRP3_F6_NOT`, /3 -> `GRP3_F6_NEG`, /4 -> `GRP3_F6_MUL`, /5 -> `GRP3_F6_IMUL`, /6 -> `GRP3_F6_DIV`, /7 -> `GRP3_F6_IDIV` | /1 |
-| `GRP3_F7_DISPATCH` | /0 -> `GRP3_F7_TEST`, /2 -> `GRP3_F7_NOT`, /3 -> `GRP3_F7_NEG`, /4 -> `GRP3_F7_MUL`, /5 -> `GRP3_F7_IMUL`, /6 -> `GRP3_F7_DIV`, /7 -> `GRP3_F7_IDIV` | /1 |
+| `GRP3_F6_DISPATCH` | /0 -> `GRP3_F6_TEST`, /1 -> `GRP3_F6_TEST`, /2 -> `GRP3_F6_NOT`, /3 -> `GRP3_F6_NEG`, /4 -> `GRP3_F6_MUL`, /5 -> `GRP3_F6_IMUL`, /6 -> `GRP3_F6_DIV`, /7 -> `GRP3_F6_IDIV` | none |
+| `GRP3_F7_DISPATCH` | /0 -> `GRP3_F7_TEST`, /1 -> `GRP3_F7_TEST`, /2 -> `GRP3_F7_NOT`, /3 -> `GRP3_F7_NEG`, /4 -> `GRP3_F7_MUL`, /5 -> `GRP3_F7_IMUL`, /6 -> `GRP3_F7_DIV`, /7 -> `GRP3_F7_IDIV` | none |
 | `GRP4_DISPATCH` | /0 -> `GRP4_INC`, /1 -> `GRP4_DEC` | /2, /3, /4, /5, /6, /7 |
 | `GRP5_DISPATCH` | /0 -> `GRP5_INC`, /1 -> `GRP5_DEC`, /2 -> `GRP5_CALL`, /3 -> `GRP5_CALLF`, /4 -> `GRP5_JMP`, /5 -> `GRP5_JMPF`, /6 -> `GRP5_PUSH` | /7 |
 

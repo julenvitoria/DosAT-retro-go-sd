@@ -3459,8 +3459,13 @@ L(GRP3_F6_MEM):
     LDRB R3, [R2, #0]
 L(GRP3_F6_DISPATCH):
     UBFX R12, R1, #3, #3
-    CMP R12, #0
-    BEQ.W L(GRP3_F6_TEST)
+    /* /0 and /1 are both TEST: /1 is the undocumented alias every x86 since
+       the 8086 executes the same way. It used to fall through to .exit_loop
+       (UNIMPLEMENTED); tests/test_alu_fuzz.py now grades it. One CMP/BLS,
+       not two CMP/BEQ: the second pair cost 32 B of ITCM through alignment.
+       scripts/gen_opcode_coverage.py reads CMP/BLS as /0../n. */
+    CMP R12, #1
+    BLS.W L(GRP3_F6_TEST)
     CMP R12, #2
     BEQ.W L(GRP3_F6_NOT)
     CMP R12, #3
@@ -3603,8 +3608,13 @@ L(GRP3_F7_MEM):
     LD_V R3, R2
 L(GRP3_F7_DISPATCH):
     UBFX R12, R1, #3, #3
-    CMP R12, #0
-    BEQ.W L(GRP3_F7_TEST)
+    /* /0 and /1 are both TEST: /1 is the undocumented alias every x86 since
+       the 8086 executes the same way. It used to fall through to .exit_loop
+       (UNIMPLEMENTED); tests/test_alu_fuzz.py now grades it. One CMP/BLS,
+       not two CMP/BEQ: the second pair cost 32 B of ITCM through alignment.
+       scripts/gen_opcode_coverage.py reads CMP/BLS as /0../n. */
+    CMP R12, #1
+    BLS.W L(GRP3_F7_TEST)
     CMP R12, #2
     BEQ.W L(GRP3_F7_NOT)
     CMP R12, #3

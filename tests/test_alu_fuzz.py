@@ -27,6 +27,8 @@ and compares registers and flags against Unicorn instruction by instruction.
   disagree. Same rule `scripts/trace_diff.py` already applies.
 * **OF after a multi-bit shift or rotate.** Also undefined; only the count==1
   forms pin it.
+* F6/F7 /1 (TEST's undocumented alias) is graded against Unicorn running the
+  /0 form, which is all Unicorn accepts; our core runs the /1 bytes as given.
 * A case that FAULTS on either side (a divide overflow) is skipped rather than
   compared -- the fault path has its own tests, and a #DE leaves Unicorn and
   our core in deliberately different states.
@@ -335,9 +337,17 @@ def unicorn_run(case):
         UC_X86_REG_SS, UC_X86_REG_IP)
     ids = [UC_X86_REG_AX, UC_X86_REG_CX, UC_X86_REG_DX, UC_X86_REG_BX,
            UC_X86_REG_SP, UC_X86_REG_BP, UC_X86_REG_SI, UC_X86_REG_DI]
+    code = case.code
+    # F6/F7 /1 is the undocumented alias of TEST (/0) on every x86 since the
+    # 8086, and gen_grp3 emits it half the time -- but Unicorn rejects it as
+    # an invalid opcode, so those cases came back None, were skipped as
+    # "faulted" and never graded: 77 of the 185 ungraded cases at seed 1.
+    # The oracle runs the /0 form; our core still executes the /1 bytes.
+    if len(code) >= 2 and code[0] in (0xF6, 0xF7) and (code[1] & 0x38) == 0x08:
+        code = bytes([code[0], code[1] & ~0x38]) + code[2:]
     uc = Uc(UC_ARCH_X86, UC_MODE_16)
     uc.mem_map(0, 0x10000)
-    uc.mem_write(0, case.code)
+    uc.mem_write(0, code)
     for r in (UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS):
         uc.reg_write(r, 0)
     for i, rid in enumerate(ids):
@@ -347,7 +357,7 @@ def unicorn_run(case):
     for addr, data in case.mem.items():
         uc.mem_write(addr, data)
     try:
-        uc.emu_start(0, len(case.code), count=case.count)
+        uc.emu_start(0, len(code), count=case.count)
     except UcError:
         return None
     return ([uc.reg_read(r) & 0xFFFF for r in ids],
