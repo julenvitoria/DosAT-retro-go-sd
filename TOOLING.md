@@ -2940,6 +2940,7 @@ python3 scripts/console_play.py restore-config       # LAST: verified byte for b
   keeps ONE backup of `/CONFIG` and a second `--preselect` overwrites it with a
   preselecting copy, and because the owner's `/CONFIG` changes whenever he
   plays. `launch` refuses to run before `save-config`.
+- `launch` also adopts the card's `/CONFIG` as the new original when it is NEWER than the saved one and preselects no ROM (i.e. it is the owner's, not one this tool wrote), archiving the old as `.bak-<stamp>`. A session that skipped `save-config` after the owner had played used to hand him back a week-old `/CONFIG`.
 - From a git worktree with no `references/` build of its own, pass
   `--firmware-dir <main checkout>/references/game-and-watch-retro-go-sd/build`
   before the subcommand.

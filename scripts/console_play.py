@@ -147,6 +147,21 @@ def cmd_launch(a):
            "--volume", str(a.volume), capture_output=True)
     print("\n".join(l for l in r.stdout.splitlines()
                     if "preselect" in l or "rror" in l))
+    # deploy_device.py just saved the card's /CONFIG -- as it was BEFORE this
+    # preselect -- to BACKUP. If that is the owner's own (it preselects no ROM,
+    # which every /CONFIG this tool writes does) and it is newer than ORIG, it
+    # IS the original now: keep it, archiving the old one. Without this the
+    # copy below overwrote it with a stale ORIG and restore-config gave the
+    # owner back a week-old /CONFIG -- 2026-12-01, a session that skipped
+    # save-config after he had played.
+    if os.path.exists(BACKUP):
+        cur = open(BACKUP, "rb").read()
+        if cur != open(ORIG, "rb").read() and b"/roms/" not in cur:
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            shutil.copy(ORIG, f"{ORIG}.bak-{stamp}")
+            open(ORIG, "wb").write(cur)
+            print(f"the card's /CONFIG was newer than the saved original: "
+                  f"kept it as the original (old one -> {os.path.basename(ORIG)}.bak-{stamp})")
     shutil.copy(ORIG, BACKUP)       # --restore-config must give back the owner's
     reset()
     import time
