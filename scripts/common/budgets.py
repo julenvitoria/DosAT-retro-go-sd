@@ -167,7 +167,11 @@ def measure(elf):
         raise RuntimeError("symbols missing from %s: %s"
                            % (elf, ", ".join(missing)))
     itcm_end = syms["__CORE_ITCM_CODE_END__"]
-    bss_end = syms["__CORE_BSS_END__"]
+    # With optional modules (x86_modules.h) the image ENDS in start-up code
+    # that mods_claim() hands to the guest before the pool is claimed, so the
+    # pool of a title that keeps every module starts at __MOD_ONCE_START__.
+    # That is the worst case a cfg can produce, and the number to gate.
+    bss_end = syms.get("__MOD_ONCE_START__", syms["__CORE_BSS_END__"])
     ram_end = syms["__RAM_EMU_END__"]
     headroom = ram_end - bss_end
     return {

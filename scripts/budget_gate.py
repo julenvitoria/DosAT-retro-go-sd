@@ -29,7 +29,7 @@ def _fmt(m):
         "ITCM   __CORE_ITCM_CODE_END__ 0x%-8X  %6d B used, %6d B free of %d"
         % (m["itcm_code_end"], m["itcm_code_end"], m["itcm_free"],
            budgets.ITCM_BYTES),
-        "RAM    __CORE_BSS_END__       0x%-8X  %6d B free below "
+        "RAM    pool start (__CORE_BSS_END__ or __MOD_ONCE_START__) 0x%-8X  %6d B free below "
         "__RAM_EMU_END__ 0x%X"
         % (m["core_bss_end"], m["ram_emu_headroom"], m["ram_emu_end"]),
         "PAGER  at most %d frames of stride %d (upper bound; %d frames = the "
