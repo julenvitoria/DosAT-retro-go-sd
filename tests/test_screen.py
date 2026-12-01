@@ -32,6 +32,7 @@ sys.path.insert(0, ".")
 from scripts.common.target import Image, add_target_args, open_target
 from scripts.common.elf import get_symbols
 from scripts.common import textmode
+from scripts.common import tier2_media
 
 LTDC_BASE = 0x50001000
 LTDC_L1CR     = LTDC_BASE + 0x84    # layer enable
@@ -271,6 +272,9 @@ if __name__ == "__main__":
     p.add_argument("--core-elf", default="build/core/dos_core.elf")
     p.add_argument("--out", default="build/artifacts/screen.png")
     args = p.parse_args()
+    # references/ and the image are not in a worktree; find or make them.
+    args.firmware_dir = tier2_media.firmware_dir(args.firmware_dir)
+    args.sd = tier2_media.ensure_sdcard(args.sd, args.firmware_dir)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     r = main(args)
     sys.exit(0 if r is not False else 1)

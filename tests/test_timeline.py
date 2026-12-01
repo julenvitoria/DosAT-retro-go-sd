@@ -32,6 +32,7 @@ from scripts.common.elf import get_symbols
 from scripts.common.target import (Image, GwemuTarget, add_target_args,
                                    open_target)
 from scripts.common import timeline as tl
+from scripts.common import tier2_media
 
 DEFAULT_TIMELINE = "timelines/alleycat-ingame.tl"
 
@@ -283,6 +284,10 @@ def main():
     args = p.parse_args()
     if args.timeline is None:
         args.timeline = DEFAULT_TIMELINE
+    if not args.offline:
+        # references/ and the image are not in a worktree; find or make them.
+        args.firmware_dir = tier2_media.firmware_dir(args.firmware_dir)
+        args.sd = tier2_media.ensure_sdcard(args.sd, args.firmware_dir)
 
     ok = offline(args.timeline)
     if not args.offline:

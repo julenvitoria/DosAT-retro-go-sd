@@ -21,6 +21,7 @@ from scripts.common.target import (Image, add_target_args, open_target,
                                    timeline_quit_time)
 from scripts.common.elf import get_symbols
 from scripts.common.rglog import dump_log
+from scripts.common import tier2_media
 from scripts.common.core_abi import check as abi_check
 
 
@@ -237,6 +238,9 @@ def main():
                         "(default: the timeline's quit time, minus a margin)")
     args = p.parse_args()
 
+    # references/ and the image are not in a worktree; find or make them.
+    args.firmware_dir = tier2_media.firmware_dir(args.firmware_dir)
+    args.sd = tier2_media.ensure_sdcard(args.sd, args.firmware_dir)
     fw = args.firmware_dir
     args.firmware_elf = os.path.join(fw, "gw_retro_go.elf")
     if args.timeline is None:
