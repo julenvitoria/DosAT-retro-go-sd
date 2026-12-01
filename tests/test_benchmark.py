@@ -38,42 +38,46 @@ def run_benchmark(args):
         
         ebx = backend.read_uint32(dtcm_addr + 8 + 3*4)
         cycles = backend.read_uint32(benchmark_cycles_addr)
-        
-        # We initialized EAX to 500,000. Each loop is 2 instructions (DEC EAX, JNZ).
-        # Plus the HLT instruction = 1,000,001 instructions.
-        icount = 1000000
-        
-        # CPU runs at 280MHz on hardware. 
-        duration = cycles / 280000000.0
-        
-        mips = (icount / duration) / 1000000
-        interrupts_per_sec = ebx / duration
-        
+        insns = backend.read_uint32(syms["benchmark_insns"])
+        eip = backend.read_uint32(dtcm_addr + 0)
+        eax = backend.read_uint32(dtcm_addr + 8)
+        if check_fault(backend, syms):
+            return False
+
+        # MIPS from what the core REPORTS it executed, not an assumed count.
+        # Under gwemu this number means nothing (it does not model timing,
+        # CLAUDE.md: a number without a tier is not a measurement); it is
+        # printed, never graded. What IS graded holds on every tier.
+        duration = cycles / 280000000.0 if cycles else 0.0
+        mips = (insns / duration) / 1000000 if duration else 0.0
+
         print("-" * 40)
         print("BENCHMARK RESULTS")
         print("-" * 40)
-        print(f"Target:       {'Hardware' if args.target == 'hardware' else 'gwemu'}")
+        print(f"Target:       {'Hardware' if args.target == 'hardware' else 'gwemu (speed not meaningful)'}")
         print(f"ARM Cycles:   {cycles}")
-        print(f"Time (280MHz):{duration:.4f} seconds")
-        print(f"Instructions: {icount}")
-        print(f"Interrupts:   {ebx}")
-        
-        eip = backend.read_uint32(dtcm_addr + 0)
-        eax = backend.read_uint32(dtcm_addr + 8)
-        pit_counter = backend.read_uint32(dtcm_addr + 2184)
+        print(f"Instructions: {insns}")
         print(f"End EIP:      {eip}")
         print(f"End EAX:      {eax}")
-        
-        benchmark_filesize_addr = syms.get("benchmark_filesize")
-        benchmark_filesize = backend.read_uint32(benchmark_filesize_addr)
-        print(f"File Size:    {benchmark_filesize} bytes")
-        
-        print(f"End PIT:      {pit_counter}")
-        
         print(f"Speed:        {mips:.2f} MIPS")
-        print(f"Intr/Sec:     {interrupts_per_sec:.2f} Hz")
         print("-" * 40)
-        
+
+        # The guest: EAX = 500,000; 0: DEC EAX, 1: JNZ 0, 3: HLT. So the loop
+        # must end with EAX 0, EIP just past the HLT (4), 1,000,001
+        # instructions retired and a non-zero cycle count. Until now this test
+        # asserted nothing and exited 0 whatever happened.
+        ok = True
+        for what, got, want in (("EAX", eax, 0), ("EIP", eip, 4),
+                                ("instructions", insns, 1000001)):
+            if got != want:
+                print(f"FAIL: {what} {got}, expected {want}")
+                ok = False
+        if not cycles:
+            print("FAIL: no cycles counted (DWT not running?)")
+            ok = False
+        print("PASS" if ok else "FAILED")
+        return ok
+
     except KeyboardInterrupt:
         print("Benchmark aborted.")
     finally:
@@ -83,4 +87,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run CPU Benchmark")
     add_runner_args(parser)
     args = parser.parse_args()
-    run_benchmark(args)
+    sys.exit(0 if run_benchmark(args) else 1)
