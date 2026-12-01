@@ -171,6 +171,7 @@ def replay(args, out=print):
         # the guest-facing code saw it -- not as the host believes it wrote it.
         seen = 0
         polls_seen = 0
+        core_live = None     # when poll_input first ran, relative to t0
         deadline = t0 + quit_at + 1.0
         while time.time() < deadline:
             try:
@@ -179,6 +180,8 @@ def replay(args, out=print):
             except Exception as exc:
                 out(f"backend read failed: {exc}")
                 break
+            if core_live is None and polls_seen:
+                core_live = time.time() - t0
             new = pad & ~seen
             if new:
                 now = time.time() - t0
@@ -202,10 +205,29 @@ def replay(args, out=print):
         out("NOTE: poll_input never ran -- the core did not launch in this "
             "window, so nothing downstream of the launcher can be judged.")
 
+    # Grade only the presses the core could have seen. input_pad_seen is
+    # written by the core's own poll_input(), so a press made while the
+    # launcher still owns the buttons -- the first seconds of the file, which
+    # open the ROM -- never reaches it, and its first SEEN time is the next
+    # press of that button. Under the gwemu this tree is tested on, the core
+    # starts polling ~10 s in, after the file's first four presses: graded
+    # from t=0 that read as 'start +19698ms', 'down MISSED' and a wrong order
+    # on every run, with the shadow word itself delivered 78/78 at 0.2 ms.
+    # A press within the poll period of core_live is excluded too.
+    live = (core_live or 0.0) + 0.1
+    out(f"core polling from t={core_live:.3f}s" if core_live is not None
+        else "core never polled")
     want = {}
+    skipped = []
     for name, dt, _ in tl.presses(events):
         bit = ODROID_BIT[name]
+        if dt < live:
+            skipped.append(name)
+            continue
         want.setdefault(bit, (name, dt))
+    if skipped:
+        out(f"before the core polled (launcher's, not graded): "
+            f"{', '.join(skipped)}")
 
     ok = True
     rows = []
