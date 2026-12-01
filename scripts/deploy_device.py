@@ -41,7 +41,11 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--firmware-dir", default=FW_DIR)
     p.add_argument("--core", default="dosat.bin", help="packed core .bin")
-    p.add_argument("--core-name", default="dos", help="-> /cores/<name>.bin")
+    # "dosat", as sdcard.py: the firmware registers EVERY /cores/*.bin and two
+    # files claiming the DOS system means the card runs whichever it sorts
+    # first. The old default "dos" planted a second core, /cores/dos.bin, that
+    # silently took over from the owner's dosat.bin (2026-12-01).
+    p.add_argument("--core-name", default="dosat", help="-> /cores/<name>.bin")
     p.add_argument("--bank", type=int, default=1, choices=[1, 2],
                    help="internal flash bank the firmware was LINKED for")
     p.add_argument("--no-firmware", action="store_true",

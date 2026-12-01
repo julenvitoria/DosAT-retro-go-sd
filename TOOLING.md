@@ -1814,6 +1814,11 @@ compose rewrites `/CONFIG`, silently resetting the overclock level and
 preselected title the owner set through the launcher, and it would push the
 whole ROM library over SWD.
 
+**The default `--core-name` is `dosat`.** It used to be `dos`, and the firmware
+registers every `/cores/*.bin`: a stray `/cores/dos.bin` claims the DOS system
+too and silently wins over `dosat.bin`, so the ELF you probe with stops
+matching the core that runs.
+
 **Do not call `gnw.erase()` before `gnw.flash()`.** `flash()` ->
 `program(erase=True)` already erases each sector as it writes. A separate
 whole-bank erase is redundant and the on-target helper answers `BAD_SEGFAULT`.
