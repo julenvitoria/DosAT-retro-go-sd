@@ -3186,7 +3186,7 @@ volatile uint32_t sound_opl_bytes = 0;    /* bytes the FM chip was given, 0 = no
  */
 
 X86_UC_BSS(x86_mods_freed) volatile uint32_t x86_mods_freed;   /* bytes */
-extern uint8_t __MOD_XMS_START__[], __MOD_SB_START__[], __MOD_EMS_START__[],
+extern uint8_t __MOD_XMS_START__[], __MOD_FPU_START__[], __MOD_SB_START__[], __MOD_EMS_START__[],
                __MOD_ONCE_START__[];
 
 X86_ONCE_TEXT static void mods_claim(void)
@@ -3211,6 +3211,7 @@ X86_ONCE_TEXT static void mods_claim(void)
            keeps the default, which is on for all three. */
         const int xms_said = x86_settings_base_is_set(X86_SET_XMS_KB);
         const int sb_said  = x86_settings_base_is_set(X86_SET_SB);
+        const int fpu_said = x86_settings_base_is_set(X86_SET_FPU);
         const int ems_said = x86_settings_base_is_set(X86_SET_EMS_KB);
 
         x86_settings_reset();
@@ -3221,9 +3222,13 @@ X86_ONCE_TEXT static void mods_claim(void)
             if (sb_said && !x86_settings_get(X86_SET_SB)) {
                 x86_mod_sb = 0;
                 end = (uint32_t)__MOD_SB_START__;
-                if (xms_said && !x86_settings_get(X86_SET_XMS_KB)) {
-                    x86_mod_xms = 0;
-                    end = (uint32_t)__MOD_XMS_START__;
+                if (fpu_said && !x86_settings_get(X86_SET_FPU)) {
+                    x86_mod_fpu = 0;
+                    end = (uint32_t)__MOD_FPU_START__;
+                    if (xms_said && !x86_settings_get(X86_SET_XMS_KB)) {
+                        x86_mod_xms = 0;
+                        end = (uint32_t)__MOD_XMS_START__;
+                    }
                 }
             }
         }

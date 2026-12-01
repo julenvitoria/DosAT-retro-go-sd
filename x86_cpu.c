@@ -30,6 +30,7 @@
 
 #include "cutils.h"
 #include "x86_cpu.h"
+#include "x86_modules.h"
 
 // Allocate the CPU state in 0-wait-state DTCM for maximum performance.
 //
@@ -327,6 +328,19 @@ uint32_t x86_eip_log_idx;
    ran; millions means a title is computing in floating point and getting
    nothing, which no picture would tell you. */
 volatile uint32_t x86_x87_escapes = 0;
+
+/* The interpreter's one way into the x87 (.op_esc_x87). When `[cpu] fpu =
+   false` has handed x86_x87.o's code to the guest (x86_modules.h), the escape
+   steps over, exactly as before the x87 was built: a 386 with no 387, which is
+   what the BIOS equipment word reports. Counted like any escape not executed. */
+int x86_x87_gate(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
+{
+    if (!x86_mod_fpu) {
+        x86_x87_escapes++;
+        return 0;
+    }
+    return x86_x87_exec(cpu, op, modrm, mem);
+}
 
 uint32_t x86_oddsp_log[82];
 #ifdef X86_DIAG_EVR

@@ -62,12 +62,12 @@ SECTIONS
     . = ALIGN(4);
     /* `.text.__uc.*` (X86_UC_TEXT, x86_cpu.h) is NOT matched here: cold code
        that goes to the RAM_UC segment below, as .bss.__uc.* does. */
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text.[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text._[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text.__[!u]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .text.__u[!c]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o) .rodata*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o) .text)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o) .text.[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o) .text._[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o) .text.__[!u]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o) .text.__u[!c]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o) .rodata*)
     /* emu8950's DECIMATED renderers (oplrate, emu8950.c _d1): only a title
        that asks for half-rate FM runs them, and RAM_UC has no room for them
        without costing the video arena a 4 KB step. */
@@ -129,6 +129,9 @@ SECTIONS
     . = ALIGN(8);
     __MOD_XMS_START__ = .;
     *x86_xms.o(.text .text.* .rodata*)
+    . = ALIGN(8);
+    __MOD_FPU_START__ = .;
+    *x86_x87.o(.text .text.* .rodata*)
     . = ALIGN(8);
     __MOD_SB_START__ = .;
     *(.mods_sb.*)

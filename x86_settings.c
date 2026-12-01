@@ -118,6 +118,9 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
        range takes what a dosbox.conf carries (8000..49716); the consumer maps
        it to full or half (x86_opl_set_rate). */
     { "oplrate",      49716, 8000, 49716 },
+
+    /* fpu: the x87 is there (1) or D8-DF step over (0). */
+    { "fpu",          1, 0, 1 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

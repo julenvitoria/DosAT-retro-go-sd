@@ -3209,7 +3209,7 @@ OP_AGNOSTIC .op_esc_x87
     MOV R1, R0                     @ the escape opcode
     MOV R3, R4                     @ the folded operand, or NULL
     MOV R0, R8
-    BL x86_x87_exec
+    BL x86_x87_gate                @ x86_x87_exec, or a step-over when fpu = false
     POP {R0-R3, R12, LR}
     B.W .fetch_decode_loop
 

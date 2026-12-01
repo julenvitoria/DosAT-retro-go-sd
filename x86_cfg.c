@@ -163,6 +163,8 @@ static const x86_cfg_key_t x86_cfg_keys[] = {
     { "cwd",          NULL,   X86_STR_CWD,         X86_CFG_T_STR  },
     { "pre",          NULL,   X86_STR_PRE,         X86_CFG_T_STR  },
     { "use_cmdtail",  NULL,   X86_SET_USE_CMDTAIL, X86_CFG_T_BOOL },
+    /* No x87 (X86_SET_FPU): its code becomes guest memory. */
+    { "fpu",          "cpu",  X86_SET_FPU,         X86_CFG_T_BOOL },
 };
 #define X86_CFG_KEY_COUNT ((int)(sizeof x86_cfg_keys / sizeof x86_cfg_keys[0]))
 

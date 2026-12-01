@@ -22,7 +22,7 @@
 #include "x86_xms.h"
 #include "x86_modules.h"
 
-uint8_t x86_mod_xms = 1, x86_mod_sb = 1, x86_mod_ems = 1;
+uint8_t x86_mod_xms = 1, x86_mod_fpu = 1, x86_mod_sb = 1, x86_mod_ems = 1;
 #include "x86_ems.h"
 #include "x86_mouse.h"
 #include "font8x8.h"

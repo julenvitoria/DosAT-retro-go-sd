@@ -938,6 +938,7 @@ extern volatile uint32_t x86_x87_ops;     /* D8-DF it DID run (x86_x87.c)    */
    the trade, and the cases where it is observable, are stated in full at the
    top of x86_x87.c. Returns 0 when the instruction was executed. */
 int      x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem);
+int      x86_x87_gate(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem);
 void     x86_x87_init(void);
 uint16_t x86_x87_status(void);
 double   x86_x87_peek_st(unsigned i);

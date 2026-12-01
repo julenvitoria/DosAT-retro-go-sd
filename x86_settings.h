@@ -227,6 +227,16 @@ typedef enum {
      */
     X86_SET_OPL_RATE = 11,
 
+    /*
+     * `[cpu] fpu`: the x87 coprocessor. Default 1, today's machine. `false`
+     * makes D8-DF step over without executing -- a 386 with no 387, which is
+     * what the BIOS equipment word already reports -- and, read before the
+     * pool is claimed, hands the x87 code to the guest as memory (modules,
+     * x86_modules.h). For titles that never compute in floating point; a
+     * runtime's FNINIT/FNSTSW probe then simply finds no coprocessor.
+     */
+    X86_SET_FPU = 12,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 
