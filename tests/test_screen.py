@@ -244,6 +244,25 @@ def main(args):
             want = expected_indices(vram)
         got = bytes(fb_bytes[y * pitch + x]
                     for y in range(SCREEN_H) for x in range(SCREEN_W))
+        # The panel shows the LAST PAINTED frame and the VRAM is the guest's
+        # NOW: when the title redraws between the two (Alley Cat's title cycles
+        # its screens) they differ by a whole picture though both are right --
+        # 1 run in 5 failed so on 2026-12-01. Graphics only: re-sample, a few
+        # times, before calling it a failure. A wrong blitter fails every try.
+        tries = 0
+        while got != want and not is_text and tries < 3:
+            tries += 1
+            time.sleep(0.5)
+            b.halt()
+            fb = b.read_uint32(LTDC_L1CFBAR)
+            fb_bytes = bytes(b.read_memory(fb, pitch * lines))
+            vram = bytes(b.read_memory(b.read_uint32(core["guest_vram"]), 16384))
+            b.resume()
+            want = expected_indices(vram)
+            got = bytes(fb_bytes[y * pitch + x]
+                        for y in range(SCREEN_H) for x in range(SCREEN_W))
+            print(f"  re-sampled ({tries}): "
+                  f"{'match' if got == want else 'still differs'}")
         if got != want:
             bad = sum(1 for g, w in zip(got, want) if g != w)
             for i, (g, w) in enumerate(zip(got, want)):
