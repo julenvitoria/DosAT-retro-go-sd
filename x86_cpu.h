@@ -919,6 +919,9 @@ extern uint8_t *mode_records_ptr;
 void x86_seam_sync(uint32_t lin);
 void x86_seam_flush(void);
 void x86_seam_reset(void);
+/* Lend `slack` (8 bytes, restored after each use) to fixed-mapping page `page`
+   so a straddle off its top can be served. See x86_seam.c. */
+void x86_seam_fixed_slack(uint32_t page, uint8_t *slack);
 extern volatile uint32_t x86_seam_syncs;    /* straddles SERVED             */
 extern volatile uint32_t x86_seam_writes;   /* bytes a straddling store put back */
 extern volatile uint32_t x86_seam_overflow; /* straddles NOT served -- LOUD */

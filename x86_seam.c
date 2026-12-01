@@ -70,6 +70,8 @@ typedef struct {
     uint32_t  page;                       /* the LOW granule of the boundary */
     uint8_t  *slack;                      /* its eight bytes past the top    */
     uint8_t   orig[X86_PG_SLACK];         /* what the pull put there         */
+    uint8_t   lent;                       /* slack is borrowed: put `keep` back */
+    uint8_t   keep[X86_PG_SLACK];         /* what was there before the pull  */
 } seam_slot_t;
 
 static seam_slot_t seam_slot[X86_SEAM_SLOTS];
@@ -109,6 +111,31 @@ static uint32_t dbg_seam_eip;
  * degrades and recovers instead of latching for the rest of the run.
  */
 static uint8_t seam_pool_full;
+
+/*
+ * BORROWED SLACK FOR ONE FIXED PAGE: the BIOS id page at 0xFF000.
+ *
+ * A fixed mapping has no slack of its own, so a straddle off its top is
+ * refused (the block at the top of this file). One such straddle is real and
+ * recurs: DOS/4GW's word read at 0xFFFFE -- its A20 probe -- whose high byte is
+ * linear 0x100000. Doom and Dark Forces counted one refusal per boot, and the
+ * guest read the high byte from whatever host memory followed the page.
+ *
+ * main.c lays the bonus pool out so the id page is immediately followed by the
+ * open-bus filler, and lends that filler's first eight bytes here. They are
+ * SHARED: the filler is aliased across 0xA0000-0xFFFFF. So the pull saves what
+ * was there in `keep`, and the flush puts it back after pushing any change to
+ * the neighbour -- the borrowed bytes are wrong only inside the one
+ * instruction that straddles, which reads them through the id page's pointer.
+ */
+static uint32_t fixed_slack_page = FOLD_ENTRIES;      /* none */
+static uint8_t *fixed_slack;
+
+X86_UC_TEXT(x86_seam_fixed_slack) void x86_seam_fixed_slack(uint32_t page, uint8_t *slack)
+{
+    fixed_slack_page = slack ? page : FOLD_ENTRIES;
+    fixed_slack = slack;
+}
 
 /* Live slot count. Kept in the CPU context rather than here so the interpreter
    can test it at the loop head with one DTCM load off R8 instead of
@@ -191,6 +218,11 @@ void x86_seam_sync(uint32_t lin)
     }
 
     uint8_t *slack = x86_pager_slack(page);
+    uint8_t lent = 0;
+    if (!slack && page == fixed_slack_page) {
+        slack = fixed_slack;
+        lent = 1;
+    }
     if (!slack) {
         /* No frame, so no eight bytes that belong to nobody: a fixed mapping or
            a NOR-backed page. Refused and COUNTED -- see the block at the top. */
@@ -244,6 +276,9 @@ void x86_seam_sync(uint32_t lin)
     const uint8_t *nb =
         (const uint8_t *)x86_fold_ptr((page + 1u) << FOLD_SHIFT, k1);
 
+    seam_slot[n].lent = lent;
+    if (lent)
+        memcpy(seam_slot[n].keep, slack, X86_PG_SLACK);
     memcpy(slack, nb, X86_PG_SLACK);
     memcpy(seam_slot[n].orig, slack, X86_PG_SLACK);
     seam_slot[n].page  = page;
@@ -252,7 +287,10 @@ void x86_seam_sync(uint32_t lin)
     x86_seam_syncs++;
 }
 
-void x86_seam_flush(void)
+/* RAM_UC: it runs only after an instruction that straddled a granule (seam_n
+   > 0), which is rare enough that the uncached fetch does not matter, and the
+   borrowed-slack restore pushed RAM_EMU 120 B over its frame budget. */
+X86_UC_TEXT(x86_seam_flush) void x86_seam_flush(void)
 {
     uint32_t n = cpu_state_ptr->seam_n;
 
@@ -264,15 +302,17 @@ void x86_seam_flush(void)
         if (k1 == FOLD_INVALID) {
             /* The neighbour went away between the pull and the push. Nothing
                can be pushed; say so rather than write through a sentinel. */
-            { uint32_t lin = nb - 1u; SEAM_OVF(8); }
-            continue;
+            { uint32_t lin = nb - 1u; (void)lin; SEAM_OVF(8); }
+        } else {
+            uint8_t *dst = (uint8_t *)x86_fold_ptr(nb, k1);
+            for (uint32_t i = 0; i < X86_PG_SLACK; i++)
+                if (seam_slot[s].slack[i] != seam_slot[s].orig[i]) {
+                    dst[i] = seam_slot[s].slack[i];
+                    x86_seam_writes++;
+                }
         }
-        uint8_t *dst = (uint8_t *)x86_fold_ptr(nb, k1);
-        for (uint32_t i = 0; i < X86_PG_SLACK; i++)
-            if (seam_slot[s].slack[i] != seam_slot[s].orig[i]) {
-                dst[i] = seam_slot[s].slack[i];
-                x86_seam_writes++;
-            }
+        if (seam_slot[s].lent)          /* borrowed: give the bytes back */
+            memcpy(seam_slot[s].slack, seam_slot[s].keep, X86_PG_SLACK);
     }
     cpu_state_ptr->seam_n = 0;
 }

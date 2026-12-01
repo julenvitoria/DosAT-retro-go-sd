@@ -231,8 +231,12 @@ static void bonus_layout(const uint8_t *base, uint32_t size)
     uint32_t b = (uint32_t)(uintptr_t)base;
     /* The first page boundary at or after the palette. */
     uint32_t head = (((b + X86_VGA_PALETTE_BYTES) + 4095u) & ~4095u) - b;
-    bonus_filler_off = head;
-    bonus_biosid_off = head + 4096u;
+    /* The id page FIRST, the filler right after it: the filler's first eight
+       bytes are then the id page's borrowed seam slack
+       (x86_seam_fixed_slack(), x86_seam.c) for DOS/4GW's word read at
+       0xFFFFE. */
+    bonus_biosid_off = head;
+    bonus_filler_off = head + 4096u;
     bonus_arena_off  = head + 8192u;
     bonus_arena_bytes = (size > bonus_arena_off) ? size - bonus_arena_off : 0u;
 }
@@ -2779,6 +2783,10 @@ static void guest_reset(void)
     if (bios_id_page) {
         memset(bios_id_page, 0xFF, 4096);
         x86_map_fixed(0xFF000u, bios_id_page, 4096u);
+        /* Only when the filler really is the next byte: the fallback
+           allocations put them anywhere. */
+        if (upper_filler && upper_filler == bios_id_page + 4096)
+            x86_seam_fixed_slack(0xFFu, upper_filler);
     }
     x86_bios_rom_install();
 
