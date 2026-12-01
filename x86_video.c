@@ -801,13 +801,30 @@ static void vga_clut_rebuild(void)
  * -1 in a 256-colour mode, where the guest owns every entry and the caller has
  * to search x86_video_clut256() for the nearest one.
  */
+static unsigned ega_split_row(void);
 int x86_video_ui_colour(unsigned n)
 {
     if (!cur_desc || cur_desc->kind == VM_VGA8)
         return -1;
+    /* Mode 10h with two palettes a frame (ega_split_note): 16-31 hold the
+       BOTTOM palette then, not the fixed colours, and the keyboard came out
+       brown (Lemmings' level briefing). Search, as in a 256-colour mode. */
     if (cur_desc->kind == VM_EGA4)
-        return (int)(16u + (n & 15u));
+        return ega_split_row() ? -1 : (int)(16u + (n & 15u));
     return (int)(n & 15u);
+}
+
+/* The table that search runs over: the guest's 256 colours, or the 32 the
+   panel holds while mode 10h's palette split is armed. NULL when
+   x86_video_ui_colour() has fixed entries to give instead. */
+X86_UC_TEXT(x86_video_ui_palette) const uint32_t *x86_video_ui_palette(unsigned *n)
+{
+    if (cur_desc && cur_desc->kind == VM_EGA4 && cga_clut && ega_split_row()) {
+        *n = X86_TEXT_CLUT_ENTRIES;
+        return cga_clut;
+    }
+    *n = 256u;
+    return x86_video_clut256();
 }
 
 const uint32_t *x86_video_clut256(void)

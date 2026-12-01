@@ -238,7 +238,8 @@ static uint16_t osk_toast_frames;
 /* UI COLOURS ARE CGA PALETTE NUMBERS, mapped to a panel index per frame by
  * ui_map_refresh(). In every mode with a 32-entry CLUT -- text, CGA, and EGA
  * x86_video_ui_colour() says where the fixed CGA colours are (0-15 in text
- * and CGA, 16-31 in EGA), whatever the guest has done to its own palette. A 256-colour mode owns the whole table, so there the nearest
+ * and CGA, 16-31 in EGA), whatever the guest has done to its own palette. A 256-colour mode owns the whole table -- and so does mode 10h while
+ * its palette split is armed (x86_video_ui_palette) -- so there the nearest
  * entry of the guest's palette is used instead: a blue key stays the bluest
  * thing the game's palette has. */
 enum { U_BLACK = 0, U_BLUE = 1, U_GREEN = 2, U_RED = 4, U_GREY = 8,
@@ -251,7 +252,8 @@ static uint8_t ui_map[16];
 
 static void ui_map_refresh(void)
 {
-    const uint32_t *pal = (x86_video_ui_colour(0) < 0) ? x86_video_clut256() : 0;
+    unsigned npal = 0;
+    const uint32_t *pal = (x86_video_ui_colour(0) < 0) ? x86_video_ui_palette(&npal) : 0;
     for (unsigned n = 0; n < 16; n++) {
         if (!pal) {
             int idx = x86_video_ui_colour(n);
@@ -263,7 +265,7 @@ static void ui_map_refresh(void)
             continue;                   /* 7 x 256 compares, not 16 x 256 */
         uint32_t best = 0xFFFFFFFFu;
         int r = (int)(ui_rgb[n] >> 16), g = (int)((ui_rgb[n] >> 8) & 0xFF), b = (int)(ui_rgb[n] & 0xFF);
-        for (unsigned i = 0; i < 256; i++) {
+        for (unsigned i = 0; i < npal; i++) {
             int dr = (int)((pal[i] >> 16) & 0xFF) - r;
             int dg = (int)((pal[i] >> 8) & 0xFF) - g;
             int db = (int)(pal[i] & 0xFF) - b;
