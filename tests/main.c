@@ -3330,6 +3330,26 @@ static void norwd_test_run(void)
     x86_nor_attached = 0;
 }
 
+/*
+ * OCTOSPI1 MEMORY-MAPPED, for gwemu. The extflash window at 0x90000000 answers
+ * only while OCTOSPI1.CR has EN set and FMODE = 11 -- RM0455 24.4.17, and the
+ * gwemu this tree is tested on (gnw-h7b0 3bfce5f) models it: anything else is
+ * an AXI slave error, i.e. the precise bus fault at BFAR 0x90000000 that
+ * test_game and test_nor both died on. Older gwemu treated the window as plain
+ * RAM, which is the only reason those tests ever passed.
+ *
+ * This is NOT the silicon setup (no RCC clock, no command phase, no prescaler:
+ * retro-go's gw_flash.c does that). On silicon the CR store lands on an
+ * unclocked peripheral and changes nothing, so the window stays exactly as
+ * unusable as before -- these two arms remain tier-1 only, as documented.
+ */
+static void ospi_memmap_for_gwemu(void)
+{
+    volatile uint32_t *cr = (volatile uint32_t *)0x52005000u;   /* OCTOSPI1_CR */
+    *cr = (*cr & ~(3u << 28)) | (3u << 28) | 1u;                 /* FMODE=11, EN */
+    __asm volatile ("dsb\n isb" ::: "memory");
+}
+
 static void nor_test_run(void)
 {
     for (uint32_t i = 0; i < 24; i++)
@@ -3348,6 +3368,7 @@ static void nor_test_run(void)
      * must be impossible, so the fold table is not touched until the bytes in
      * NOR have been read back and verified. Corrupt one byte and the attach
      * has to fail with the guest still running out of AXI. */
+    ospi_memmap_for_gwemu();
     memcpy(NOR_FAKE_BASE, nor_test_ram, NOR_TEST_BYTES);
     NOR_FAKE_BASE[0x2345] ^= 0xFF;
     nor_r[0] = (uint32_t)x86_nor_attach(NOR_FAKE_BASE, NOR_TEST_BYTES,
@@ -7402,6 +7423,7 @@ void Reset_Handler(void) {
         // does not perform -- doing it unconditionally at reset bus-faults on
         // silicon while passing under gwemu, which models extflash as plain RAM.
         if (load_guest_flag) {
+            ospi_memmap_for_gwemu();
             vdisk_init((void*)0x90000000, 1474560);
 
             FATFS fs;
