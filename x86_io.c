@@ -495,6 +495,10 @@ volatile uint32_t x86_spk_log_idx = 0;
 volatile uint32_t x86_io_log[X86_IO_LOG_SLOTS * 2];
 /* The ring's length, published so the decoder follows a diagnostic build
    (EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512) instead of assuming 16. */
+/* Nothing in the core reads it, so --gc-sections dropped it and the decoder
+   fell back to 16 -- reading 14 slots of whatever follows a 2-slot ring, which
+   is the garbage --io-log printed. `.keep.*` is KEEP()t in dos_core.ld. */
+__attribute__((used, section(".keep.x86_io_log_slots")))
 const uint32_t x86_io_log_slots = X86_IO_LOG_SLOTS;
 volatile uint32_t x86_io_log_idx = 0;
 volatile uint32_t x86_io_log_total = 0;

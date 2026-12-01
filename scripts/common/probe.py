@@ -382,8 +382,15 @@ def dump_io_log(target, syms, out=print):
     base = syms["x86_io_log"]
     # X86_IO_LOG_SLOTS (x86_io.c): read from the build when it publishes it,
     # so a diagnostic build with a longer ring decodes all of it.
-    slots = (b.read_uint32(syms["x86_io_log_slots"])
-             if "x86_io_log_slots" in syms else 16)
+    if "x86_io_log_slots" not in syms:
+        # Guessing the ring length is how this printed 14 runs of unrelated
+        # memory for a 2-slot ring. Show only the newest run, which exists in
+        # any build, and say why.
+        out("  io log: x86_io_log_slots missing from this ELF -- ring length "
+            "unknown, showing the newest run only")
+        slots = 1
+    else:
+        slots = b.read_uint32(syms["x86_io_log_slots"])
     out(f"  port accesses: {total} total, last {min(n, slots)} runs "
         f"(oldest first)")
     first = max(0, n - slots)

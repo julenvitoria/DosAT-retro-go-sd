@@ -55,6 +55,9 @@ SECTIONS
   {
     KEEP(*(.core_entry))
     KEEP(*(.gw_core_bridge_probe))
+    /* Host-read constants nothing in the core references (x86_io_log_slots):
+       --gc-sections would drop them and the tools would have to guess. */
+    KEEP(*(.keep.*))
 
     . = ALIGN(4);
     /* `.text.__uc.*` (X86_UC_TEXT, x86_cpu.h) is NOT matched here: cold code
