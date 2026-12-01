@@ -34,6 +34,7 @@ igual.
 |---|---|---|
 | `cycles` | `max`, o un número | Velocidad de la CPU en miles de instrucciones por segundo, como en DOSBox. Se redondea al perfil más cercano de la tabla de abajo, salvo con `[video] vsync_lock = 1` o `2`: entonces se usa el número exacto (por ejemplo `1800`), hasta que elijas otro perfil en el menú. |
 | `cpu_profile` | `0` … `5` | El perfil por su número, directamente. |
+| `fpu` | `true` / `false` | El coprocesador matemático (x87). Con `false` el juego no lo tiene, como un 386 sin 387, y su código se devuelve al juego como memoria (ver «Memoria que se puede ganar» más abajo). Solo para juegos que no hacen cuentas con decimales: los que solo comprueban si hay coprocesador lo verán ausente y seguirán. Sin la clave vale `true`. |
 
 Perfiles (los mismos que el menú de retro-go, PAUSE/SET → CPU Speed):
 
@@ -149,6 +150,35 @@ Lo mismo se puede escribir con claves sueltas, en cualquier sección:
 | `mouse` | `on` / `off` | Ratón: la cruceta mueve el puntero y A/B son los botones izquierdo y derecho (salvo que los cambies). |
 
 **Flechas y teclas grises.** `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `ins` y `del` (y sus nombres en español) se envían como las teclas grises de un teclado de 101 teclas, con su prefijo `E0`, que es lo que algunos juegos exigen (Pinball Fantasies solo tira del muelle así). `kp0`…`kp9` son las mismas teclas del teclado numérico, sin prefijo, por si un juego antiguo las quiere así.
+
+## Memoria que se puede ganar
+
+Partes del núcleo que un juego puede no necesitar. Si su `.cfg` las quita, el
+código de esas partes se le da al juego como memoria (unos 4 KB por página).
+Van en una pila y **solo se libera una si también se liberan todas las de
+detrás**:
+
+| Orden | Parte | Se quita con | Tamaño |
+|---|---|---|---|
+| 4 (la primera que se libera) | EMS | `[dos] ems = false` | 2 KB |
+| 3 | Sound Blaster | `[sblaster] sbtype = none` | 3,7 KB |
+| 2 | Coprocesador | `[cpu] fpu = false` | 2,7 KB |
+| 1 | XMS | `[dos] xms = false` | 2,2 KB |
+
+Páginas que tiene el juego (medido en el emulador del PC):
+
+| Qué quita el `.cfg` | Páginas |
+|---|---|
+| Nada | 157 |
+| `ems = false` | 158 |
+| `ems = false` y `sbtype = none` | 158 |
+| Las cuatro | 159 |
+
+Ejemplo: un juego antiguo que no usa ni memoria extra, ni Sound Blaster, ni
+decimales (Alley Cat, Rick Dangerous…) puede llevar las cuatro líneas. Un juego
+que necesita la Sound Blaster (los pinball) solo puede quitar el EMS. Quitar
+algo que el juego sí usa lo deja sin esa parte, igual que en un PC que no la
+tuviera.
 
 ## Opciones de los propios juegos (sonido, vídeo…)
 
