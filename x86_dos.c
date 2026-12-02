@@ -337,7 +337,7 @@ uint16_t dos_test_walk(void)
  */
 uint8_t x86_dos_cur_drive;     /* INT 21h AH=19h: 0 = A:, 2 = C: */
 static uint16_t psp_seg;
-static uint32_t dta_lin;            /* disk transfer area, default PSP:0080 */
+uint32_t dta_lin;                   /* disk transfer area, default PSP:0080 (x86_cd.c reads it) */
 
 /*
  * Build a PSP.
@@ -418,8 +418,10 @@ uint16_t x86_dos_psp(void) { return psp_seg; }
  * 5 and index the table below.
  */
 #define DOS_MAX_FILES 16
-static FIL dos_files[DOS_MAX_FILES];
-static uint8_t dos_file_used[DOS_MAX_FILES];
+/* Not static: the CD drive's handles live in these slots too, and its glue
+   (x86_cd.c) is module code that only a title with a disc pays for. */
+FIL dos_files[DOS_MAX_FILES];
+uint8_t dos_file_used[DOS_MAX_FILES];
 /* A slot is 1 for a FatFs file on the hard disk, 2 for a file on the CD
    (x86_cd.c), whose state then lives in the FIL's storage. */
 #define DOS_SLOT_FAT 1u
@@ -450,28 +452,7 @@ static FIL *handle_get(uint16_t h)
     return dos_file_used[h - 5] == DOS_SLOT_FAT ? &dos_files[h - 5] : NULL;
 }
 
-int x86_dos_slot_alloc_cd(void)
-{
-    int s = handle_alloc();
-    if (s >= 0)
-        dos_file_used[s] = DOS_SLOT_CD;
-    return s;
-}
 
-void x86_dos_slot_free(int slot)
-{
-    if (slot >= 0 && slot < DOS_MAX_FILES)
-        dos_file_used[slot] = 0;
-}
-
-void *x86_dos_slot_cd(uint16_t h)
-{
-    if (h < 5 || h - 5 >= DOS_MAX_FILES || dos_file_used[h - 5] != DOS_SLOT_CD)
-        return NULL;
-    return &dos_files[h - 5];
-}
-
-uint32_t x86_dos_dta(void) { return dta_lin; }
 
 /*
  * Character devices.
@@ -2269,7 +2250,9 @@ static void fail(uint16_t code) { x86_set_ax(code); x86_hle_set_cf(1); }
  * AH=31h, INT 27h) and the PIT period restart cost pager frames; 512 B of debug log
  * buys them back.
  */
-#define DOS_FILE_LOG_SLOTS 16
+/* 8, not 16 (2026-12-02): the other 128 B of RAM_UC run the mouse driver's
+   protected-mode handler call (x86_hle.c). Re-arm the log to see further. */
+#define DOS_FILE_LOG_SLOTS 8
 X86_UC_BSS(x86_dos_file_log) uint32_t x86_dos_file_log[DOS_FILE_LOG_SLOTS * 4];
 uint32_t x86_dos_file_log_idx;
 uint32_t x86_dos_file_calls;

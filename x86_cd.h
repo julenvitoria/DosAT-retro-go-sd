@@ -52,10 +52,6 @@ extern volatile uint32_t x86_cd_calls;      /* INT 21h/2Fh requests answered  */
 extern volatile uint32_t x86_cd_last_func;  /* (vector << 8) | function       */
 
 /* The DOS side the CD shares with the hard disk (x86_dos.c). */
-int   x86_dos_slot_alloc_cd(void);          /* a handle slot marked "CD", or -1 */
-void  x86_dos_slot_free(int slot);
-void *x86_dos_slot_cd(uint16_t handle);     /* its storage, NULL if not a CD handle */
-uint32_t x86_dos_dta(void);
 void dos_83_field(const char *s, char out[11]);
 void dos_83_pattern(const char *s, char out[11]);
 int  dos_83_match(const char pat[11], const char name[11]);

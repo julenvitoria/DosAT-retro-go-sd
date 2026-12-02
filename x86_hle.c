@@ -175,10 +175,39 @@ _Static_assert(X86_EMS_HDR_LIN + 0x12u <= X86_EMS_ENTRY_LIN,
  */
 #define MOUSE_SEL_EV    0xFAu
 #define MOUSE_SEL_DONE  0xF9u
+#define MOUSE_SEL_PMEV  0xF8u
+#define MOUSE_SEL_PMDONE 0xF7u
 #define MOUSE_VEC       0x74u
 #define MOUSE_PTR_OFF   0x0070u
 #define MOUSE_STUB_OFF  0x0074u
 static uint16_t ms_mask, ms_pend;
+
+/*
+ * A HANDLER IN PROTECTED MODE (Dark Forces).
+ *
+ * A DOS/4GW program calls INT 33h AX=000Ch from protected mode and DOS/4GW
+ * reflects it to us UNTRANSLATED: ES is the program's code SELECTOR (0150h)
+ * and EDX a 32-bit offset (0089C6B8h) -- measured on the console. Called as a
+ * real-mode far pointer that ran 14 KB of DOS/4GW data and died: every click.
+ * A driver that lives with an extender calls such a handler in protected
+ * mode, and so do we, through a stub in the BIOS page entered as if by an
+ * interrupt (EFLAGS, CS, EIP pushed; IF cleared), in the handler's own 32-bit
+ * code segment:
+ *
+ *   F000:F820  pushad / push ds / push es
+ *              0F 0B F8   MOUSE_SEL_PMEV: AX..DI = the event, DS = ES = SS
+ *              call far [abs32 -> F840]     the handler, sel:off32 at +20h
+ *              pop es / pop ds / popad
+ *              0F 0B F7   MOUSE_SEL_PMDONE: the next event may go
+ *              iretd
+ *
+ * "From protected mode" is EDX above 0FFFFh once the guest has taken a
+ * protected-mode interrupt: a real-mode offset is 16-bit, and the second test
+ * keeps a 16-bit program with junk in EDX's top half on the old path.
+ */
+#define PMS_LIN 0xFF820u
+static uint8_t  ms_pm;
+static uint16_t ms_pm_sel;
 X86_UC_BSS(ms_raised) volatile uint32_t x86_mouse_ev_raised;   /* INT 74h raised */
 X86_UC_BSS(ms_done) volatile uint32_t x86_mouse_ev_done;       /* handler returned */
 static uint8_t  ms_busy, ms_last_b;
@@ -186,7 +215,7 @@ static uint16_t ms_last_x, ms_last_y;
 _Static_assert(MOUSE_STUB_OFF + 18u <= X86_XMS_ENTRY_OFF,
                "the mouse event stub must end before the XMS entry");
 
-static void mouse_handler_call(uint16_t ax)
+X86_UC_TEXT(mouse_handler_call) static void mouse_handler_call(uint16_t ax)
 {
     if (ax == 0x0000u || ax == 0x0021u) {       /* a reset drops the handler */
         ms_mask = 0;
@@ -200,12 +229,77 @@ static void mouse_handler_call(uint16_t ax)
     uint16_t off = (uint16_t)cpu_state_ptr->regs[2], seg = cpu_state_ptr->segs[0].sel;
     ms_mask = (off | seg) ? (uint16_t)cpu_state_ptr->regs[1] : 0u;
     ms_busy = 0;
+    ms_pm = (cpu_state_ptr->regs[2] > 0xFFFFu) && x86_pmode_gates != 0;
+    if (ms_pm) {
+        uint8_t ptr[6] = { (uint8_t)cpu_state_ptr->regs[2], (uint8_t)(cpu_state_ptr->regs[2] >> 8),
+                           (uint8_t)(cpu_state_ptr->regs[2] >> 16), (uint8_t)(cpu_state_ptr->regs[2] >> 24),
+                           (uint8_t)seg, (uint8_t)(seg >> 8) };
+        x86_guest_copy_in(PMS_LIN + 0x20u, ptr, sizeof(ptr));
+        ms_pm_sel = seg;
+        return;
+    }
     if (!p || !ivt)
         return;
     p[0] = (uint8_t)off; p[1] = (uint8_t)(off >> 8);
     p[2] = (uint8_t)seg; p[3] = (uint8_t)(seg >> 8);
     ivt[0] = (uint8_t)MOUSE_STUB_OFF; ivt[1] = 0;
     ivt[2] = (uint8_t)STUB_SEG; ivt[3] = (uint8_t)(STUB_SEG >> 8);
+}
+
+/* Enter the stub as an interrupt would: only in protected mode, IF set, a
+   32-bit stack and code segment, and not inside a REP batch. 1 if entered. */
+X86_UC_TEXT(mouse_pm_enter) static int mouse_pm_enter(void)
+{
+    static const uint8_t stub[0x20] = {
+        0x60, 0x1E, 0x06, 0x0F, 0x0B, MOUSE_SEL_PMEV,
+        0xFF, 0x1D, 0, 0, 0, 0,                 /* call far [abs32], filled in */
+        0x07, 0x1F, 0x61, 0x0F, 0x0B, MOUSE_SEL_PMDONE, 0xCF,
+    };
+    X86CPUState *c = cpu_state_ptr;
+    uint8_t fr[12], st[0x20];
+    uint16_t sel = ms_pm_sel;
+    X86CPUSeg cs = c->segs[X86_CPU_SEG_CS];
+    uint32_t cpl = c->cpl, eip = c->eip, esp = c->regs[4];
+    if (!(c->cr0 & 1u) || !(c->eflags & (1u << 9)) || c->rep_active
+        || !(c->segs[X86_CPU_SEG_SS].flags & X86_DESC_D_FLAG))
+        return 0;
+    if (x86_pmode_load_seg(c, X86_CPU_SEG_CS, sel) != 0
+        || !(c->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
+        goto undo;
+    uint32_t base = c->segs[X86_CPU_SEG_CS].base, ptr = PMS_LIN + 0x20u - base;
+    memcpy(st, stub, sizeof(st));
+    memcpy(st + 8, &ptr, 4);
+    memcpy(fr, &eip, 4);
+    uint32_t v = cs.sel & 0xFFFFu; memcpy(fr + 4, &v, 4);
+    memcpy(fr + 8, &c->eflags, 4);
+    if (x86_guest_copy_in(PMS_LIN, st, sizeof(st)) != sizeof(st)
+        || x86_guest_copy_in(c->segs[X86_CPU_SEG_SS].base + esp - 12u, fr, 12) != 12)
+        goto undo;
+    c->regs[4] = esp - 12u;
+    c->eip = PMS_LIN - base;
+    c->eflags &= ~((1u << 9) | (1u << 8));         /* IF, TF: as at IRQ 12 */
+    x86_pmode_sync_mode(c);
+    return 1;
+undo:
+    c->segs[X86_CPU_SEG_CS] = cs;
+    c->cpl = cpl;
+    x86_pmode_sync_mode(c);
+    ms_pm = 0;                         /* the handler cannot be reached */
+    return 0;
+}
+
+/* Inside the stub: the driver's registers, as AX=0003h would give them. */
+static void mouse_pm_regs(void)
+{
+    X86CPUState *c = cpu_state_ptr;
+    uint32_t ds = c->segs[X86_CPU_SEG_SS].sel & 0xFFFFu;
+    c->regs[0] = ms_pend;
+    c->regs[3] = ms_last_b;
+    c->regs[1] = ms_last_x;
+    c->regs[2] = ms_last_y;
+    c->regs[6] = c->regs[7] = 0;
+    x86_pmode_load_seg(c, X86_CPU_SEG_DS, ds);
+    x86_pmode_load_seg(c, X86_CPU_SEG_ES, ds);
 }
 
 /* Once per frame, after input: raise INT 74h if the pointer moved or a button
@@ -230,11 +324,16 @@ void x86_mouse_events(void)
     ev &= ms_mask;
     if (!ev || cpu_state_ptr->hard_int_pending)
         return;              /* nothing wanted yet, or the slot is taken */
+    if (ms_pm) {
+        if (!mouse_pm_enter())
+            return;          /* not now: the event is re-read next frame */
+    }
     ms_last_x = x; ms_last_y = y; ms_last_b = (uint8_t)b;
     ms_pend = ev;
     ms_busy = 1;
     x86_mouse_ev_raised++;
-    cpu_state_ptr->hard_int_pending = MOUSE_VEC;
+    if (!ms_pm)
+        cpu_state_ptr->hard_int_pending = MOUSE_VEC;
     x86_pit_counter_forced(1);
 }
 
@@ -465,6 +564,10 @@ int x86_hle_dispatch(uint8_t vector)
         cpu_state_ptr->regs[6] &= 0xFFFF0000u;          /* SI, DI: mickeys */
         cpu_state_ptr->regs[7] &= 0xFFFF0000u;
         return 1;
+    case MOUSE_SEL_PMEV:
+        mouse_pm_regs();
+        return 1;
+    case MOUSE_SEL_PMDONE:
     case MOUSE_SEL_DONE:
         ms_busy = 0;
         x86_mouse_ev_done++;

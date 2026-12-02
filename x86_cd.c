@@ -18,6 +18,7 @@
 #include "x86_cpu.h"
 #include "x86_modules.h"
 #include "x86_cd.h"
+#include "lib/FatFs/ff.h"
 
 #define CD_SEC 2048u
 
@@ -37,6 +38,36 @@ static uint32_t cf_lba, cf_len, cf_off;
 static char     cf_pat[11];
 static uint8_t  cf_attr, cf_open, cf_serial;
 
+/* The hard disk's handle slots, which CD files share: kind 2 in
+   dos_file_used, the file's extent in the slot's FIL storage (x86_dos.c). */
+#define DOS_MAX_FILES 16
+#define DOS_SLOT_CD   2u
+extern uint8_t dos_file_used[DOS_MAX_FILES];
+extern FIL dos_files[DOS_MAX_FILES];
+extern uint32_t dta_lin;
+
+static int x86_dos_slot_alloc_cd(void)
+{
+    for (int i = 0; i < DOS_MAX_FILES; i++)
+        if (!dos_file_used[i]) { dos_file_used[i] = DOS_SLOT_CD; return i; }
+    return -1;
+}
+
+static void x86_dos_slot_free(int slot)
+{
+    if (slot >= 0 && slot < DOS_MAX_FILES)
+        dos_file_used[slot] = 0;
+}
+
+static void *x86_dos_slot_cd(uint16_t h)
+{
+    if (h < 5 || h - 5 >= DOS_MAX_FILES || dos_file_used[h - 5] != DOS_SLOT_CD)
+        return 0;
+    return &dos_files[h - 5];
+}
+
+static uint32_t x86_dos_dta(void) { return dta_lin; }
+
 /* The sector cache: module memory (see the top of the file). */
 static uint8_t  cd_buf[CD_SEC] __attribute__((section(".mods_cd.buf"), aligned(4)));
 static uint32_t cd_buf_lba = 0xFFFFFFFFu;
@@ -47,6 +78,8 @@ typedef struct {
     uint32_t lba, size, pos;
     uint16_t time, date;
 } cd_file_t;
+
+_Static_assert(sizeof(cd_file_t) <= sizeof(FIL), "a CD file lives in a FIL slot");
 
 /* The record a directory walk hands back. */
 typedef struct {

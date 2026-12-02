@@ -724,7 +724,7 @@ extern char x86_dos_last_path[32];
    so TEST.ld files it with .text; overlays' dos_core.ld puts it in RAM_UC so
    it costs no guest frame. noinline, or the attribute is lost in the caller. */
 #define X86_UC_TEXT(name) __attribute__((section(".text.__uc." #name), noinline))
-extern uint32_t x86_dos_file_log[16 * 4];   /* DOS_FILE_LOG_SLOTS * 4, x86_dos.c */
+extern uint32_t x86_dos_file_log[8 * 4];    /* DOS_FILE_LOG_SLOTS * 4, x86_dos.c */
 extern uint32_t x86_dos_file_log_idx;
 extern uint32_t x86_dos_file_calls;
 extern volatile uint32_t x86_io_log[];    /* X86_IO_LOG_SLOTS * 2, x86_io.c */

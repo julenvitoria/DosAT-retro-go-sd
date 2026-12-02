@@ -66,6 +66,21 @@ redirector. A title whose `.cfg` names `[cd] image` (or a DOSBox
   `tests/test_cd_retrogo.py [--cue]` (tier 2, the real core reading the image
   off the card).
 
+### The mouse handler of a protected-mode program (x86_hle.c, 2026-12-02)
+INT 33h AX=000Ch registers a handler the driver CALLS on every event. A
+DOS/4GW program (Dark Forces) registers it from protected mode, and DOS/4GW
+1.95 in raw mode reflects the call to us UNTRANSLATED: ES is a code selector
+(0150h) and EDX a 32-bit offset (0089C6B8h), measured on the console. Called
+as a real-mode far pointer it ran into DOS/4GW's data and halted the guest on
+every click. So when EDX is above 0FFFFh (and the guest has taken a
+protected-mode interrupt), the driver calls the handler in protected mode:
+the frame loop enters a stub at F000:F820 as an interrupt would (EFLAGS, CS,
+EIP pushed on the guest's 32-bit stack, IF cleared), in the handler's own code
+segment; the stub saves the registers, takes the event through hypercall F8h,
+`call far`s the handler through the pointer at F000:F840, restores, signals
+F7h and IRETDs. Nothing is entered while the guest is in real mode, has IF
+clear, or is inside a REP batch: the event waits for a later frame.
+
 ## 4. Speaker and Sound Blaster
 
 ### 4a. What our titles ACTUALLY probe — measured, not assumed
