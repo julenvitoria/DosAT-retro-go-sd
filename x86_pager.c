@@ -470,8 +470,23 @@ static void hot_bump(uint32_t page)
    frame stays its own) so its next touch is seen. Same mechanism and the same
    call site rules as x86_pager_wss_sample(): a frame boundary, after the seam
    flush. The cost is one reinstall fault per live page per pass. */
+/* AGEING BY EVICTIONS AS WELL AS BY FRAMES (2026-12-02). The frame loop ages
+   every 30 panel frames; a card-bound title renders a few frames a second, so
+   that is SECONDS -- while Doom in play evicts 185 pages a second from 135
+   frames, the whole pool every 0.7 s. Every page then has the same history and
+   the picker is a FIFO. So an eviction counts too: a quarter of the pool gone
+   since the last pass asks for one (x86_pg_age_due), and the frame loop runs
+   it between two interpreter calls -- the seam is flushed at every exit. */
+#ifndef X86_PG_AGE_EVICT_SHIFT
+#define X86_PG_AGE_EVICT_SHIFT 2
+#endif
+volatile uint8_t x86_pg_age_due;
+static uint16_t age_evictions;
+
 void x86_pager_age(void)
 {
+    age_evictions = 0;
+    x86_pg_age_due = 0;
     if (!pg_flags || !guest_page_table_ptr)
         return;
     for (uint32_t f = 0; f < frame_count; f++) {
@@ -723,6 +738,8 @@ static void evict_frame(uint32_t f)
     if (x86_pg_resident)
         x86_pg_resident--;
     x86_pg_evictions++;
+    if (++age_evictions > (frame_count >> X86_PG_AGE_EVICT_SHIFT))
+        x86_pg_age_due = 1;
 }
 
 /*
@@ -745,6 +762,10 @@ static void evict_frame(uint32_t f)
    nothing. X86_PG_CLEAN_WIN 0 turns the bias off. */
 #ifndef X86_PG_CLEAN_WIN
 #define X86_PG_CLEAN_WIN 1
+#endif
+/* How many ageing passes warmer than the victim the unchanged page may be. */
+#ifndef X86_PG_CLEAN_SHIFT
+#define X86_PG_CLEAN_SHIFT 1
 #endif
 volatile uint32_t x86_pg_clean_pick = 0;  /* evictions the bias redirected */
 volatile uint32_t x86_pg_clean_miss = 0;  /* pages its hash found changed   */
@@ -785,7 +806,7 @@ static uint32_t clean_redirect(uint32_t best, uint32_t same, uint32_t same2)
     if (same == best)
         same = same2;
     if (same == NO_FRAME || !frame_hash
-        || pg_hot[frame_page[same]] > (uint32_t)pg_hot[frame_page[best]] << 1
+        || pg_hot[frame_page[same]] > (uint32_t)pg_hot[frame_page[best]] << X86_PG_CLEAN_SHIFT
         || !frame_dirty(best) || frame_dirty(same))
         return best;
     x86_pg_clean_pick++;

@@ -6314,6 +6314,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                one has returned. Clearing the ring here is what keeps it from
                growing stale and vetoing evictions forever. */
             x86_livemap_clear();
+            /* ...and so the moment for an ageing pass a thrashing pool has
+               asked for (x86_pager.c, x86_pg_age_due). */
+            if (x86_pg_age_due)
+                x86_pager_age();
             X86_ZONE_ENTER(X86_ZONE_GUEST);         /* ZONES */
             /* THE WATCHDOG WINDOW IS PER FRAME, AND ONE CALL CAN OUTLIVE IT.
              * Refresh here as well: this loop can run several sub-slices and

@@ -368,6 +368,9 @@ uint32_t x86_pager_policy_headroom(void);   /* bytes a donation could take now *
 /* Reference ageing for the victim picker; every X86_PG_AGE_FRAMES frames, at
    a frame boundary after the seam flush. See hot_bump() in x86_pager.c. */
 void x86_pager_age(void);
+/* Set by an eviction when a quarter of the pool has gone since the last
+   ageing pass; the frame loop answers it between interpreter calls. */
+extern volatile uint8_t x86_pg_age_due;
 void x86_pager_policy_enable(int on);
 void x86_pager_policy_reset(void);
 /* Floor, margin and quiet period. The harness scales them to an 8-frame pool;
