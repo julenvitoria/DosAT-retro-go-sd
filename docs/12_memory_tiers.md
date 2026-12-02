@@ -677,3 +677,28 @@ throughout, 0 shrink signals; six captures walking left with no black block.
 while the set grows; SHRINK on the second thrash window and not the first).
 `x86_pager_reset()` also clears the sampler's history, which used to hand the
 next title the last title's working set as its reserve.
+
+### 9d. The arena's idle top, lent to the pager (2026-12-02)
+
+Dark Forces in a level holds only mode 13h's 64 KB of the ~36 arena pages,
+and its time goes on the card for want of frames. The arena now lends its
+free top -- everything above 64 KB -- to the pager as lend slot 1 (slot 0 is
+fb2, `src/main.c` single_fb): `x86_arena_loan_take()` marks the pages
+`LOAN_OWNER`, and `claim_inner()` calls the reclaim hook before ANY claim
+while a loan is out, so a mode change never fails or shrinks because of it;
+the guest's pages in those frames are written out first. The frame loop
+re-lends every 64 frames once the top is free again (`arena_loan_tick`).
+The 13h aperture is claimed before CGA so that in a 256-colour mode the free
+run is the whole top: 20 pages instead of 12.
+
+| Dark Forces level, console | 155 frames | + fb2 (`vsync_lock=2`) | + loan |
+|---|---|---|---|
+| frames | 155 | 173 | 185 |
+| insns/s | 0.79-0.91 M | 0.73-0.86 M | 0.89-0.92 M |
+| evictions/s | ~107 | 72-94 | 87-92 |
+| card share of the wall | 56-61% | 46-57% | 46-52% |
+
+A modest and noisy gain: the windows move 10% between runs of the same build.
+The card itself is not faster at any request size (~1.5 MB/s read, 0.42 MB/s
+XMS write: 9.7 ms a page, 3.5x a read). Writes are ~20 of the ~90 evictions
+a second and half the card time.
