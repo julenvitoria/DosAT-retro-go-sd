@@ -4570,6 +4570,21 @@ X86_UC_TEXT(fb_single_clean) static void fb_single_clean(uint32_t a)
     __asm volatile ("dsb\n isb" ::: "memory");
 }
 
+/* lcd_setup_framebuffers() zeroes BOTH buffers and leaves the panel on one of
+   them, so every switch between one buffer and two showed BLACK until the next
+   paint: a frame on the way into the PAUSE/SET menu, and on the way out the
+   two vblank waits below as well -- the flicker the owner saw every time the
+   menu opened or closed (Pinball Fantasies, 2026-12-01). Put the picture back
+   at once instead, into the buffer the panel is about to show. */
+X86_UC_TEXT(single_repaint) static void single_repaint(uint8_t *fb)
+{
+    if (!fb)
+        return;
+    x86_video_render(fb, FRAME_W);
+    dma2d_sync();
+    x86_osk_draw(fb, FRAME_W);
+}
+
 X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
 {
     extern uint8_t x86_vga_lock_early;
@@ -4599,6 +4614,7 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
         if ((uintptr_t)abi->lcd_get_active_buffer() != FB_LOW)
             return;
     }
+    single_repaint((uint8_t *)FB_LOW);
     /* The panel goes on scanning whichever buffer the last swap left it on;
        point it at the low one and let the reload land at the next vblank,
        as lcd_swap() does. */
@@ -4623,6 +4639,10 @@ X86_UC_TEXT(single_leave) static void single_leave(const gw_firmware_abi_t *abi)
 
     if (!fb_single)
         return;
+    /* Taking the frames back writes the lent pages to the pagefile -- ~0.4 s
+       with nothing feeding the audio DMA, which then replays its last half
+       over and over: the buzz on every PAUSE/SET. Silence it first. */
+    abi->audio_clear_buffers();
     x86_pager_unlend();
     /* The lent buffer is whichever of the pair is NOT the low one (single_enter
        guarantees that); asking the firmware which is "inactive" here is not. */
@@ -4633,6 +4653,13 @@ X86_UC_TEXT(single_leave) static void single_leave(const gw_firmware_abi_t *abi)
     fb_single = 0;
     abi->lcd_setup_framebuffers(1);
     fb_single_clean(a);                 /* and setup's memset, if it went through the cache */
+    {
+        uint8_t *f1 = (uint8_t *)abi->lcd_get_active_buffer();
+        uint8_t *f2 = (uint8_t *)abi->lcd_get_inactive_buffer();
+        single_repaint(f1);             /* setup points the panel at either */
+        if (f1 && f2)
+            memcpy(f2, f1, FB_LUT8_BYTES);
+    }
     cga_clut_dirty = 1;
     clut256_pushed = (const uint32_t *)1;
 }
