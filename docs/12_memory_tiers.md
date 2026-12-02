@@ -784,3 +784,46 @@ does not pay (a second page costs another 1.0 ms and a frame). What is left is
 the NUMBER of reads -- more frames, or §4's read-mostly pages from flash.
 `nor_cow_locked()`'s body is built out of the core to pay for `sd_xfer` in
 RAM_UC (`X86_NOR_SNAP=0` never attaches a snapshot).
+
+## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
+
+After §9g a page read is ~1.6 ms and there are 100-200 of them a second in
+Doom and Dark Forces: the card is still 25-45% of the wall and what is left is
+the NUMBER of reads. Most of them re-read a page that has not changed since it
+was last written out (`x86_pg_drop_same` is 80-95% of evictions). A 4 KB
+`memcpy` from memory-mapped NOR is expected to be ~0.1 ms (NOT measured).
+
+**The shape.** A promote-on-clean-drop log in the firmware's flash cache:
+
+- at start, `store_data_begin(key, N MB)` (the ABI has `store_data_begin/
+  append/finish/abort`, `lookup_data_in_flash`, `flash_cache_usable_size`:
+  `gw_firmware_abi.h`; check the slots for NULL on the console's firmware);
+- in `evict_frame()`'s drop-same branch, on a page's SECOND unchanged drop,
+  append the frame to the log, remember page -> log slot, set `PG_TIER_NOR`;
+- `fill_frame()`'s NOR case and `page_is_clean()`'s memcmp already exist
+  (§1); `nor_page_of()` becomes an index lookup;
+- a page found changed at eviction goes back to FILE through the ordinary
+  writeback and its log slot is abandoned; a full log stops promoting;
+- the stream is never finished and is aborted at reset, so nothing stale can
+  be found by a later run.
+
+**What it needs before a line is written** -- all four on the console:
+
+1. `flash_cache_usable_size()`, and what the log would push out of the cache
+   (it is the owner's cached ROMs: THIS NEEDS HIS SAY-SO);
+2. the time of one 4 KB append (erase amortised + program), and what audio
+   does during it -- XIP is unmapped while the flash programs, so nothing of
+   ours may run from or read extflash in an interrupt then;
+3. the time of a 4 KB copy out of XIP;
+4. how many distinct pages are ever dropped unchanged twice (the log's size).
+
+**Cost.** A `uint16` index per alias page (4 KB: one frame, or the pager's
+table block in DTCM), ~200 B of code beside `writeback()`, and the begin/abort
+in the ONCE section. Flash wear: N MB erased per launch of such a title.
+A savestate must copy NOR-tier pages. gwemu proves nothing about OCTOSPI.
+
+**Not this:** mapping the fold straight at `0x9...` with no frame at all. The
+fold check is `ADDS; BMI` and flash has bit 31 set, so every access to such a
+page traps (`MEM_TRAP`); there are no permission bits, and a flash page has no
+seam slack. Only worth it for pages touched a few hundred times per residency,
+and only after the log's counters say such pages exist.
