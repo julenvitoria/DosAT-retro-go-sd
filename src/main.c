@@ -1151,6 +1151,8 @@ static void run_benchmark(void)
 }
 
 static void sound_cards_claim(const gw_firmware_abi_t *abi);
+static void arena_loan_reclaim(void);
+static void arena_loan_tick(void);
 static void mods_claim(void);
 
 /*
@@ -1250,6 +1252,23 @@ X86_ONCE_TEXT static void app_init_once(uint8_t load_state, int8_t save_slot)
     x86_arena_reset();
     if (bonus && bonus_arena_bytes)
         x86_arena_add_region(bonus + bonus_arena_off, bonus_arena_bytes);
+    x86_arena_set_loan_reclaim(arena_loan_reclaim);
+
+    /* MODE 13h's APERTURE FIRST, at the bottom of the arena, then CGA above
+       it: in a 256-colour mode CGA is released and the free run is then the
+       whole top of the arena, which is what the loan lends to the pager
+       (x86_arena.h). The other order left the aperture in the middle and the
+       loan with 12 pages instead of 20 (2026-12-02). */
+    if (dtcm_aperture) {
+        vga_aperture = dtcm_aperture;
+        x86_vga_aperture_dtcm = 1;
+    } else {
+        void *blk = NULL;
+        vga_aperture = (x86_arena_claim(X86_ARENA_ID_VGA13, 1,
+                                        X86_VGA_APERTURE_BYTES, &blk) == 0)
+                       ? (uint8_t *)blk
+                       : NULL;          /* mode 13h refuses itself; see below */
+    }
 
     /* CGA VRAM is a CLAIM now, one block of 32 KB. The fallback is unchanged
        in spirit -- a core with no bonus pool still gets VRAM out of RAM_EMU --
@@ -1465,16 +1484,7 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
        the pool refused it, x86_vga_aperture_dtcm_fail is already 1 and the
        arena claim below is the old behaviour, unchanged -- a slower aperture
        and one fewer Mode Y page, but a picture. */
-    if (dtcm_aperture) {
-        vga_aperture = dtcm_aperture;
-        x86_vga_aperture_dtcm = 1;
-    } else {
-        void *blk = NULL;
-        vga_aperture = (x86_arena_claim(X86_ARENA_ID_VGA13, 1,
-                                        X86_VGA_APERTURE_BYTES, &blk) == 0)
-                       ? (uint8_t *)blk
-                       : NULL;          /* mode 13h refuses itself; see below */
-    }
+    /* (claimed above, before CGA: see the arena's loan) */
     vga_aperture_ok = vga_aperture ? 1 : 0;
 
     if (guest_vram) {
@@ -4838,6 +4848,45 @@ X86_UC_TEXT(single_leave) static void single_leave(const gw_firmware_abi_t *abi)
     clut256_pushed = (const uint32_t *)1;
 }
 
+/*
+ * THE ARENA'S LOAN (x86_arena.h): the video arena's idle top, lent to the pager
+ * as guest frames while the mode does not need it. Dark Forces in a level
+ * holds only mode 13h's 64 KB of ~36 arena pages; its card time is the
+ * shortage of frames (console, 2026-12-02: 18 more frames, 40% less card).
+ *
+ * Taken back BEFORE any arena claim (the hook), so a mode change never fails
+ * or shrinks because of it: the guest's pages in those frames are written out
+ * first, the cost of one mode change. Re-lent from the frame loop once the
+ * same top pages are free again -- checked every 64 frames, a compare when a
+ * loan is already out.
+ */
+X86_UC_BSS(x86_arena_loans) volatile uint32_t x86_arena_loans;   /* loans made */
+
+X86_UC_TEXT(arena_loan_reclaim) static void arena_loan_reclaim(void)
+{
+    x86_pager_unlend_slot(1);
+    x86_arena_loan_return();
+    x86_arena_loan_reclaims++;
+}
+
+X86_UC_TEXT(arena_loan_tick) static void arena_loan_tick(void)
+{
+    static uint8_t n;
+    uint32_t pages;
+    void *base;
+
+    if (x86_arena_loaned || (++n & 63u) || !core_ready)
+        return;
+    pages = x86_arena_loan_max();
+    if (pages < 2u || !(base = x86_arena_loan_take(pages)))
+        return;
+    if (x86_pager_lend_slot(1, base, pages * X86_ARENA_PAGE) != 0) {
+        x86_arena_loan_return();
+        return;
+    }
+    x86_arena_loans++;
+}
+
 /* The frame's vsync: the swap's own wait, or the panel's vblank with one buffer. */
 X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
 {
@@ -5809,6 +5858,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         X86_ZONE_ENTER(X86_ZONE_INPUT);             /* ZONES */
         poll_input(abi);
         x86_mouse_events();
+        arena_loan_tick();
         /* A display start whose high byte came alone last frame (CRTC 0x0C
            with no 0x0D) is complete now: present it. */
         x86_vga_planar_start_flush();

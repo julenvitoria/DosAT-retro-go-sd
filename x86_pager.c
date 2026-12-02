@@ -149,7 +149,7 @@ static uint32_t ws_prev, ws_ev_mark, ws_ev_prev;
  * and whatever the LCD bonus pool has left are disjoint.
  */
 #define MAX_FRAMES X86_PG_MAX_FRAMES
-#define MAX_EXTENTS 6u   /* 4 + the lent framebuffer and its split (src/main.c single_fb) */
+#define MAX_EXTENTS 7u   /* 4 + the lent framebuffer and its split (src/main.c single_fb) + the arena loan */
 
 typedef struct { uint8_t *base; uint32_t first, count; } extent_t;
 static extent_t extents[MAX_EXTENTS];
@@ -177,6 +177,10 @@ static struct { uint32_t first, count; } aux_win[AUX_WINDOWS];
 static uint32_t victim_hand;
 
 /* The extent currently lent to the arena, so it can be taken back exactly. */
+volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
+static uint8_t  *lend_base[2];
+static uint32_t  lend_first[2], lend_count[2];
+static uint8_t   lend_out[2];
 static uint8_t *donated_base;
 static uint32_t donated_frames;
 static uint32_t donated_lo;      /* its first frame index, kept for the return */
@@ -217,6 +221,9 @@ void x86_pager_reset(void)
     victim_hand = 0;
     donated_base = NULL;
     donated_frames = donated_lo = 0;
+    /* A lend's frame indices belonged to the pool that was just cleared. */
+    memset(lend_count, 0, sizeof(lend_count));
+    memset(lend_out, 0, sizeof(lend_out));
     x86_pg_frames_total = x86_pg_frames_free = x86_pg_resident = 0;
     x86_pg_donated = x86_pg_donate_bytes = 0;
     x86_pager_policy_reset();
@@ -1418,44 +1425,52 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
 }
 
 /* ---- lent frames (x86_pager.h) ------------------------------------------ */
-volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
-static uint8_t  *lend_base;
-static uint32_t  lend_first, lend_count;
+/* Two slots: 0 the LCD's second framebuffer (src/main.c single_fb), 1 the
+   arena's loan (x86_arena.h). Each lends the SAME memory every time, so after
+   the first lend its frame indices are put back rather than new ones taken. */
 
-X86_UC_TEXT(x86_pager_lend) int x86_pager_lend(void *base, uint32_t bytes)
+X86_UC_TEXT(x86_pager_lend_slot) int x86_pager_lend_slot(unsigned s, void *base, uint32_t bytes)
 {
-    if (lend_count) {
+    if (s > 1u || lend_out[s])
+        return -1;
+    if (lend_count[s]) {
         if (extent_count >= MAX_EXTENTS)
             return -1;
-        extents[extent_count].base  = lend_base;
-        extents[extent_count].first = lend_first;
-        extents[extent_count].count = lend_count;
+        extents[extent_count].base  = lend_base[s];
+        extents[extent_count].first = lend_first[s];
+        extents[extent_count].count = lend_count[s];
         extent_count++;
-        for (uint32_t i = 0; i < lend_count; i++)
-            frame_page[lend_first + i] = NO_FRAME;
+        for (uint32_t i = 0; i < lend_count[s]; i++)
+            frame_page[lend_first[s] + i] = NO_FRAME;
     } else {
         const uint32_t first = frame_count;
         if (x86_pager_add_frames(base, bytes) != 0)
             return -1;
-        lend_base  = extents[extent_count - 1u].base;
-        lend_first = first;
-        lend_count = frame_count - first;
+        lend_base[s]  = extents[extent_count - 1u].base;
+        lend_first[s] = first;
+        lend_count[s] = frame_count - first;
     }
+    lend_out[s] = 1;
     rebuild_free_list();
-    x86_pg_lent = lend_count;
+    x86_pg_lent = (lend_out[0] ? lend_count[0] : 0u) + (lend_out[1] ? lend_count[1] : 0u);
     return 0;
 }
 
-X86_UC_TEXT(x86_pager_unlend) int x86_pager_unlend(void)
+int x86_pager_lend(void *base, uint32_t bytes) { return x86_pager_lend_slot(0, base, bytes); }
+int x86_pager_unlend(void) { return x86_pager_unlend_slot(0); }
+
+X86_UC_TEXT(x86_pager_unlend_slot) int x86_pager_unlend_slot(unsigned s)
 {
     uint32_t e;
 
-    for (e = 0; e < extent_count; e++)
-        if (extents[e].base == lend_base && extents[e].first == lend_first)
-            break;
-    if (!lend_count || e == extent_count)
+    if (s > 1u || !lend_out[s])
         return 0;
-    for (uint32_t f = lend_first; f < lend_first + lend_count; f++) {
+    for (e = 0; e < extent_count; e++)
+        if (extents[e].base == lend_base[s] && extents[e].first == lend_first[s])
+            break;
+    if (!lend_count[s] || e == extent_count)
+        return 0;
+    for (uint32_t f = lend_first[s]; f < lend_first[s] + lend_count[s]; f++) {
         const uint32_t p = frame_page[f];
         if (p == NO_FRAME)
             continue;
@@ -1470,7 +1485,8 @@ X86_UC_TEXT(x86_pager_unlend) int x86_pager_unlend(void)
         extents[i - 1u] = extents[i];
     extent_count--;
     victim_hand = 0;
+    lend_out[s] = 0;
     rebuild_free_list();
-    x86_pg_lent = 0;
+    x86_pg_lent = lend_out[0] ? lend_count[0] : (lend_out[1] ? lend_count[1] : 0u);
     return 0;
 }
