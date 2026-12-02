@@ -2922,6 +2922,31 @@ static int dos_int21_dispatch(uint8_t func)
         return 1;
     }
 
+    case 0x36: {                                /* get free disk space */
+        /* Unanswered, this left AX as the caller had it -- not 0FFFFh, so
+           "valid drive" -- and the free space whatever BX*AX*CX came to.
+           Dark Forces asks right after INICIAR MISION is clicked and the
+           guest died there (console, 2026-12-02). The one mounted disk
+           answers for every letter, as everywhere else here. DOS's counts are
+           16-bit: a volume past 65,535 clusters reports bigger clusters
+           (AX doubled, BX and DX halved), which keeps the BYTES right. */
+        FATFS *fs;
+        DWORD nfree = 0;
+        if (f_getfree("", &nfree, &fs) != FR_OK) {
+            x86_set_ax(0xFFFF);
+            return 1;
+        }
+        uint32_t spc = fs->csize, total = fs->n_fatent - 2u, freec = nfree;
+        while ((total > 0xFFFFu || freec > 0xFFFFu) && spc < 0x8000u) {
+            spc <<= 1; total >>= 1; freec >>= 1;
+        }
+        x86_set_ax((uint16_t)spc);
+        x86_set_bx((uint16_t)(freec > 0xFFFFu ? 0xFFFFu : freec));
+        x86_set_cx(512);
+        x86_set_dx((uint16_t)(total > 0xFFFFu ? 0xFFFFu : total));
+        return 1;
+    }
+
     case 0x19:                                  /* current drive */
         /* A: for a floppy image, C: for a hard-disk one (main.c sets it from
            the mount). Every letter still means the one mounted disk -- paths
