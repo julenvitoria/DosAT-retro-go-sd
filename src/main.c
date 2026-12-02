@@ -3396,28 +3396,74 @@ X86_UC_BSS(x86_mods_freed) volatile uint32_t x86_mods_freed;   /* bytes */
 extern uint8_t __MOD_XMS_START__[], __MOD_FPU_START__[], __MOD_SB_START__[], __MOD_EMS_START__[],
                __MOD_CD_START__[], __MOD_ONCE_START__[];
 
-X86_ONCE_TEXT static void mods_claim(void)
+/*
+ * THE .cfg IS READ HERE, ONCE, AND ONLY HERE (2026-12-02). It used to be
+ * parsed three times -- here for the modules, in sound_cards_claim() for the
+ * FM chip, and in settings_load() for real -- which kept the parser (x86_cfg.o
+ * and x86_pad_parse, ~4.5 KB) resident in RAM_UC for the whole session. Now
+ * this parse is the real one: the base, the strings, the [gamepad] table and
+ * the mouse driver stay in force, and the parser lives in the ONCE section
+ * with this function, given to the guest with it.
+ */
+extern volatile uint32_t settings_cfg_status, settings_cfg_bytes, settings_cfg_applied,
+                         settings_pad_applied, settings_pad_bad;
+X86_ONCE_TEXT static int cfg_read_once(void)
 {
     char path[sizeof(dsk_path) + 24];
     unsigned char cfgbuf[X86_CFG_MAX_BYTES + 1];   /* stack: see settings_load */
     x86_cfg_result_t res;
+    x86_cfg_status_t st = X86_CFG_EABSENT;
+
+    /* No .cfg in force, and the compiled-in buttons, until one says otherwise. */
+    x86_cfg_parse(NULL, 0, &res);
+    x86_pad_defaults(pad_scancode);
+    x86_mouse_reset_state();
+    x86_mouse_enabled = 0;
+    if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
+        return 0;
+    strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
+    if (settings_path(path, sizeof(path), ".cfg") == 0) {
+        /* ONE BYTE MORE than the cap: a file exactly one byte too long is
+           reported TOOBIG rather than silently read as the largest legal one. */
+        size_t n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
+        settings_cfg_bytes = (uint32_t)n;
+        st = x86_cfg_parse(cfgbuf, (unsigned long)n, &res);
+        if (st == X86_CFG_OK) {
+            /* Same bytes, one more section: [gamepad] (x86_pad.h). */
+            x86_pad_result_t pr;
+            x86_pad_parse(cfgbuf, (unsigned long)n, &pr);
+            settings_pad_applied = pr.applied;
+            settings_pad_bad = pr.bad;
+            /* The driver answers INT 33h only for a title that asks. */
+            x86_mouse_enabled = x86_pad_mouse_driver;
+        }
+    }
+    settings_cfg_status = (uint32_t)st;
+    settings_cfg_applied = res.applied;
+    {
+        const char *base = path, *p;
+        for (p = path; *p; p++)
+            if (*p == '/') base = p + 1;
+        x86_cfg_report(base, st, &res);
+    }
+    return st == X86_CFG_OK;
+}
+
+X86_ONCE_TEXT static void mods_claim(void)
+{
     uint32_t end = (uint32_t)__MOD_ONCE_START__;
-    size_t n;
+    const int cfg_ok = cfg_read_once();
 
     if (ram_start != (uint32_t)&__CORE_BSS_END__)
         return;
     ram_start = end;
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
         return;
-    strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
-    x86_cfg_parse(NULL, 0, &res);
     /* No CD image named, no CD code: the default here is OFF, unlike the
        others -- a title with no .cfg has no disc. */
     x86_mod_cd = 0;
     end = (uint32_t)__MOD_CD_START__;
-    if (settings_path(path, sizeof(path), ".cfg") == 0
-        && (n = settings_slurp(path, cfgbuf, sizeof(cfgbuf))) != 0
-        && x86_cfg_parse(cfgbuf, (unsigned long)n, &res) == X86_CFG_OK) {
+    if (cfg_ok) {
         /* Only a key the .cfg actually SETS can drop a module: an absent key
            keeps the default, which is on for all three. */
         const int xms_said = x86_settings_base_is_set(X86_SET_XMS_KB);
@@ -3450,7 +3496,6 @@ X86_ONCE_TEXT static void mods_claim(void)
             }
         }
     }
-    x86_cfg_parse(NULL, 0, &res);
     x86_mods_freed = (uint32_t)&__CORE_BSS_END__ - end;
     ram_start = end;
 }
@@ -3465,25 +3510,10 @@ static void sound_cards_claim(const gw_firmware_abi_t *abi)
 #else
     int opl_on = 1, sb_on = 1;
 
-    if (ACTIVE_FILE && ACTIVE_FILE->path[0]) {
-        char path[sizeof(dsk_path) + 24];
-        unsigned char cfgbuf[X86_CFG_MAX_BYTES + 1];   /* stack: see settings_load */
-        x86_cfg_result_t res;
-
-        strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
-        x86_cfg_parse(NULL, 0, &res);
-        if (settings_path(path, sizeof(path), ".cfg") == 0) {
-            size_t n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
-            if (n && x86_cfg_parse(cfgbuf, (unsigned long)n, &res) == X86_CFG_OK) {
-                if (x86_settings_base_is_set(X86_SET_OPL)
-                    || x86_settings_base_is_set(X86_SET_SB)) {
-                    x86_settings_reset();
-                    opl_on = x86_settings_get(X86_SET_OPL) != 0;
-                    sb_on = x86_settings_get(X86_SET_SB) != 0;
-                }
-            }
-        }
-        x86_cfg_parse(NULL, 0, &res);   /* settings_load() does it for real */
+    /* The .cfg is already in force (mods_claim, cfg_read_once). */
+    if (x86_settings_base_is_set(X86_SET_OPL) || x86_settings_base_is_set(X86_SET_SB)) {
+        opl_on = x86_settings_get(X86_SET_OPL) != 0;
+        sb_on = x86_settings_get(X86_SET_SB) != 0;
     }
 
     x86_sb_enabled = (uint8_t)(sb_on && x86_mod_sb);   /* module gone: no SB */
@@ -3586,63 +3616,9 @@ static void settings_load(void)
        2 KB that lives for the length of one cold call has no business being
        static. */
     char path[sizeof(dsk_path) + 24];
-    x86_cfg_result_t res;
-    x86_cfg_status_t st = X86_CFG_EABSENT;
 
-    {
-        /* ON THE STACK, NOT STATIC, and that is worth 2,049 bytes of RAM_EMU --
-           which is HALF A PAGER FRAME (stride 4,104), i.e. the difference
-           between this feature costing the guest a page of memory and not.
-           RAM_EMU is the tightest budget in this core and the core's own code
-           and bss come out of the same pool the guest's pages do.
-
-           Safe because this runs exactly once, from app_main(), at the shallow
-           end of a 24 KB stack, and the parse copies out everything it keeps
-           (five ints and three short strings in x86_settings.c) before
-           returning. */
-        unsigned char cfgbuf[X86_CFG_MAX_BYTES + 1];
-        size_t n = 0;
-
-        /* Unconditionally, before anything below can go wrong: no .cfg is in
-           force. x86_cfg_parse(NULL, 0, ...) is the documented way to say that
-           and it clears the base itself, so there is no path out of here that
-           leaves a previous title's .cfg behind. */
-        x86_cfg_parse(NULL, 0, &res);
-        /* The compiled-in button table, until a [gamepad] section says
-           otherwise -- so a title with no .cfg gets exactly pad_scancode[]. */
-        x86_pad_defaults(pad_scancode);
-
-        if (settings_path(path, sizeof(path), ".cfg") == 0) {
-            /* ONE BYTE MORE than the cap, so a file exactly one byte too long
-               is reported TOOBIG rather than silently read as the largest legal
-               file. Truncating is the failure x86_cfg.h refuses. */
-            n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
-            settings_cfg_bytes = (uint32_t)n;
-            st = x86_cfg_parse(cfgbuf, (unsigned long)n, &res);
-            if (st == X86_CFG_OK) {
-                /* Same bytes, one more section: [gamepad] (x86_pad.h). */
-                x86_pad_result_t pr;
-                x86_pad_parse(cfgbuf, (unsigned long)n, &pr);
-                settings_pad_applied = pr.applied;
-                settings_pad_bad = pr.bad;
-                /* The driver answers INT 33h only for a title that asks
-                   (x86_mouse.h). Reset here, before the guest runs. */
-                x86_mouse_reset_state();
-                x86_mouse_enabled = x86_pad_mouse_driver;
-            }
-        }
-        settings_cfg_status = (uint32_t)st;
-        settings_cfg_applied = res.applied;
-        {
-            /* The BASE NAME only. The log ring is small and wraps, so the full
-               path is not affordable and is not what a user needs read back. */
-            const char *base = path, *p;
-            for (p = path; *p; p++)
-                if (*p == '/') base = p + 1;
-            x86_cfg_report(base, st, &res);
-        }
-    }
-
+    /* The .cfg was read before the pool was claimed and is in force
+       (cfg_read_once, beside mods_claim): its parser is gone by now. */
     {
         unsigned char dbuf[X86_SETTINGS_MAX_BYTES];
         size_t n = 0;

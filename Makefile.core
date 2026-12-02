@@ -417,3 +417,9 @@ pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO)
 # its own literal-pool pointer; as ONE .bss/.data block with section anchors
 # they are base+offset off a single pointer.
 $(BUILD_DIR)/x86_video_planar.o: CFLAGS += -fno-data-sections -fsection-anchors
+# The .cfg parser lives in the ONCE section, given to the guest after start-up.
+# Its string literals must not be MERGED: the linker places a merged string
+# pool at the first mergeable input of the output section, which is the EMS
+# module's -- so the parser's 500 B of strings moved into RAM the guest never
+# gets back (2026-12-02). Unmerged, they stay in .rodata.* beside the parser.
+$(BUILD_DIR)/x86_cfg.o: CFLAGS += -fno-merge-constants
