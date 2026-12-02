@@ -2696,7 +2696,6 @@ static int dos_int21_dispatch(uint8_t func)
         dos_log_path(path);
         int dev = dos_name_is_device(path);
         if (dev) {
-            if (dev == DOS_DEV_EMS)
             x86_set_ax(DOS_DEV_HANDLE(dev));
             ok_clear_cf();
             return 1;

@@ -235,6 +235,7 @@ DOSF_RES_NAMES = (
     "findfirst split-DTA AX", "findfirst split-DTA FLAGS",
     "findnext split-DTA AX", "findnext split-DTA FLAGS",
     "seek device AX", "seek device DX", "seek device FLAGS",
+    "open NUL AX", "open NUL FLAGS",
 )
 
 
@@ -375,6 +376,10 @@ def file_test(b, syms):
         fail(f"AH=42h on handle 0 (a character device) returned "
              f"DX:AX = 0x{r[29]:04x}:0x{r[28]:04x} CF={r[30] & CF}; DOS "
              f"succeeds with 0:0. Failing it makes a retry loop immortal")
+
+    if (r[32] & CF) or r[31] != 0x00F2:
+        fail(f"opening 'NUL' returned AX=0x{r[31]:04x} CF={r[32] & CF}; a "
+             f"device open hands back its device handle (0x00F2)")
 
     if (r[23] & CF) or r[22] < 5:
         fail(f"opening 'test.ini' in lower case returned AX=0x{r[22]:04x} "

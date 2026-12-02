@@ -3126,6 +3126,11 @@ static const uint8_t dosfile_guest_code[] = {
     0xB8, 0x00, 0x42,  0xBB, 0x00, 0x00,  0xB9, 0x00, 0x00,  0xBA, 0x00, 0xFC,
     0xCD, 0x21,
     0xA3, 0x38, 0x41,  0x89, 0x16, 0x3A, 0x41,  0x9C, 0x58, 0xA3, 0x3C, 0x41,
+    /* Open "NUL": a DEVICE handle comes back in AX (0xF2). A stray `if` left
+       by a removed counter once skipped that store for every device but EMS,
+       so the guest got its own AX=3D00h back as a "handle". */
+    0xB8, 0x00, 0x3D,  0xBA, 0x50, 0x40,  0xCD, 0x21,
+    0xA3, 0x3E, 0x41,  0x9C, 0x58, 0xA3, 0x40, 0x41,
     0xF4,                                                       /* HLT */
 };
 
@@ -7272,13 +7277,14 @@ static void dosfile_test_run(void)
     memcpy(&test_ram[DOSF_STR + 0x20], "*.INI", 6);
     memcpy(&test_ram[DOSF_STR + 0x30], "A:TEST.INI", 11);
     memcpy(&test_ram[DOSF_STR + 0x40], "test.ini", 9);
+    memcpy(&test_ram[DOSF_STR + 0x50], "NUL", 4);
     memcpy(&test_ram[DOSF_CODE], dosfile_guest_code,
            sizeof(dosfile_guest_code));
 
     kbd_test_reset_cpu(DOSF_CODE);
     dosfile_r[37] = kbd_test_run_to_halt();
 
-    for (int i = 0; i < 31; i++)
+    for (int i = 0; i < 33; i++)
         dosfile_r[i] = (uint16_t)(test_ram[DOSF_RES + i * 2] |
                                   (test_ram[DOSF_RES + i * 2 + 1] << 8));
 }
