@@ -1835,6 +1835,10 @@ volatile uint32_t pgf_errors = 0;   /* I/O that did not land                   *
 #define PGF_NO_CREATE   3
 
 static char pgf_path[sizeof(dsk_path) + 16];
+/* XMS's own file, beside the pagefile (see xms_file()). */
+static char xms_path[sizeof(dsk_path) + 16];
+static FILE *xms_fp;
+static uint32_t xms_high;           /* bytes: the largest offset+len written */
 
 /*
  * THE one handle on x86page.swp. The pager and XMS share it; see the header
@@ -2048,6 +2052,12 @@ static int pgf_open_file(void)
     FILE *f = abi->fopen(pgf_path, "wb");
     if (!f) { pgf_result = PGF_NO_CREATE; return -1; }
     abi->fclose(f);
+    memcpy(xms_path, dsk_path, dir);
+    strcpy(xms_path + dir, "x86xms.swp");
+    f = abi->fopen(xms_path, "wb");
+    if (!f) { pgf_result = PGF_NO_CREATE; return -1; }
+    abi->fclose(f);
+    xms_high = 0;
 
     pgf_reads = pgf_writes = pgf_errors = 0;
     pgf_us_open = pgf_us_seek = pgf_us_write = pgf_us_read = 0;
@@ -2075,19 +2085,20 @@ static int pgf_open_file(void)
 
 /*
  * Both of these do an ABSOLUTE fseek before every access, which is not
- * decoration: one handle is shared by the pager and by XMS, so the file
- * position on entry belongs to whoever ran last. It is also what C requires
- * between a read and a write on the same update-mode stream.
+ * decoration: the pager's handle is shared by its own reads and writes (and
+ * the savestate), so the file position on entry belongs to whoever ran last.
+ * It is also what C requires between a read and a write on the same
+ * update-mode stream. XMS has its own file and handle (xms_file()).
  */
 /* A LOCKED XMS BLOCK'S ALIAS PAGES (8..16 MB) PAGE TO THE XMS STORE ITSELF.
    Their offset from 8 MB is their byte offset in the store (XMS_LINEAR_BASE ==
-   XMS_FILE_BASE), which is what makes the alias coherent with AH=0Bh moves.
+   offset 0 of x86xms.swp), which is what makes the alias coherent with AH=0Bh moves.
    The slot ring (x86_pgfile) maps only the low 8 MB and the EMS window, so
    these used to come back "unpageable": the writeback failed, the frame was
    reused anyway, and the page refilled as ZEROES. DOS/4GW keeps its GDT/LDT
    in such a block -- Dark Forces lost descriptors to it and took #GP on a
    zero descriptor (445 x86_pgf_unpageable in one run, 2026-11-05). */
-#define XMS_ALIAS_FIRST_PAGE ((8u * 1024u * 1024u) / X86_PG_SIZE)  /* == XMS_FILE_BASE / 4 KB */
+#define XMS_ALIAS_FIRST_PAGE ((8u * 1024u * 1024u) / X86_PG_SIZE)  /* linear 8 MB: XMS offset 0 */
 static int xms_read(uint32_t off, void *dst, uint32_t bytes);
 static int xms_write(uint32_t off, const void *src, uint32_t bytes);
 
@@ -2188,13 +2199,23 @@ static int pgf_read(uint32_t page, void *dst)
  * pager opened and closed a third per evicted page; see the pagefile header for
  * why that was both slow and, with FF_FS_LOCK 0, unsound.
  */
-#define XMS_FILE_BASE  (8u * 1024u * 1024u)   /* keep XMS at byte offset 8 MB */
+/*
+ * XMS LIVES IN ITS OWN FILE, AT OFFSET 0 (2026-12-02). It used to be the
+ * pagefile from byte 8 MB on. The firmware builds FatFs with
+ * FF_USE_FASTSEEK 0, so a seek that is not forward of the handle's current
+ * cluster walks the cluster chain from the START of the file -- and every XMS
+ * move began with one, over at least the 8 MB in front of it. Doom in its
+ * demo, console: 617 ms of every second in XMS, 258 ms of it in fseek alone
+ * (xms_us_seek). The chain in front of an XMS offset is now the XMS offset.
+ */
+
 
 /* XMS's SD time, through pgf_acc() like every other round trip. It was the
    one blocking path with no timing at all, and WOLF3D's level load is 605 XMS
    moves writing 1,154 KB (console, 2026-11-20). */
-volatile uint32_t xms_us_read = 0;
+volatile uint32_t xms_us_read = 0;     /* fread / fwrite only ...   */
 volatile uint32_t xms_us_write = 0;
+volatile uint32_t xms_us_seek = 0;     /* ... and the fseek in front */
 volatile uint32_t xms_bytes_read = 0;
 volatile uint32_t xms_bytes_written = 0;
 volatile uint32_t xms_holes = 0;        /* reads of a region never written */
@@ -2222,10 +2243,28 @@ volatile uint32_t xms_opens = 0;    /* file opens -- ONE per title, not per move
  * the firmware builds FatFs with FF_FS_TINY 1, so a FIL has no private window.
  * It is closed at guest reset, before pgf_open_file() truncates the file.
  */
+/* The XMS handle, opened on first use like the pagefile's. */
+static FILE *xms_file(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    if (!pgf_ready || !xms_path[0])
+        return NULL;
+    if (xms_fp)
+        return xms_fp;
+    X86_ZONE_ENTER(X86_ZONE_DISK);
+    uint32_t t0 = DWT_CYCCNT;
+    xms_fp = abi->fopen(xms_path, "r+b");
+    pgf_acc(&pgf_us_open, NULL, DWT_CYCCNT - t0);
+    X86_ZONE_EXIT();
+    if (!xms_fp) { xms_file_errors++; return NULL; }
+    xms_opens++;
+    return xms_fp;
+}
+
 static int xms_open(int write)
 {
     (void)write;
-    return pgf_file() ? 0 : -1;
+    return xms_file() ? 0 : -1;
 }
 
 /* End of one move. The handle stays; see above. */
@@ -2243,22 +2282,32 @@ static void pgf_close_file(void)
         X86_ZONE_EXIT();
         pgf_fp = NULL;
     }
+    if (xms_fp) {
+        X86_ZONE_ENTER(X86_ZONE_DISK);
+        abi->fclose(xms_fp);
+        X86_ZONE_EXIT();
+        xms_fp = NULL;
+    }
 }
 
 static int xms_read(uint32_t off, void *dst, uint32_t bytes)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-    if (!pgf_fp)
+    FILE *xf = xms_file();
+    if (!xf)
         return -1;
     X86_ZONE_ENTER(X86_ZONE_DISK);
     size_t got = 0;
     int rc = -1;
     uint32_t t0 = DWT_CYCCNT;
-    if (abi->fseek(pgf_fp, (long)(XMS_FILE_BASE + off), SEEK_SET) == 0) {
-        got = abi->fread(dst, 1, bytes, pgf_fp);
+    int sk = abi->fseek(xf, (long)off, SEEK_SET);
+    uint32_t t1 = DWT_CYCCNT;
+    pgf_acc(&xms_us_seek, NULL, t1 - t0);
+    if (sk == 0) {
+        got = abi->fread(dst, 1, bytes, xf);
         rc = 0;
     }
-    pgf_acc(&xms_us_read, NULL, DWT_CYCCNT - t0);
+    pgf_acc(&xms_us_read, NULL, DWT_CYCCNT - t1);
     X86_ZONE_EXIT();
     if (rc != 0) { xms_file_errors++; return -1; }
     if (got < bytes) {
@@ -2275,19 +2324,22 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
 static int xms_write(uint32_t off, const void *src, uint32_t bytes)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-    if (!pgf_fp)
+    FILE *xf = xms_file();
+    if (!xf)
         return -1;
     X86_ZONE_ENTER(X86_ZONE_DISK);
     int rc = -1;
     uint32_t t0 = DWT_CYCCNT;
-    if (abi->fseek(pgf_fp, (long)(XMS_FILE_BASE + off), SEEK_SET) == 0 &&
-        abi->fwrite(src, 1, bytes, pgf_fp) == bytes)
+    int sk = abi->fseek(xf, (long)off, SEEK_SET);
+    uint32_t t1 = DWT_CYCCNT;
+    pgf_acc(&xms_us_seek, NULL, t1 - t0);
+    if (sk == 0 && abi->fwrite(src, 1, bytes, xf) == bytes)
         rc = 0;
-    pgf_acc(&xms_us_write, NULL, DWT_CYCCNT - t0);
+    pgf_acc(&xms_us_write, NULL, DWT_CYCCNT - t1);
     X86_ZONE_EXIT();
     if (rc != 0) { xms_file_errors++; return -1; }
-    if (XMS_FILE_BASE + off + bytes > pgf_high_water)
-        pgf_high_water = XMS_FILE_BASE + off + bytes;
+    if (off + bytes > xms_high)
+        xms_high = off + bytes;
     xms_bytes_written += bytes;
     return 0;
 }
@@ -5089,6 +5141,14 @@ X86_UC_TEXT(ss_pgf_seek) static int ss_pgf_seek(uint32_t off)
     return (f && abi->fseek(f, (long)off, SEEK_SET) == 0) ? 0 : -1;
 }
 
+X86_UC_TEXT(ss_xms_seek0) static int ss_xms_seek0(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    FILE *f = xms_file();
+    abi->wdog_refresh();
+    return (f && abi->fseek(f, 0L, SEEK_SET) == 0) ? 0 : -1;
+}
+
 /* In 8 KB pieces with the watchdog fed between them: the WWDG window is
    ~470 ms and a 650 KB region in one call is seconds on the card. */
 X86_UC_TEXT(ss_xfer) static bool ss_xfer(FILE *f, void *p, uint32_t n, int wr)
@@ -5130,8 +5190,7 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     for (uint32_t s = 0; s < X86_PGF_RING_SLOTS; s++)
         if (x86_pgf_slot_live(s))
             h.pgf_slots++;
-    if (pgf_high_water > XMS_FILE_BASE)
-        h.xms_bytes = pgf_high_water - XMS_FILE_BASE;
+    h.xms_bytes = xms_high;
 
     f = abi->fopen(path, "wb");
     if (!f) { x86_ss_errors++; return false; }
@@ -5152,11 +5211,11 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     }
     /* The XMS store in one sequential pass: with FF_USE_FASTSEEK 0 every
        seek walks the cluster chain from byte zero. */
-    if (h.xms_bytes && ss_pgf_seek(XMS_FILE_BASE) != 0)
+    if (h.xms_bytes && ss_xms_seek0() != 0)
         goto out;
     for (uint32_t o = 0; o < h.xms_bytes; o += sizeof buf) {
         uint32_t n = h.xms_bytes - o < sizeof buf ? h.xms_bytes - o : sizeof buf;
-        uint32_t got = (uint32_t)abi->fread(buf, 1, n, pgf_fp);
+        uint32_t got = (uint32_t)abi->fread(buf, 1, n, xms_fp);
         if (got < n)
             memset(buf + got, 0, n - got);      /* sparse: unwritten = 0s */
         abi->wdog_refresh();
@@ -5239,14 +5298,16 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
                 || abi->fwrite(buf, 1, sizeof buf, pgf_fp) != sizeof buf)
                 ok = false;
     }
-    if (ok && h.xms_bytes && ss_pgf_seek(XMS_FILE_BASE) != 0)
+    if (ok && h.xms_bytes && ss_xms_seek0() != 0)
         ok = false;
     for (uint32_t o = 0; o < h.xms_bytes && ok; o += sizeof buf) {
         uint32_t n = h.xms_bytes - o < sizeof buf ? h.xms_bytes - o : sizeof buf;
         abi->wdog_refresh();
-        if (abi->fread(buf, 1, n, f) != n || abi->fwrite(buf, 1, n, pgf_fp) != n)
+        if (abi->fread(buf, 1, n, f) != n || abi->fwrite(buf, 1, n, xms_fp) != n)
             ok = false;
     }
+    if (ok && h.xms_bytes > xms_high)
+        xms_high = h.xms_bytes;
     abi->fclose(f);
 
     x86_io_ss_loaded();

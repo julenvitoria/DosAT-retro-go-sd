@@ -608,6 +608,26 @@ RAM, not of CPU, and no rule in this section changes that. What would is the
 project's original design -- read-mostly pages backed by memory-mapped NOR,
 which needs no frame at all (`X86_NOR_SNAP` is compiled out today).
 
+### 9b'. XMS in its own file (2026-12-02)
+
+XMS lived in the pagefile from byte 8 MB on, and the firmware builds FatFs with
+`FF_USE_FASTSEEK 0`: a seek that is not forward of the handle's current
+cluster walks the chain from the START of the file. Doom's demo spent 258 ms of
+every second in `fseek` alone (`xms_us_seek`, split out of `xms_us_read`/
+`_write` for this), 42% of its XMS time. XMS is now `x86xms.swp` beside
+`x86page.swp`, at offset 0, with its own handle (`xms_file()`); savestates
+read and write it in the same format.
+
+| Doom demo, 30 s on the console | pagefile + 8 MB | own file |
+|---|---|---|
+| `xms_us_seek` | 258 ms/s | 138 ms/s |
+| XMS read / written | 280 / 84 KB/s | 367 / 100 KB/s |
+| card time per KB moved | 1.70 ms | 1.30 ms |
+
+Still ~0.28 M insns/s: the card is ~62% of the time either way. What is left
+of the seek is the walk inside XMS itself; more read handles positioned in
+different zones would shorten it (the firmware allows 6 open files).
+
 ### 9c. No SHRINK that cannot shrink (`a0900b2`)
 
 The video side answers `X86_PG_POLICY_SHRINK` by returning the whole loan and
