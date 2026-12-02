@@ -21,6 +21,7 @@
 #include "x86_pager.h"       /* X86_PG_SIZE -- the granule XMS moves split on */
 #include "x86_modules.h"
 #include "x86_ems.h"          /* x86_ems_present() -- gates the EMMXXXX0 open */
+#include "x86_cd.h"           /* drive D: when a title has a CD image */
 #include "lib/FatFs/ff.h"
 
 /*
@@ -419,6 +420,11 @@ uint16_t x86_dos_psp(void) { return psp_seg; }
 #define DOS_MAX_FILES 16
 static FIL dos_files[DOS_MAX_FILES];
 static uint8_t dos_file_used[DOS_MAX_FILES];
+/* A slot is 1 for a FatFs file on the hard disk, 2 for a file on the CD
+   (x86_cd.c), whose state then lives in the FIL's storage. */
+#define DOS_SLOT_FAT 1u
+#define DOS_SLOT_CD  2u
+
 
 static int handle_alloc(void)
 {
@@ -432,7 +438,7 @@ static int handle_alloc(void)
 X86_UC_TEXT(x86_dos_ss_sync) void x86_dos_ss_sync(void)
 {
     for (unsigned i = 0; i < DOS_MAX_FILES; i++)
-        if (dos_file_used[i])
+        if (dos_file_used[i] == DOS_SLOT_FAT)
             (void)f_sync(&dos_files[i]);
     x86_vga_ega_ss_save();          /* the virtual card's table rides in the image */
 }
@@ -441,8 +447,31 @@ static FIL *handle_get(uint16_t h)
 {
     if (h < 5 || h - 5 >= DOS_MAX_FILES)
         return NULL;
-    return dos_file_used[h - 5] ? &dos_files[h - 5] : NULL;
+    return dos_file_used[h - 5] == DOS_SLOT_FAT ? &dos_files[h - 5] : NULL;
 }
+
+int x86_dos_slot_alloc_cd(void)
+{
+    int s = handle_alloc();
+    if (s >= 0)
+        dos_file_used[s] = DOS_SLOT_CD;
+    return s;
+}
+
+void x86_dos_slot_free(int slot)
+{
+    if (slot >= 0 && slot < DOS_MAX_FILES)
+        dos_file_used[slot] = 0;
+}
+
+void *x86_dos_slot_cd(uint16_t h)
+{
+    if (h < 5 || h - 5 >= DOS_MAX_FILES || dos_file_used[h - 5] != DOS_SLOT_CD)
+        return NULL;
+    return &dos_files[h - 5];
+}
+
+uint32_t x86_dos_dta(void) { return dta_lin; }
 
 /*
  * Character devices.
@@ -634,7 +663,7 @@ static void dos_path_from_guest(uint32_t lin, char *out, unsigned max)
 static char dos_up(char c) { return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
 
 /* Expand "NAME.EXT" into the 11-character padded field DOS compares in. */
-static void dos_83_field(const char *s, char out[11])
+void dos_83_field(const char *s, char out[11])
 {
     unsigned i = 0;
     memset(out, ' ', 11);
@@ -650,7 +679,7 @@ static void dos_83_field(const char *s, char out[11])
 }
 
 /* Same, but '*' fills the remainder of its own field with '?'. */
-static void dos_83_pattern(const char *s, char out[11])
+void dos_83_pattern(const char *s, char out[11])
 {
     unsigned i = 0;
     memset(out, ' ', 11);
@@ -669,7 +698,7 @@ static void dos_83_pattern(const char *s, char out[11])
     }
 }
 
-static int dos_83_match(const char pat[11], const char name[11])
+int dos_83_match(const char pat[11], const char name[11])
 {
     for (unsigned i = 0; i < 11; i++)
         if (pat[i] != '?' && pat[i] != name[i])
@@ -1362,7 +1391,8 @@ static void dos_close_all(void)
 {
     for (int i = 0; i < DOS_MAX_FILES; i++)
         if (dos_file_used[i]) {
-            f_close(&dos_files[i]);
+            if (dos_file_used[i] == DOS_SLOT_FAT)
+                f_close(&dos_files[i]);
             dos_file_used[i] = 0;
         }
 }
@@ -1394,7 +1424,8 @@ static int dos_terminate(uint16_t code, int keep)
            after the EXEC. */
         for (int i = 0; i < DOS_MAX_FILES; i++)
             if (dos_file_used[i] && !(fr->files & (1u << i))) {
-                f_close(&dos_files[i]);
+                if (dos_file_used[i] == DOS_SLOT_FAT)
+                    f_close(&dos_files[i]);
                 dos_file_used[i] = 0;
             }
 
@@ -1978,7 +2009,7 @@ static int dos_sysvars(void)
     sv_wfar(p, b + 0x1A, 0xFFFF, 0xFFFF);       /* FCB table    */
     sv_w16 (p, b + 0x1E, 0);                    /* protected FCBs */
     sv_w8  (p, b + 0x20, 1);                    /* block devices  -- REAL */
-    sv_w8  (p, b + 0x21, 1);                    /* LASTDRIVE      -- REAL */
+    sv_w8  (p, b + 0x21, x86_cd_letter ? x86_cd_letter + 1u : 1u); /* LASTDRIVE */
 
     /* The NUL device header. A real header, and a chain that really does end. */
     sv_wfar(p, b + 0x22, 0xFFFF, 0xFFFF);       /* next driver: none */
@@ -2406,6 +2437,11 @@ static int dos_int21_dispatch(uint8_t func)
     uint16_t dx = (uint16_t)r[2];
     uint16_t cx = (uint16_t)r[1];
     uint16_t bx = (uint16_t)r[3];
+
+    /* Drive D: when the title has a CD image (x86_cd.c): its paths, its
+       handles and its drive number are answered there, everything else here. */
+    if (x86_cd_letter && x86_cd_int21(func))
+        return 1;
 
     switch (func) {
     case 0x00:

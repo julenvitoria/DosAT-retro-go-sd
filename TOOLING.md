@@ -67,7 +67,7 @@ change**, and read what it prints even when it passes.
 | gated | against |
 |---|---|
 | `__CORE_ITCM_CODE_END__` | `itcm_code_end_max` in `tests/budgets.json` |
-| `__CORE_BSS_END__` | `core_bss_end_max` — RAM_EMU overshoot is SILENT (`guest_ram` NULL, `core_ready` 0, a black frame loop). Three instrumented builds have died of it |
+| `__CORE_BSS_END__` | `core_bss_end_max` — RAM_EMU overshoot is SILENT (`guest_ram` NULL, `core_ready` 0, a black frame loop). Three instrumented builds have died of it. Measured at `__MOD_CD_START__`: the pool start of every title that keeps all modules but has no `[cd] image`. The CD module (x86_cd.h) is reported on its own line as what a CD title pays on top |
 | pager frames implied by `__CORE_BSS_END__` | `frames_implied_min` |
 | `docs/07`'s generated block | `gen_opcode_coverage.py --check`, so the table cannot rot again |
 | `docs/07`/`STATUS`/`PLAN`/`CLAUDE` PROSE | same `--check`: a hand-written "`8D` is unimplemented" next to a generated "reached" now FAILS |
@@ -1776,7 +1776,8 @@ python3 scripts/sdcard.py --probe                      # device, over the probe
 
 Same content, three destinations. Lays down `sd_content` (fonts/lang/bios),
 `/cores/<name>.bin`, `/roms/<dir>/<rom>.dsk` + sidecars (a title's `.cfg` goes
-to `/cores/dosat/`, where the core reads it), and a `/CONFIG` that
+to `/cores/dosat/`, where the core reads it; a `.iso`/`.cue`/`.bin` of the same
+name -- its CD image -- goes beside the `.dsk`), and a `/CONFIG` that
 preselects the ROM and disables idle standby.
 
 ### `verify_placement.py` — check the target matches the build
@@ -2099,6 +2100,32 @@ python3 tests/test_dos.py --negative     # 13 controls: rollback, largest,
                                          # x86_dos_execs stays 0 and the arena
                                          # is untouched -- an overlay is not a
                                          # process and allocates nothing.
+python3 tests/test_cd.py                 # THE CD DRIVE (x86_cd.c), tier 1. An
+                                         # ISO 9660 image built by
+                                         # scripts/common/iso9660.py, served as
+                                         # .iso, raw MODE1 .bin and raw MODE2
+                                         # .bin; guest code (tests/guest/
+                                         # cdtest.asm, assembled with nasm)
+                                         # drives MSCDEX (1500/150B/150C/150D/
+                                         # 1508/1510) and INT 21h on D: (open,
+                                         # read across a sector, seek, find,
+                                         # chdir, getcwd, 0Eh/19h, 36h, 4409h,
+                                         # and the refusals: write = 5) with a
+                                         # FAT12 floppy underneath, so C: and
+                                         # D: in one program are told apart.
+                                         # Negative control: a blank image must
+                                         # not mount and MSCDEX must be absent.
+python3 tests/test_cd_retrogo.py [--cue] # Tier 2: the real core under retro-go,
+                                         # a card with CDCOPY.dsk + CDCOPY.cfg
+                                         # (`[cd] image`) + the image as a
+                                         # sidecar (.iso, or .cue + MODE1 .bin
+                                         # with --cue). The guest (tests/guest/
+                                         # cdcopy.asm) parks with AX=C0DEh and
+                                         # BX = the byte sum of what it read
+                                         # from D:; also prints x86_cd_mount_rc,
+                                         # x86_cd_calls/reads and cd_seeks.
+                                         # Scratch in build/run/cdt-*, deleted
+                                         # unless --keep-temp.
 python3 tests/test_sound.py              # FOUR ARMS, all driven by GUEST code.
                                          # The third is FM SYNTHESIS: guest code
                                          # programs one voice through OUT
@@ -3049,6 +3076,7 @@ Importable support only — no CLIs.
 | `probe_acc.py` | Host side of the probe accumulator: locate `x86_probe`, ask the target to reset it, read it back, and JOIN runtime evidence with the expectations table into one status per row. The precedence rule is the module's whole correctness argument — **runtime evidence wins**, and the table only classifies calls the target says WERE answered. Layout mirrors `x86_probe.h` |
 | `probe_expect.py` | The curated "what SHOULD we have returned" table — RBIL-shaped (vector, AH, subfunction, what a real BIOS/DOS does) plus what OUR handler does about it. This is the oracle, and the module docstring records why it is a table rather than a port-capable `refdos.py` or a DOSBox capture |
 | `watchpoint.py` | Z2/Z3 data watchpoints over the GDB remote protocol, and the unsolicited stop reply that follows a resume |
+| `iso9660.py` | `build_iso(files)` builds an ISO 9660 image in memory (level-1 names with `;1`, nested directories, PVD, path tables) and `to_raw(iso, mode)` turns it into raw 2,352-byte MODE1/MODE2 sectors, so `test_cd.py` and `test_cd_retrogo.py` know every byte of the disc without genisoimage |
 | `fat12.py` | Builds a 64 KB FAT12 volume in memory with named files and known contents. A test that asserts on a shipped `.dsk` is asserting on someone else's data; this lets `test_dos.py` write the bytes it then expects to read back |
 | `dosimage.py` | FAT12 reader + MZ loader that mirrors `x86_dos_exec`, so a reference emulator starts from OUR entry state |
 | `refx86.py` | Unicorn run of that image, sampled like the target's own sampler |

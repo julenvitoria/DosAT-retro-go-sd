@@ -170,8 +170,12 @@ def measure(elf):
     # With optional modules (x86_modules.h) the image ENDS in start-up code
     # that mods_claim() hands to the guest before the pool is claimed, so the
     # pool of a title that keeps every module starts at __MOD_ONCE_START__.
-    # That is the worst case a cfg can produce, and the number to gate.
-    bss_end = syms.get("__MOD_ONCE_START__", syms["__CORE_BSS_END__"])
+    # That is the worst case a cfg can produce, and the number to gate --
+    # EXCEPT the CD drive (x86_cd.h), the last module: only a title whose .cfg
+    # names a disc image keeps it, so it is gated as what EVERY OTHER title
+    # pays, __MOD_CD_START__, and its own size is reported beside it.
+    bss_end = syms.get("__MOD_CD_START__",
+                       syms.get("__MOD_ONCE_START__", syms["__CORE_BSS_END__"]))
     ram_end = syms["__RAM_EMU_END__"]
     headroom = ram_end - bss_end
     return {
@@ -183,6 +187,8 @@ def measure(elf):
         # UPPER BOUND -- see the module docstring.
         "frames_implied": max(0, headroom // PG_STRIDE),
         "frames_wanted_bytes": PG_FULL_FRAMES * PG_STRIDE,
+        "cd_module_bytes": (syms["__MOD_ONCE_START__"] - syms["__MOD_CD_START__"]
+                            if "__MOD_CD_START__" in syms else 0),
     }
 
 

@@ -271,6 +271,11 @@ typedef enum {
        What they are for is a driver that stays resident (AH=31h) for the
        game: Rick Dangerous II's AdLib is `SOUND.COM`. */
     X86_STR_PRE   = 3,
+    /* A CD image to mount as drive D: (x86_cd.h), `[cd] image = GAME.ISO`:
+       a .iso, a raw .bin or the .cue that names one. Relative to the folder
+       of the .dsk, or rooted with a leading /. Unset, the CD module's code is
+       guest memory (x86_modules.h). */
+    X86_STR_CD    = 4,
     X86_STR_COUNT
 } x86_setting_str_id_t;
 

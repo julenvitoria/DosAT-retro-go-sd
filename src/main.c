@@ -55,6 +55,7 @@
 #include "x86_xms.h"
 #include "x86_ems.h"
 #include "x86_modules.h"
+#include "x86_cd.h"       /* drive D: from a CD image (optional module) */
 #include "x86_settings.h" /* per-title settings: the format and the policy   */
 #include "x86_cfg.h"      /* per-title settings: the DOSBox-syntax .cfg      */
 #include "x86_pad.h"      /* per-title [gamepad] mapping + typematic repeat  */
@@ -121,6 +122,7 @@ static int mount_guest_disk(void);
    is the only thing that WRITES them; app_main() only has to load them, and it
    has to do it before emulator_loop() (see the call site). */
 static void settings_load(void);
+static void cd_mount_image(void);
 
 /* The interpreter dereferences these; it never references the symbols
  * directly, which is what lets one assembly source serve both builds. */
@@ -1559,6 +1561,9 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
        mount_guest_disk(), and it must not move below emulator_loop(), which
        never returns. */
     settings_load();
+    /* The CD image, once the .cfg has named it: drive D: (x86_cd.h). */
+    if (x86_mod_cd)
+        cd_mount_image();
     emulator_loop(abi);
 }
 
@@ -1753,6 +1758,137 @@ static int sd_sector_write(void *ctx, const void *src, uint32_t offset,
     X86_ZONE_EXIT();
     if (rc != 0) dsk_errors++;
     return rc;
+}
+
+/* ===========================================================================
+ * THE CD IMAGE behind drive D: (x86_cd.h). `[cd] image = ` names a .iso, a raw
+ * .bin, or the .cue that names the .bin; a relative name is looked for beside
+ * the .dsk. One handle, held open; a read at the position the last one ended
+ * skips the fseek, which matters because the firmware's fseek walks the
+ * cluster chain from the start of the file (FF_USE_FASTSEEK 0) and a CD image
+ * is hundreds of MB. All of it is CD-module code (X86_CD_TEXT).
+ *
+ * cd_us_seek / cd_us_read / cd_seeks split the cost on the console, the way
+ * dsk_us_* does for the .dsk.
+ */
+static FILE *cd_fp;
+static uint32_t cd_fpos;
+volatile uint32_t cd_us_seek, cd_us_read, cd_seeks, cd_errors;
+static volatile uint32_t cd_seek_us_worst, cd_read_us_worst;
+volatile int32_t x86_cd_mount_rc = 1;       /* 1 = none asked; 0 mounted; <0 why not */
+
+X86_CD_TEXT(cd_image_read) static int cd_image_read(uint32_t off, void *dst, uint32_t n)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    int rc = -1;
+    if (!cd_fp)
+        return -1;
+    X86_ZONE_ENTER(X86_ZONE_DISK);
+    uint32_t t0 = DWT_CYCCNT;
+    if (off == cd_fpos || abi->fseek(cd_fp, (long)off, SEEK_SET) == 0) {
+        uint32_t t1 = DWT_CYCCNT;
+        if (off != cd_fpos) {
+            cd_seeks++;
+            pgf_acc(&cd_us_seek, &cd_seek_us_worst, t1 - t0);
+        }
+        if (abi->fread(dst, 1, n, cd_fp) == n)
+            rc = 0;
+        pgf_acc(&cd_us_read, &cd_read_us_worst, DWT_CYCCNT - t1);
+    }
+    X86_ZONE_EXIT();
+    cd_fpos = rc == 0 ? off + n : 0xFFFFFFFFu;
+    if (rc != 0)
+        cd_errors++;
+    return rc;
+}
+
+/* `name` resolved against the folder of `base` (a path with a '/'), unless it
+   is rooted. 0 when it fits. */
+X86_CD_TEXT(cd_join) static int cd_join(char *out, size_t cap, const char *base, const char *name)
+{
+    size_t dir = 0, nl = strlen(name);
+    if (name[0] != '/') {
+        for (size_t i = 0; base[i]; i++)
+            if (base[i] == '/')
+                dir = i + 1;
+    }
+    if (dir + nl + 1 > cap)
+        return -1;
+    memcpy(out, base, dir);
+    memcpy(out + dir, name, nl + 1);
+    return 0;
+}
+
+/* The .bin a .cue's first FILE line names, joined to the .cue's folder. */
+X86_CD_TEXT(cd_cue_bin) static int cd_cue_bin(const char *cue, char *out, size_t cap)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    char buf[512], name[96];
+    FILE *f = abi->fopen(cue, "rb");
+    if (!f)
+        return -2;
+    size_t n = abi->fread(buf, 1, sizeof(buf) - 1, f);
+    abi->fclose(f);
+    buf[n] = 0;
+    for (char *p = buf; *p; p++) {
+        if ((p == buf || p[-1] == '\n' || p[-1] == ' ' || p[-1] == '\t')
+            && (p[0] | 32) == 'f' && (p[1] | 32) == 'i' && (p[2] | 32) == 'l'
+            && (p[3] | 32) == 'e' && p[4] == ' ') {
+            p += 5;
+            while (*p == ' ')
+                p++;
+            char end = ' ';
+            if (*p == '"') { end = '"'; p++; }
+            size_t k = 0;
+            while (*p && *p != end && *p != '\r' && *p != '\n' && k < sizeof(name) - 1)
+                name[k++] = *p++;
+            name[k] = 0;
+            /* A .cue written on Windows may name the file with a folder. */
+            const char *b = name;
+            for (const char *q = name; *q; q++)
+                if (*q == '\\' || *q == '/')
+                    b = q + 1;
+            return cd_join(out, cap, cue, b);
+        }
+    }
+    return -3;
+}
+
+X86_CD_TEXT(cd_mount_image) static void cd_mount_image(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    char path[160], bin[160];
+    const char *img = x86_settings_str(X86_STR_CD);
+    size_t l;
+
+    if (!x86_mod_cd || !img[0])
+        return;
+    if (cd_fp) {
+        abi->fclose(cd_fp);
+        cd_fp = NULL;
+    }
+    x86_cd_unmount();
+    if (cd_join(path, sizeof(path), dsk_path, img) != 0) {
+        x86_cd_mount_rc = -1;
+        return;
+    }
+    l = strlen(path);
+    if (l > 4 && path[l - 4] == '.' && (path[l - 3] | 32) == 'c'
+        && (path[l - 2] | 32) == 'u' && (path[l - 1] | 32) == 'e') {
+        int rc = cd_cue_bin(path, bin, sizeof(bin));
+        if (rc != 0) {
+            x86_cd_mount_rc = rc;
+            return;
+        }
+        strcpy(path, bin);
+    }
+    cd_fp = abi->fopen(path, "rb");
+    cd_fpos = 0xFFFFFFFFu;
+    if (!cd_fp) {
+        x86_cd_mount_rc = -4;
+        return;
+    }
+    x86_cd_mount_rc = x86_cd_mount(cd_image_read, 3) == 0 ? 0 : -5;
 }
 
 /* ===========================================================================
@@ -3258,7 +3394,7 @@ volatile uint32_t sound_opl_bytes = 0;    /* bytes the FM chip was given, 0 = no
 
 X86_UC_BSS(x86_mods_freed) volatile uint32_t x86_mods_freed;   /* bytes */
 extern uint8_t __MOD_XMS_START__[], __MOD_FPU_START__[], __MOD_SB_START__[], __MOD_EMS_START__[],
-               __MOD_ONCE_START__[];
+               __MOD_CD_START__[], __MOD_ONCE_START__[];
 
 X86_ONCE_TEXT static void mods_claim(void)
 {
@@ -3275,6 +3411,10 @@ X86_ONCE_TEXT static void mods_claim(void)
         return;
     strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
     x86_cfg_parse(NULL, 0, &res);
+    /* No CD image named, no CD code: the default here is OFF, unlike the
+       others -- a title with no .cfg has no disc. */
+    x86_mod_cd = 0;
+    end = (uint32_t)__MOD_CD_START__;
     if (settings_path(path, sizeof(path), ".cfg") == 0
         && (n = settings_slurp(path, cfgbuf, sizeof(cfgbuf))) != 0
         && x86_cfg_parse(cfgbuf, (unsigned long)n, &res) == X86_CFG_OK) {
@@ -3284,10 +3424,16 @@ X86_ONCE_TEXT static void mods_claim(void)
         const int sb_said  = x86_settings_base_is_set(X86_SET_SB);
         const int fpu_said = x86_settings_base_is_set(X86_SET_FPU);
         const int ems_said = x86_settings_base_is_set(X86_SET_EMS_KB);
+        const int cd_said  = x86_settings_str(X86_STR_CD)[0] != 0;
 
         x86_settings_reset();
-        /* Tail first: a module goes only when every one after it has gone. */
-        if (ems_said && !x86_settings_get(X86_SET_EMS_KB)) {
+        /* Tail first: a module goes only when every one after it has gone.
+           The CD is the tail: a title with a disc image keeps every module. */
+        if (cd_said) {
+            x86_mod_cd = 1;
+            end = (uint32_t)__MOD_ONCE_START__;
+        }
+        if (!cd_said && ems_said && !x86_settings_get(X86_SET_EMS_KB)) {
             x86_mod_ems = 0;
             end = (uint32_t)__MOD_EMS_START__;
             if (sb_said && !x86_settings_get(X86_SET_SB)) {
@@ -5266,7 +5412,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         memcpy(kept + used, keep[i].p, keep[i].n);
         used += keep[i].n;
     }
-    FILE *live_dsk = dsk_fp, *live_dsk2 = dsk_fp2, *live_pgf = pgf_fp;
+    FILE *live_dsk = dsk_fp, *live_dsk2 = dsk_fp2, *live_pgf = pgf_fp, *live_cd = cd_fp;
     dsk_menu_t *live_menu = dsk_menu;
     uint32_t live_tick = tick_last_ms, live_rate = rate_window_ms;
     uint32_t live_adma = audio_dma_last, live_frames = audio_frames;
@@ -5280,6 +5426,10 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
             ok = false;
 
     dsk_fp = live_dsk; dsk_fp2 = live_dsk2; pgf_fp = live_pgf;
+    cd_fp = live_cd;                    /* this session's handle on the image */
+    cd_fpos = 0xFFFFFFFFu;
+    if (x86_mod_cd)
+        x86_cd_ss_loaded();             /* its sector cache is this session's too */
     dsk_menu = live_menu;
     tick_last_ms = live_tick; rate_window_ms = live_rate;
     audio_dma_last = live_adma; audio_frames = live_frames; audio_dma_seen = live_aseen;

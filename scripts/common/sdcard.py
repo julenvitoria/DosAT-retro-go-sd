@@ -189,7 +189,8 @@ def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
         base = os.path.splitext(one)[0]
         manager.push_file(one, f"roms/{rom_dir}/{os.path.basename(one)}")
         if sidecars:
-            for ext in (".cfg", ".dosmeta", ".jpg"):
+            # .iso/.cue/.bin: a CD image the .cfg names (`[cd] image`).
+            for ext in (".cfg", ".dosmeta", ".jpg", ".iso", ".cue", ".bin"):
                 if os.path.exists(base + ext):
                     # the core reads a title's .cfg from /cores/dosat/
                     where = CFG_DIR if ext == ".cfg" else f"roms/{rom_dir}"

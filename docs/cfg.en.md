@@ -126,7 +126,8 @@ DOS, so it takes two things from this section:
   sound
   rick2
   ```
-- `mount`, `imgmount`, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
+- `imgmount d GAME.iso -t iso` (or `-t cdrom`) puts the CD in: see [`[cd]`](#cd).
+- `mount`, other `imgmount`s, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
   are ignored without an error, so a DOSBox `[autoexec]` can be pasted in.
 
 Without `[autoexec]`, the `.dsk`'s `AUTOEXEC.BAT` decides.
@@ -136,6 +137,33 @@ program), `args` (its parameters), `cwd` (the folder), `pre` (with `entry`:
 programs to run first, separated by `;`, e.g. `pre = sound`) and `use_cmdtail`
 (`true`/`false`: whether the parameters in the game's `AUTOEXEC.BAT` are passed
 when the `.cfg` gives none).
+
+### `[cd]`
+
+CD-ROM drive. The game sees a drive **D:** with the disc in it, and the
+MSCDEX that announces it, as on a PC with a CD reader.
+
+| Key | Values | What it does |
+|---|---|---|
+| `image` | file name | The disc image: an `.iso`, or the `.cue` of a `.cue`/`.bin` pair. Looked for in the same folder as the `.dsk` (e.g. `/roms/dos/`); with a leading `/`, a full path on the card. |
+
+```ini
+[cd]
+image = MYGAME.cue
+```
+
+DOSBox's own line in `[autoexec]` works as it is too:
+`imgmount d "C:\games\MYGAME.cue" -t iso` (only the file name of the path is
+used).
+
+- The CD is **read-only**, like a real one.
+- The usual way is to install the game on the `.dsk` (C:) and leave the big
+  data (videos, voices, music) on the CD. The game's program must be on the
+  `.dsk`: a program cannot be started from D: yet.
+- **CD audio tracks do not play** (the game believes they do).
+- `.bin` images of MODE1 or MODE2 data tracks.
+- It costs about 6.5 KB of memory, which **only games with `[cd]` lose**:
+  without the key that memory is the game's.
 
 ### `[gamepad]`
 

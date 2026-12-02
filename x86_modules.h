@@ -4,7 +4,8 @@
  * below (dos_core.ld, .mods); the guest's frame pool starts where the last
  * NEEDED one ends, so a module nobody asked for becomes guest memory.
  *
- * The order is XMS, x87, Sound Blaster, EMS: EMS is the one most titles do
+ * The order is XMS, x87, Sound Blaster, EMS, CD: the CD drive is code only a
+ * title with a disc image (`[cd] image`) runs, so it goes first; EMS is the one most titles do
  * without (`ems = false`), then the SB (`sbtype = none`), then the x87 (`fpu =
  * false`); XMS, which every DOS/4GW title needs, goes last.
  *
@@ -22,5 +23,7 @@
 /* Start-up code that runs once before the pool is claimed and is never called
    again: last in the image and always given to the guest. */
 #define X86_ONCE_TEXT __attribute__((section(".mods_once"), noinline))
-extern uint8_t x86_mod_xms, x86_mod_fpu, x86_mod_sb, x86_mod_ems; /* 1 = its code is there */
+extern uint8_t x86_mod_xms, x86_mod_fpu, x86_mod_sb, x86_mod_ems, x86_mod_cd; /* 1 = its code is there */
+/* Code of the CD module outside x86_cd.o (src/main.c's image reader). */
+#define X86_CD_TEXT(name) __attribute__((section(".mods_cd." #name), noinline))
 #endif

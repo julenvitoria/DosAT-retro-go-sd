@@ -162,6 +162,8 @@ static const x86_cfg_key_t x86_cfg_keys[] = {
     { "args",         NULL,   X86_STR_ARGS,        X86_CFG_T_STR  },
     { "cwd",          NULL,   X86_STR_CWD,         X86_CFG_T_STR  },
     { "pre",          NULL,   X86_STR_PRE,         X86_CFG_T_STR  },
+    /* The CD drive: `[cd] image = GAME.CUE` (x86_cd.h). */
+    { "image",        "cd",   X86_STR_CD,          X86_CFG_T_STR  },
     { "use_cmdtail",  NULL,   X86_SET_USE_CMDTAIL, X86_CFG_T_BOOL },
     /* No x87 (X86_SET_FPU): its code becomes guest memory. */
     { "fpu",          "cpu",  X86_SET_FPU,         X86_CFG_T_BOOL },
@@ -363,6 +365,7 @@ static int cfg_val_memkb(const unsigned char *v, const unsigned char *v_end,
  *
  *   `cd <path>`      the working directory. Also `cd\path`, which is what a
  *                    real AUTOEXEC.BAT is full of.
+ *   `imgmount d X.ISO -t iso` (or `-t cdrom`): the CD image, `[cd] image`.
  *   an inert verb    `mount`, `imgmount`, `echo`, `@echo`, `cls`, `pause`,
  *                    `exit`, `set`, `keyb`, `loadhigh`/`lh`, or a bare drive
  *                    letter like `c:`. IGNORED, and deliberately not counted as
@@ -402,6 +405,46 @@ static int cfg_autoexec_inert(const unsigned char *s, const unsigned char *e)
         if (cfg_verb(s, e, verbs[i]))
             return 1;
     return 0;
+}
+
+/*
+ * `imgmount d GAME.ISO -t iso` (or `-t cdrom`): DOSBox's way to put a disc in
+ * the drive, and the one `mount`/`imgmount` line this core can act on -- the
+ * image becomes `[cd] image` (x86_cd.h). DOSBox names a HOST path there
+ * ("C:\juegos\x\GAME.CUE"), which means nothing on the card, so only the
+ * file name is kept: the image is looked for beside the .dsk. 1 = taken,
+ * 0 = not a CD imgmount (left to the inert list), -1 = refused.
+ */
+static int cfg_autoexec_imgmount(const unsigned char *s, const unsigned char *e)
+{
+    const unsigned char *p = cfg_verb(s, e, "imgmount"), *f, *fe, *b;
+    int cd = 0;
+
+    if (!p)
+        return 0;
+    while (p < e && cfg_is_space(*p)) p++;
+    while (p < e && !cfg_is_space(*p)) p++;          /* the drive letter */
+    while (p < e && cfg_is_space(*p)) p++;
+    f = p;
+    if (f < e && *f == '"') {
+        fe = ++f;
+        while (fe < e && *fe != '"') fe++;
+    } else {
+        fe = f;
+        while (fe < e && !cfg_is_space(*fe)) fe++;
+    }
+    for (p = fe; p + 2 < e; p++)
+        if (p[0] == '-' && cfg_lower(p[1]) == 't' && cfg_is_space(p[2])) {
+            const unsigned char *t = p + 2;
+            while (t < e && cfg_is_space(*t)) t++;
+            cd = cfg_verb(t, e, "iso") || cfg_verb(t, e, "cdrom");
+        }
+    if (!cd || f == fe)
+        return 0;
+    for (b = p = f; p < fe; p++)
+        if (*p == '\\' || *p == '/' || *p == ':')
+            b = p + 1;
+    return x86_settings_str_set(X86_STR_CD, (const char *)b, (unsigned long)(fe - b)) ? 1 : -1;
 }
 
 /* Split [s, e) into a first word and a tail, and store them as entry and args.
@@ -532,6 +575,16 @@ x86_cfg_status_t x86_cfg_parse(const unsigned char *buf, unsigned long len,
                here. A DOS command line may legitimately contain both, and
                cutting one in half to honour a syntax that does not apply in
                this section would be a data-loss bug rather than a parse. */
+            {
+                int m = cfg_autoexec_imgmount(buf + ls, buf + le);
+                if (m > 0) { r.applied++; continue; }
+                if (m < 0) {
+                    if (r.bad_value == 0)
+                        cfg_keep(r.first_bad, buf + ls, buf + le);
+                    r.bad_value++;
+                    continue;
+                }
+            }
             if (cfg_autoexec_inert(buf + ls, buf + le))
                 continue;
             {

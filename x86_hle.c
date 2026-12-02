@@ -22,7 +22,8 @@
 #include "x86_xms.h"
 #include "x86_modules.h"
 
-uint8_t x86_mod_xms = 1, x86_mod_fpu = 1, x86_mod_sb = 1, x86_mod_ems = 1;
+uint8_t x86_mod_xms = 1, x86_mod_fpu = 1, x86_mod_sb = 1, x86_mod_ems = 1, x86_mod_cd = 1;
+#include "x86_cd.h"
 #include "x86_ems.h"
 #include "x86_mouse.h"
 #include "font8x8.h"
@@ -442,7 +443,11 @@ int x86_hle_dispatch(uint8_t vector)
         /* The multiplex interrupt. Only AX=43xx is answered; every other
            subfunction comes back with the guest's registers untouched, which is
            exactly what the bare IRET this replaces did. Do not widen this arm
-           without deciding what "absent" means for the subfunction you add. */
+           without deciding what "absent" means for the subfunction you add.
+           AH=15h is MSCDEX, there only while a CD image is mounted: absent, the
+           registers come back untouched -- BX=0 after AX=1500h, "no CD". */
+        if ((uint8_t)(cpu_state_ptr->regs[0] >> 8) == 0x15u)
+            return x86_cd_letter ? x86_cd_int2f() : 1;
         return x86_mod_xms ? x86_xms_int2f() : 1;
     case 0x33:
         /* The mouse driver (x86_mouse.h). Opt-in per title: with the .cfg not

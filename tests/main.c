@@ -10,6 +10,7 @@
 #include "../x86_pgfile.h"
 #include "../x86_xms.h"
 #include "../x86_ems.h"
+#include "../x86_cd.h"
 #include "../x86_profile.h"
 #include "../x86_osk.h"
 #include "../x86_opl.h"
@@ -7283,6 +7284,51 @@ static void dosfile_test_run(void)
 }
 
 /*
+ * CD-ROM self-test (tests/test_cd.py): drive D: and MSCDEX from GUEST code.
+ *
+ * The host writes three things before arming the flag: an ISO 9660 image (or
+ * its raw 2,352-byte form) into cdtest_img, a FAT12 floppy into dosfile_img
+ * (so the hard-disk path is live underneath and a C: request can be told
+ * apart from a D: one), and an assembled guest program at CDT_CODE. The
+ * program writes its results into guest memory; the host reads them there.
+ */
+/* The image lives in guest RAM the program never touches (0x80000 up): the
+   harness's own RAM_EMU has no 64 KB to spare. */
+#define CDT_IMG_OFF   0x80000u
+#define CDT_IMG_BYTES (64u * 1024u)
+volatile uint32_t cdtest_img_len;
+volatile uint32_t run_cdtest_flag = 0;
+volatile uint32_t cdtest_r[4];
+#define CDT_CODE 0x3000u
+
+static int cdtest_read(uint32_t off, void *dst, uint32_t n)
+{
+    if (off > cdtest_img_len || n > cdtest_img_len - off || cdtest_img_len > CDT_IMG_BYTES)
+        return -1;
+    memcpy(dst, test_ram + CDT_IMG_OFF + off, n);
+    return 0;
+}
+
+static void cdtest_run(void)
+{
+    static const uint8_t hle_vectors[] = {
+        0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21, 0x2F,
+    };
+    x86_video_init(cga_test_vram, cga_test_palette);
+    x86_video_set_aperture(vga_test_aperture, vga_test_pal);
+    x86_bios_init();
+    x86_hle_install(hle_vectors, sizeof(hle_vectors));
+    x86_bios_rom_install();
+    x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
+    cdtest_r[0] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+    cdtest_r[1] = (uint32_t)x86_cd_mount(cdtest_read, 3);
+    kbd_test_reset_cpu(CDT_CODE);
+    cdtest_r[2] = kbd_test_run_to_halt();
+    cdtest_r[3] = x86_cd_reads;
+    x86_cd_unmount();
+}
+
+/*
  * Load a real MZ .EXE through x86_dos_exec() and report where everything went.
  *
  * Deliberately reports rather than asserts: the host built the file, so the
@@ -7844,6 +7890,11 @@ void Reset_Handler(void) {
         if (run_dosfile_flag == 1) {
             dosfile_test_run();
             run_dosfile_flag = 0;
+        }
+
+        if (run_cdtest_flag == 1) {
+            cdtest_run();
+            run_cdtest_flag = 0;
         }
 
         if (run_dossys_flag == 1) {

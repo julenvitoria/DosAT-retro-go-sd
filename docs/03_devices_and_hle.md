@@ -32,6 +32,40 @@ To circumvent this, we will use **High-Level Emulation (HLE) for disk I/O**.
 Because guest disk I/O is routed through our HLE layer, we can strictly control SD card bandwidth. 
 We will implement an I/O arbiter that prioritizes reads/writes to our **Backend Pagefile** (used for COW memory swapping) over standard guest file I/O. This ensures that memory page faults are resolved with minimum latency, preventing CPU starvation.
 
+### The CD-ROM drive (x86_cd.c, 2026-12-02)
+Same HLE idea, one level up: no ATAPI, no MSCDEX driver code, no CDFS
+redirector. A title whose `.cfg` names `[cd] image` (or a DOSBox
+`imgmount d X -t iso` line) gets drive **D:** answered directly:
+
+- **MSCDEX** is INT 2Fh AH=15h (x86_hle.c routes it; absent unless mounted,
+  so `AX=1500h` leaves BX=0 on every other title). 00/01/02-05/08/0B/0C/0D
+  and the 10h device requests a game actually sends: IOCTL input 0/1/4/6/7/8/
+  9/0Ah/0Bh/0Ch/0Fh, READ LONG (HSG or Red Book), seek/play/stop/resume as
+  silent successes. The device header `MSCD001` sits at F000:F800, the BIOS
+  page's free stretch, with RETF entries.
+- **INT 21h** goes through `x86_cd_int21()` first; anything not on D: (another
+  letter, or no letter while C: is current) falls through to the hard-disk
+  path unchanged. The CD keeps its own CWD and its own "current drive" flag
+  (0Eh/19h); handles share the hard disk's 16 slots (kind 2, the file's
+  extent in the slot's FIL storage) so a C runtime's 20-entry handle table is
+  never overrun. Everything that writes answers 5, access denied.
+- **The image** is read through one callback, a byte range of the file:
+  `.iso` (2,048), raw `.bin` MODE1 (2,352 / +16) or MODE2 XA (2,352 / +24),
+  whichever has `CD001` at sector 16; a `.cue` names the `.bin`. On the core
+  it is the firmware's stdio, one handle held open, and a read at the position
+  the last one ended skips the fseek -- which matters, because the firmware's
+  fseek walks the cluster chain from the file start (FF_USE_FASTSEEK 0) and a
+  disc image is hundreds of MB. `cd_seeks` / `cd_us_seek` / `cd_us_read`
+  measure it on the console.
+- **Memory**: the module (code + a 2 KB sector buffer) is the LAST optional
+  module (x86_modules.h): a title with no `[cd]` gives its ~6.5 KB to the
+  guest, so nothing else pays for it. CD AUDIO is not played, and a program
+  cannot be EXEC'd from D: (mz_open is FatFs-only): stage 2, if a title needs
+  either.
+- Tests: `tests/test_cd.py` (tier 1, three layouts + a blank-image control),
+  `tests/test_cd_retrogo.py [--cue]` (tier 2, the real core reading the image
+  off the card).
+
 ## 4. Speaker and Sound Blaster
 
 ### 4a. What our titles ACTUALLY probe — measured, not assumed

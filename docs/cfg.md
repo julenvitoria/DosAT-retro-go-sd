@@ -130,7 +130,8 @@ su propio DOS, así que de esta sección toma dos cosas:
   sound
   rick2
   ```
-- `mount`, `imgmount`, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
+- `imgmount d JUEGO.iso -t iso` (o `-t cdrom`) pone el CD: ver [`[cd]`](#cd).
+- `mount`, otros `imgmount`, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
   se ignoran sin dar error, para poder pegar un `[autoexec]` de DOSBox.
 
 Sin `[autoexec]` manda el `AUTOEXEC.BAT` del `.dsk`.
@@ -140,6 +141,33 @@ Lo mismo se puede escribir con claves sueltas, en cualquier sección:
 (con `entry`: programas a ejecutar antes, separados por `;`, p. ej. `pre = sound`) y
 `use_cmdtail` (`true`/`false`: si se pasan los parámetros que traiga el
 `AUTOEXEC.BAT` del juego cuando el `.cfg` no pone ninguno).
+
+### `[cd]`
+
+Unidad de CD-ROM. El juego ve una unidad **D:** con el disco puesto, y el
+MSCDEX que la anuncia, igual que en un PC con lector de CD.
+
+| Clave | Valores | Qué hace |
+|---|---|---|
+| `image` | nombre de archivo | La imagen del disco: un `.iso`, o el `.cue` de una pareja `.cue`/`.bin`. Se busca en la misma carpeta que el `.dsk` (por ejemplo `/roms/dos/`); con una `/` delante, ruta completa de la tarjeta. |
+
+```ini
+[cd]
+image = MIJUEGO.cue
+```
+
+Vale también la línea de DOSBox en `[autoexec]`, tal cual:
+`imgmount d "C:\juegos\MIJUEGO.cue" -t iso` (de la ruta solo se usa el nombre
+del archivo).
+
+- El CD es **de solo lectura**, como uno de verdad.
+- Lo normal es instalar el juego en el `.dsk` (C:) y dejar en el CD los datos
+  grandes (vídeos, voces, músicas). El programa del juego tiene que estar en
+  el `.dsk`: todavía no se puede arrancar un programa desde D:.
+- Las pistas de **audio del CD no suenan** (el juego cree que suenan).
+- Imágenes `.bin` de datos MODE1 o MODE2 (las de PlayStation no, claro).
+- Ocupa unos 6,5 KB de memoria, que **solo pierden los juegos que ponen
+  `[cd]`**: sin la clave, esa memoria es del juego.
 
 ### `[gamepad]`
 
@@ -160,7 +188,8 @@ detrás**:
 
 | Orden | Parte | Se quita con | Tamaño |
 |---|---|---|---|
-| 4 (la primera que se libera) | EMS | `[dos] ems = false` | 2 KB |
+| 5 (siempre fuera si no se pide) | Unidad de CD | no poner `[cd]` | 6,5 KB |
+| 4 | EMS | `[dos] ems = false` | 2 KB |
 | 3 | Sound Blaster | `[sblaster] sbtype = none` | 3,7 KB |
 | 2 | Coprocesador | `[cpu] fpu = false` | 2,7 KB |
 | 1 | XMS | `[dos] xms = false` | 2,2 KB |
