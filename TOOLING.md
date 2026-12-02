@@ -2954,7 +2954,10 @@ python3 scripts/console_play.py restore-config       # LAST: verified byte for b
   `sweep` proves a title boots, not that it plays.
 - `panel` decodes with the CORE's palette (the LTDC CLUT RAM cannot be read
   back): a frame whose colours are wrong only on the panel still looks right
-  here. Judge colour by eye on the device.
+  here. Judge colour by eye on the device. The 256-entry table is used only
+  in modes 12h/13h; every other mode decodes with `core_clut` and its darkened
+  twins. (`vga_clut256` stays allocated after a 256-colour mode, and reading
+  it in text mode painted Dark Forces' DOS/4GW screen solid black.)
 - `status` and `offsav` start gnwmanager, which RESETS the console -- run them
   from the launcher. `offsav` is for the firmware's resume file: POWER pressed
   inside a game writes `/data/off.sav` and every later launch resumes it.

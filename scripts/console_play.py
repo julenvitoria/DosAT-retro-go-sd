@@ -353,11 +353,23 @@ def cmd_panel(a):
         clut_on = bool(cr & 0x10)
         pal, src = None, "RGB565 (CLUT off: retro-go's launcher or menu)"
         if clut_on:
+            # vga_clut256 is allocated once and STAYS allocated: in a mode that
+            # is not 256-colour it is a stale (often all-zero) table the panel
+            # does not scan, and using it painted Dark Forces' DOS/4GW text
+            # screen solid black. Same rule as screenshot.py: only 12h/13h.
             p = b.read_uint32(syms["vga_clut256"]) if "vga_clut256" in syms else 0
-            if p:
-                pal, src = b.read_memory(p, 1024), "core vga_clut256"
+            mode = (b.read_uint32(syms["x86_video_mode_byte"]) & 0xFF
+                    if "x86_video_mode_byte" in syms else 0x13)
+            if p and mode in (0x12, 0x13):
+                pal, src = b.read_memory(p, 1024), f"core vga_clut256 (mode {mode:02X}h)"
             else:
-                pal, src = b.read_memory(syms["core_clut"], 128), "core core_clut"
+                # The 32 entries the core hands lcd_set_clut(), and the
+                # firmware's twins at 32+i (60%), which the overlay dims with.
+                base = struct.unpack("<32I", bytes(b.read_memory(syms["core_clut"], 128)))
+                dark = [(((c >> 16) & 255) * 60 // 100) << 16 | (((c >> 8) & 255) * 60 // 100) << 8
+                        | ((c & 255) * 60 // 100) for c in base]
+                pal = struct.pack("<64I", *base, *dark)
+                src = f"core core_clut + darkened twins (mode {mode:02X}h)"
         pix = bytes(b.read_memory(cfbar, 320 * 240 * (1 if clut_on else 2)))
     finally:
         b.resume()
