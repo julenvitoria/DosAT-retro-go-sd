@@ -16,6 +16,7 @@
 #include "x86_pager.h"
 #include "x86_arena.h"
 #include "x86_cpu.h"
+#include "x86_modules.h"
 
 #ifndef X86_HMA_NEGCTL
 #define X86_HMA_NEGCTL 0        /* see the Makefile; 0 ships */
@@ -86,7 +87,9 @@ static uint8_t  *frame_hash;    /* 4 B per frame, see file_hash() */
 static uint16_t *frame_page;                /* which guest page holds it */
 static uint16_t *free_list;
 
-int x86_pager_set_tables(void *block, uint32_t bytes)
+/* Once, from app_init_once() before mods_claim(): the ONCE section, given to
+   the guest with the rest of start-up (x86_modules.h). */
+X86_ONCE_TEXT int x86_pager_set_tables(void *block, uint32_t bytes)
 {
     if (!block || bytes < X86_PG_TABLE_BYTES)
         return -1;
@@ -730,9 +733,71 @@ static void evict_frame(uint32_t f)
  * allow, so a pool in which everything is hot still makes progress instead of
  * reporting exhaustion for a page it could have had.
  */
+/* CLEAN FIRST, WITHIN A WINDOW. A changed page costs a card write (9.7 ms a
+   page on the console, 2026-12-02) on top of the read that brings it back; an
+   unchanged one only the read. Dark Forces in play evicts ~90 pages a second
+   and ~20 of them are writes -- half its SD time. So when the coldest page
+   would be written, an unchanged page that has not been touched for two
+   ageing pass more recently than it at most goes instead (pg_hot up to twice
+   the victim's; a first build with a fixed bound of 0x20 never fired: the
+   victims themselves sit above it). One hash proves it; a page whose hash no
+   longer matches loses PG_FILE_SAME for good, so no page is hashed twice for
+   nothing. X86_PG_CLEAN_WIN 0 turns the bias off. */
+#ifndef X86_PG_CLEAN_WIN
+#define X86_PG_CLEAN_WIN 1
+#endif
+volatile uint32_t x86_pg_clean_pick = 0;  /* evictions the bias redirected */
+volatile uint32_t x86_pg_clean_miss = 0;  /* pages its hash found changed   */
+
+/* Will evicting frame `f` write it? The eviction's own two tests, in its
+   order. A FILE page read from the pagefile carries PG_FILE_SAME until its
+   hash is checked, written or not -- most writebacks are such pages, so the
+   flag alone says nothing; a page found changed loses it for good, and
+   evict_frame() then skips the rehash. */
+X86_UC_TEXT(frame_dirty) static int frame_dirty(uint32_t f)
+{
+    uint32_t p = frame_page[f];
+    uint8_t *h = frame_addr(f);
+
+    if (!h)
+        return 0;
+    if ((pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
+            != (PG_TIER_FILE | PG_FILE_SAME))
+        return !page_is_clean(p, h);
+    if (file_hash(h) == hash_get(f))
+        return 0;
+    pg_flags[p] &= (uint8_t)~PG_FILE_SAME;
+    x86_pg_clean_miss++;
+    return 1;
+}
+
+/* The second half of evict_one(): the victim, or the coldest other unchanged
+   page if the victim would be written and that page is cold enough.
+
+   WHERE IT LIVES IS A FRAME EACH WAY (2026-12-02). Inline in evict_one() it
+   pushed RAM_EMU past a page step (one pool frame); in RAM_UC with
+   frame_dirty() it pushed the segment past its page boundary (one arena page
+   fewer for the loan). ITCM had the bytes. Cold code there is fine -- it is
+   the space, not the speed, that was wanted; move it out if ITCM needs it. */
+__attribute__((section(".itcram_hot.clean_redirect"), noinline))
+static uint32_t clean_redirect(uint32_t best, uint32_t same, uint32_t same2)
+{
+    if (same == best)
+        same = same2;
+    if (same == NO_FRAME || !frame_hash
+        || pg_hot[frame_page[same]] > (uint32_t)pg_hot[frame_page[best]] << 1
+        || !frame_dirty(best) || frame_dirty(same))
+        return best;
+    x86_pg_clean_pick++;
+    return same;
+}
+
 static uint32_t evict_one(uint32_t exclude_page)
 {
     uint32_t best = NO_FRAME, best_hot = 0x100u;
+    /* The two coldest unchanged-looking pages: the coldest is often the
+       victim itself, and then the other is the alternative. */
+    uint32_t same = NO_FRAME, same_hot = 0x100u, same2 = NO_FRAME, same2_hot = 0x100u;
 
     if (!frame_count)
         return NO_FRAME;
@@ -741,7 +806,7 @@ static uint32_t evict_one(uint32_t exclude_page)
 
     /* ONE SWEEP FROM THE HAND FOR THE LONGEST-UNREFERENCED LEGAL PAGE. The
        hand only breaks ties, so equally cold pages still go round-robin. */
-    for (uint32_t i = 0; i < frame_count && best_hot; i++) {
+    for (uint32_t i = 0; i < frame_count && (best_hot || same2_hot); i++) {
         uint32_t f = victim_hand + i;
         if (f >= frame_count)
             f -= frame_count;
@@ -751,7 +816,9 @@ static uint32_t evict_one(uint32_t exclude_page)
             continue;
         if (p == exclude_page || !(pg_flags[p] & PG_RESIDENT))
             continue;
-        if (pg_hot[p] >= best_hot)
+        int is_same = (pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
+                      == (PG_TIER_FILE | PG_FILE_SAME);
+        if (pg_hot[p] >= best_hot && !(is_same && pg_hot[p] < same2_hot))
             continue;
         /* The two vetoes. Pinned is display storage; the ring is a raw host
            pointer nobody will hand back. Both are in x86_arena.h. */
@@ -772,11 +839,23 @@ static uint32_t evict_one(uint32_t exclude_page)
             if (!h || !page_is_clean(p, h))
                 continue;
         }
-        best = f;
-        best_hot = pg_hot[p];
+        if (is_same && pg_hot[p] < same2_hot) {
+            if (pg_hot[p] < same_hot) {
+                same2 = same; same2_hot = same_hot;
+                same = f; same_hot = pg_hot[p];
+            } else {
+                same2 = f; same2_hot = pg_hot[p];
+            }
+        }
+        if (pg_hot[p] < best_hot) {
+            best = f;
+            best_hot = pg_hot[p];
+        }
     }
     if (best == NO_FRAME)
         return NO_FRAME;
+    if (X86_PG_CLEAN_WIN && same != NO_FRAME)
+        best = clean_redirect(best, same, same2);
     victim_hand = best + 1u;
     evict_frame(best);
     return best;

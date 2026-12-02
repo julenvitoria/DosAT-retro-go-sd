@@ -391,6 +391,8 @@ extern volatile uint32_t x86_pg_fill_nor;       /* filled from NOR            */
 extern volatile uint32_t x86_pg_fill_file;      /* read back from the pagefile */
 extern volatile uint32_t x86_pg_evictions;
 extern volatile uint32_t x86_pg_drop_clean;     /* evicted with NO SD write   */
+extern volatile uint32_t x86_pg_clean_pick;     /* evictions redirected to an unchanged page */
+extern volatile uint32_t x86_pg_clean_miss;     /* pages the clean-first hash found changed */
 extern volatile uint32_t x86_pg_drop_same;      /* FILE page unchanged since its fill:
                                                    dropped, its slot still valid */
 extern volatile uint32_t x86_pg_wb_zero;        /* dirty, but became all-zero */

@@ -702,3 +702,31 @@ A modest and noisy gain: the windows move 10% between runs of the same build.
 The card itself is not faster at any request size (~1.5 MB/s read, 0.42 MB/s
 XMS write: 9.7 ms a page, 3.5x a read). Writes are ~20 of the ~90 evictions
 a second and half the card time.
+
+### 9e. Clean first: the victim that costs no write (2026-12-02)
+
+`evict_one()` took the coldest page whatever it cost. When that page would be
+written (`frame_dirty()`: the eviction's own tests, hash included) and the
+coldest OTHER page still carrying `PG_FILE_SAME` is at most one ageing pass
+warmer (`pg_hot` up to twice the victim's) and its hash still matches, that
+page goes instead (`clean_redirect()`, `x86_pg_clean_pick`). A page found
+changed loses `PG_FILE_SAME` for good (`x86_pg_clean_miss`), so nothing is
+hashed twice for nothing. `X86_PG_CLEAN_WIN=0` builds it out.
+
+Two drafts never fired, and both are worth knowing: a fixed bound
+(`pg_hot < 0x20`) sits below the victims themselves, and trusting
+`PG_FILE_SAME` on the victim is wrong -- a page read from the pagefile keeps
+the flag until its hash is checked, so most WRITTEN pages carry it.
+
+| Dark Forces level, console, 185 frames, 3 x 20 s | coldest | clean first |
+|---|---|---|
+| insns/s | 0.89-0.92 M | 0.99-1.03 M (other runs 0.83-1.13) |
+| writebacks/s | 18-22 | 9-14 |
+| XMS written | 71-88 KB/s | 35-55 KB/s |
+| card share of the wall | 46-52% | ~40% |
+| redirected / found changed | -- | 47-69 / 8-13 a second |
+
+Where the 228 bytes went is a frame each way: inline it crossed RAM_EMU's page
+step, in RAM_UC it crossed that segment's page boundary (one arena page fewer
+for §9d's loan). `frame_dirty()` is in RAM_UC, `clean_redirect()` in ITCM
+(16 B left there), and `x86_pager_set_tables()` moved to the ONCE section.
