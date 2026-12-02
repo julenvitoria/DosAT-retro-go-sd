@@ -53,5 +53,11 @@ vuelve al teclado.
 
 Para jugar todo el rato con ratón es más cómodo ponerlo en el `.cfg`
 (`mouse = on` en `[gamepad]`): la cruceta mueve el puntero sin abrir nada.
+El modo ratón del teclado en pantalla solo funciona si el `.cfg` pone
+`mouse = on` (sin eso el juego no ve ningún ratón). Para un juego que se juega
+con la cruceta y usa el ratón solo en los menús, pon `mouse = on` y asigna
+también la cruceta (`up = up`, `down = down`, `left = left`, `right = right`):
+la cruceta sigue siendo las flechas y el ratón se usa desde el teclado en
+pantalla.
 
 Más detalle: [input/03-onscreen-keyboard.md](input/03-onscreen-keyboard.md).

@@ -171,7 +171,7 @@ used).
 |---|---|---|
 | `up` `down` `left` `right` (or `arriba` `abajo` `izquierda` `derecha`), `a`, `b`, `time`, `start` (or `x`), `select` (or `y`) | key name, or up to 3 joined with `+` | Which PC key each button sends. `game` cannot be changed: it opens the on-screen keyboard. List of names: [`input/06-gamepad-keys.en.md`](input/06-gamepad-keys.en.md). |
 | `repeat` | `on` / `off` | Repeat while a button is held (default `on`). |
-| `mouse` | `on` / `off` | Mouse: the d-pad moves the pointer and A/B are the left and right buttons (unless you change them). |
+| `mouse` | `on` / `off` | Mouse: the d-pad moves the pointer and A/B are the left and right buttons (unless you change them). If you also bind the d-pad (`up`, `down`, `left`, `right`), it stays those keys and the mouse is driven from the on-screen keyboard (GAME twice): for games played on the keyboard that use the mouse in their menus, such as **Dark Forces**. |
 
 **Arrows and grey keys.** `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `ins` and `del` are sent as the grey keys of a 101-key keyboard, with their `E0` prefix, which some games insist on (Pinball Fantasies only pulls its plunger that way). `kp0`…`kp9` are the same keys on the numeric pad, without the prefix, for an old game that wants them so.
 

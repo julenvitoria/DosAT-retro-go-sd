@@ -2250,9 +2250,9 @@ static void fail(uint16_t code) { x86_set_ax(code); x86_hle_set_cf(1); }
  * AH=31h, INT 27h) and the PIT period restart cost pager frames; 512 B of debug log
  * buys them back.
  */
-/* 8, not 16 (2026-12-02): the other 128 B of RAM_UC run the mouse driver's
+/* 7, not 16 (2026-12-02): the other 144 B of RAM_UC run the mouse driver's
    protected-mode handler call (x86_hle.c). Re-arm the log to see further. */
-#define DOS_FILE_LOG_SLOTS 8
+#define DOS_FILE_LOG_SLOTS 7
 X86_UC_BSS(x86_dos_file_log) uint32_t x86_dos_file_log[DOS_FILE_LOG_SLOTS * 4];
 uint32_t x86_dos_file_log_idx;
 uint32_t x86_dos_file_calls;

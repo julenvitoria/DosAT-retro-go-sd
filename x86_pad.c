@@ -18,6 +18,7 @@
 uint8_t x86_pad_keys[X86_PAD_BUTTONS][X86_PAD_KEYS];
 uint8_t x86_pad_repeat_on = 1;
 uint8_t x86_pad_mouse_on;
+uint8_t x86_pad_mouse_driver;
 
 static uint32_t hold_since[X86_PAD_BUTTONS];    /* ms the button went down */
 static uint32_t last_rep[X86_PAD_BUTTONS];      /* ms of the last repeat   */
@@ -234,6 +235,13 @@ void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t
             else r.bad++;
         }
     }
+    /* mouse = on WITH THE D-PAD BOUND (any of up/down/left/right): the
+       driver is there but the d-pad stays keys -- a title that walks with the
+       arrows and clicks in its menus (Dark Forces) takes the pointer from the
+       on-screen keyboard's mouse mode (GAME twice) instead. */
+    x86_pad_mouse_driver = x86_pad_mouse_on;
+    if (explicit_bits & 0xFu)
+        x86_pad_mouse_on = 0;
     /* mouse = on: A and B become the two mouse buttons unless the section
        bound them itself -- the d-pad is the pointer, so without this the
        pointer would have nothing to click with */

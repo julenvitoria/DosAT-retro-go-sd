@@ -3628,7 +3628,7 @@ static void settings_load(void)
                 /* The driver answers INT 33h only for a title that asks
                    (x86_mouse.h). Reset here, before the guest runs. */
                 x86_mouse_reset_state();
-                x86_mouse_enabled = x86_pad_mouse_on;
+                x86_mouse_enabled = x86_pad_mouse_driver;
             }
         }
         settings_cfg_status = (uint32_t)st;

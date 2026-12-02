@@ -84,6 +84,9 @@ extern uint8_t x86_pad_repeat_on;
 /* `mouse = on`: directions are not keys (x86_pad_button / x86_pad_repeat skip
    buttons 0..3) -- src/main.c steers the pointer with them instead */
 extern uint8_t x86_pad_mouse_on;
+/* `mouse = on` at all: the INT 33h driver is installed. Differs from
+   x86_pad_mouse_on when the section also binds the d-pad (x86_pad_parse). */
+extern uint8_t x86_pad_mouse_driver;
 
 /* the compiled-in table: one make code per button (0 = unbound) */
 void x86_pad_defaults(const uint8_t single[X86_PAD_BUTTONS]);

@@ -53,5 +53,10 @@ D-pad moves the pointer, **B** and **A** are the left and right buttons and
 To play with the mouse all the time it is easier to set it in the `.cfg`
 (`mouse = on` in `[gamepad]`): the D-pad moves the pointer without opening
 anything.
+The on-screen keyboard's mouse mode only works if the `.cfg` says
+`mouse = on` (without it the game sees no mouse at all). For a game played on
+the D-pad that uses the mouse only in its menus, set `mouse = on` and bind the
+D-pad too (`up = up`, `down = down`, `left = left`, `right = right`): the D-pad
+stays the arrows and the mouse is used from the on-screen keyboard.
 
 More detail: [input/03-onscreen-keyboard.md](input/03-onscreen-keyboard.md).
