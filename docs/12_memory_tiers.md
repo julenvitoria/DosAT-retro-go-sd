@@ -730,3 +730,57 @@ Where the 228 bytes went is a frame each way: inline it crossed RAM_EMU's page
 step, in RAM_UC it crossed that segment's page boundary (one arena page fewer
 for §9d's loan). `frame_dirty()` is in RAM_UC, `clean_redirect()` in ITCM
 (16 B left there), and `x86_pager_set_tables()` moved to the ONCE section.
+
+### 9f. Ageing by evictions, not only by frames (2026-12-02)
+
+§9a's history moves once every 30 PANEL frames. A card-bound title renders a
+few frames a second, so that is seconds, while Doom in play evicts 185 pages a
+second from 135 frames -- the whole pool every 0.7 s. Every page then has the
+same `pg_hot`, the picker is a FIFO, and §9e's window (which compares two
+histories) admits nearly everything: clean-first alone took Doom from 109 to
+~180 evictions a second for no clear gain.
+
+So an eviction counts as well: a quarter of the pool gone since the last pass
+(`X86_PG_AGE_EVICT_SHIFT`) sets `x86_pg_age_due`, and the frame loop runs
+`x86_pager_age()` between two interpreter calls, at the `x86_livemap_clear()`
+site -- the seam is flushed at every interpreter exit, so that is as safe as
+the frame boundary.
+
+| Doom E1M1 walking, console, 135 frames, 3 x 46 s | insns/s | evictions/s | writebacks/s |
+|---|---|---|---|
+| coldest page (before §9e) | 0.69-0.75 M | 102-114 | 21-23 |
+| + clean first (§9e) | 0.66-0.88 M | 171-185 | 1 |
+| + ageing by evictions | 0.82-0.95 M | 139-141 | 8-11 |
+
+### 9g. One card command per transfer (2026-12-02)
+
+**The card was never bus-limited at 1.5 MB/s; stdio was cutting every
+transfer into 1 KB pieces.** `abi->fread`/`fwrite` are the firmware's
+newlib-nano stdio and a stream's buffer there is 1 KB, so a 4 KB page was four
+`f_read()`s of two sectors each -- four card commands -- and a write the same.
+The "same rate at any request size" measured earlier that day was this.
+
+`sd_xfer()` (`src/main.c`) makes the caller's memory the stream's buffer for
+the length of one call: the refill, or the flush, is then ONE
+`f_read()`/`f_write()` of the whole transfer, straight to or from where it
+belongs, with no copy. The stream's own buffer is put back before returning
+(`fclose()` frees it). A read-only stream whose `fseek()` already read up to
+the next 1 KB boundary has those bytes taken first. It leans on newlib's
+`FILE` layout (`_p`, `_r`, `_w`, `_flags`, `_bf`); `X86_SD_DIRECT=0` builds it
+out. Used by the `.dsk` and CD reads, the pagefile and XMS. **The `.dsk` write
+is still stdio's own path** -- the owner's disk, and rare; switch it once this
+has run for a while.
+
+| Doom E1M1 walking, console, 3 x 46 s | 1 KB pieces | one command |
+|---|---|---|
+| XMS read | 0.68 ms/KB (1.5 MB/s) | 0.38-0.46 ms/KB (2.2-2.6 MB/s) |
+| XMS write | 2.4 ms/KB | 0.8-1.1 ms/KB |
+| seek | 138 ms/s | 40-71 ms/s |
+| card share of the wall | 51-56% | 38-46% |
+| insns/s | 0.82-0.95 M | 1.07-1.20 M |
+
+A 4 KB read is now ~1.6 ms, of which ~1.0 is the bus at 32 MHz: read-ahead
+does not pay (a second page costs another 1.0 ms and a frame). What is left is
+the NUMBER of reads -- more frames, or §4's read-mostly pages from flash.
+`nor_cow_locked()`'s body is built out of the core to pay for `sd_xfer` in
+RAM_UC (`X86_NOR_SNAP=0` never attaches a snapshot).
