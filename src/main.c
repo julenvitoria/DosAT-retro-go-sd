@@ -4867,7 +4867,12 @@ X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
 {
     single_enter(abi);
     if (fb_single) {
-        abi->lcd_wait_for_vblank();
+        /* A frame whose slice already ran past a panel period is late: waiting
+           for the next vblank on top only adds idle. Dark Forces in a level
+           (console, 2026-12-02): 14.7 ms of card per frame instead of 24 with
+           fb2 lent -- and 8.8 ms of this wait took nearly all of it back. */
+        if (guest_exec_ms < 17u)
+            abi->lcd_wait_for_vblank();
         /* The on-screen keyboard's TOP band never showed (owner's photo of
            Pinball Fantasies, 2026-12-01): the paint below outruns the beam
            with the GAME picture, the keyboard is drawn over it only after the
