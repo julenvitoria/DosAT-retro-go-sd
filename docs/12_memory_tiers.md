@@ -628,6 +628,19 @@ Still ~0.28 M insns/s: the card is ~62% of the time either way. What is left
 of the seek is the walk inside XMS itself; more read handles positioned in
 different zones would shorten it (the firmware allows 6 open files).
 
+**And the frame's slice was halved by the card.** The interpreter call that
+serves a page fault waits for the card inside the call, so in Doom nearly every
+call ran past `GUEST_ASM_MS_MAX` and the overrun rule halved `max_slice` to the
+floor: a sliver of guest a frame, then the paint and a wait for the panel. The
+zones build put 13% of Doom's wall in that wait. The overrun rule now cuts the
+CALL (sub-slice, chunk: the watchdog is still fed between calls) every time,
+and the frame's budget only when the call's CPU time -- its time minus the
+card's -- is over. Doom's demo, 30 s on the console: 264-279 K -> 316 K
+insns/s, XMS 467 -> 581 KB/s moved, the card 60% -> 78% of the wall (the
+panel drops to ~11 refreshes a second, which a 0.2 fps game does not see).
+WOLF3D from the title into play (`wolf3d-hw.tl`, 61 s): 51.3 / 51.2 fps,
+2.35 / 2.36 M insns/s, 71 / 72 evictions -- unchanged.
+
 ### 9c. No SHRINK that cannot shrink (`a0900b2`)
 
 The video side answers `X86_PG_POLICY_SHRINK` by returning the whole loan and

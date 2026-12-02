@@ -6140,6 +6140,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
              * without the per-stage refreshes the device BSODs with
              * BSOD_WATCHDOG (boot_magic 0xbad00005) inside this stage. */
             uint32_t asm_start_ms = abi->HAL_GetTick();
+            uint32_t asm_io_us0 = io_block_us;
             abi->wdog_refresh();
             x86_cpu_interp_asm();
             X86_ZONE_EXIT();                        /* ZONES */
@@ -6159,7 +6160,18 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 guest_asm_ms_worst = asm_ms;
             if (asm_ms > GUEST_ASM_MS_MAX) {
                 guest_asm_overruns++;
-                if (max_slice > MAX_SLICE_FLOOR) {
+                /* ...BUT A CALL THAT WAS LONG BECAUSE IT WAITED FOR THE CARD
+                   SAYS NOTHING ABOUT THE FRAME'S BUDGET. Its page faults are
+                   served inside the call, so a RAM-starved title (Doom under
+                   DOS/4GW, 60% of the wall in the card) overran on nearly
+                   every call and the frame's whole slice sat at the floor:
+                   a sliver of guest, then the paint and a wait for the panel
+                   -- 13% of its wall idle (zones, console, 2026-12-02). The
+                   call itself is still cut (sub_slice, chunk: the watchdog is
+                   fed between calls), the frame's budget only for CPU. */
+                const uint32_t asm_io_ms = (io_block_us - asm_io_us0) / 1000u;
+                if (asm_ms - (asm_io_ms < asm_ms ? asm_io_ms : asm_ms) > GUEST_ASM_MS_MAX
+                    && max_slice > MAX_SLICE_FLOOR) {
                     max_slice /= 2u;
                     if (max_slice < MAX_SLICE_FLOOR)
                         max_slice = MAX_SLICE_FLOOR;
