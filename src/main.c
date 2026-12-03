@@ -4693,12 +4693,45 @@ void x86_video_page_flip(void)
    core (x86_video_modey_paint_due), beside the store counter it reads and where
    tests/test_video.py can drive it without an LCD; this is only the switch that
    takes the whole scheme back to the tearing model. */
+/*
+ * ONE BUFFER, A SLOW MODE Y TITLE: PAINT WHEN IT FLIPPED (2026-12-03).
+ *
+ * With `vsync_lock = 2` the frame loop waited for the panel's vblank and
+ * repainted the Mode Y page on EVERY iteration -- 35 a second in Doom, whose
+ * picture changes on its own page flips, twice a second. Zones, Doom in play
+ * on the console: 11-13% of the wall waiting for the panel, for nothing.
+ * Now an iteration with no new flip (and no palette to load) owes no paint and
+ * no wait, except every X86_SLOW_PAINT_EVERY-th one, which keeps a title that
+ * draws onto its shown page without flipping from looking frozen.
+ */
+#ifndef X86_SLOW_PAINT_EVERY
+#define X86_SLOW_PAINT_EVERY 4u
+#endif
+static uint32_t slow_paint_flips, slow_paint_n;
+static int slow_paint_skip(void)
+{
+    extern uint8_t x86_vga_lock_early;
+    if (!X86_SLOW_PAINT_EVERY || !fb_single || !x86_vga_lock_early || !x86_vga_is_unchained()
+        || fb_single_clut || x86_osk_visible())
+        return 0;
+    if (x86_vga_modey_flips != slow_paint_flips) {
+        slow_paint_flips = x86_vga_modey_flips;
+        slow_paint_n = 0;
+        return 0;
+    }
+    return (++slow_paint_n % X86_SLOW_PAINT_EVERY) != 0u;
+}
+static uint8_t slow_paint_skipping;
+volatile uint32_t x86_slow_paint_skips;
+
 static int frame_owes_paint(void)
 {
 #if X86_MODEY_PRESENT_ON_FLIP
     {
         extern uint8_t x86_vga_lock_early;
         const int due = x86_video_modey_paint_due();   /* keeps the policy's state */
+        if (slow_paint_skipping)
+            return 0;
         return x86_vga_lock_early ? 1 : due;           /* see x86_video_page_flip() */
     }
 #else
@@ -4960,7 +4993,10 @@ X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
            for the next vblank on top only adds idle. Dark Forces in a level
            (console, 2026-12-02): 14.7 ms of card per frame instead of 24 with
            fb2 lent -- and 8.8 ms of this wait took nearly all of it back. */
-        if (guest_exec_ms < 17u)
+        slow_paint_skipping = (uint8_t)slow_paint_skip();
+        if (slow_paint_skipping)
+            x86_slow_paint_skips++;
+        else if (guest_exec_ms < 17u)
             abi->lcd_wait_for_vblank();
         /* The on-screen keyboard's TOP band never showed (owner's photo of
            Pinball Fantasies, 2026-12-01): the paint below outruns the beam
@@ -5599,7 +5635,8 @@ X86_UC_TEXT(ss_frame) static void ss_frame(void)
 
 /* Once, from app_main: the callbacks, the per-module keep lists, and a state
    to load after the first frame when the launcher asked to resume. */
-X86_UC_TEXT(ss_init) static void ss_init(uint8_t load_state, int8_t save_slot)
+/* Once, from app_init_once(): the ONCE section (2026-12-03, room for slow_paint_skip). */
+X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
 {
     /* RAM_UC .bss is NOLOAD and nothing promises it is zeroed. */
     ss_keep_n = 0;

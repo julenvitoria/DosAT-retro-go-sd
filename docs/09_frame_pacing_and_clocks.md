@@ -348,3 +348,41 @@ all four write modes, set/reset, the ALU and partial bit masks through the same
 64,000 pixels: both stay **64000/64000 exact**, and
 `scripts/run_planar_controls.py` still catches all 6 negative controls. A fast
 path claiming a combination it should not have shows up as wrong pixels.
+
+## 10. One buffer, a slow Mode Y title: paint when it flipped (2026-12-03)
+
+`vsync_lock = 2` (and 3) runs the panel on ONE buffer and makes the frame
+loop paint the Mode Y page on every iteration (`frame_owes_paint()` returns 1
+under `x86_vga_lock_early`), each paint preceded by a wait for the panel's
+vblank when the slice was short (`frame_vsync()`). Doom in play iterates ~35
+times a second; its picture changes on its own page flips, about twice a
+second. The zones build, Doom in play on the console, 3 x 30 s: guest 35%,
+card 34-39%, **SWAP 11-13%**, residual 10%, audio 3-4%, video 1.3% -- an
+eighth of the wall waiting for a panel that had nothing new to show.
+
+`slow_paint_skip()` (`src/main.c`): with one buffer, `x86_vga_lock_early` and
+a Mode Y title armed, an iteration with no new flip (`x86_vga_modey_flips`
+unchanged), no palette staged and the on-screen keyboard closed owes neither
+the paint nor the wait -- except every `X86_SLOW_PAINT_EVERY`-th (4), which
+keeps a title that draws onto its shown page without flipping from freezing.
+`x86_slow_paint_skips` counts them.
+
+| console, in play, 3 x 46 s walking | before | after |
+|---|---|---|
+| Doom (`vsync_lock = 2`), 153 frames | 1.17-1.20 M insns/s | 1.28-1.42 M |
+| Pinball Fantasies (`vsync_lock = 3`), on the table | 70.0 fps, 1.60 M | 70.0 fps, 1.60 M, 0 skips |
+
+Pinball Fantasies flips every frame, so the rule never fires there -- which is
+the point: a title that presents every frame keeps its wait. Dark Forces:
+0 blank samples of 150 with `probe.py --panel`.
+Dark Forces' SPEED is not graded yet: the run after it was DARKF (1.09-1.16 M
+insns/s, ~210 evictions/s) and every earlier one DARKCD (~100/s), a different
+install that pages half as much.
+
+Room: `ss_init()` moved from RAM_UC to the ONCE section (it runs once, from
+`app_init_once()`), which pays for this in RAM_UC exactly.
+
+**The two "card share" numbers agree.** `io_block_us` and the zones' DISK
+zone read 34.4/34.4%, 38.4/38.4%, 39.3/39.3% over the same windows. The 27%
+against 44-50% quoted the day before came from different runs and routes:
+Doom's card share moves between ~26% and ~40% with where the player walks.
