@@ -46,6 +46,10 @@ Large games, CD games, multi-floppy games or games with an installer:
 
 ## Configuring a game (`.cfg`)
 
+> **The `.cfg` made by DOS G&W Imager is a starting point.** Every game is
+> different: try it on the console and make the final adjustments yourself
+> (above all `cycles` and the buttons) by editing the `.cfg` with any text editor.
+
 The `.cfg` is optional and uses the DOSBox format. A complete example with the
 most used options:
 

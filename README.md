@@ -47,6 +47,10 @@ Juegos grandes, de CD, de varios disquetes o con instalador:
 
 ## Configurar un juego (`.cfg`)
 
+> **El `.cfg` que crea DOS G&W Imager es un punto de partida.** Cada juego es
+> distinto: pruébalo en la consola y haz tú el ajuste final (sobre todo
+> `cycles` y los botones) editando el `.cfg` con cualquier editor de texto.
+
 El `.cfg` es opcional y usa el formato de DOSBox. Un ejemplo completo, con lo
 que más se usa:
 
