@@ -753,6 +753,19 @@ it weakens clean-first (the writebacks come back):
 Do not re-propose it without a new reason. `X86_PG_CLEAN_SHIFT` (1) is the
 window that won.
 
+**What clean-first costs, and one more thing that did not fix it.** During a
+LEVEL LOAD it evicts four times what the coldest-page picker did (Dark Forces
+to the HUD: 20,288 evictions against 5,007; pagefile reads 15.5 s against
+0.3 s), because the loader's fresh data pages are dirty and its code pages
+are clean, and with frame ageing they all look equally old. The load takes
+the same 171 s either way -- the card time is 49 s against 58 s, the faster
+transfers paying for the extra ones -- so nothing regressed, but ~20 s is
+there to be had. Refusing a clean page touched since the last ageing pass
+(`pg_hot >= 0x80`) took the load's card time to 28 s and gave play back to
+the no-clean-first numbers or worse (Dark Forces 1.17 M, Doom 0.52-0.58 M
+with 45-49 writebacks a second): REJECTED. A fix has to tell loading from
+playing, which `pg_hot` at frame granularity cannot.
+
 **And clean-first found a real seam bug.** `x86_seam_sync()` noted its two
 granules in the livemap AFTER faulting them in, so the low granule's fault
 could evict the neighbour (a stale `k1`: garbage pulled, the push refused at
