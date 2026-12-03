@@ -2943,6 +2943,10 @@ python3 scripts/console_play.py measure build/core/dos_core.elf play.tl build/ar
 python3 scripts/console_play.py sweep build/core/dos_core.elf KEEN4.dsk RICK.dsk ...
         # launch each, two samples --gap 6 s apart after --wait 40 s, a capture
         # each in --outdir: does every title still REACH its first screens?
+        # --keys "0.5 press a; 3 press start; ..." plays those events on every
+        # title after --wait and takes the rate over THEM: without it a title
+        # parked at "Press a key" (WOLF3D's memory screen) is what gets
+        # measured. Look at each capture before quoting its line.
 python3 scripts/console_play.py panel build/core/dos_core.elf build/artifacts/p.png
         # what L1CFBAR really points at: L8 through the core's palette, or
         # RGB565 (the launcher). No reset, no wait for the core to draw

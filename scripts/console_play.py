@@ -328,12 +328,14 @@ def _card_line(a, b, dt):
             f" seek {d('xms_us_seek') / dt / 1000:.0f} ms/s")
 
 
-def cmd_measure(a):
-    if os.path.exists(a.timeline):
-        tl, temp = a.timeline, None
+def _play_and_rate(elf, timeline):
+    """Counters before and after the tool PLAYS `timeline` (a .tl file, or
+    step's inline events) -> the rate line, or None when a sample failed."""
+    if os.path.exists(timeline):
+        tl, temp = timeline, None
         events = [l.split() for l in open(tl) if l.strip() and l[0] != "#"]
     else:                                   # step's inline form
-        lines = [e.strip() for e in a.timeline.split(";") if e.strip()]
+        lines = [e.strip() for e in timeline.split(";") if e.strip()]
         events = [l.split() for l in lines]
         os.makedirs(RUN, exist_ok=True)
         temp = tl = os.path.join(RUN, f"measure-{os.getpid()}.tl")
@@ -344,16 +346,20 @@ def cmd_measure(a):
             with open(temp, "w") as fh:
                 fh.write("\n".join(" ".join(e) for e in events)
                          + f"\n{end + 0.5:.1f} quit\n")
-        before = _sample(a.elf, MEASURE)
+        before = _sample(elf, MEASURE)
         py("scripts/probe.py", "--retrogo", "--target", "hardware", "--no-flash",
-           "--elf", a.elf, *FW, "--timeline", tl, "--interval",
+           "--elf", elf, *FW, "--timeline", tl, "--interval",
            str(int(math.ceil(end)) + 1), "--samples", "1",
            "--watch", "frames_rendered", capture_output=True)
-        after = _sample(a.elf, MEASURE)
+        after = _sample(elf, MEASURE)
     finally:
         if temp and os.path.exists(temp):
             os.remove(temp)
-    print(_rates(before, after) if before and after else "NO SAMPLES")
+    return _rates(before, after) if before and after else None
+
+
+def cmd_measure(a):
+    print(_play_and_rate(a.elf, a.timeline) or "NO SAMPLES")
     shot(a.elf, a.out)
 
 
@@ -361,13 +367,19 @@ def cmd_sweep(a):
     os.makedirs(a.outdir, exist_ok=True)
     for rom in a.roms:
         cmd_launch(argparse.Namespace(rom=rom, wait=a.wait, oc=0, volume=0))
-        first = _sample(a.elf, MEASURE)
-        import time
-        time.sleep(a.gap)
-        second = _sample(a.elf, MEASURE)
         name = os.path.splitext(os.path.basename(rom))[0]
-        print(f"== {name:10s} " + (_rates(first, second) if first and second
-                                    else "NO SAMPLES (core not running?)"))
+        if a.keys:
+            # A title parked at "Press a key" (WOLF3D's memory screen) measures
+            # as that screen: 60 fps and no paging, twice mistaken for the game
+            # (2026-12-02/03). So the rate is taken over input the tool plays.
+            line = _play_and_rate(a.elf, a.keys)
+        else:
+            first = _sample(a.elf, MEASURE)
+            import time
+            time.sleep(a.gap)
+            second = _sample(a.elf, MEASURE)
+            line = _rates(first, second) if first and second else None
+        print(f"== {name:10s} " + (line or "NO SAMPLES (core not running?)"))
         shot(a.elf, os.path.join(a.outdir, name + ".png"))
 
 
@@ -512,6 +524,10 @@ def main():
     p.add_argument("--gap", type=float, default=6.0,
                    help="seconds between the two samples a rate is taken over")
     p.add_argument("--outdir", default=os.path.join(RUN, "sweep"))
+    p.add_argument("--keys", default="",
+                   help="step's inline events, played after --wait on every "
+                        "title; the rate is then taken over them instead of "
+                        "over --gap (gets past \"press a key\" screens)")
     p.set_defaults(fn=cmd_sweep)
     p = sub.add_parser("panel")
     p.add_argument("elf")
