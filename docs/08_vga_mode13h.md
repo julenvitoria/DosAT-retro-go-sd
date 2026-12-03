@@ -555,6 +555,50 @@ afterwards (the last three by the owner).
 **Cost.** RAM_EMU crossed the `0x24062000` step: the guest pool is 156 frames,
 not 157. ITCM had 24 B and RAM_UC 16 B, so there was nowhere else to put it.
 
+## 7. Four Mode Y pages, not three (Dark Forces) -- 2026-12-03
+
+**Symptom, on the console since the title first reached a level:** the panel
+goes black for 0.4-1 s every three seconds or so, and the two status gauges
+wink by themselves. Not the palette (no DAC write, no CLUT push in 40 s), not
+the pager's policy, not the arena's loan, and present with one framebuffer or
+two. `probe.py --panel` caught it: the buffer the LTDC scans is 100% one value
+for exactly one guest page flip in four, while the guest runs normally.
+
+**Cause.** Dark Forces is a Mode Y title (`x86_vga_modey_armed` = 1) whose
+display start cycles 0x0000, 0x4000, 0x8000, 0xC000: FOUR pages of 16,000
+offsets at a stride of 16,384. The model here is three pages plus an
+off-screen cache from 0xC300 (§4). So the fourth page's rows were stored in the
+cache -- which the blit will not show, painting black so a mis-learned layout
+is visible -- and its first 768 offsets, below the cache's base, had no storage
+at all (`x86_vga_modey_lost_tail`): the gauges.
+
+**What did not fix it.** `[video] vga_pages = 2`: three real pages are still
+three (35 blank samples of 150, and 34 pager frames gone). `vga_pages = 3`, the
+flat card, is the right SHAPE -- four 16,384 chunks -- but costs 50 frames and
+the title stops while loading its mission (`X86_EXIT_MEM_FAULT` at linear
+0x8D415E; the flat card serves every aperture access through the fold trap,
+and something in that path this title needs is missing. NOT chased.)
+
+**The fix (`MODEY_PAGE4`, `x86_video_planar.c`).** When the learned stride is
+exactly `X86_MODEY_PLANE` and the title has programmed a display start of
+0xC000, the fourth chunk is a page that shares page 1's storage, exactly as
+page 2 shares page 0's when it was not funded. Two buffers under four page
+numbers is sound for a title that never draws into the page it is showing: 0
+and 2 are never up together, nor 1 and 3. It costs no memory. The flag is per
+arming and is dropped if a smaller stride is learned; a title that only CACHES
+at those offsets never programs that display start, so its cache stays one.
+
+| DARKF in a level, console, `--panel` at 6 samples/s | blank samples | pager frames |
+|---|---|---|
+| before | 35-58 of 150-240 (one flip in four) | 187 |
+| `vga_pages = 2` | 35 of 150 | 153 |
+| `vga_pages = 3` | title halts loading the mission | 137 |
+| `MODEY_PAGE4` | 0 of 190, twice (34 flips each) | 187 |
+
+`tests/test_video.py`'s Mode Y page arm asserts it (8 checks, with the
+not-yet-shown and the re-armed cases as its negative controls). WOLF3D in play
+is unchanged (2.48 M insns/s, stride 16,640).
+
 ## Mode 12h (640x480, 16 colours) -- 2026-11-21
 
 Pinball Fantasies sets it for its title and its table menu. Refused, the title
