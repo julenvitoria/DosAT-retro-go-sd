@@ -2913,6 +2913,22 @@ implements the grammar above, from the source, and `tests/test_timeline.py
 to gameplay: TIME answers the joystick prompt with N, then the skill menu needs
 a LETTER, which is only reachable through the on-screen keyboard.
 
+### A panel that blinks — `probe.py --panel`
+
+```bash
+python3 scripts/probe.py --retrogo --target hardware --no-flash \
+    --elf build/core/dos_core.elf --interval 0.16 --samples 150 --panel \
+    --watch x86_vga_modey_flips,x86_vga_modey_pages
+```
+
+At every sample it reads what the LTDC is SCANNING OUT -- layer 1's registers
+and six rows of its buffer -- and, when the core has one, the same rows of the
+mode 13h aperture, and prints how uniform each is (`uniform=100%` is a blank
+frame). A capture taken afterwards never shows a blink; this does, and says
+which layer went blank. Works on both tiers (run it under gwemu first).
+Found with it, 2026-12-03: Dark Forces blanks one game frame in four because
+it page-flips in Mode Y and had one extra page (`[video] vga_pages`).
+
 ### Playing a title on the console — `console_play.py`
 
 Tier 3 only. Drives the real device over the ST-Link: launch a ROM, press and
