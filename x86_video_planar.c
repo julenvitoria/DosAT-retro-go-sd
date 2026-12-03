@@ -2619,6 +2619,41 @@ void x86_vga_planar_gc_write(unsigned idx, uint8_t val)
 }
 
 /*
+ * WHAT WAS DRAWN UNDER THE OLD STRIDE STAYS WHERE THE NEW ONE LOOKS FOR IT.
+ *
+ * The stride is assumed (16,640, WOLF3D's) until the title's first flip states
+ * its own. Doom's is 16,384, and Doom paints its status bar's background into
+ * every page ONCE, before that flip: under the assumed stride page n's rows
+ * were stored n x 256 offsets early, and once the real stride was learned the
+ * bar was read back 3.2 rows (page 1) and 6.4 rows (page 2) out of place --
+ * the stripes across the bar on the owner's console, never repainted because
+ * the title has no reason to (x86_vga_modey_lost_tail 1,816, 2026-12-03).
+ *
+ * So a page that has storage of its own is shifted by the difference when the
+ * stride changes. What falls off one end was either lost already or is the top
+ * of the 3D view, which the title redraws every frame. An aliased page (no
+ * storage) is left alone: it is page 0's bytes.
+ *
+ * ITCM only because that is where the bytes were (2026-12-03): it runs once
+ * per title.
+ */
+#ifdef X86_NOR_SNAP     /* the core build (Makefile.core); the harness's ITCM is fuller */
+__attribute__((section(".itcram_hot.modey_restride"), noinline))
+#endif
+static void modey_restride(uint32_t from, uint32_t to)
+{
+    for (uint32_t n = 1; n <= 2u; n++) {
+        uint8_t *st = modey_pgstore[n - 1u];
+        uint32_t sh = n * (from - to);
+        /* Only a SMALLER stride than the one assumed: rows were stored early
+           and move up. (A larger one has not been met; it would move down.) */
+        if (!st || from <= to || sh >= X86_MODEY_PLANE)
+            continue;
+        memmove(st + 4u * sh, st, 4u * (X86_MODEY_PLANE - sh));
+    }
+}
+
+/*
  * The display start has been reprogrammed. Two consequences, and they are
  * separate: the stride learning, and the present edge.
  */
@@ -2656,6 +2691,7 @@ void x86_vga_planar_start_write(void)
     modey_prev_start = s;
     if (!x86_vga_modey_flat && d >= X86_MODEY_PGMIN && d <= X86_MODEY_PGMAX
         && (!modey_learned || d < x86_vga_modey_page)) {
+        modey_restride(x86_vga_modey_page, d);
         modey_learned = 1;
         x86_vga_modey_page = d;
         modey_four = 0;                 /* a new stride is a new layout */
