@@ -807,7 +807,10 @@ has run for a while.
 publishes 1.34-1.91 MB/s read and 0.29-0.43 MB/s write on two cards and notes
 that "block size makes no difference" from 512 B to 64 KB -- which it
 attributes to SPI mode. It is the 1 KB stdio buffer: this core reads the same
-bus at 2.2-2.6 MB/s. The owner's file manager, music player and ScummVM cores
+bus at 2.2-2.6 MB/s. On THIS console and card (SanDisk 32 GB exFAT, sdbench v1.1.1,
+2026-12-03): 1.80 MB/s at 64 KB, 1.82 at 512 B, random 4 KB read 2.34 ms,
+random 4 KB write 13 ms (0.30 MB/s) -- against ~1.6 ms and ~3.2 ms here.
+The owner's file manager, music player and ScummVM cores
 all read through `fread` the same way. The fix that serves every core is in
 the FIRMWARE -- a larger stream buffer (`setvbuf`, or `st_blksize` in
 `_fstat` so newlib sizes it), or raw `f_read`/`f_write` in the ABI --
