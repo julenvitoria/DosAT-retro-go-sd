@@ -762,8 +762,10 @@ the same 171 s either way -- the card time is 49 s against 58 s, the faster
 transfers paying for the extra ones -- so nothing regressed, but ~20 s is
 there to be had. Refusing a clean page touched since the last ageing pass
 (`pg_hot >= 0x80`) took the load's card time to 28 s and gave play back to
-the no-clean-first numbers or worse (Dark Forces 1.17 M, Doom 0.52-0.58 M
-with 45-49 writebacks a second): REJECTED. A fix has to tell loading from
+the no-clean-first number in Dark Forces (1.17 M against 1.26-1.36 M):
+REJECTED on that. (A Doom figure of 0.52-0.58 M was quoted for it at first;
+its capture shows the skill menu over the demo, not play, and it is
+withdrawn -- the variant has no valid Doom measurement.) A fix has to tell loading from
 playing, which `pg_hot` at frame granularity cannot.
 
 **And clean-first found a real seam bug.** `x86_seam_sync()` noted its two
