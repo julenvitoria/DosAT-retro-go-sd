@@ -896,3 +896,50 @@ fold check is `ADDS; BMI` and flash has bit 31 set, so every access to such a
 page traps (`MEM_TRAP`); there are no permission bits, and a flash page has no
 seam slack. Only worth it for pages touched a few hundred times per residency,
 and only after the log's counters say such pages exist.
+
+## The flash tier (XMS pages that never change) — 2026-12-03, EXPERIMENTAL
+
+**Measured first (tier 3, Doom E1M1 walking, 138 s):** all 17,967 XMS-file
+reads fell on 178 distinct pages; the hottest 100 took 94.5%. Two other launches
+held the same bytes in the same place for 151–157 of those 178 (91–95% of the
+reads), and 92.6% of all 1,772 swapped pages. Only 22% of the reads were on
+pages that are the `.dsk` verbatim, so caching the image alone would not do it.
+The title's working set is about 180 pages larger than the pool, read-only in
+play, and repeatable.
+
+**What it does** (`src/main.c`, `X86_FLASH_TIER`, `ft_*`). Blobs in the
+firmware's flash cache (`store_data_begin/append/finish`,
+`lookup_data_in_flash`), key `dosat/<image>/z<a..p>`: a `uint16 map[2048]`
+block, then pages. A page is **valid** only after the guest's own bytes, on the
+way to the card, compare equal to a blob's copy; a store that differs clears it.
+A valid page is read with one `memcpy` from the mapped flash. The file is still
+written, so it remains the authority (savestates read it). Nothing in flash is
+ever trusted unproven, so a title that lays memory out differently simply gains
+nothing.
+
+**When it writes.** `ft_poll()`, once a second: at least `FT_NEW_MIN` (128)
+pages read from the card twice with no store between and served by no blob, and
+`FT_GAP_MS` (15 s) since the last write. Only the NEW pages go into a new blob
+(up to 16 per title). The first trigger tried — "the `.dsk` went quiet after a
+load" — fired once at Doom's start-up with 85 pages and never in the level,
+because Doom loads a level out of memory it already holds.
+
+**Numbers (tier 3, manual capture of 933 pages, 13 s):** same launch 1.23 →
+1.71–1.75 M insns/s, card 30% → 3–4% of wall; a NEW launch with the blob
+already there matched 875/933 and ran 1.54–1.60 M against ~1.30, card 7–12%,
+card bytes read up to the level 110 MB → 31 MB. **The automatic trigger with
+the 128-page rule is NOT yet measured.**
+
+**Costs and rules.** Two pager frames (tables). The flash cache is a ring shared
+with every other core: a write may evict another emulator's cached ROM, which is
+then re-cached on its next launch. Programming unmaps the flash, the source must
+be RAM in 256-byte multiples, and the D-cache over the blob is invalidated after
+`finish`. The firmware's own progress bar paints with its palette indices —
+under a 256-colour guest palette a pale box with no text — so the box is ours
+(`x86_osk_progress`). The swap files read as 0 bytes over `sdpull` while the
+core holds them open (FAT size is written at close): a study build has to close
+them periodically.
+
+**Not done:** skipping the card write when a page matches (the savestate path
+would have to read flash); Dark Forces and any title but Doom; audio during a
+write; what the progress box looks like in text/EGA modes.
