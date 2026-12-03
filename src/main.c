@@ -1609,28 +1609,40 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
  */
 static uint32_t pgf_us(uint32_t cycles);
 /*
- * ONE CARD COMMAND PER TRANSFER (2026-12-02).
+ * ONE CARD COMMAND PER READ (2026-12-02/03).
  *
- * abi->fread/fwrite are the firmware's newlib-nano stdio, and a stream there
- * has a 1 KB buffer: a 4 KB page is read as FOUR 1 KB f_read()s, four card
- * commands of two sectors each, and written the same way. The card never did
- * better than ~1.5 MB/s at any request size, and that is why.
+ * abi->fread is the firmware's newlib-nano stdio, and a stream there has a
+ * 1 KB buffer: a 4 KB page was read as FOUR 1 KB f_read()s, four card commands
+ * of two sectors each. The card never did better than ~1.5 MB/s at any request
+ * size, and that is why.
  *
  * So for the length of one call the stream's buffer IS the caller's memory:
- * the refill (or the flush) is then a single f_read()/f_write() of the whole
- * transfer, straight to or from where it belongs, with no copy. The stream's
- * own buffer is put back before returning -- fclose() frees it, and must find
- * the pointer it allocated. Every caller seeks first, so nothing is buffered
- * when this starts; the write is flushed before the memory is given back.
+ * the refill is then a single f_read() of the whole transfer, straight to
+ * where it belongs, with no copy. The stream's own buffer is put back before
+ * returning -- fclose() frees it, and must find the pointer it allocated.
+ * Every caller seeks first; a read-only stream whose fseek() already read up
+ * to the next 1 KB boundary has those bytes taken first.
  *
- * It leans on newlib's FILE layout (_p, _r, _w, _flags, _bf), which has not
- * moved in decades and is the same in nano; X86_SD_DIRECT=0 builds it out.
+ * It leans on newlib's FILE layout (_p, _r, _flags, _bf), which has not moved
+ * in decades and is the same in nano; X86_SD_DIRECT=0 builds it out.
+ *
+ * READS ONLY. THE SAME TRICK FOR WRITES CORRUPTS, about one pagefile write in
+ * a hundred, and nobody knows why yet. MONKEY.dsk writes 13-14 pages out when
+ * it sets its video mode, ~5.0 M instructions in; launched over and over on
+ * the console with the write made direct (buffer = the page, fwrite, fflush)
+ * it ended in a wild jump at that same point 2/8, 2/12, 2/12, 2/10, 1/12,
+ * 1/12 and 3/12 times -- with the reads direct or not, capped at 4 KB,
+ * through an aligned bounce buffer, with the D-cache cleaned over the page
+ * first -- and 0/8, 0/12, 0/12 with stdio's own fwrite. The stream's buffer
+ * was 1 KB and its state sane throughout. Doom and Dark Forces ran minutes of
+ * it without a visible fault, which proved nothing. Do not bring it back
+ * without that test (build/run/doomab/arranques.sh, or its successor).
  */
 #ifndef X86_SD_DIRECT
 #define X86_SD_DIRECT 1
 #endif
 #if X86_SD_DIRECT
-X86_UC_TEXT(sd_xfer) static size_t sd_xfer(void *buf, size_t n, FILE *f, int wr)
+X86_UC_TEXT(sd_fread) static size_t sd_fread(void *buf, size_t n, FILE *f)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     unsigned char *base = f->_bf._base, *p = (unsigned char *)buf;
@@ -1639,40 +1651,25 @@ X86_UC_TEXT(sd_xfer) static size_t sd_xfer(void *buf, size_t n, FILE *f, int wr)
 
     /* Not for a transfer smaller than the stream's buffer -- a run of small
        sequential reads is what that buffer is good at, and each would become
-       a card command of its own. And not when the stream holds anything of
-       its own: unwritten bytes, or more read-ahead than this transfer wants. */
-    if (n < (size_t)size || !base || (wr ? f->_p != base : (size_t)f->_r >= n))
-        return wr ? abi->fwrite(buf, 1, n, f) : abi->fread(buf, 1, n, f);
-    if (!wr && f->_r) {
-        /* A read-only stream's fseek() to an offset that is not a multiple of
-           1 KB has already read up to the next boundary: take that first. */
+       a card command of its own. And not when the stream already holds as
+       much read-ahead as this transfer wants. */
+    if (n < (size_t)size || !base || (size_t)f->_r >= n)
+        return abi->fread(buf, 1, n, f);
+    if (f->_r) {
         done = (size_t)f->_r;
         memcpy(p, f->_p, done);
         f->_r = 0;
     }
     f->_bf._base = f->_p = p + done;
     f->_bf._size = (int)(n - done);
-    if (wr) {
-        if (f->_flags & __SWR)
-            f->_w = (int)n;
-        done = abi->fwrite(buf, 1, n, f);
-        if (abi->fflush(f) != 0)
-            done = 0;
-    } else {
-        done += abi->fread(p + done, 1, n - done, f);
-    }
+    done += abi->fread(p + done, 1, n - done, f);
     f->_bf._base = f->_p = base;
     f->_bf._size = size;
     f->_r = 0;
-    if (f->_flags & __SWR)
-        f->_w = size;
     return done;
 }
-#define sd_fread(dst, n, f)  sd_xfer((dst), (n), (f), 0)
-#define sd_fwrite(src, n, f) sd_xfer((void *)(uintptr_t)(src), (n), (f), 1)
 #else
 #define sd_fread(dst, n, f)  (gw_firmware_abi()->fread((dst), 1, (n), (f)))
-#define sd_fwrite(src, n, f) (gw_firmware_abi()->fwrite((src), 1, (n), (f)))
 #endif
 
 static void pgf_acc(volatile uint32_t *total, volatile uint32_t *worst,
@@ -1824,7 +1821,7 @@ static int sd_sector_write(void *ctx, const void *src, uint32_t offset,
     X86_ZONE_ENTER(X86_ZONE_DISK);          /* ZONES: see sd_sector_read */
     dsk_close_extras();     /* their stdio buffers would serve stale bytes */
     if (abi->fseek(f, (long)offset, SEEK_SET) == 0 &&
-        abi->fwrite(src, 1, len, f) == len   /* the owner's disk: stdio's own path until sd_fwrite has run for a while */)
+        abi->fwrite(src, 1, len, f) == len)
         rc = 0;
     /* The guest was told the write succeeded, so it has to be on the card
        before the next thing that could read it -- the handle is shared with
@@ -2336,7 +2333,7 @@ static int pgf_write(uint32_t page, const void *src)
     int sought = abi->fseek(f, (long)off, SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&pgf_us_seek, &pgf_seek_us_worst, t1 - t0);
-    if (sought == 0 && sd_fwrite(src, X86_PG_SIZE, f) == X86_PG_SIZE)
+    if (sought == 0 && abi->fwrite(src, 1, X86_PG_SIZE, f) == X86_PG_SIZE)
         rc = 0;
     pgf_acc(&pgf_us_write, &pgf_write_us_worst, DWT_CYCCNT - t1);
     if (extending) pgf_ext_writes++; else pgf_inp_writes++;
@@ -2546,7 +2543,7 @@ static int xms_write(uint32_t off, const void *src, uint32_t bytes)
     int sk = abi->fseek(xf, (long)off, SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&xms_us_seek, NULL, t1 - t0);
-    if (sk == 0 && sd_fwrite(src, bytes, xf) == bytes)
+    if (sk == 0 && abi->fwrite(src, 1, bytes, xf) == bytes)
         rc = 0;
     pgf_acc(&xms_us_write, NULL, DWT_CYCCNT - t1);
     X86_ZONE_EXIT();
