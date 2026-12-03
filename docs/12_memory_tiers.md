@@ -731,26 +731,36 @@ step, in RAM_UC it crossed that segment's page boundary (one arena page fewer
 for §9d's loan). `frame_dirty()` is in RAM_UC, `clean_redirect()` in ITCM
 (16 B left there), and `x86_pager_set_tables()` moved to the ONCE section.
 
-### 9f. Ageing by evictions, not only by frames (2026-12-02)
+### 9f. Ageing by evictions -- built, measured, REMOVED (2026-12-02/03)
 
-§9a's history moves once every 30 PANEL frames. A card-bound title renders a
-few frames a second, so that is seconds, while Doom in play evicts 185 pages a
-second from 135 frames -- the whole pool every 0.7 s. Every page then has the
-same `pg_hot`, the picker is a FIFO, and §9e's window (which compares two
-histories) admits nearly everything: clean-first alone took Doom from 109 to
-~180 evictions a second for no clear gain.
+§9a's history moves once every 30 PANEL frames, which is seconds for a
+card-bound title, while Doom turns its whole pool over in under one. So an
+eviction was made to count too: a quarter of the pool gone since the last pass
+ran `x86_pager_age()` between two interpreter calls. With 1 KB card commands
+it helped Doom (0.66-0.88 -> 0.82-0.95 M insns/s). After §9g it does not, and
+it weakens clean-first (the writebacks come back):
 
-So an eviction counts as well: a quarter of the pool gone since the last pass
-(`X86_PG_AGE_EVICT_SHIFT`) sets `x86_pg_age_due`, and the frame loop runs
-`x86_pager_age()` between two interpreter calls, at the `x86_livemap_clear()`
-site -- the seam is flushed at every interpreter exit, so that is as safe as
-the frame boundary.
+| walking, console, 3 x 46 s, after §9g | Dark Forces | Doom |
+|---|---|---|
+| clean first, frames only (KEPT) | 1.27-1.43 M, wb 1-7/s | 1.06-1.26 M, wb 0-1/s |
+| + ageing every pool/4 evictions | 1.13-1.20 M, wb 18-23/s | 1.07-1.20 M, wb 8-17/s |
+| + ageing every pool/2 evictions | 1.18-1.21 M | 1.04-1.13 M |
+| clean first with window 0 (equal age only) | 1.09-1.10 M | 0.99-1.06 M |
+| no clean first, ageing by evictions | 1.10-1.14 M | 0.91-1.07 M |
+| no clean first, frames only | 1.16-1.19 M | 0.81-1.05 M |
+| the tree before §9d (1 KB commands) | 0.82-0.86 M | 0.69-0.75 M |
 
-| Doom E1M1 walking, console, 135 frames, 3 x 46 s | insns/s | evictions/s | writebacks/s |
-|---|---|---|---|
-| coldest page (before §9e) | 0.69-0.75 M | 102-114 | 21-23 |
-| + clean first (§9e) | 0.66-0.88 M | 171-185 | 1 |
-| + ageing by evictions | 0.82-0.95 M | 139-141 | 8-11 |
+Do not re-propose it without a new reason. `X86_PG_CLEAN_SHIFT` (1) is the
+window that won.
+
+**And clean-first found a real seam bug.** `x86_seam_sync()` noted its two
+granules in the livemap AFTER faulting them in, so the low granule's fault
+could evict the neighbour (a stale `k1`: garbage pulled, the push refused at
+the flush, overflow reason 8) and the neighbour's could evict the low one from
+under `slack`. A coldest-page picker almost never chose them; clean-first did,
+6 times in five minutes of Doom (`X86_DBG_SEAM`). The notes are now made
+before either fault: 0 in the same run, 3,079 vetoes (`x86_livemap_hits`).
+The one overflow left is reason 3 at 0xAFFFC, the aperture's edge, as before.
 
 ### 9g. One card command per transfer (2026-12-02)
 

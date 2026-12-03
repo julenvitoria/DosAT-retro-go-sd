@@ -1637,9 +1637,11 @@ X86_UC_TEXT(sd_xfer) static size_t sd_xfer(void *buf, size_t n, FILE *f, int wr)
     int size = f->_bf._size;
     size_t done = 0;
 
-    /* Not when the stream holds anything of its own: unwritten bytes, or more
-       read-ahead than this transfer wants. */
-    if (!n || !base || (wr ? f->_p != base : (size_t)f->_r >= n))
+    /* Not for a transfer smaller than the stream's buffer -- a run of small
+       sequential reads is what that buffer is good at, and each would become
+       a card command of its own. And not when the stream holds anything of
+       its own: unwritten bytes, or more read-ahead than this transfer wants. */
+    if (n < (size_t)size || !base || (wr ? f->_p != base : (size_t)f->_r >= n))
         return wr ? abi->fwrite(buf, 1, n, f) : abi->fread(buf, 1, n, f);
     if (!wr && f->_r) {
         /* A read-only stream's fseek() to an offset that is not a multiple of
@@ -6379,10 +6381,6 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                one has returned. Clearing the ring here is what keeps it from
                growing stale and vetoing evictions forever. */
             x86_livemap_clear();
-            /* ...and so the moment for an ageing pass a thrashing pool has
-               asked for (x86_pager.c, x86_pg_age_due). */
-            if (x86_pg_age_due)
-                x86_pager_age();
             X86_ZONE_ENTER(X86_ZONE_GUEST);         /* ZONES */
             /* THE WATCHDOG WINDOW IS PER FRAME, AND ONE CALL CAN OUTLIVE IT.
              * Refresh here as well: this loop can run several sub-slices and
