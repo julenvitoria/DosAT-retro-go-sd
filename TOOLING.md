@@ -2934,7 +2934,12 @@ python3 scripts/console_play.py death build/core/dos_core.elf   # a STOPPED gues
         # stale once the interpreter has left)
 python3 scripts/console_play.py measure build/core/dos_core.elf play.tl build/artifacts/m.png
         # counters before/after the tool PLAYS play.tl (or step's inline
-        # events): fps, M insns/s, evictions, seam refusals -- then a capture
+        # events): fps, M insns/s, evictions, seam refusals -- then a capture.
+        # A second line says where the card time went (share of the wall,
+        # frames, evictions unchanged / written / clean-first, XMS KB/s and
+        # ms/KB, seek) when the build has those counters; names an older ELF
+        # lacks are dropped rather than failing the sample. THE way to compare
+        # two cores on Doom or Dark Forces: same walk, 3 x ~45 s each.
 python3 scripts/console_play.py sweep build/core/dos_core.elf KEEN4.dsk RICK.dsk ...
         # launch each, two samples --gap 6 s apart after --wait 40 s, a capture
         # each in --outdir: does every title still REACH its first screens?

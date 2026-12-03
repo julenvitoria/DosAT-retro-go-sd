@@ -270,11 +270,23 @@ def cmd_death(a):
         print("\n".join(l for l in r.stdout.splitlines() if "+00" in l or "CSIP" in l))
 
 MEASURE = ("guest_uptime_ms,frames_rendered,guest_insns_total,x86_pg_evictions,"
-           "guest_halted,x86_seam_overflow,x86_pg_io_errors,x86_video_mode_byte")
+           "guest_halted,x86_seam_overflow,x86_pg_io_errors,x86_video_mode_byte,"
+           # the card and the pager, for a title that does not fit in RAM (Doom,
+           # Dark Forces): printed as a second line when the build has them
+           "io_block_us,x86_pg_frames_total,x86_pg_drop_same,x86_pg_wb_file,"
+           "x86_pg_clean_pick,xms_bytes_read,xms_bytes_written,xms_us_read,"
+           "xms_us_write,xms_us_seek")
 
 
 def _sample(elf, watch):
     """One probe sample of `watch` (attach only, no reset) -> {name: int}."""
+    # Only what this ELF has: one unknown name and probe.py prints no sample,
+    # which is how an older build would measure as "NO SAMPLES".
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from common.elf import get_symbols
+    have = get_symbols(elf)
+    if have:                # no nm on PATH: ask for everything, as before
+        watch = ",".join(n for n in watch.split(",") if n in have)
     r = py("scripts/probe.py", "--retrogo", "--target", "hardware", "--no-flash",
            "--elf", elf, *FW, "--interval", "1", "--samples", "1",
            "--watch", watch, capture_output=True)
@@ -291,7 +303,29 @@ def _rates(a, b):
             f" evictions {d('x86_pg_evictions')},"
             f" mode {b.get('x86_video_mode_byte', 0):#x}, halted {b.get('guest_halted', 0)},"
             f" seam refusals +{d('x86_seam_overflow')},"
-            f" io errors {b.get('x86_pg_io_errors', 0)}")
+            f" io errors {b.get('x86_pg_io_errors', 0)}"
+            + _card(a, b, dt))
+
+
+def _card(a, b, dt):
+    """The second line of a measurement: where the card time went."""
+    if "io_block_us" not in b:
+        return ""
+    def d(k):
+        return b.get(k, 0) - a.get(k, 0)
+    def per_kb(us, nbytes):
+        return d(us) / 1000 / (d(nbytes) / 1024) if d(nbytes) else 0.0
+    return (f"\n       card {d('io_block_us') / dt / 1e4:3.0f}% of the wall,"
+            f" {b.get('x86_pg_frames_total', 0)} frames,"
+            f" evictions/s {d('x86_pg_evictions') / dt:.0f}"
+            f" (unchanged {d('x86_pg_drop_same') / dt:.0f},"
+            f" written {d('x86_pg_wb_file') / dt:.0f},"
+            f" clean-first {d('x86_pg_clean_pick') / dt:.0f}),"
+            f" XMS read {d('xms_bytes_read') / dt / 1024:.0f} KB/s"
+            f" at {per_kb('xms_us_read', 'xms_bytes_read'):.2f} ms/KB,"
+            f" written {d('xms_bytes_written') / dt / 1024:.0f} KB/s"
+            f" at {per_kb('xms_us_write', 'xms_bytes_written'):.2f} ms/KB,"
+            f" seek {d('xms_us_seek') / dt / 1000:.0f} ms/s")
 
 
 def cmd_measure(a):
