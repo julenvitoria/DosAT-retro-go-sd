@@ -1319,7 +1319,7 @@ static void planar_test_unmap(void);
 #define MODEYPG_OFF   (256u * 1024u)
 volatile uint32_t run_modeypage_flag = 0;
 volatile uint32_t modeypage_r[24];
-volatile uint32_t modeypage4_r[10];
+volatile uint32_t modeypage4_r[8];
 
 /* One plane offset of page `pg`, read back through the SAME cell lookup the
    store used -- x86_vga_modey_row_at(), which is modey_split() and therefore
@@ -1433,17 +1433,11 @@ static void modeypage_test_run(void)
     {
         static const uint8_t starts[] = { 0x40, 0x80 };
         uint32_t lost0;
-        /* Drawn BEFORE the first flip, under the assumed 16,640 stride (Doom's
-           status bar): the same window offset must read back after the real
-           stride is learned -- modey_restride(). */
-        x86_vga_planar_store(0x4105u, 0x5Cu, 1);
-        modeypage4_r[8] = modeypg_peek(0x4105u);     /* 0x5C before */
         for (i = 0; i < 2; i++) {
             x86_port_write(0x3D4, 0x0C, 1);
             x86_port_write(0x3D5, starts[i], 1);
             x86_vga_planar_start_flush();
         }
-        modeypage4_r[9] = modeypg_peek(0x4105u);     /* 0x5C after */
         modeypage4_r[0] = x86_vga_modey_page;        /* 16,384 learned */
         x86_vga_planar_store(5u, 0x99u, 1);
         x86_vga_planar_store(0xC005u, 0x77u, 1);

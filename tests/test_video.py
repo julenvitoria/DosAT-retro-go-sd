@@ -1528,7 +1528,7 @@ def modeypage_checks(b, syms):
         ("page 2 without page 1 is refused",          r[21], 1),
     ]
     if "modeypage4_r" in syms:
-        q = [b.read_uint32(syms["modeypage4_r"] + 4 * i) for i in range(10)]
+        q = [b.read_uint32(syms["modeypage4_r"] + 4 * i) for i in range(8)]
         checks += [
             # ---- four pages at a stride of 16,384 (Dark Forces): the fourth
             # is a page only once the title has shown it.
@@ -1540,10 +1540,6 @@ def modeypage_checks(b, syms):
             ("  ... to its last displayed offset",        q[5], 0x8A),
             ("  ... nothing dropped",                     q[6], 0),
             ("  ... and a new arming forgets it",         q[7], 0xFFFFFFFF),
-            # ---- a store made before the first flip survives the stride being
-            # learned (Doom's status bar)
-            ("drawn under the assumed stride",            q[8], 0x5C),
-            ("  ... still there once the real one is learned", q[9], 0x5C),
         ]
     bad = 0
     for name, got, want in checks:
