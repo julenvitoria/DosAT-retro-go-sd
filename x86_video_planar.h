@@ -147,6 +147,7 @@ void x86_video_page_flip(void);
 /* Extra Mode Y pages to fund (0..2). Weak in x86_video.c (the build's
    X86_MODEY_EXTRA_PAGES); src/main.c returns the title's [video] vga_pages. */
 unsigned x86_video_modey_extra_pages(void);
+uint32_t x86_video_modey_page0(void);
 /* 1 when the .cfg named it: the policy's shrink arm leaves those pages alone. */
 int x86_video_modey_pages_pinned(void);
 /* `[video] vga_pages = 3`: one flat 64 K-offset card (Epic Pinball's scroll)

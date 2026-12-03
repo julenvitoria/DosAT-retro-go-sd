@@ -599,6 +599,43 @@ at those offsets never programs that display start, so its cache stays one.
 not-yet-shown and the re-armed cases as its negative controls). WOLF3D in play
 is unchanged (2.48 M insns/s, stride 16,640).
 
+## 8. Doom's status bar, and `vga_stride` -- 2026-12-03
+
+**Symptom (owner's photo):** stripes and missing background across Doom's
+status bar, present since the title first ran. Numbers and face are right.
+
+**What was measured, in order.** All of Doom's lost plane stores (1,816,
+`x86_vga_modey_lost_tail`) happen BEFORE its first page flip, while the stride
+is still the assumed 16,640 (Doom's is 16,384). Opening the automap repaints
+the whole bar and it comes out PERFECT and stays so (the owner's idea, from
+the published source: `st_firsttime` is set again by the automap) -- so the
+fault is the full repaint made before the stride is known. Assuming 16,384
+from the start (`[video] vga_stride = 16384`) cut the losses to 768, all at
+0xC000-0xC2FF, and the bar was still wrong: Doom keeps something at the start
+of the FOURTH 16 K chunk, which the three-page model has no storage for (the
+cache starts at 0xC300). A logging hook in `planar_byte()` saw no stores there
+because they go through the store leaf -- a probe on one store path is not a
+probe on all of them.
+
+**What fixed it.** Pages of exactly 16,384 offsets ARE the flat card's chunks
+(§ on `vga_pages = 3`), so `vga_stride = 16384` now also selects the flat
+layout -- with the off-screen cache as chunk 3 when there is no page 3, which
+costs no memory over `vga_pages = 2`. Console, Doom in play: the bar whole
+without touching the automap, 153 frames, 1.12-1.29 M insns/s against
+1.28-1.42 M without the line (different sessions; the flat card reads through
+the slow path, `x86_vga_readfix_reads`). Dark Forces does not need it (its
+picture is right with `MODEY_PAGE4`; the line only moved its losses from 3,096
+to 1,768) and keeps its four-page layout.
+
+**Rejected on the way:** shifting pages 1 and 2 when the stride is learned
+(`modey_restride`, 4dfb835, reverted): striped the whole picture on the
+console though its tier-1 check passed; a debug build with it out of ITCM
+gave a black bar once and stripes the next run.
+
+**Not done:** choosing 16,384 automatically for titles in protected mode
+(Doom, Dark Forces) and 16,640 for real-mode ones (WOLF3D, Keen). Plausible,
+untested; Heretic and Duke Nukem 3D would be the test titles.
+
 ## Mode 12h (640x480, 16 colours) -- 2026-11-21
 
 Pinball Fantasies sets it for its title and its table menu. Refused, the title

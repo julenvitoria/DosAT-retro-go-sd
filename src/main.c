@@ -4649,13 +4649,27 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
    not name it. See X86_SET_VGA_PAGES in x86_settings.h. */
 int x86_video_modey_layout_flat(void)
 {
-    return x86_settings_base_is_set(X86_SET_VGA_PAGES)
-        && x86_settings_get(X86_SET_VGA_PAGES) == 3;
+    /* `vga_pages = 3`, or `vga_stride = 16384`: pages of exactly one 16 K
+       chunk ARE the flat card's layout, so a title that says so gets it --
+       with the off-screen cache as its fourth chunk when there is no page 3.
+       Doom keeps its status bar's background at 0xC000, which the three-page
+       model has no storage for (docs/08 §8). */
+    return (x86_settings_base_is_set(X86_SET_VGA_PAGES)
+            && x86_settings_get(X86_SET_VGA_PAGES) == 3)
+        || x86_settings_get(X86_SET_VGA_STRIDE) == 16384;
 }
 
 int x86_video_modey_pages_pinned(void)
 {
     return x86_settings_base_is_set(X86_SET_VGA_PAGES);
+}
+
+/* `[video] vga_stride`, when it names a stride the Mode Y model can store
+   (X86_SET_VGA_STRIDE in x86_settings.h); WOLF3D's otherwise. */
+uint32_t x86_video_modey_page0(void)
+{
+    uint32_t v = (uint32_t)x86_settings_get(X86_SET_VGA_STRIDE);
+    return (v >= 16000u && v <= 20480u) ? v : 16640u;
 }
 
 unsigned x86_video_modey_extra_pages(void)

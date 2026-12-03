@@ -1320,6 +1320,15 @@ static void planar_test_unmap(void);
 volatile uint32_t run_modeypage_flag = 0;
 volatile uint32_t modeypage_r[24];
 volatile uint32_t modeypage4_r[8];
+volatile uint32_t modeystride_r[4];
+
+/* `[video] vga_stride` in the harness: the core's override lives in
+   src/main.c and reads the .cfg; this one reads what the arm below sets. */
+static uint32_t test_modey_page0;
+uint32_t x86_video_modey_page0(void)
+{
+    return test_modey_page0 ? test_modey_page0 : 16640u;
+}
 
 /* One plane offset of page `pg`, read back through the SAME cell lookup the
    store used -- x86_vga_modey_row_at(), which is modey_split() and therefore
@@ -1458,6 +1467,31 @@ static void modeypage_test_run(void)
         x86_vga_modey_arm(1);
         modeypage4_r[7] = modeypg_peek(0xF000u);     /* 0xFFFFFFFF: cache, no page */
     }
+
+    /* ---- `vga_stride` (Doom's status bar, 2026-12-03). Drawn BEFORE the
+       first flip at window 0x4105 -- page 1 under a 16,384 stride -- it must
+       read back from the same window offset once the flips confirm 16,384.
+       Negative control first: under the assumed 16,640 it lands 256 cells
+       early and the read after learning finds something else. */
+    for (i = 0; i < 2; i++) {
+        static const uint8_t starts2[] = { 0x40, 0x80 };
+        uint32_t k;
+        test_modey_page0 = i ? 16384u : 0u;
+        x86_vga_modey_arm(0);
+        x86_vga_modey_arm(1);
+        modeystride_r[i * 2] = x86_vga_modey_page;          /* 16640, then 16384 */
+        x86_vga_planar_store(0x4105u, 0x6Du, 1);
+        for (k = 0; k < 2; k++) {
+            x86_port_write(0x3D4, 0x0C, 1);
+            x86_port_write(0x3D5, starts2[k], 1);
+            x86_vga_planar_start_flush();
+        }
+        modeystride_r[i * 2 + 1] = modeypg_peek(0x4105u);   /* not 0x6D, then 0x6D */
+        x86_port_write(0x3D4, 0x0C, 1);
+        x86_port_write(0x3D5, 0x00, 1);
+        x86_vga_planar_start_flush();
+    }
+    test_modey_page0 = 0;
 
     x86_vga_modey_set_pages(NULL, NULL);
     x86_vga_modey_arm(0);

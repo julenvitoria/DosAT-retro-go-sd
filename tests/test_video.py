@@ -1541,6 +1541,15 @@ def modeypage_checks(b, syms):
             ("  ... nothing dropped",                     q[6], 0),
             ("  ... and a new arming forgets it",         q[7], 0xFFFFFFFF),
         ]
+    if "modeystride_r" in syms:
+        z = [b.read_uint32(syms["modeystride_r"] + 4 * i) for i in range(4)]
+        checks += [
+            # ---- `[video] vga_stride`: drawn before the first flip, read after
+            ("no vga_stride: the assumed stride is 16,640", z[0], 16640),
+            ("  ... a pre-flip store is MISPLACED (control)", z[1] != 0x6D, True),
+            ("vga_stride = 16384 is the stride from the start", z[2], 16384),
+            ("  ... the pre-flip store reads back in place", z[3], 0x6D),
+        ]
     bad = 0
     for name, got, want in checks:
         ok = got == want

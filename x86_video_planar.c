@@ -200,6 +200,13 @@ volatile uint32_t x86_vga_planar_cls_general;
 volatile uint32_t x86_vga_planar_lost;
 volatile uint32_t x86_vga_modey_flips;
 volatile uint32_t x86_vga_modey_page = X86_MODEY_PAGE0;
+
+/* `[video] vga_stride` (src/main.c overrides this): the stride assumed from
+   the arming until the title's flips state its own. */
+__attribute__((weak)) uint32_t x86_video_modey_page0(void)
+{
+    return X86_MODEY_PAGE0;
+}
 volatile uint32_t x86_vga_modey_armed;
 volatile uint32_t x86_vga_ega_armed;
 volatile uint32_t x86_vga_ega_refused;
@@ -2486,7 +2493,7 @@ X86_UC_TEXT(x86_vga_modey_arm) void x86_vga_modey_arm(int on)
 
     /* The stride is re-learned per arming: it is a property of the software
        that unchained, not of the adapter. */
-    x86_vga_modey_page = X86_MODEY_PAGE0;
+    x86_vga_modey_page = x86_video_modey_page0();   /* `vga_stride`, or WOLF3D's */
     modey_prev_start = x86_vga_crtc_start();
     modey_learned = 0;
     modey_four = 0;

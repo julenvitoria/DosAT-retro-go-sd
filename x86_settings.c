@@ -121,6 +121,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
 
     /* fpu: the x87 is there (1) or D8-DF step over (0). */
     { "fpu",          1, 0, 1 },
+    /* X86_SET_VGA_STRIDE */
+    { "vga_stride",   0, 0, 20480 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and
