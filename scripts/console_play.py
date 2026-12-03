@@ -304,10 +304,10 @@ def _rates(a, b):
             f" mode {b.get('x86_video_mode_byte', 0):#x}, halted {b.get('guest_halted', 0)},"
             f" seam refusals +{d('x86_seam_overflow')},"
             f" io errors {b.get('x86_pg_io_errors', 0)}"
-            + _card(a, b, dt))
+            + _card_line(a, b, dt))
 
 
-def _card(a, b, dt):
+def _card_line(a, b, dt):
     """The second line of a measurement: where the card time went."""
     if "io_block_us" not in b:
         return ""
