@@ -817,6 +817,14 @@ was last written out (`x86_pg_drop_same` is 80-95% of evictions). A 4 KB
 - the stream is never finished and is aborted at reset, so nothing stale can
   be found by a later run.
 
+**The API is proven on this console.** The owner's ScummVM core
+(`scummvm-retro-go-sd`, `src/platform_core.c`) copies whole games into the
+flash with exactly these calls -- `store_data_begin`, `store_data_append` in
+16 KB pieces behind a progress bar, `store_data_finish`, `lookup_data_in_flash`
+-- and reads them in place afterwards. Its README notes the granularity is the
+chip's erase block: 4 KB on most, 256 KB on Spansion parts. What it does NOT
+show is an append made while a game is running and playing audio.
+
 **What it needs before a line is written** -- all four on the console:
 
 1. `flash_cache_usable_size()`, and what the log would push out of the cache
