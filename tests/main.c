@@ -1319,6 +1319,7 @@ static void planar_test_unmap(void);
 #define MODEYPG_OFF   (256u * 1024u)
 volatile uint32_t run_modeypage_flag = 0;
 volatile uint32_t modeypage_r[24];
+volatile uint32_t modeypage4_r[8];
 
 /* One plane offset of page `pg`, read back through the SAME cell lookup the
    store used -- x86_vga_modey_row_at(), which is modey_split() and therefore
@@ -1420,6 +1421,43 @@ static void modeypage_test_run(void)
     /* Page 2 without page 1 is refused rather than half-adopted. */
     x86_vga_modey_set_pages(NULL, p2);
     modeypage_r[21] = x86_vga_modey_pages;       /* 1 */
+
+    /* ---- FOUR PAGES (Dark Forces, 2026-12-03). A stride of exactly 16,384
+       and a display start of 0xC000: the fourth chunk is then a PAGE, sharing
+       page 1's storage. Before the title has shown it, the same offsets have
+       no page storage (the negative control); after, a store there is seen by
+       the blit's own lookup, lands on page 1's bytes and leaves page 0 alone. */
+    x86_vga_modey_set_pages(p1, NULL);
+    x86_vga_modey_arm(0);
+    x86_vga_modey_arm(1);
+    {
+        static const uint8_t starts[] = { 0x40, 0x80 };
+        uint32_t lost0;
+        for (i = 0; i < 2; i++) {
+            x86_port_write(0x3D4, 0x0C, 1);
+            x86_port_write(0x3D5, starts[i], 1);
+            x86_vga_planar_start_flush();
+        }
+        modeypage4_r[0] = x86_vga_modey_page;        /* 16,384 learned */
+        x86_vga_planar_store(5u, 0x99u, 1);
+        x86_vga_planar_store(0xC005u, 0x77u, 1);
+        modeypage4_r[1] = modeypg_peek(0xC005u);     /* 0xFFFFFFFF: not a page yet */
+        x86_port_write(0x3D4, 0x0C, 1);
+        x86_port_write(0x3D5, 0xC0, 1);              /* the title SHOWS it */
+        x86_vga_planar_start_flush();
+        lost0 = x86_vga_planar_lost;
+        x86_vga_planar_store(0xC005u, 0x88u, 1);
+        x86_vga_planar_store(0xC000u + 15999u, 0x8Au, 1);   /* its last shown offset */
+        modeypage4_r[2] = modeypg_peek(0xC005u);     /* 0x88 */
+        modeypage4_r[3] = modeypg_peek(0x4005u);     /* 0x88: page 1's bytes */
+        modeypage4_r[4] = modeypg_peek(5u);          /* 0x99: page 0 undisturbed */
+        modeypage4_r[5] = modeypg_peek(0xC000u + 15999u);   /* 0x8A */
+        modeypage4_r[6] = x86_vga_planar_lost - lost0;      /* 0: nothing dropped */
+        /* A new arming forgets it: the next title's cache is a cache again. */
+        x86_vga_modey_arm(0);
+        x86_vga_modey_arm(1);
+        modeypage4_r[7] = modeypg_peek(0xF000u);     /* 0xFFFFFFFF: cache, no page */
+    }
 
     x86_vga_modey_set_pages(NULL, NULL);
     x86_vga_modey_arm(0);

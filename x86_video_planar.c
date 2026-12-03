@@ -362,6 +362,7 @@ static uint8_t  *modey_page3;      /* the flat card's fourth 16 K chunk     */
 
 static uint32_t  modey_prev_start;
 static int       modey_learned;
+static uint8_t   modey_four;     /* the title has SHOWN a fourth page: MODEY_PAGE4 */
 
 /* The Graphics Controller file, mirrored here because the write pipeline reads
    it on every store and an accessor call per byte is not free. x86_io.c remains
@@ -583,7 +584,7 @@ void x86_vga_modey_set_pages(void *p1, void *p2)
  */
 volatile uint32_t x86_vga_modey_flat;
 
-void x86_vga_modey_set_page3(void *p)
+X86_UC_TEXT(x86_vga_modey_set_page3) void x86_vga_modey_set_page3(void *p)
 {
     modey_page3 = (uint8_t *)p;
     if (modey_page3)
@@ -786,6 +787,33 @@ static inline uint8_t *modey_flat_cell(uint32_t a)
  * tile must draw nothing, where an aliased one corrupts the picture.
  */
 /*
+ * FOUR PAGES, NOT THREE: A STRIDE OF EXACTLY 16,384 (2026-12-03).
+ *
+ * Dark Forces cuts the 64 K window into four equal pages -- display starts
+ * 0x0000, 0x4000, 0x8000, 0xC000 -- and shows them in turn, drawing each one
+ * while another is up. The three-page model put the fourth in the off-screen
+ * cache, which the blit paints BLACK on purpose: the owner's console went black
+ * for one game frame in four (0.4-1 s at that title's frame rate), and its
+ * first 768 offsets, below the cache's base, had no storage at all
+ * (x86_vga_modey_lost_tail 2,946) -- the status gauges winking on their own.
+ * `[video] vga_pages = 2` did not help (still three pages); `= 3`, the flat
+ * card, cost 50 pager frames and the title died loading its mission.
+ *
+ * So when the LEARNED stride is exactly one plane chunk, the fourth chunk is a
+ * page, and it shares page 1's storage the way page 2 shares page 0's when it
+ * has none of its own: two buffers under four page numbers, which is sound for
+ * a title that never draws into the page it is showing -- 0 and 2 are never up
+ * together, nor 1 and 3. No memory.
+ *
+ * ONLY ONCE THE TITLE HAS SHOWN THAT PAGE (modey_four, set by a display start
+ * of 0xC000 under that stride): the same offsets are another title's
+ * off-screen cache, and a page it never displays must stay one. The frame that
+ * sets it is the last black one. WOLF3D's stride is 16,640 and Doom never
+ * leaves three pages, so neither reaches this.
+ */
+#define MODEY_PAGE4(a) (modey_four && (a) >= 3u * X86_MODEY_PLANE)
+
+/*
  * THE PAGE REDUCTION, factored out so the store path and the BLIT share it.
  *
  * Which of the three display pages window offset `a` is in, and where in that
@@ -798,6 +826,13 @@ static int modey_split(uint32_t a, uint32_t *pg, uint32_t *off)
 {
     uint32_t p = x86_vga_modey_page, n = 0;
 
+    if (MODEY_PAGE4(a)) {
+        /* THE FOURTH PAGE OF A FOUR-PAGE LAYOUT (see MODEY_PAGE4): page 1's
+           storage, as page 2 already is page 0's when it has none of its own. */
+        *pg = 1;
+        *off = a - 3u * X86_MODEY_PLANE;
+        return 1;
+    }
     if (a >= X86_MODEY_CACHE)
         return 0;
     if (a >= 2u * p)      { a -= 2u * p; n = 2; }
@@ -858,7 +893,7 @@ PLANAR_HOT static uint8_t *vga_cell(uint32_t a)
 #else
     if (x86_vga_modey_flat)
         return modey_flat_cell(a & 0xFFFFu);
-    if (a >= X86_MODEY_CACHE) {
+    if (a >= X86_MODEY_CACHE && !MODEY_PAGE4(a)) {
         a -= X86_MODEY_CACHE;
         if (a >= modey_cache_offs)
             return 0;                   /* no storage: draws nothing */
@@ -2030,6 +2065,12 @@ __attribute__((always_inline)) static inline uint8_t *modey_run_cells(uint32_t a
     uint8_t *base = x86_vga_planar_aperture;
     const uint32_t last = a + n - 1u;
 
+    if (MODEY_PAGE4(a)) {
+        base = modey_pgstore[0];        /* the fourth page: page 1's storage */
+        if (!base || last >= X86_VGA_APERTURE_BYTES)
+            return 0;
+        return base + 4u * (a - 3u * X86_MODEY_PLANE);
+    }
     if (a >= X86_MODEY_CACHE) {
         if (last >= X86_VGA_APERTURE_BYTES)
             return 0;                   /* wraps the 64 KB window */
@@ -2448,6 +2489,7 @@ X86_UC_TEXT(x86_vga_modey_arm) void x86_vga_modey_arm(int on)
     x86_vga_modey_page = X86_MODEY_PAGE0;
     modey_prev_start = x86_vga_crtc_start();
     modey_learned = 0;
+    modey_four = 0;
 
     /* The off-screen cache is separate storage and, unlike the aperture,
        nothing has just cleared it. Its contents as tiles would be noise. */
@@ -2616,7 +2658,12 @@ void x86_vga_planar_start_write(void)
         && (!modey_learned || d < x86_vga_modey_page)) {
         modey_learned = 1;
         x86_vga_modey_page = d;
+        modey_four = 0;                 /* a new stride is a new layout */
     }
+    /* A fourth page, SHOWN: see MODEY_PAGE4. */
+    if (s == 3u * X86_MODEY_PLANE && x86_vga_modey_page == X86_MODEY_PLANE
+        && !x86_vga_modey_flat)
+        modey_four = 1;
 
     /*
      * PRESENT ON THE GUEST'S PAGE FLIP.

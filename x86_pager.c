@@ -778,13 +778,10 @@ X86_UC_TEXT(frame_dirty) static int frame_dirty(uint32_t f)
 /* The second half of evict_one(): the victim, or the coldest other unchanged
    page if the victim would be written and that page is cold enough.
 
-   WHERE IT LIVES IS A FRAME EACH WAY (2026-12-02). Inline in evict_one() it
-   pushed RAM_EMU past a page step (one pool frame); in RAM_UC with
-   frame_dirty() it pushed the segment past its page boundary (one arena page
-   fewer for the loan). ITCM had the bytes. Cold code there is fine -- it is
-   the space, not the speed, that was wanted; move it out if ITCM needs it. */
-__attribute__((section(".itcram_hot.clean_redirect"), noinline))
-static uint32_t clean_redirect(uint32_t best, uint32_t same, uint32_t same2)
+   RAM_UC, with frame_dirty(): inline in evict_one() it pushed RAM_EMU past a
+   page step (one pool frame). It sat in ITCM for a day, while RAM_UC had no
+   room; ITCM's last bytes went to the four-page Mode Y layout (2026-12-03). */
+X86_UC_TEXT(clean_redirect) static uint32_t clean_redirect(uint32_t best, uint32_t same, uint32_t same2)
 {
     if (same == best)
         same = same2;
