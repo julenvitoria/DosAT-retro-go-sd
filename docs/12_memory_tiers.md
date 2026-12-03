@@ -775,52 +775,74 @@ under `slack`. A coldest-page picker almost never chose them; clean-first did,
 before either fault: 0 in the same run, 3,079 vetoes (`x86_livemap_hits`).
 The one overflow left is reason 3 at 0xAFFFC, the aperture's edge, as before.
 
-### 9g. One card command per transfer (2026-12-02)
+### 9g. One card command per READ (2026-12-02/03)
 
 **The card was never bus-limited at 1.5 MB/s; stdio was cutting every
 transfer into 1 KB pieces.** `abi->fread`/`fwrite` are the firmware's
-newlib-nano stdio and a stream's buffer there is 1 KB, so a 4 KB page was four
-`f_read()`s of two sectors each -- four card commands -- and a write the same.
-The "same rate at any request size" measured earlier that day was this.
+newlib-nano stdio and a stream's buffer there is 1 KB (read off the device:
+`_bf._size` = 1024 on every stream), so a 4 KB page was four `f_read()`s of two
+sectors each -- four card commands. The "same rate at any request size"
+measured earlier that day was this.
 
-`sd_xfer()` (`src/main.c`) makes the caller's memory the stream's buffer for
-the length of one call: the refill, or the flush, is then ONE
-`f_read()`/`f_write()` of the whole transfer, straight to or from where it
-belongs, with no copy. The stream's own buffer is put back before returning
-(`fclose()` frees it). A read-only stream whose `fseek()` already read up to
-the next 1 KB boundary has those bytes taken first. It leans on newlib's
-`FILE` layout (`_p`, `_r`, `_w`, `_flags`, `_bf`); `X86_SD_DIRECT=0` builds it
-out. Used by the `.dsk` and CD reads, the pagefile and XMS. **The `.dsk` write
-is still stdio's own path** -- the owner's disk, and rare; switch it once this
-has run for a while.
+`sd_fread()` (`src/main.c`) makes the caller's memory the stream's buffer for
+the length of one call: the refill is then ONE `f_read()` of the whole
+transfer, straight to where it belongs, with no copy. The stream's own buffer
+is put back before returning (`fclose()` frees it). It leans on newlib's
+`FILE` layout (`_p`, `_r`, `_flags`, `_bf`); `X86_SD_DIRECT=0` builds it out.
+Used for the pagefile, XMS, the `.dsk` and the CD image.
 
-| Doom E1M1 walking, console, 3 x 46 s | 1 KB pieces | one command |
+**READS ONLY: the same trick for writes CORRUPTS, and it shipped for five
+hours.** The first version (`sd_xfer`) did writes too -- buffer = the page,
+`fwrite`, `fflush` -- and measured 3x faster (0.8 against 2.4 ms/KB). Doom and
+Dark Forces ran it for minutes at a time, twenty times over, with no visible
+fault. Then the owner's rule that every title be measured IN GAMEPLAY had
+Monkey Island launched for real, and it died in a wild jump two seconds in.
+Launched over and over (`build/run/doomab/arranques.sh`): MONKEY writes 13-14
+pages out when it sets its video mode, ~5.0 M instructions in, and with the
+direct write it crashed at that same point
+
+| build | crashes / launches |
+|---|---|
+| direct reads + direct writes | 2/8 |
+| ... without the read-ahead tail | 2/12 |
+| ... reads capped at 4 KB | 2/12 |
+| ... reads through a 32-byte-aligned bounce buffer | 1/12 |
+| ... `.dsk` and CD on stdio, paging files direct | 1/12 |
+| ... D-cache cleaned over the page before the write | 3/12 |
+| **direct reads, stdio writes** | **0/12, then 0/14** |
+| stdio for everything (`X86_SD_DIRECT=0`) | 0/12 |
+| the tree before any of this | 0/8 |
+
+About one pagefile write in a hundred, cause UNKNOWN: the stream's state was
+sane on every run and the reference firmware's SPI driver sends by polling,
+which rules out the obvious DMA/cache story (the console runs a different
+build of it). **Do not bring the direct write back without that launch test
+at N >= 25, and never judge it by Doom not crashing.**
+
+| Doom E1M1 walking, console, 3 x 46 s | 1 KB pieces | one command per read |
 |---|---|---|
-| XMS read | 0.68 ms/KB (1.5 MB/s) | 0.38-0.46 ms/KB (2.2-2.6 MB/s) |
-| XMS write | 2.4 ms/KB | 0.8-1.1 ms/KB |
-| seek | 138 ms/s | 40-71 ms/s |
-| card share of the wall | 51-56% | 38-46% |
-| insns/s | 0.82-0.95 M | 1.07-1.20 M |
+| XMS read | 0.68 ms/KB (1.5 MB/s) | 0.36-0.46 ms/KB (2.2-2.8 MB/s) |
+| XMS write (stdio either way) | 2.4 ms/KB | 2.4 ms/KB |
+| seek | 138 ms/s | 40-70 ms/s |
 
 **Independent evidence, and where the real fix belongs.** `sdbench-gnw`
-(landsat77), a card benchmark that uses the same firmware file functions,
-publishes 1.34-1.91 MB/s read and 0.29-0.43 MB/s write on two cards and notes
-that "block size makes no difference" from 512 B to 64 KB -- which it
-attributes to SPI mode. It is the 1 KB stdio buffer: this core reads the same
-bus at 2.2-2.6 MB/s. On THIS console and card (SanDisk 32 GB exFAT, sdbench v1.1.1,
-2026-12-03): 1.80 MB/s at 64 KB, 1.82 at 512 B, random 4 KB read 2.34 ms,
-random 4 KB write 13 ms (0.30 MB/s) -- against ~1.6 ms and ~3.2 ms here.
-The owner's file manager, music player and ScummVM cores
-all read through `fread` the same way. The fix that serves every core is in
-the FIRMWARE -- a larger stream buffer (`setvbuf`, or `st_blksize` in
-`_fstat` so newlib sizes it), or raw `f_read`/`f_write` in the ABI --
-and `sd_xfer()` is this core's way of not waiting for it.
+(landsat77), a card benchmark on the same firmware file functions, measured on
+THIS console and card (SanDisk 32 GB exFAT, v1.1.1, 2026-12-03): 1.80 MB/s at
+64 KB blocks, 1.82 at 512 B, random 4 KB read 2.33 ms, random 4 KB write
+12.9 ms. Block size makes no difference because the request size never reaches
+the card. The owner's file manager, music player and ScummVM cores all read
+through `fread` the same way. The fix that serves every core is in the
+FIRMWARE -- a larger stream buffer (`setvbuf`), or raw `f_read`/`f_write` in
+the ABI -- and it would do writes properly, which this core cannot.
 
 A 4 KB read is now ~1.6 ms, of which ~1.0 is the bus at 32 MHz: read-ahead
-does not pay (a second page costs another 1.0 ms and a frame). What is left is
-the NUMBER of reads -- more frames, or §4's read-mostly pages from flash.
-`nor_cow_locked()`'s body is built out of the core to pay for `sd_xfer` in
+does not pay. What is left is the NUMBER of reads -- more frames, or §10.
+`nor_cow_locked()`'s body is built out of the core to pay for `sd_fread` in
 RAM_UC (`X86_NOR_SNAP=0` never attaches a snapshot).
+
+**Open:** `tests/test_timeline.py` now fails about one run in six (a
+launcher-phase key attributed to the core). Not seen in 5 runs with
+`X86_SD_DIRECT=0`; not investigated.
 
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 
