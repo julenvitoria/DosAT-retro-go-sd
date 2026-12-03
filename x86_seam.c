@@ -200,6 +200,18 @@ void x86_seam_sync(uint32_t lin)
     if (k == k1 && k != FOLD_INVALID)
         return;
 
+    /* BOTH GRANULES ARE OFF LIMITS TO THE VICTIM PICKER FROM HERE, before
+       either fault below -- not after them, where this used to be. Faulting
+       the low granule in could evict the NEIGHBOUR (k1 above was then a stale
+       offset into a frame that had just been given away: garbage pulled, and
+       the push refused at the flush as overflow reason 8), and faulting the
+       neighbour in could evict the low granule from under `slack`. Rare with
+       a picker that takes the coldest page; clean-first made it 6 in five
+       minutes of Doom (console, X86_DBG_SEAM, 2026-12-03). A note for a page
+       that is not resident is harmless, and so is one left by a refusal. */
+    x86_livemap_note(page);
+    x86_livemap_note(page + 1u);
+
     /* The low granule must be resident with slack of its own before anything
        can be pulled into it. A fold miss here is the ordinary demand fault --
        serve it, as a WRITE, because the whole point of the slack is that the
@@ -266,12 +278,6 @@ void x86_seam_sync(uint32_t lin)
         SEAM_OVF(7);
         return;
     }
-
-    /* Both granules now hold a raw host pointer that stays live until the
-       flush. Tell the pager's victim picker so neither can be evicted under
-       it -- the same live-pointer hazard x86_arena.h's livemap exists for. */
-    x86_livemap_note(page);
-    x86_livemap_note(page + 1u);
 
     const uint8_t *nb =
         (const uint8_t *)x86_fold_ptr((page + 1u) << FOLD_SHIFT, k1);
