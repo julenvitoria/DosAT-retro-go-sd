@@ -715,6 +715,31 @@ def gen_x87(rng):
     a, b = x87_exact(rng), x87_exact(rng)
     if rng.random() < 0.25:
         b = a                                               # force the equal case
+    if rng.random() < 0.25:
+        # FPATAN, FSIN, FCOS: graded as |result - expected| < 1e-12, because
+        # the oracle's 80-bit result and our double differ in the last bits.
+        # Dark Forces takes every wall's ANGLE with FPATAN as a level loads.
+        import math
+        k = rng.randrange(3)
+        code = bytes([0xDB, 0xE3, 0xDD, 0x06, 0x00, 0x04])            # fninit ; fld [0x400]
+        if k == 0:
+            y = rng.choice((0.0, 1.0, -1.0, rng.uniform(-300, 300), rng.uniform(-1, 1)))
+            x = rng.choice((0.0, 1.0, -1.0, rng.uniform(-300, 300), rng.uniform(-1, 1)))
+            a, b, exp = y, x, math.atan2(y, x)
+            code += bytes([0xDD, 0x06, 0x08, 0x04, 0xD9, 0xF3])       # fld [0x408] ; fpatan
+            name, n = "FPATAN %r %r" % (y, x), 8
+        else:
+            a = rng.choice((0.0, rng.uniform(-7, 7), rng.uniform(-1000, 1000), rng.uniform(-1e6, 1e6)))
+            b, exp = 0.0, (math.sin(a) if k == 1 else math.cos(a))
+            code += bytes([0xD9, 0xFE if k == 1 else 0xFF])           # fsin / fcos
+            name, n = "%s %r" % ("FSIN" if k == 1 else "FCOS", a), 7
+        mem = {0x400: struct.pack("<d", a), 0x408: struct.pack("<d", b),
+               0x410: struct.pack("<d", exp), 0x418: struct.pack("<d", 1e-12)}
+        code += bytes([0xDC, 0x26, 0x10, 0x04, 0xD9, 0xE1,            # fsub [0x410] ; fabs
+                       0xDC, 0x1E, 0x18, 0x04, 0xDF, 0xE0])           # fcomp [0x418] ; fnstsw ax
+        regs = {i: rnd16(rng) for i in range(8)}
+        regs[0] = 0xFFFF
+        return Case(name, code, regs, 0, 0, mem=mem, count=n)
     sq = rng.random() < 0.15
     if sq:
         # FSQRT of a perfect square, compared with the root or a neighbour of

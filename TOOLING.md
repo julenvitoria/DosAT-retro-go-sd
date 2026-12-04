@@ -597,6 +597,7 @@ x86_arena_refusals,x86_arena_deficit,x86_pinned_pages,x86_a20_state
 | `x86_arena_refusals` / `_claims_ok` | claims refused outright and claims satisfied. A claim is **all or nothing**: the previous port measured a partial EGA card as producing worse output than no EGA (8 KB/plane truncates cleanly; 16 KB and 32 KB alias the floating pages onto each other and fill the screen with noise that reads as a rendering defect). A rising `_refusals` with a black screen is the system working |
 | `x86_pinned_pages` | guest pages the pager may never evict. 24 with CGA VRAM and the 13h aperture mapped (8 + 16); a 0 here while a mode is up means the display's storage is evictable, which is a defect the picture would show a frame later |
 | `x86_livemap_hits` | evictions vetoed because a host pointer into the page might still be live. `cow_lost == 0` does NOT cover this -- the previous project measured 5 such evictions producing 26,329 wrong bytes with that invariant green throughout |
+| `x86_x87_esc_op[8]` / `x86_x87_esc_n[8]` | WHICH escapes were not executed: the first eight distinct ones as `opcode << 8 | modrm` (a memory form keeps only its /r field) with a count each. `probe.py --bytes x86_x87_esc_op:16 --bytes x86_x87_esc_n:32`. Dark Forces could not walk for want of FSQRT while the total said 3,307 and nothing said of what; level 1 now reads all zeros |
 | `x86_x87_escapes` | x87 ESCAPE opcodes (D8-DF) the interpreter did NOT execute. The x87 core (`x86_x87.c`) covers what the shipped library demands and no more, so this counts the REST: transcendentals, `FPREM`, BCD, `FSAVE`/`FRSTOR`/`FLDENV`/`FNSTENV`, m80 loads and stores, and `FCMOVcc`. **Non-zero after a Dark Forces run means one of those was reached and the arithmetic downstream of it is wrong** -- the full in/out list is [`docs/07`](docs/07_opcode_coverage.md) "x87 -- what is built". It was previously the count of every ignored ESC, back when nothing was implemented |
 | `x86_x87_ops` | x87 instructions the core DID execute. The companion to the above: a runtime's `FNINIT` probe costs a handful, a title actually computing in floating point runs millions |
 | `x86_a20_state` / `x86_a20_changes` | the A20 gate, and how many times a guest has actually MOVED it (a probe that writes an already-open gate is not a transition). While it is masked the HMA aliases the bottom of memory; while it is open there is memory above 1 MB at all |
@@ -1986,7 +1987,7 @@ python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
 python3 tests/test_alu_fuzz.py           # DIFFERENTIAL fuzz vs Unicorn, 16-bit
 python3 tests/test_alu_fuzz.py --cases 20000 --seed 7
 python3 tests/test_alu_fuzz.py --group grp2
-python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes, and FSQRT
+python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes, FSQRT, FPATAN/FSIN/FCOS (to 1e-12)
 python3 tests/test_alu_fuzz.py --group wide  # the 32-bit operand forms (66 prefix): what a DOS/4GW title uses
 python3 tests/test_alu_fuzz.py --group widemem     # the same with a MEMORY operand (d16, [BX+d8], 67 [EBX], SIB)
 python3 tests/test_alu_fuzz.py --group flagcc      # SETcc / Jcc straight after each kind of 32-bit instruction
