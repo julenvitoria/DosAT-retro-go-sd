@@ -1965,6 +1965,7 @@ python3 tests/test_alu_fuzz.py           # DIFFERENTIAL fuzz vs Unicorn, 16-bit
 python3 tests/test_alu_fuzz.py --cases 20000 --seed 7
 python3 tests/test_alu_fuzz.py --group grp2
 python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes
+python3 tests/test_alu_fuzz.py --group wide  # the 32-bit operand forms (66 prefix): what a DOS/4GW title uses
 
 ### `tests/test_alu_fuzz.py` — the arithmetic, graded against Unicorn
 
