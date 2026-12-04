@@ -2533,6 +2533,8 @@ static void pgf_close_file(void)
 #define FT_GENS    16u         /* blobs per title: one per capture               */
 #define FT_HOT_MIN 2u          /* card reads with no store between: worth a place */
 #define FT_NEW_MIN 32u         /* new pages that make a write worth its pause (128 left Doom reading 60 hot pages from the card for good) */
+#define FT_HEAT_PAGES 8u       /* ...or this few, once they have cost            */
+#define FT_HEAT_MIN 512u       /* this many card reads between them              */
 #define FT_GAP_MS  15000u      /* and no two writes closer than this              */
 /* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
    then its pages. A capture writes ONLY the pages no blob serves yet, so a new
@@ -2670,11 +2672,14 @@ X86_UC_TEXT(ft_open) static void ft_open(void)
     }
 }
 
-static uint32_t ft_new_pages(void)
+/* The pages a capture would take, and in *heat the card reads they have cost
+   since their last store. */
+static uint32_t ft_new_pages(uint32_t *heat)
 {
-    uint32_t n = 0;
+    uint32_t n = 0, h = 0;
     for (uint32_t pg = 0; pg < FT_PAGES; pg++)
-        if (!ft_is_valid(pg) && ft_hot[pg] >= FT_HOT_MIN) n++;
+        if (!ft_is_valid(pg) && ft_hot[pg] >= FT_HOT_MIN) { n++; h += ft_hot[pg]; }
+    *heat = h;
     return n;
 }
 
@@ -2697,12 +2702,12 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
     char key[sizeof(dsk_path) + 24];
     uint8_t buf[512];
     FILE *xf = xms_file();
-    uint32_t n = ft_new_pages(), pg, i, done = 0, id;
+    uint32_t i, n = ft_new_pages(&i), pg, done = 0, id;
     unsigned gen = 0, keep = 0;
     const uint32_t t0 = abi->HAL_GetTick();
 
     if (!ft_abi_ok(abi) || !xf) { x86_ft_result = 1; return; }
-    if (n < 16u) { x86_ft_result = 2; return; }
+    if (n < FT_HEAT_PAGES) { x86_ft_result = 2; return; }
     while (gen < FT_GENS && ft_blob[gen]) gen++;
     if (gen >= FT_GENS) {
         uint16_t live[FT_GENS];
@@ -2787,7 +2792,12 @@ static void ft_poll(uint32_t dt)
     if (ft_look_ms < 1000u)
         return;
     ft_look_ms = 0;
-    if (ft_gap_ms >= FT_GAP_MS && ft_new_pages() >= FT_NEW_MIN) {
+    /* ...or a FEW pages read over and over: Doom in E1M1 was left with 24 of
+       them, 40 card reads a second between them and ~10% of the wall, for good
+       -- under FT_NEW_MIN, so never written (console, 2026-12-04). */
+    uint32_t heat, n;
+    if (ft_gap_ms >= FT_GAP_MS && ((n = ft_new_pages(&heat)) >= FT_NEW_MIN
+                                   || (n >= FT_HEAT_PAGES && heat >= FT_HEAT_MIN))) {
         ft_capture();
         ft_gap_ms = 0;
     }

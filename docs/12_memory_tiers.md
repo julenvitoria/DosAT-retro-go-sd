@@ -955,6 +955,14 @@ list beside the image, `<image>.ftd`. Losing that file loses only the
 replacements. Same console, same level after the change: three ~1 s captures
 in the first minutes, then 1.82-1.99 M insns/s, card 6-9%.
 
+**A few pages read over and over are written too (2026-12-04).** The trigger
+counted pages, and Doom in E1M1 was left with 24 hot ones under `FT_NEW_MIN`:
+40 card reads a second between them, ~10% of the wall, never captured. A
+capture is now also due with 8 pages (`FT_HEAT_PAGES`) once they have cost 512
+card reads since their last store (`FT_HEAT_MIN`). Console, three walks: card
+9.5-9.8% -> 3.1-5.6% of the wall, 2.11-2.12 M -> 2.16-2.24 M insns/s; the
+captures are 11-25 pages, 0.4-1 s each.
+
 **Not done:** skipping the card write when a page matches (the savestate path
 would have to read flash); Dark Forces and any title but Doom; audio during a
 write; what the progress box looks like in text/EGA modes.
