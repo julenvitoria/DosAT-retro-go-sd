@@ -289,6 +289,8 @@ uint8_t x86_kbd_ascii(uint8_t sc, int shift)
 
 volatile uint32_t x86_bios_int16_calls = 0;  /* guest polls of INT 16h */
 
+static uint8_t kbd_e0;          /* the last byte from the controller was E0 */
+
 int x86_bios_kbd_irq(void)
 {
     /* The BIOS handler EOIs its level -- the in-service bit is what keeps the
@@ -316,14 +318,39 @@ int x86_bios_kbd_irq(void)
         else
             kbd_flags |= bit;
         /* The BDA copy, which is what INT 16h AH=02 and every program that
-           peeks 0040:0017 reads. */
-        bda_w8(BDA + 0x17, kbd_flags);
+           peeks 0040:0017 reads. The LOCK bits there are the program's as
+           much as ours and are kept: see below. */
+        bda_w8(BDA + 0x17, (uint8_t)((bda_r8(BDA + 0x17) & 0xF0u) | kbd_flags));
         return 1;
     }
 
-    if (sc & 0x80)
+    if (sc == 0xE0u) {               /* a grey key follows: never a keypad digit */
+        kbd_e0 = 1;
+        return 1;
+    }
+    if (sc & 0x80) {
+        kbd_e0 = 0;
         return 1;                    /* break code: nothing to buffer */
-    x86_kb_push(sc, x86_kbd_ascii(sc, (kbd_flags & 0x03) != 0));
+    }
+    {
+        /* NUM LOCK AND CAPS LOCK ARE READ FROM 0040:0017, where a program may
+           have set them itself. Big Top (1983) writes 60h there at start-up and
+           then accepts only AL='4' with AH=4Bh -- the keypad WITH Num Lock --
+           so with the bits ignored every move was "WRONG KEY" (console,
+           2026-12-04). Shift inverts each, as on the real handler. */
+        const uint8_t locks = bda_r8(BDA + 0x17);
+        const int shift = (kbd_flags & 0x03) != 0;
+        uint8_t ch = x86_kbd_ascii(sc, shift);
+        if (make >= 0x47u && make <= 0x53u && !kbd_e0) {
+            if (((locks & 0x20u) != 0) != shift)
+                ch = (uint8_t)"789-456+1230."[make - 0x47u];
+        } else if ((locks & 0x40u) && ch) {
+            if (ch >= 'a' && ch <= 'z') ch = (uint8_t)(ch - 'a' + 'A');
+            else if (ch >= 'A' && ch <= 'Z') ch = (uint8_t)(ch - 'A' + 'a');
+        }
+        kbd_e0 = 0;
+        x86_kb_push(sc, ch);
+    }
     return 1;
 }
 
@@ -698,6 +725,14 @@ int x86_bios_keyboard(uint8_t func)
         return 2;
     case 0x01:                      /* peek */
     case 0x11:
+        /* The real handler's first instruction is STI, so a program that
+           polls with interrupts OFF still gets its keys: the keyboard IRQ is
+           taken inside the BIOS. La Abadia del Crimen's loader does CLI as its
+           first instruction and then spins on AH=01h for F1/F2 -- 14 million
+           polls and an empty buffer (console, 2026-12-04). IF is set for the
+           stub's own IRET, which then restores the caller's; the wait
+           (AH=00h) has always done the same through hle_retry(). */
+        cpu_state_ptr->eflags |= 0x200u;
         if (kb_peek(&key)) {
             x86_set_ax(key);
             x86_hle_set_zf(0);

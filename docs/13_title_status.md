@@ -1077,3 +1077,26 @@ Kept because each carries a MEASURED cause worth not re-deriving.
 | ~~Dark Forces and Mortal Kombat stop at the HMA~~ **FIXED: THE HMA IS BACKED WHEN A20 IS OPEN.** The sixteen pages at 1 MB are ordinary demand-paged guest pages through the pager's SECOND WINDOW (the one EMS uses); masking A20 drops the window and the ALIAS is what the guest sees, and the pager may not write those fold entries while it is masked. Evictable, NOT pinned. **MK's A20 wrap test now PASSES** (0 -> **42,188** insns, `x86_a20_changes=3`, `x86_pg_unmapped` 1 -> 0); **Dark Forces is past the memory hunt** (`guest_exit_reason` 5 -> 4, 102,517 insns, 30 file calls, loading its data). **`CR0=0` on both: STILL REAL MODE, so the descriptor walk is STILL unexercised by any title -- tested, not assumed.** `INT 15h AH=88h` now answers **64 KB**, which is exactly what is backed. COST: `__CORE_ITCM_CODE_END__` unchanged at **0xD2D8**, `__CORE_BSS_END__` +264 B, and those 264 B cross a 4 KB claim boundary -- `guest_ram_pages` **158**, `_pages_short` **2** (stock master: 159/1). One frame for sixteen on demand. Both titles now end identically on `X86_EXIT_UNIMPLEMENTED` `exit_info=0x0F` at `0081:032F`, as does Epic Pinball | [`docs/13`](docs/13_title_status.md) |
 | ~~Three titles die at the identical address~~ **RETRACTED — IT WAS OUR INSTRUMENT, AND LMSW WAS THE BUG BEHIND IT.** `.op_0f_0F` loads the second opcode byte into R1 and `.exit_loop` reports R0, which still held `0x0F` — so EVERY unimplemented two-byte opcode reported `exit_info=0x0F`, and the reported `CS` was never read from the CPU at all. Three titles, three DIFFERENT opcodes: Dark Forces and Mortal Kombat on **`0F 01 F0` = LMSW AX**, Epic Pinball on **`0F AF` = IMUL Gv,Ev**. Both implemented; `test_opcodes` **295/295** with 8 new arms, all 8 **seen to fail** backed out. **EXEC is exonerated** — the relocation factor and `dos_load_mz()` were never in the path | [`docs/13`](docs/13_title_status.md) |
 
+
+## Four 1983-88 CGA titles, and three things the BIOS did not do (2026-12-04)
+
+Goody, Livingstone Supongo, La Abadia del Crimen (Opera Soft) and Big Top
+(1983), from the owner's `.dsk`s; cfgs in `examples/cfg/`. Goody ran as it
+was. The other three each stopped on a different piece of the BIOS:
+
+- **INT 08h did not make the `INT 1Ch` call.** Livingstone counts frames in a
+  1Ch hook (`cmp byte [7FB2],3 / jb $-5`) and sat on its first screen.
+  `hle_user_tick()` (`x86_hle.c`) now pushes the frame and enters the vector
+  when it is not our bare IRET; real mode only.
+- **The lock bits at 0040:0017 were ignored and overwritten.** Big Top writes
+  60h there and accepts only AL='4' with AH=4Bh (keypad with Num Lock): every
+  move was "WRONG KEY". `x86_bios_kbd_irq()` now reads Num/Caps Lock from the
+  BDA (Shift inverts), keeps them when a modifier changes, and does not give a
+  digit to an E0 (grey) key.
+- **INT 16h AH=01h left IF as the caller had it.** The Abadia's loader starts
+  with CLI and polls AH=01h for F1/F2; the real handler STIs first. Peek now
+  sets IF for the stub's IRET, as the wait already did.
+
+Console: all four reach play and take input (captures in build/run/nuevos4).
+Big Top needs a fixed `cycles` (400). Alley Cat, Prince, Keen 4, Monkey VGA,
+Duke Nukem 1/2 and Lemmings start as before. Tests 30/30.

@@ -191,6 +191,7 @@ static struct { uint32_t first, count; } aux_win[AUX_WINDOWS];
 
 /* The clock hand. One index, not a list: see the policy note in x86_pager.h. */
 static uint32_t victim_hand;
+static uint32_t evict_hashed;   /* frame + 1 whose hash clean_redirect() matched a moment ago; 0 none */
 
 /* The extent currently lent to the arena, so it can be taken back exactly. */
 volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
@@ -728,7 +729,7 @@ static void evict_frame(uint32_t f)
     if (host) {
         if ((pg_flags[page] & (PG_TIER_MASK | PG_FILE_SAME))
                 == (PG_TIER_FILE | PG_FILE_SAME)
-            && frame_hash && file_hash(host) == hash_get(f)) {
+            && frame_hash && (f + 1u == evict_hashed || file_hash(host) == hash_get(f))) {
             x86_pg_drop_same++;         /* the slot already holds these bytes */
         } else if (page_is_clean(page, host)) {
             if ((pg_flags[page] & PG_TIER_MASK) == PG_TIER_FILE) {
@@ -773,9 +774,16 @@ static void evict_frame(uint32_t f)
 #ifndef X86_PG_CLEAN_WIN
 #define X86_PG_CLEAN_WIN 1
 #endif
-/* How many ageing passes warmer than the victim the unchanged page may be. */
+/* How many ageing passes warmer than the victim the unchanged page may be.
+   8 IS "ANY": a byte shifted by eight outranks every other byte, so the
+   unchanged page goes unless the victim has not been touched at all (0) and
+   the unchanged one has. The costs are that far apart -- writing a changed
+   page is ~10 ms of card and it comes back from the card, an unchanged one
+   is dropped and comes back from the flash tier in ~0.2 ms. Console,
+   2026-12-04, Dark Forces turning in level 1: 1.97-2.12 M insns/s against
+   1.74-1.80 at 1 (and 1.84-1.88 at 3); Doom 2.39-2.49 against 2.37-2.39. */
 #ifndef X86_PG_CLEAN_SHIFT
-#define X86_PG_CLEAN_SHIFT 1
+#define X86_PG_CLEAN_SHIFT 8
 #endif
 volatile uint32_t x86_pg_clean_pick = 0;  /* evictions the bias redirected */
 volatile uint32_t x86_pg_clean_miss = 0;  /* pages its hash found changed   */
@@ -813,9 +821,18 @@ X86_UC_TEXT(clean_redirect) static uint32_t clean_redirect(uint32_t best, uint32
     if (same == best)
         same = same2;
     if (same == NO_FRAME || !frame_hash
-        || pg_hot[frame_page[same]] > (uint32_t)pg_hot[frame_page[best]] << X86_PG_CLEAN_SHIFT
-        || !frame_dirty(best) || frame_dirty(same))
+        || pg_hot[frame_page[same]] > (uint32_t)pg_hot[frame_page[best]] << X86_PG_CLEAN_SHIFT)
         return best;
+    /* Whichever goes, its hash has just been checked here: evict_frame() is
+       told, and does not hash the same 4 KB again (one hash in three of the
+       fault path; ~500 evictions a second in Doom). */
+    if (!frame_dirty(best)) {
+        evict_hashed = best + 1u;
+        return best;
+    }
+    if (frame_dirty(same))
+        return best;
+    evict_hashed = same + 1u;
     x86_pg_clean_pick++;
     return same;
 }
@@ -886,6 +903,7 @@ static uint32_t evict_one(uint32_t exclude_page)
         best = clean_redirect(best, same, same2);
     victim_hand = best + 1u;
     evict_frame(best);
+    evict_hashed = 0;
     return best;
 }
 

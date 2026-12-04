@@ -443,7 +443,14 @@ static uint32_t planar_plane_mask32;    /* 0xFF per plane the Map Mask enables *
  */
 static int8_t   planar_plane_single = -1;
 
+static void modey_fast_update(void);
+static void planar_reclass_core(void);
 static void planar_reclass(void)
+{
+    planar_reclass_core();
+    modey_fast_update();
+}
+static void planar_reclass_core(void)
 {
     uint32_t m = 0;
     int i;
@@ -569,6 +576,7 @@ void x86_vga_modey_set_pages(void *p1, void *p2)
     x86_vga_modey_alias_hits = 0;
     x86_vga_modey_flat = 0;            /* a new set of pages is a new layout */
     modey_page3 = NULL;                /* set after this, by its own call */
+    modey_fast_update();
 }
 
 /*
@@ -596,6 +604,7 @@ X86_UC_TEXT(x86_vga_modey_set_page3) void x86_vga_modey_set_page3(void *p)
     modey_page3 = (uint8_t *)p;
     if (modey_page3)
         memset(modey_page3, 0, 4u * X86_MODEY_PLANE);
+    modey_fast_update();
 }
 
 static void fold_trap_set(int on);
@@ -2453,6 +2462,7 @@ static void fold_trap_set(int on)
        Doom's guest cycles on the console (2026-12-04) -- and reads as every
        other Mode Y title does. */
     x86_vga_readfix = (on && x86_vga_modey_armed && x86_vga_modey_flat && !modey_flat_noread) ? 1u : 0u;
+    modey_fast_update();
     if (!on && x86_vga_ega_stale) {
         /* No trap, no lazy path: a read goes straight at the shadow. */
         x86_vga_ega_stale = 0;
@@ -2477,6 +2487,7 @@ void x86_vga_planar_fold_refresh(void)
 {
     if (x86_vga_fold_trap_armed)
         fold_trap_set(1);
+    modey_fast_update();
 }
 
 static void hook_set(int on)
@@ -2486,6 +2497,57 @@ static void hook_set(int on)
             (on && x86_vga_planar_aperture)
                 ? (uint32_t)(uintptr_t)x86_vga_planar_aperture : 0u;
     fold_trap_set(on && x86_vga_planar_aperture != NULL);
+    modey_fast_update();
+}
+
+/*
+ * cpu->vga_fast[] (x86_cpu.h): the store the leaf below would make for ONE
+ * byte into the flat card with ONE OR TWO planes enabled, resolved ahead of time so
+ * the interpreter's MOV Eb,Gb makes it without the hook -- PUSH, a call into
+ * C, a dozen loads of this file's state, a second call out of ITCM, POP: 205
+ * cycles a pixel on the console and 9% of Doom's guest cycles (2026-12-04).
+ *
+ * Non-zero for a chunk exactly when planar_store_leaf() would store there
+ * unconditionally: Mode Y armed and hooked, class PL_PLANE, no read fix-up, the
+ * flat layout, one or two planes in the map mask, and the chunk has a whole 16 K of
+ * storage (the short cache as chunk 3 does not: it keeps the hook). EVERY
+ * writer of one of those calls this: planar_reclass(), hook_set(),
+ * fold_trap_set(), the three page setters and x86_vga_modey_set_flat().
+ * What the fast store does NOT do is count (x86_vga_planar_stores and the
+ * class counters): they feed witnesses, not behaviour.
+ */
+#ifndef X86_MODEY_FAST_STORE
+#define X86_MODEY_FAST_STORE 1
+#endif
+X86_UC_TEXT(modey_fast_update) static void modey_fast_update(void)
+{
+    X86CPUState *cpu = cpu_state_ptr;
+    uint8_t *base = x86_vga_planar_aperture;
+    uint32_t c;
+
+    if (!cpu)
+        return;
+    cpu->vga_fast[0] = cpu->vga_fast[1] = cpu->vga_fast[2] = cpu->vga_fast[3] = 0;
+    cpu->vga_fast[4] = 0;
+    {
+        const uint32_t mm = map_mask & 0x0Fu;
+        const uint32_t lo = mm & (0u - mm);            /* lowest plane's bit */
+        const uint32_t hi = mm & (mm - 1u);            /* the rest           */
+        uint32_t p1, p2;
+
+        if (!X86_MODEY_FAST_STORE || !x86_vga_modey_armed || !cpu->vga_base || !base
+            || planar_class != PL_PLANE || x86_vga_readfix || !x86_vga_modey_flat
+            || !mm || (hi & (hi - 1u)))                /* none, or three or four */
+            return;
+        p1 = (uint32_t)__builtin_ctz(lo);
+        p2 = hi ? (uint32_t)__builtin_ctz(hi) : p1;
+        cpu->vga_fast[4] = p2 - p1;
+        for (c = 0; c < 4u; c++) {
+            uint8_t *p = c == 0u ? base : c < 3u ? modey_pgstore[c - 1u] : modey_page3;
+            if (p)
+                cpu->vga_fast[c] = (uint32_t)(uintptr_t)p + p1 - 4u * (c << 14);
+        }
+    }
 }
 
 /*

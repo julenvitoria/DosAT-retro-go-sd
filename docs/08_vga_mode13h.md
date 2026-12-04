@@ -654,6 +654,40 @@ gave a black bar once and stripes the next run.
 (Doom, Dark Forces) and 16,640 for real-mode ones (WOLF3D, Keen). Plausible,
 untested; Heretic and Duke Nukem 3D would be the test titles.
 
+## 9. The Mode Y store, inline (`vga_fast`) -- 2026-12-04
+
+Doom in low detail writes every column twice over: `mov [edi],al` and
+`mov [edi],ax` with a map mask of ONE or TWO planes. Each went through the
+fold trap and the C hook (171 cyc against 55 for ordinary memory).
+
+`cpu->vga_fast[5]` (end of `X86CPUState`, DTCM) is a table the two hot
+handlers read directly: entries 0-3 are one per 16 K chunk of the aperture
+and hold "byte of cell 0 on the first enabled plane, minus 4 x chunk base",
+so the store is `[entry + 4*offset]`; entry 4 is the distance to the second
+enabled plane (0 when one plane is enabled, which makes the second `STRB` a
+harmless rewrite). An entry of 0 means "take the hook". The stub is in
+`cpu_exec.S` (`VGA_ST_B_FAST`, `VGA_ST_H_FAST`) and is used by `88` and by
+the 16-bit pass of `89` only; the word form declines at a chunk edge.
+
+`modey_fast_update()` (`x86_video_planar.c`) is the ONE writer. It fills the
+table only when all of these hold, and zeroes it otherwise: Mode Y armed,
+the class is `PL_PLANE`, no read fix, flat pages, map mask of 1 or 2 planes.
+It is called from every place one of those can change (`planar_reclass`,
+`set_pages`, `set_page3`, `set_flat`, `hook_set`, the read-fix assignment).
+**A new condition that makes the hook do more than a plain byte store must
+be added there, or the inline path silently skips it.**
+
+The inline path does not bump `x86_vga_planar_stores` -- with it on, that
+counter standing still is the proof the stores are inline.
+
+Tier 3, owner's console, Doom E1M1 walking (captures in gameplay): 2.16-2.24
+-> 2.39 / 2.51 / 2.55 M insns/s. WOLF3D 2.27-2.30 (was 2.33) and Dark Forces
+1.73-1.75 (was 1.80): both are mode 13h there and inside run-to-run noise.
+Titles with `vga_pages=3` keep the read fix on and so never take the path.
+
+Cost: the dead second copy of `88` (it is width-agnostic) was removed to pay
+for the stub; ITCM 65,384 B. RAM_EMU +40 B (the table's writer).
+
 ## Mode 12h (640x480, 16 colours) -- 2026-11-21
 
 Pinball Fantasies sets it for its title and its table menu. Refused, the title

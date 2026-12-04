@@ -880,6 +880,10 @@ L(XCHG_EV_GV_87_MEM):
     STREG_V R3, R4
     B.W .fetch_decode_loop
 
+/* OP_AGNOSTIC names the handler in the first pass only, and the second
+   pass's copy of the body could not be reached by anything: it is not emitted
+   (130 bytes of ITCM, which the inline Mode Y store below needed 26 of). */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_mov_eb_gb_88
     CODE_PTR R1
     LDRB R1, [R1, #0]
@@ -916,8 +920,9 @@ L(MOV_EB_GB_MEM):
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
     MEM_TRAP_W R2
-    VGA_ST_B R5, R2, R12
+    VGA_ST_B_FAST R5, R2, R12
     B.W .fetch_decode_loop
+.endif
 
 OP .op_mov_ev_gv_89
     CODE_PTR R1
@@ -951,7 +956,11 @@ L(MOV_EV_GV_MEM):
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
     MEM_TRAP_W R2
+.if PASS_16_BIT == 1
+    VGA_ST_H_FAST R5, R2, R12      @ Doom's `mov [edi],ax`: two pixels a store
+.else
     VGA_ST_V R5, R2, R12
+.endif
     B.W .fetch_decode_loop
 
 OP .op_lea_8D

@@ -940,6 +940,29 @@ under a 256-colour guest palette a pale box with no text — so the box is ours
 core holds them open (FAT size is written at close): a study build has to close
 them periodically.
 
+**Sixteen blobs fill up, and then a blob is REPLACED (2026-12-04).** Some hot
+pages are steady within a launch and different in the next, so every launch
+adds a blob or two that no later launch can use. Measured on the console after
+a night of launches: 16 blobs, 1,443 pages, three of them serving 869 and the
+other thirteen 2 between them -- and with every slot taken nothing more could
+be learnt: Doom E1M1 walking back to 1.66 M insns/s, 100 card reads a second,
+card 19% of the wall. Now, with no slot free, the blob serving the fewest pages
+is replaced if it serves fewer than half of what is waiting; its live pages go
+into the new blob. The firmware's cache has no delete and a second store under
+one key leaves two entries, so **a key is never used twice**: the first sixteen
+are `z<a..p>`, later ones `y<id>`, and which sixteen are current is a 40-byte
+list beside the image, `<image>.ftd`. Losing that file loses only the
+replacements. Same console, same level after the change: three ~1 s captures
+in the first minutes, then 1.82-1.99 M insns/s, card 6-9%.
+
+**A few pages read over and over are written too (2026-12-04).** The trigger
+counted pages, and Doom in E1M1 was left with 24 hot ones under `FT_NEW_MIN`:
+40 card reads a second between them, ~10% of the wall, never captured. A
+capture is now also due with 8 pages (`FT_HEAT_PAGES`) once they have cost 512
+card reads since their last store (`FT_HEAT_MIN`). Console, three walks: card
+9.5-9.8% -> 3.1-5.6% of the wall, 2.11-2.12 M -> 2.16-2.24 M insns/s; the
+captures are 11-25 pages, 0.4-1 s each.
+
 **Not done:** skipping the card write when a page matches (the savestate path
 would have to read flash); Dark Forces and any title but Doom; audio during a
 write; what the progress box looks like in text/EGA modes.
