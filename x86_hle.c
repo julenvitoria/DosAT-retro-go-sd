@@ -505,6 +505,53 @@ static void hle_retry(void)
     cpu_state_ptr->eflags |= 0x200u;
 }
 
+/*
+ * INT 1Ch, THE USER TIMER TICK. The BIOS INT 08h handler ends with `INT 1Ch`,
+ * and that vector exists for one purpose: a program hooks it to be called
+ * 18.2 times a second without taking IRQ 0 over. Livingstone Supongo (Opera
+ * Soft, 1987) counts its frames there -- `cmp byte [7FB2],3 / jb $-5` with the
+ * hook doing the INC -- and sat on its first screen for good, because this stub
+ * returned without making the call (console, 2026-12-04).
+ *
+ * Made the way the BIOS makes it: FLAGS, CS, IP pushed and control passed to
+ * the vector, the return address being this stub's own IRET (EIP is already
+ * there: the trap is three bytes and the IRET is the fourth). Nothing is done
+ * while the vector is still ours -- the bare IRET -- or in protected mode,
+ * where the IVT is not what an interrupt goes through.
+ */
+static void hle_user_tick(void)
+{
+    X86CPUState *c = cpu_state_ptr;
+    const uint8_t *iv = (const uint8_t *)x86_guest_ptr(0x1Cu * 4u, 4);
+    uint32_t off, seg, sp, i;
+    uint16_t w[3], *fl;
+
+    if (!iv || (c->cr0 & 1u))
+        return;
+    off = (uint32_t)iv[0] | ((uint32_t)iv[1] << 8);
+    seg = (uint32_t)iv[2] | ((uint32_t)iv[3] << 8);
+    if (seg == STUB_SEG && off == IRET_OFF)
+        return;
+    fl = guest_flags_on_stack();
+    w[0] = (uint16_t)c->eip;                              /* this stub's IRET */
+    w[1] = (uint16_t)c->segs[X86_CPU_SEG_CS].sel;
+    w[2] = (uint16_t)((fl ? *fl : 0x0002u) & ~0x0300u);   /* IF, TF off: as inside INT 08h */
+    sp = c->regs[4] & 0xFFFFu;
+    for (i = 3; i-- > 0u; ) {
+        uint8_t *p;
+        sp = (sp - 2u) & 0xFFFFu;
+        p = (uint8_t *)x86_guest_ptr(c->segs[2].base + sp, 2);
+        if (!p)
+            return;                     /* no stack to call on: SP is not moved */
+        p[0] = (uint8_t)w[i]; p[1] = (uint8_t)(w[i] >> 8);
+    }
+    c->regs[4] = (c->regs[4] & 0xFFFF0000u) | sp;
+    c->segs[X86_CPU_SEG_CS].sel = (uint16_t)seg;
+    c->segs[X86_CPU_SEG_CS].base = seg << 4;
+    c->segs[X86_CPU_SEG_CS].limit = 0xFFFF;
+    c->eip = off;
+}
+
 int x86_hle_dispatch(uint8_t vector)
 {
     /* Diagnostic: the last 32 services requested, as (vector << 8) | AH, with
@@ -530,9 +577,10 @@ int x86_hle_dispatch(uint8_t vector)
     case 0x08:
         EVR('H', cpu_state_ptr->hard_int_pending, 0);
         x86_pic_eoi_nonspecific();       /* the BIOS handler's OUT 20h,20h */
-        /* Nothing to do. The BDA tick count is advanced by the frame loop,
-           not here: a guest that hooks INT 08h never reaches this stub, and
-           the count has to keep moving anyway. */
+        /* The BDA tick count is advanced by the frame loop, not here: a guest
+           that hooks INT 08h never reaches this stub, and the count has to
+           keep moving anyway. */
+        hle_user_tick();
         return 1;
     case 0x09:
         return x86_bios_kbd_irq();
