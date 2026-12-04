@@ -627,6 +627,24 @@ the slow path, `x86_vga_readfix_reads`). Dark Forces does not need it (its
 picture is right with `MODEY_PAGE4`; the line only moved its losses from 3,096
 to 1,768) and keeps its four-page layout.
 
+**What it really was, and what it costs now -- 2026-12-04.** The flat card
+fixed the bar because of its READ fix-up, not its layout. Doom reads its
+screen back plane by plane for the melt between levels (`I_ReadScreen`), and
+the bar's background is repainted from that read-back: without the fix-up the
+read returns interleaved storage, so the background came back as garbage
+(which is also why the automap, a full repaint from Doom's own buffer, cured
+it). But the fix-up makes EVERY aperture access a fold miss through C: on the
+console a Doom pixel store (`88`) was 398 cycles, 16% of the guest's cycles
+(`X86_PROFILE` with the pager's time parked, `build/run/doomab/prof2-doom.txt`).
+So `vga_stride = 16384` now selects the flat LAYOUT only
+(`x86_video_modey_layout_flat()` returns 2): stores keep the fold trap and the
+store leaf (`modey_flat_run`), and the fix-up turns itself on when the title
+writes Read Map Select -- nobody reads a plane without choosing it -- and off
+after 4,096 stores with no read between (`x86_vga_readfix_enters`).
+`vga_pages = 3` keeps the fix-up always on, as before. Console, Doom E1M1
+walking, same session: 1.68 -> 1.90 M insns/s, bar whole, 35 enters in a
+level's start; WOLF3D 2.34 vs 2.32 M (noise).
+
 **Rejected on the way:** shifting pages 1 and 2 when the stride is learned
 (`modey_restride`, 4dfb835, reverted): striped the whole picture on the
 console though its tier-1 check passed; a debug build with it out of ITCM

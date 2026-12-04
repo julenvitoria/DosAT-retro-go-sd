@@ -721,6 +721,7 @@ static uint32_t tick_phase_plan(uint32_t first, uint32_t left, uint32_t per,
     return n;
 }
 volatile uint32_t guest_ticks = 0;          /* ticks handed to the guest     */
+volatile uint32_t x86_clock_held_ms = 0;    /* card time kept off the tick clocks */
 volatile uint32_t guest_ticks_dropped = 0;  /* owed but refused (see above)  */
 volatile uint32_t guest_tick_irq_lost = 0;  /* tick IRQ the 1-deep slot ate  */
 volatile uint32_t guest_tick_divisor = 65536; /* PIT ch0 divisor in force    */
@@ -2531,7 +2532,7 @@ static void pgf_close_file(void)
 #define FT_PAGES   2048u
 #define FT_GENS    16u         /* blobs per title: one per capture               */
 #define FT_HOT_MIN 2u          /* card reads with no store between: worth a place */
-#define FT_NEW_MIN 128u        /* new pages that make a write worth its pause     */
+#define FT_NEW_MIN 32u         /* new pages that make a write worth its pause (128 left Doom reading 60 hot pages from the card for good) */
 #define FT_GAP_MS  15000u      /* and no two writes closer than this              */
 /* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
    then its pages. A capture writes ONLY the pages no blob serves yet, so a new
@@ -4902,9 +4903,12 @@ int x86_video_modey_layout_flat(void)
        with the off-screen cache as its fourth chunk when there is no page 3.
        Doom keeps its status bar's background at 0xC000, which the three-page
        model has no storage for (docs/08 §8). */
-    return (x86_settings_base_is_set(X86_SET_VGA_PAGES)
+    /* 1 = the card, read fix-up and all; 2 = its layout only (the stride
+       alone): stores keep the trap and the leaf, x86_vga_modey_set_flat(). */
+    if (x86_settings_base_is_set(X86_SET_VGA_PAGES)
             && x86_settings_get(X86_SET_VGA_PAGES) == 3)
-        || x86_settings_get(X86_SET_VGA_STRIDE) == 16384;
+        return 1;
+    return x86_settings_get(X86_SET_VGA_STRIDE) == 16384 ? 2 : 0;
 }
 
 int x86_video_modey_pages_pinned(void)
@@ -6256,6 +6260,35 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 dt = TICK_STALL_MS;   /* keeps dt * TICK_NUM inside 32 bits */
             }
 
+            /* THE GUEST'S CLOCK DOES NOT OUTRUN THE GUEST. Time the last slice
+               spent blocked on the card (pager, XMS file) beyond its own CPU
+               time is time the guest did not live: handing it over as ticks
+               makes the title see one enormous step. Dark Forces integrates
+               gravity over that step -- the first frames of a mission page
+               half the level in, the player "fell" for a second in one frame
+               and died on the spot, shield untouched (console, 2026-12-03:
+               health 000 with the wall clock, 100 with it slowed). So when
+               the card took MORE than the slice's CPU time, twice the excess
+               is kept off the tick clocks, up to all of the card time: a slice
+               that is two thirds card or more runs its clocks on what is left,
+               one that is half card or less is untouched, and so is a
+               throttled or idle guest. Held time is counted
+               (x86_clock_held_ms). Not the whole story: some entries still
+               arrive at health 071-073. */
+            uint32_t tdt = dt, tstall = stalled_ms;
+            {
+                uint32_t io_ms = guest_io_us / 1000u;
+                uint32_t cpu_ms = guest_cpu_us() / 1000u;
+                uint32_t cut = io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
+                if (cut > io_ms)
+                    cut = io_ms;
+                if (cut > tdt + tstall)
+                    cut = tdt + tstall;
+                x86_clock_held_ms += cut;
+                if (cut > tstall) { tdt -= cut - tstall; tstall = 0; }
+                else              tstall -= cut;
+            }
+
             /* --- clock 3: how many instructions this iteration may run. */
             uint32_t kips = guest_kips;
             if (kips > 100000u)
@@ -6456,10 +6489,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             plan_div = div;
             plan_ms = dt ? dt : 1u;
 
-            bda_acc += dt * TICK_NUM;
+            bda_acc += tdt * TICK_NUM;
             uint32_t bda_owed = bda_acc / TICK_DEN_MS;
             bda_acc -= bda_owed * TICK_DEN_MS;
-            bda_owed += (stalled_ms * TICK_NUM) / TICK_DEN_MS;
+            bda_owed += (tstall * TICK_NUM) / TICK_DEN_MS;
             if (bda_owed > TICK_CATCHUP_MAX)
                 bda_owed = TICK_CATCHUP_MAX;
             for (uint32_t i = 0; i < bda_owed; i++)
@@ -6469,7 +6502,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             /* After a mid-frame restart (below) the period started THERE:
                the part of the frame before it is not time towards a tick, and
                the ticks already planned after it are paid. */
-            tick_acc += dt * TICK_NUM;
+            tick_acc += tdt * TICK_NUM;
             uint32_t owed = tick_acc / den;
             tick_acc -= owed * den;
             if (tick_phase_on) {          /* the phase plans this frame's ticks */
@@ -6480,7 +6513,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             }
             /* Time lost to a stall is still time: count it as dropped rather
                than pretending the target was never away. */
-            owed += (stalled_ms * TICK_NUM) / den;
+            owed += (tstall * TICK_NUM) / den;
 
             /* The arrears cap is a TIME, not a count: 4 ticks was ~220 ms at
                the boot divisor, and holding it at 4 while the guest asks for

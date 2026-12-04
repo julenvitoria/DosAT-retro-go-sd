@@ -623,9 +623,23 @@ void x86_vga_modey_clear(void)
         memset(modey_cache, 0, 4u * modey_cache_offs);
 }
 
+/* `on` 2 is the flat LAYOUT alone: no read fix-up (see fold_trap_set). */
+static uint8_t modey_flat_noread;
+/* ...and then the fix-up comes and goes BY ITSELF. Doom reads its screen back
+   plane by plane for the melt between levels, and what it reads is what its
+   status bar is repainted from: with no fix-up the bar's background came back
+   as garbage (the "striped bar", 2026-12-03). A title cannot read a plane
+   without choosing it, so a write to Read Map Select turns the fix-up on
+   (x86_vga_planar_gc_write) and READFIX_IDLE stores in a row with no read
+   turn it off again (x86_vga_slow_access). */
+static uint8_t  modey_flat_auto;
+static uint16_t readfix_idle;
+#define READFIX_IDLE 4096u
+volatile uint32_t x86_vga_readfix_enters;
 void x86_vga_modey_set_flat(int on)
 {
     x86_vga_modey_flat = (on && modey_pgstore[1]) ? 1u : 0u;
+    modey_flat_auto = modey_flat_noread = (uint8_t)(on == 2);
     /* The flat card also READS right (below): re-install the aperture's fold
        entries in whichever form that needs. */
     if (x86_vga_fold_trap_armed)
@@ -716,8 +730,13 @@ int x86_vga_slow_access(uint32_t lin, int write)
     readfix_settle();
     if (write) {
         cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)(ap + a);
+        if (modey_flat_auto && ++readfix_idle >= READFIX_IDLE) {
+            modey_flat_noread = 1;      /* drawing again: back to the trap */
+            fold_trap_set(1);
+        }
         return 1;
     }
+    readfix_idle = 0;
     {
         const uint32_t rm = gc[4] & 3u;
         /* The flat card is contiguous within a 16 K-offset chunk, so a stage
@@ -2067,11 +2086,24 @@ typedef uint32_t __attribute__((may_alias)) planar_u32a;
  * size) and the REP STOS run fill (n = the whole run), so the two cannot
  * disagree about the cell layout.
  */
-__attribute__((always_inline)) static inline uint8_t *modey_run_cells(uint32_t a, uint32_t n)
+/* The flat card's half of modey_run_cells(): contiguous inside one 16 K chunk,
+   the short cache being the last one when there is no fourth page. Out of
+   line and out of ITCM, which had 56 bytes less than the inline form needed. */
+X86_UC_TEXT(modey_flat_run) __attribute__((noinline)) static uint8_t *modey_flat_run(uint32_t a, uint32_t last)
+{
+    if (last > 0xFFFFu || ((a ^ last) >> 14)
+        || ((a >> 14) == 3u && !modey_page3 && (last & 0x3FFFu) >= modey_cache_offs))
+        return 0;
+    return modey_flat_cell(a);
+}
+
+__attribute__((always_inline)) static inline uint8_t *modey_run_cells(uint32_t a, uint32_t n, const int flat_ok)
 {
     uint8_t *base = x86_vga_planar_aperture;
     const uint32_t last = a + n - 1u;
 
+    if (flat_ok && x86_vga_modey_flat)      /* the run fill refuses the flat card itself */
+        return modey_flat_run(a, last);
     if (MODEY_PAGE4(a)) {
         base = modey_pgstore[0];        /* the fourth page: page 1's storage */
         if (!base || last >= X86_VGA_APERTURE_BYTES)
@@ -2172,7 +2204,7 @@ __attribute__((always_inline)) static inline int planar_store_leaf(uint32_t off,
             base[a] = cell_read(p);
         return 1;
     }
-    if (planar_class != PL_PLANE || x86_vga_modey_flat || !base)
+    if (planar_class != PL_PLANE || x86_vga_readfix || !base)
         return 0;
 
     /* A WORD OR DWORD IS STILL ONE ADAPTER OPERATION PER BYTE, each with its
@@ -2181,7 +2213,7 @@ __attribute__((always_inline)) static inline int planar_store_leaf(uint32_t off,
        resolution and `size` stores. A store that leaves its region part-way
        (the window's end, a page's end or tail, the cache's end) is refused
        here and the general body takes it byte by byte, as before. */
-    p = modey_run_cells(a, size);
+    p = modey_run_cells(a, size, 1);
     if (!p)
         return 0;
 
@@ -2287,7 +2319,7 @@ PLANAR_HOT __attribute__((noinline)) static int planar_fill_run(uint32_t a, uint
     if (!x86_vga_modey_armed || planar_class != PL_PLANE || x86_vga_modey_flat
         || planar_plane_mask32 != 0xFFFFFFFFu || !x86_vga_planar_aperture || !k)
         return 0;
-    p = modey_run_cells(a, n);
+    p = modey_run_cells(a, n, 0);
     if (!p)
         return 0;
 #if X86_PLANAR_LEAF_CHECK
@@ -2414,7 +2446,13 @@ static void fold_trap_set(int on)
     on = 0;
 #endif
     /* The flat card reads through C (x86_vga_slow_access): a fold MISS. */
-    x86_vga_readfix = (on && x86_vga_modey_armed && x86_vga_modey_flat) ? 1u : 0u;
+    /* ...when the title asked for the card (`vga_pages = 3`: Epic Pinball and
+       the Pinball Dreams read their screen back). The flat LAYOUT alone
+       (`vga_stride = 16384`, the cache as chunk 3: Doom) keeps the trap and
+       the store leaf -- a fold miss per pixel was 398 cycles a store, 16% of
+       Doom's guest cycles on the console (2026-12-04) -- and reads as every
+       other Mode Y title does. */
+    x86_vga_readfix = (on && x86_vga_modey_armed && x86_vga_modey_flat && !modey_flat_noread) ? 1u : 0u;
     if (!on && x86_vga_ega_stale) {
         /* No trap, no lazy path: a read goes straight at the shadow. */
         x86_vga_ega_stale = 0;
@@ -2602,6 +2640,13 @@ void x86_vga_planar_gc_write(unsigned idx, uint8_t val)
     idx &= 15u;
     before = gc[idx];
     gc[idx] = val;
+    if (idx == 4u && modey_flat_noread && x86_vga_modey_flat && x86_vga_modey_armed
+        && x86_vga_fold_trap_armed) {
+        modey_flat_noread = 0;          /* about to read a plane: see set_flat */
+        readfix_idle = 0;
+        x86_vga_readfix_enters++;
+        fold_trap_set(1);
+    }
     if (before == val)
         return;
     /* Every GC register can move the write class, so this is unconditional --

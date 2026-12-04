@@ -55,6 +55,19 @@ volatile uint32_t x86_pg_reserve_eff    = 0;
 volatile uint32_t x86_pg_shrink_signals = 0;
 volatile uint32_t x86_pg_grow_signals   = 0;
 volatile uint32_t x86_pg_policy_ratchet = 0;
+#ifndef X86_PG_PROF
+#define X86_PG_PROF 0
+#endif
+#if X86_PG_PROF
+/* DEBUG: DWT cycles (>>6) spent in the fault path and its parts. */
+#define PGP_NOW() (*(volatile uint32_t *)0xE0001004u)
+volatile uint32_t x86_pgp_fault, x86_pgp_evict, x86_pgp_fill, x86_pgp_hash, x86_pgp_n;
+#define PGP_T0(v) uint32_t v = PGP_NOW()
+#define PGP_ADD(acc, v) ((acc) += (PGP_NOW() - (v)) >> 6)
+#else
+#define PGP_T0(v) do { } while (0)
+#define PGP_ADD(acc, v) do { } while (0)
+#endif
 
 /* ---- per-page state ------------------------------------------------------
  *
@@ -582,6 +595,7 @@ __attribute__((noinline)) static uint32_t file_hash(const uint8_t *p)
 {
     const uint32_t *w = (const uint32_t *)(const void *)p;
     uint32_t h = 0x9E3779B9u;
+    PGP_T0(pt);
     for (uint32_t i = 0; i < X86_PG_SIZE / 4u; i++) {
         uint32_t k = w[i] * 0xCC9E2D51u;
         k = (k << 15) | (k >> 17);
@@ -591,6 +605,7 @@ __attribute__((noinline)) static uint32_t file_hash(const uint8_t *p)
     }
     h ^= h >> 16; h *= 0x85EBCA6Bu;
     h ^= h >> 13; h *= 0xC2B2AE35u;
+    PGP_ADD(x86_pgp_hash, pt);
     return h ^ (h >> 16);
 }
 static uint32_t hash_get(uint32_t f)
@@ -1439,9 +1454,13 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
         }
     }
 
+    PGP_T0(pt_all);
     uint32_t f = take_free_frame();
-    if (f == NO_FRAME)
+    if (f == NO_FRAME) {
+        PGP_T0(pt_ev);
         f = evict_one(page);        /* make room; see the header for the rules */
+        PGP_ADD(x86_pgp_evict, pt_ev);
+    }
     if (f == NO_FRAME) {
         /* LOUD, and now it means something much narrower than "the pool is
            full": every resident page is PINNED or LIVE-MAPPED, so there was no
@@ -1460,7 +1479,9 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
     }
     {
         uint32_t ff0 = x86_pg_fill_file;
+        PGP_T0(pt_fl);
         fill_frame(page, host);
+        PGP_ADD(x86_pgp_fill, pt_fl);
         /* Filled from its pagefile slot, and only then: remember what the
            slot holds, so an eviction that finds it unchanged writes nothing. */
         if (x86_pg_fill_file != ff0 && frame_hash) {
@@ -1500,6 +1521,22 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
     pg_flags[page] |= PG_ACCESSED;
 #endif
     fold_install(page, host);
+#if X86_PG_PROF
+    {
+        uint32_t d = PGP_NOW() - pt_all;
+        x86_pgp_fault += d >> 6;
+        x86_pgp_n++;
+#if X86_PROFILE
+        /* Keep the fill out of the opcode profile: move the open slot's start
+           past it, so the faulting opcode is charged its own work only. */
+        {
+            extern uint32_t *x86_profile_ptr;
+            if (x86_profile_ptr)
+                x86_profile_ptr[1] += d;
+        }
+#endif
+    }
+#endif
 
     return (uint32_t)(uintptr_t)host + (lin & (X86_PG_SIZE - 1u));
 }
