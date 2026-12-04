@@ -296,6 +296,15 @@ static inline uint32_t nor_offset(uint32_t bad)
    fresh AXI page, or 0 if the pool is empty. */
 static uint32_t nor_cow_locked(uint32_t off)
 {
+#if defined(X86_NOR_SNAP) && X86_NOR_SNAP == 0
+    /* The core is built without the snapshot (Makefile.core): nothing ever
+       attaches one, so no access can trap into NOR. The body's 144 bytes are
+       RAM_UC the card path needed (sd_xfer, src/main.c). Tier 1 leaves the
+       macro undefined and keeps the real thing. */
+    (void)off;
+    x86_nor_cow_failures++;
+    return 0;
+#else
     uint32_t pg = off >> FOLD_SHIFT;
     uint32_t idx = nor_first_page + pg;
     uint8_t *nor_page = nor_base + (pg << FOLD_SHIFT);
@@ -317,6 +326,7 @@ static uint32_t nor_cow_locked(uint32_t off)
     x86_nor_pages_nor--;
     x86_nor_pages_axi++;
     return (uint32_t)axi + (off & (PAGE_SIZE - 1u));
+#endif
 }
 
 /*

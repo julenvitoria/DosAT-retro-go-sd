@@ -80,6 +80,18 @@ time   = f5           ; TIME: F5 (in Monkey Island, save game)
 - Without `[gamepad]` the default buttons apply: D-pad = arrows, A = Space,
   B = Enter, TIME = Esc.
 - A button can send up to 3 keys at once: `a = ctrl+x`.
+- **Heavy DOS/4GW games** (Doom, Dark Forces): add `vsync_lock = 2` under
+  `[video]`, which lends them the panel's second buffer as memory (18 more
+  pages). For **Doom** add `vga_stride = 16384` as well: without it the status
+  bar shows stripes or no background at the start of every level (it costs
+  about 10% of speed).
+
+  ```ini
+  [video]
+  vga_pages  = 2
+  vsync_lock = 2
+  vga_stride = 16384    ; Doom only
+  ```
 - **Every option**, CPU profiles, sound and the games' own options:
   [**docs/cfg.en.md**](docs/cfg.en.md).
 - **Key names**, and how to find out which keys a game uses:

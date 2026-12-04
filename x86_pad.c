@@ -170,7 +170,7 @@ static int parse_keys(const unsigned char *v, const unsigned char *ve, uint8_t o
 /* RAM_UC: run once per settings load, never in the frame loop -- and the Sound
    Blaster module's split cost RAM_EMU the bytes this frees (modules branch). */
 #if defined(__arm__)     /* the host test (tests/host_pad.c) builds it too */
-__attribute__((section(".text.__uc.x86_pad_parse"), noinline))
+__attribute__((section(".mods_once.x86_pad_parse"), noinline))
 #endif
 void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t *out)
 {

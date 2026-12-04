@@ -220,12 +220,30 @@ def replay(args, out=print):
         else "core never polled")
     want = {}
     skipped = []
+    # A LAUNCHER PRESS STILL HELD WHEN THE CORE STARTS POLLING is seen by the
+    # core's very first poll, and input_pad_seen is a sticky OR: that button's
+    # "first seen" is then the launcher's press, seconds before the one that
+    # would be graded, and the run failed on arrival order (one run in six
+    # once the core came up sooner, 2026-12-03). The sticky bit cannot be told
+    # from a later press of the same button, and clearing it from here races
+    # the core's own OR (tried: it lost presses), so that button is simply not
+    # graded in this run.
+    held = set()
+    if core_live is not None:
+        for name, down, up in tl.presses(events):
+            if down < live and (up is None or up > core_live - 0.1):
+                held.add(ODROID_BIT[name])
     for name, dt, _ in tl.presses(events):
         bit = ODROID_BIT[name]
         if dt < live:
             skipped.append(name)
             continue
+        if bit in held:
+            continue
         want.setdefault(bit, (name, dt))
+    if held:
+        out("held across the core's first poll (not graded): "
+            + ", ".join(n for n, b_ in ODROID_BIT.items() if b_ in held))
     if skipped:
         out(f"before the core polled (launcher's, not graded): "
             f"{', '.join(skipped)}")

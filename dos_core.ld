@@ -147,6 +147,8 @@ SECTIONS
        to the guest (X86_ONCE_TEXT). */
     __MOD_ONCE_START__ = .;
     *(.mods_once*)
+    /* The .cfg parser: read once, before the pool (cfg_read_once, src/main.c). */
+    *x86_cfg.o(.text* .rodata*)
     . = ALIGN(8);
   } >RAM_EMU :data
 
@@ -199,8 +201,6 @@ SECTIONS
     /* The .cfg parser (2026-11-07): run once per launch, before the guest
        starts. Moved here when `[video] vga_hz` would otherwise have pushed
        RAM_EMU over a frame boundary. */
-    *x86_cfg.o(.text*)
-    *x86_cfg.o(.rodata*)
     /* Cold functions marked X86_UC_TEXT: rare BIOS/DOS paths. */
     *(.text.__uc.*)
     . = ALIGN(4);

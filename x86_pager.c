@@ -16,6 +16,7 @@
 #include "x86_pager.h"
 #include "x86_arena.h"
 #include "x86_cpu.h"
+#include "x86_modules.h"
 
 #ifndef X86_HMA_NEGCTL
 #define X86_HMA_NEGCTL 0        /* see the Makefile; 0 ships */
@@ -54,6 +55,19 @@ volatile uint32_t x86_pg_reserve_eff    = 0;
 volatile uint32_t x86_pg_shrink_signals = 0;
 volatile uint32_t x86_pg_grow_signals   = 0;
 volatile uint32_t x86_pg_policy_ratchet = 0;
+#ifndef X86_PG_PROF
+#define X86_PG_PROF 0
+#endif
+#if X86_PG_PROF
+/* DEBUG: DWT cycles (>>6) spent in the fault path and its parts. */
+#define PGP_NOW() (*(volatile uint32_t *)0xE0001004u)
+volatile uint32_t x86_pgp_fault, x86_pgp_evict, x86_pgp_fill, x86_pgp_hash, x86_pgp_n;
+#define PGP_T0(v) uint32_t v = PGP_NOW()
+#define PGP_ADD(acc, v) ((acc) += (PGP_NOW() - (v)) >> 6)
+#else
+#define PGP_T0(v) do { } while (0)
+#define PGP_ADD(acc, v) do { } while (0)
+#endif
 
 /* ---- per-page state ------------------------------------------------------
  *
@@ -86,7 +100,9 @@ static uint8_t  *frame_hash;    /* 4 B per frame, see file_hash() */
 static uint16_t *frame_page;                /* which guest page holds it */
 static uint16_t *free_list;
 
-int x86_pager_set_tables(void *block, uint32_t bytes)
+/* Once, from app_init_once() before mods_claim(): the ONCE section, given to
+   the guest with the rest of start-up (x86_modules.h). */
+X86_ONCE_TEXT int x86_pager_set_tables(void *block, uint32_t bytes)
 {
     if (!block || bytes < X86_PG_TABLE_BYTES)
         return -1;
@@ -149,7 +165,7 @@ static uint32_t ws_prev, ws_ev_mark, ws_ev_prev;
  * and whatever the LCD bonus pool has left are disjoint.
  */
 #define MAX_FRAMES X86_PG_MAX_FRAMES
-#define MAX_EXTENTS 6u   /* 4 + the lent framebuffer and its split (src/main.c single_fb) */
+#define MAX_EXTENTS 7u   /* 4 + the lent framebuffer and its split (src/main.c single_fb) + the arena loan */
 
 typedef struct { uint8_t *base; uint32_t first, count; } extent_t;
 static extent_t extents[MAX_EXTENTS];
@@ -177,6 +193,10 @@ static struct { uint32_t first, count; } aux_win[AUX_WINDOWS];
 static uint32_t victim_hand;
 
 /* The extent currently lent to the arena, so it can be taken back exactly. */
+volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
+static uint8_t  *lend_base[2];
+static uint32_t  lend_first[2], lend_count[2];
+static uint8_t   lend_out[2];
 static uint8_t *donated_base;
 static uint32_t donated_frames;
 static uint32_t donated_lo;      /* its first frame index, kept for the return */
@@ -217,6 +237,9 @@ void x86_pager_reset(void)
     victim_hand = 0;
     donated_base = NULL;
     donated_frames = donated_lo = 0;
+    /* A lend's frame indices belonged to the pool that was just cleared. */
+    memset(lend_count, 0, sizeof(lend_count));
+    memset(lend_out, 0, sizeof(lend_out));
     x86_pg_frames_total = x86_pg_frames_free = x86_pg_resident = 0;
     x86_pg_donated = x86_pg_donate_bytes = 0;
     x86_pager_policy_reset();
@@ -568,19 +591,33 @@ static uint32_t take_free_frame(void)
 
 /* Once or twice per fault. It sat in ITCM while RAM_EMU had no room; ITCM is
    the scarcer of the two now (2026-11-21), so it is back here. */
+#define PGH_ROT(h) (((h) << 15) | ((h) >> 17))
 __attribute__((noinline)) static uint32_t file_hash(const uint8_t *p)
 {
+    /* FOUR LANES (2026-12-04). One murmur chain is five dependent operations
+       a word: 18.8 k cycles a page on the console, twice per fill, 3.7% of
+       the CPU with Doom paging 278 pages a second. A lane is (h ^ w) * odd --
+       a bijection in h for a given word and in the word for a given h, so a
+       page that differs in any one word differs in that lane for good -- and
+       four of them run side by side on a dual-issue core. A hash from an
+       older core in a savestate simply fails to match: the page is written
+       back once, which is the safe direction. */
     const uint32_t *w = (const uint32_t *)(const void *)p;
-    uint32_t h = 0x9E3779B9u;
-    for (uint32_t i = 0; i < X86_PG_SIZE / 4u; i++) {
-        uint32_t k = w[i] * 0xCC9E2D51u;
-        k = (k << 15) | (k >> 17);
-        h ^= k * 0x1B873593u;
-        h = (h << 13) | (h >> 19);
-        h = h * 5u + 0xE6546B64u;
+    uint32_t h0 = 0x9E3779B9u, h1 = 0x85EBCA6Bu, h2 = 0xC2B2AE35u, h3 = 0x27D4EB2Fu, h;
+    PGP_T0(pt);
+    for (uint32_t i = 0; i < X86_PG_SIZE / 4u; i += 4u) {
+        /* The rotate (free on ARM: an operand shift) carries a difference
+           DOWN. A multiply only carries up: without it two words of a lane
+           that each flip their top bit cancel. */
+        h0 = (PGH_ROT(h0) ^ w[i])      * 0xCC9E2D51u;
+        h1 = (PGH_ROT(h1) ^ w[i + 1u]) * 0x1B873593u;
+        h2 = (PGH_ROT(h2) ^ w[i + 2u]) * 0x9E3779B1u;
+        h3 = (PGH_ROT(h3) ^ w[i + 3u]) * 0x85EBCA77u;
     }
+    h = h0 ^ ((h1 << 7) | (h1 >> 25)) ^ ((h2 << 15) | (h2 >> 17)) ^ ((h3 << 23) | (h3 >> 9));
     h ^= h >> 16; h *= 0x85EBCA6Bu;
     h ^= h >> 13; h *= 0xC2B2AE35u;
+    PGP_ADD(x86_pgp_hash, pt);
     return h ^ (h >> 16);
 }
 static uint32_t hash_get(uint32_t f)
@@ -723,9 +760,72 @@ static void evict_frame(uint32_t f)
  * allow, so a pool in which everything is hot still makes progress instead of
  * reporting exhaustion for a page it could have had.
  */
+/* CLEAN FIRST, WITHIN A WINDOW. A changed page costs a card write (9.7 ms a
+   page on the console, 2026-12-02) on top of the read that brings it back; an
+   unchanged one only the read. Dark Forces in play evicts ~90 pages a second
+   and ~20 of them are writes -- half its SD time. So when the coldest page
+   would be written, an unchanged page that has not been touched for two
+   ageing pass more recently than it at most goes instead (pg_hot up to twice
+   the victim's; a first build with a fixed bound of 0x20 never fired: the
+   victims themselves sit above it). One hash proves it; a page whose hash no
+   longer matches loses PG_FILE_SAME for good, so no page is hashed twice for
+   nothing. X86_PG_CLEAN_WIN 0 turns the bias off. */
+#ifndef X86_PG_CLEAN_WIN
+#define X86_PG_CLEAN_WIN 1
+#endif
+/* How many ageing passes warmer than the victim the unchanged page may be. */
+#ifndef X86_PG_CLEAN_SHIFT
+#define X86_PG_CLEAN_SHIFT 1
+#endif
+volatile uint32_t x86_pg_clean_pick = 0;  /* evictions the bias redirected */
+volatile uint32_t x86_pg_clean_miss = 0;  /* pages its hash found changed   */
+
+/* Will evicting frame `f` write it? The eviction's own two tests, in its
+   order. A FILE page read from the pagefile carries PG_FILE_SAME until its
+   hash is checked, written or not -- most writebacks are such pages, so the
+   flag alone says nothing; a page found changed loses it for good, and
+   evict_frame() then skips the rehash. */
+X86_UC_TEXT(frame_dirty) static int frame_dirty(uint32_t f)
+{
+    uint32_t p = frame_page[f];
+    uint8_t *h = frame_addr(f);
+
+    if (!h)
+        return 0;
+    if ((pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
+            != (PG_TIER_FILE | PG_FILE_SAME))
+        return !page_is_clean(p, h);
+    if (file_hash(h) == hash_get(f))
+        return 0;
+    pg_flags[p] &= (uint8_t)~PG_FILE_SAME;
+    x86_pg_clean_miss++;
+    return 1;
+}
+
+/* The second half of evict_one(): the victim, or the coldest other unchanged
+   page if the victim would be written and that page is cold enough.
+
+   RAM_UC, with frame_dirty(): inline in evict_one() it pushed RAM_EMU past a
+   page step (one pool frame). It sat in ITCM for a day, while RAM_UC had no
+   room; ITCM's last bytes went to the four-page Mode Y layout (2026-12-03). */
+X86_UC_TEXT(clean_redirect) static uint32_t clean_redirect(uint32_t best, uint32_t same, uint32_t same2)
+{
+    if (same == best)
+        same = same2;
+    if (same == NO_FRAME || !frame_hash
+        || pg_hot[frame_page[same]] > (uint32_t)pg_hot[frame_page[best]] << X86_PG_CLEAN_SHIFT
+        || !frame_dirty(best) || frame_dirty(same))
+        return best;
+    x86_pg_clean_pick++;
+    return same;
+}
+
 static uint32_t evict_one(uint32_t exclude_page)
 {
     uint32_t best = NO_FRAME, best_hot = 0x100u;
+    /* The two coldest unchanged-looking pages: the coldest is often the
+       victim itself, and then the other is the alternative. */
+    uint32_t same = NO_FRAME, same_hot = 0x100u, same2 = NO_FRAME, same2_hot = 0x100u;
 
     if (!frame_count)
         return NO_FRAME;
@@ -734,7 +834,7 @@ static uint32_t evict_one(uint32_t exclude_page)
 
     /* ONE SWEEP FROM THE HAND FOR THE LONGEST-UNREFERENCED LEGAL PAGE. The
        hand only breaks ties, so equally cold pages still go round-robin. */
-    for (uint32_t i = 0; i < frame_count && best_hot; i++) {
+    for (uint32_t i = 0; i < frame_count && (best_hot || same2_hot); i++) {
         uint32_t f = victim_hand + i;
         if (f >= frame_count)
             f -= frame_count;
@@ -744,7 +844,9 @@ static uint32_t evict_one(uint32_t exclude_page)
             continue;
         if (p == exclude_page || !(pg_flags[p] & PG_RESIDENT))
             continue;
-        if (pg_hot[p] >= best_hot)
+        int is_same = (pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
+                      == (PG_TIER_FILE | PG_FILE_SAME);
+        if (pg_hot[p] >= best_hot && !(is_same && pg_hot[p] < same2_hot))
             continue;
         /* The two vetoes. Pinned is display storage; the ring is a raw host
            pointer nobody will hand back. Both are in x86_arena.h. */
@@ -765,11 +867,23 @@ static uint32_t evict_one(uint32_t exclude_page)
             if (!h || !page_is_clean(p, h))
                 continue;
         }
-        best = f;
-        best_hot = pg_hot[p];
+        if (is_same && pg_hot[p] < same2_hot) {
+            if (pg_hot[p] < same_hot) {
+                same2 = same; same2_hot = same_hot;
+                same = f; same_hot = pg_hot[p];
+            } else {
+                same2 = f; same2_hot = pg_hot[p];
+            }
+        }
+        if (pg_hot[p] < best_hot) {
+            best = f;
+            best_hot = pg_hot[p];
+        }
     }
     if (best == NO_FRAME)
         return NO_FRAME;
+    if (X86_PG_CLEAN_WIN && same != NO_FRAME)
+        best = clean_redirect(best, same, same2);
     victim_hand = best + 1u;
     evict_frame(best);
     return best;
@@ -1352,9 +1466,13 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
         }
     }
 
+    PGP_T0(pt_all);
     uint32_t f = take_free_frame();
-    if (f == NO_FRAME)
+    if (f == NO_FRAME) {
+        PGP_T0(pt_ev);
         f = evict_one(page);        /* make room; see the header for the rules */
+        PGP_ADD(x86_pgp_evict, pt_ev);
+    }
     if (f == NO_FRAME) {
         /* LOUD, and now it means something much narrower than "the pool is
            full": every resident page is PINNED or LIVE-MAPPED, so there was no
@@ -1373,7 +1491,9 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
     }
     {
         uint32_t ff0 = x86_pg_fill_file;
+        PGP_T0(pt_fl);
         fill_frame(page, host);
+        PGP_ADD(x86_pgp_fill, pt_fl);
         /* Filled from its pagefile slot, and only then: remember what the
            slot holds, so an eviction that finds it unchanged writes nothing. */
         if (x86_pg_fill_file != ff0 && frame_hash) {
@@ -1413,49 +1533,73 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
     pg_flags[page] |= PG_ACCESSED;
 #endif
     fold_install(page, host);
+#if X86_PG_PROF
+    {
+        uint32_t d = PGP_NOW() - pt_all;
+        x86_pgp_fault += d >> 6;
+        x86_pgp_n++;
+#if X86_PROFILE
+        /* Keep the fill out of the opcode profile: move the open slot's start
+           past it, so the faulting opcode is charged its own work only. */
+        {
+            extern uint32_t *x86_profile_ptr;
+            if (x86_profile_ptr)
+                x86_profile_ptr[1] += d;
+        }
+#endif
+    }
+#endif
 
     return (uint32_t)(uintptr_t)host + (lin & (X86_PG_SIZE - 1u));
 }
 
 /* ---- lent frames (x86_pager.h) ------------------------------------------ */
-volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
-static uint8_t  *lend_base;
-static uint32_t  lend_first, lend_count;
+/* Two slots: 0 the LCD's second framebuffer (src/main.c single_fb), 1 the
+   arena's loan (x86_arena.h). Each lends the SAME memory every time, so after
+   the first lend its frame indices are put back rather than new ones taken. */
 
-X86_UC_TEXT(x86_pager_lend) int x86_pager_lend(void *base, uint32_t bytes)
+X86_UC_TEXT(x86_pager_lend_slot) int x86_pager_lend_slot(unsigned s, void *base, uint32_t bytes)
 {
-    if (lend_count) {
+    if (s > 1u || lend_out[s])
+        return -1;
+    if (lend_count[s]) {
         if (extent_count >= MAX_EXTENTS)
             return -1;
-        extents[extent_count].base  = lend_base;
-        extents[extent_count].first = lend_first;
-        extents[extent_count].count = lend_count;
+        extents[extent_count].base  = lend_base[s];
+        extents[extent_count].first = lend_first[s];
+        extents[extent_count].count = lend_count[s];
         extent_count++;
-        for (uint32_t i = 0; i < lend_count; i++)
-            frame_page[lend_first + i] = NO_FRAME;
+        for (uint32_t i = 0; i < lend_count[s]; i++)
+            frame_page[lend_first[s] + i] = NO_FRAME;
     } else {
         const uint32_t first = frame_count;
         if (x86_pager_add_frames(base, bytes) != 0)
             return -1;
-        lend_base  = extents[extent_count - 1u].base;
-        lend_first = first;
-        lend_count = frame_count - first;
+        lend_base[s]  = extents[extent_count - 1u].base;
+        lend_first[s] = first;
+        lend_count[s] = frame_count - first;
     }
+    lend_out[s] = 1;
     rebuild_free_list();
-    x86_pg_lent = lend_count;
+    x86_pg_lent = (lend_out[0] ? lend_count[0] : 0u) + (lend_out[1] ? lend_count[1] : 0u);
     return 0;
 }
 
-X86_UC_TEXT(x86_pager_unlend) int x86_pager_unlend(void)
+int x86_pager_lend(void *base, uint32_t bytes) { return x86_pager_lend_slot(0, base, bytes); }
+int x86_pager_unlend(void) { return x86_pager_unlend_slot(0); }
+
+X86_UC_TEXT(x86_pager_unlend_slot) int x86_pager_unlend_slot(unsigned s)
 {
     uint32_t e;
 
-    for (e = 0; e < extent_count; e++)
-        if (extents[e].base == lend_base && extents[e].first == lend_first)
-            break;
-    if (!lend_count || e == extent_count)
+    if (s > 1u || !lend_out[s])
         return 0;
-    for (uint32_t f = lend_first; f < lend_first + lend_count; f++) {
+    for (e = 0; e < extent_count; e++)
+        if (extents[e].base == lend_base[s] && extents[e].first == lend_first[s])
+            break;
+    if (!lend_count[s] || e == extent_count)
+        return 0;
+    for (uint32_t f = lend_first[s]; f < lend_first[s] + lend_count[s]; f++) {
         const uint32_t p = frame_page[f];
         if (p == NO_FRAME)
             continue;
@@ -1470,7 +1614,8 @@ X86_UC_TEXT(x86_pager_unlend) int x86_pager_unlend(void)
         extents[i - 1u] = extents[i];
     extent_count--;
     victim_hand = 0;
+    lend_out[s] = 0;
     rebuild_free_list();
-    x86_pg_lent = 0;
+    x86_pg_lent = lend_out[0] ? lend_count[0] : (lend_out[1] ? lend_count[1] : 0u);
     return 0;
 }

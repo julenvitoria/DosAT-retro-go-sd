@@ -721,6 +721,7 @@ static uint32_t tick_phase_plan(uint32_t first, uint32_t left, uint32_t per,
     return n;
 }
 volatile uint32_t guest_ticks = 0;          /* ticks handed to the guest     */
+volatile uint32_t x86_clock_held_ms = 0;    /* card time kept off the tick clocks */
 volatile uint32_t guest_ticks_dropped = 0;  /* owed but refused (see above)  */
 volatile uint32_t guest_tick_irq_lost = 0;  /* tick IRQ the 1-deep slot ate  */
 volatile uint32_t guest_tick_divisor = 65536; /* PIT ch0 divisor in force    */
@@ -1151,6 +1152,8 @@ static void run_benchmark(void)
 }
 
 static void sound_cards_claim(const gw_firmware_abi_t *abi);
+static void arena_loan_reclaim(void);
+static void arena_loan_tick(void);
 static void mods_claim(void);
 
 /*
@@ -1250,6 +1253,23 @@ X86_ONCE_TEXT static void app_init_once(uint8_t load_state, int8_t save_slot)
     x86_arena_reset();
     if (bonus && bonus_arena_bytes)
         x86_arena_add_region(bonus + bonus_arena_off, bonus_arena_bytes);
+    x86_arena_set_loan_reclaim(arena_loan_reclaim);
+
+    /* MODE 13h's APERTURE FIRST, at the bottom of the arena, then CGA above
+       it: in a 256-colour mode CGA is released and the free run is then the
+       whole top of the arena, which is what the loan lends to the pager
+       (x86_arena.h). The other order left the aperture in the middle and the
+       loan with 12 pages instead of 20 (2026-12-02). */
+    if (dtcm_aperture) {
+        vga_aperture = dtcm_aperture;
+        x86_vga_aperture_dtcm = 1;
+    } else {
+        void *blk = NULL;
+        vga_aperture = (x86_arena_claim(X86_ARENA_ID_VGA13, 1,
+                                        X86_VGA_APERTURE_BYTES, &blk) == 0)
+                       ? (uint8_t *)blk
+                       : NULL;          /* mode 13h refuses itself; see below */
+    }
 
     /* CGA VRAM is a CLAIM now, one block of 32 KB. The fallback is unchanged
        in spirit -- a core with no bonus pool still gets VRAM out of RAM_EMU --
@@ -1465,16 +1485,7 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
        the pool refused it, x86_vga_aperture_dtcm_fail is already 1 and the
        arena claim below is the old behaviour, unchanged -- a slower aperture
        and one fewer Mode Y page, but a picture. */
-    if (dtcm_aperture) {
-        vga_aperture = dtcm_aperture;
-        x86_vga_aperture_dtcm = 1;
-    } else {
-        void *blk = NULL;
-        vga_aperture = (x86_arena_claim(X86_ARENA_ID_VGA13, 1,
-                                        X86_VGA_APERTURE_BYTES, &blk) == 0)
-                       ? (uint8_t *)blk
-                       : NULL;          /* mode 13h refuses itself; see below */
-    }
+    /* (claimed above, before CGA: see the arena's loan) */
     vga_aperture_ok = vga_aperture ? 1 : 0;
 
     if (guest_vram) {
@@ -1598,6 +1609,70 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
  * for the pagefile, so "which of the three is it" stays a measurement.
  */
 static uint32_t pgf_us(uint32_t cycles);
+/*
+ * ONE CARD COMMAND PER READ (2026-12-02/03).
+ *
+ * abi->fread is the firmware's newlib-nano stdio, and a stream there has a
+ * 1 KB buffer: a 4 KB page was read as FOUR 1 KB f_read()s, four card commands
+ * of two sectors each. The card never did better than ~1.5 MB/s at any request
+ * size, and that is why.
+ *
+ * So for the length of one call the stream's buffer IS the caller's memory:
+ * the refill is then a single f_read() of the whole transfer, straight to
+ * where it belongs, with no copy. The stream's own buffer is put back before
+ * returning -- fclose() frees it, and must find the pointer it allocated.
+ * Every caller seeks first; a read-only stream whose fseek() already read up
+ * to the next 1 KB boundary has those bytes taken first.
+ *
+ * It leans on newlib's FILE layout (_p, _r, _flags, _bf), which has not moved
+ * in decades and is the same in nano; X86_SD_DIRECT=0 builds it out.
+ *
+ * READS ONLY. THE SAME TRICK FOR WRITES CORRUPTS, about one pagefile write in
+ * a hundred, and nobody knows why yet. MONKEY.dsk writes 13-14 pages out when
+ * it sets its video mode, ~5.0 M instructions in; launched over and over on
+ * the console with the write made direct (buffer = the page, fwrite, fflush)
+ * it ended in a wild jump at that same point 2/8, 2/12, 2/12, 2/10, 1/12,
+ * 1/12 and 3/12 times -- with the reads direct or not, capped at 4 KB,
+ * through an aligned bounce buffer, with the D-cache cleaned over the page
+ * first -- and 0/8, 0/12, 0/12 with stdio's own fwrite. The stream's buffer
+ * was 1 KB and its state sane throughout. Doom and Dark Forces ran minutes of
+ * it without a visible fault, which proved nothing. Do not bring it back
+ * without that test (build/run/doomab/arranques.sh, or its successor).
+ */
+#ifndef X86_SD_DIRECT
+#define X86_SD_DIRECT 1
+#endif
+#if X86_SD_DIRECT
+X86_UC_TEXT(sd_fread) static size_t sd_fread(void *buf, size_t n, FILE *f)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    unsigned char *base = f->_bf._base, *p = (unsigned char *)buf;
+    int size = f->_bf._size;
+    size_t done = 0;
+
+    /* Not for a transfer smaller than the stream's buffer -- a run of small
+       sequential reads is what that buffer is good at, and each would become
+       a card command of its own. And not when the stream already holds as
+       much read-ahead as this transfer wants. */
+    if (n < (size_t)size || !base || (size_t)f->_r >= n)
+        return abi->fread(buf, 1, n, f);
+    if (f->_r) {
+        done = (size_t)f->_r;
+        memcpy(p, f->_p, done);
+        f->_r = 0;
+    }
+    f->_bf._base = f->_p = p + done;
+    f->_bf._size = (int)(n - done);
+    done += abi->fread(p + done, 1, n - done, f);
+    f->_bf._base = f->_p = base;
+    f->_bf._size = size;
+    f->_r = 0;
+    return done;
+}
+#else
+#define sd_fread(dst, n, f)  (gw_firmware_abi()->fread((dst), 1, (n), (f)))
+#endif
+
 static void pgf_acc(volatile uint32_t *total, volatile uint32_t *worst,
                     uint32_t cycles);
 
@@ -1716,7 +1791,7 @@ static int sd_sector_read(void *ctx, void *dst, uint32_t offset, uint32_t len)
     int sought = abi->fseek(f, (long)offset, SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&dsk_us_seek, &dsk_seek_us_worst, t1 - t0);
-    if (sought == 0 && abi->fread(dst, 1, len, f) == len)
+    if (sought == 0 && sd_fread(dst, len, f) == len)
         rc = 0;
     pgf_acc(&dsk_us_read, &dsk_read_us_worst, DWT_CYCCNT - t1);
     X86_ZONE_EXIT();
@@ -1791,7 +1866,7 @@ X86_CD_TEXT(cd_image_read) static int cd_image_read(uint32_t off, void *dst, uin
             cd_seeks++;
             pgf_acc(&cd_us_seek, &cd_seek_us_worst, t1 - t0);
         }
-        if (abi->fread(dst, 1, n, cd_fp) == n)
+        if (sd_fread(dst, n, cd_fp) == n)
             rc = 0;
         pgf_acc(&cd_us_read, &cd_read_us_worst, DWT_CYCCNT - t1);
     }
@@ -1985,6 +2060,11 @@ static FILE *pgf_fp;
 extern volatile uint32_t xms_opens;
 extern volatile uint32_t xms_file_errors;
 static void pgf_close_file(void);
+#ifndef X86_FLASH_TIER
+#define X86_FLASH_TIER 1         /* the flash tier, below xms_file() */
+#endif
+static void ft_open(void);
+static void ft_bar(unsigned pct);    /* below fb_single */
 
 /*
  * WHERE A PAGEFILE WRITE ACTUALLY SPENDS ITS TIME.
@@ -2194,6 +2274,9 @@ static int pgf_open_file(void)
     if (!f) { pgf_result = PGF_NO_CREATE; return -1; }
     abi->fclose(f);
     xms_high = 0;
+#if X86_FLASH_TIER
+    ft_open();
+#endif
 
     pgf_reads = pgf_writes = pgf_errors = 0;
     pgf_us_open = pgf_us_seek = pgf_us_write = pgf_us_read = 0;
@@ -2304,7 +2387,7 @@ static int pgf_read(uint32_t page, void *dst)
     int sought = abi->fseek(f, (long)(slot * X86_PG_SIZE), SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&pgf_us_seek, &pgf_seek_us_worst, t1 - t0);
-    if (sought == 0 && abi->fread(dst, 1, X86_PG_SIZE, f) == X86_PG_SIZE)
+    if (sought == 0 && sd_fread(dst, X86_PG_SIZE, f) == X86_PG_SIZE)
         rc = 0;
     pgf_acc(&pgf_us_read, NULL, DWT_CYCCNT - t1);
     X86_ZONE_EXIT();
@@ -2426,8 +2509,211 @@ static void pgf_close_file(void)
     }
 }
 
+
+/* ---------------------------------------------------------------------------
+ * THE FLASH TIER -- XMS pages that never change, served from external flash.
+ *
+ * MEASURED FIRST (console, Doom E1M1 walking, 2026-12-03): every one of the
+ * 17,967 XMS-file reads in 138 s fell on 178 distinct pages, the hottest 100
+ * took 94.5%, and 91-95% of those reads were on pages byte-identical in two
+ * other launches. The title's working set is ~180 pages larger than the pool,
+ * read-only in play, and the same every time.
+ *
+ * So: a blob in the firmware's flash cache -- uint16 map[2048] (index + 1, the
+ * map itself being block 0), then the pages. NOTHING in it is trusted until
+ * proven: a page becomes `valid` only when the guest's own bytes, on their way
+ * to the card, compare equal to the flash copy; a later store that differs
+ * clears it. A valid page is then read with one memcpy instead of a card
+ * command. The file is still written, so it stays the authority (savestates
+ * read it).
+ * ------------------------------------------------------------------------- */
+#if X86_FLASH_TIER
+#include <stddef.h>
+#define FT_PAGES   2048u
+#define FT_GENS    16u         /* blobs per title: one per capture               */
+#define FT_HOT_MIN 2u          /* card reads with no store between: worth a place */
+#define FT_NEW_MIN 32u         /* new pages that make a write worth its pause (128 left Doom reading 60 hot pages from the card for good) */
+#define FT_GAP_MS  15000u      /* and no two writes closer than this              */
+/* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
+   then its pages. A capture writes ONLY the pages no blob serves yet, so a new
+   level costs its own pages and never a rewrite of the earlier ones. */
+static const uint8_t *ft_blob[FT_GENS];
+static uint8_t ft_gens;                      /* blobs found or written           */
+static uint8_t ft_valid[FT_PAGES / 8u];
+static uint8_t ft_hot[FT_PAGES];             /* not valid: card reads since the
+                                                last store. valid: its blob.    */
+static uint32_t ft_gap_ms, ft_look_ms;
+volatile uint32_t x86_ft_reads;              /* pages served from flash         */
+volatile uint32_t x86_ft_matched;            /* stores that proved a flash page */
+volatile uint32_t x86_ft_pages;              /* pages in all blobs in use       */
+volatile uint32_t x86_ft_capture_req;        /* probe: write 1 to capture now   */
+volatile uint32_t x86_ft_result;             /* last capture: 0x10000+n, or 1..5 */
+volatile uint32_t x86_ft_capture_ms;         /* how long the last capture took  */
+volatile uint32_t x86_ft_captures;
+
+static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
+{
+    uint16_t i = ((const uint16_t *)(const void *)ft_blob[g])[pg];
+    return i ? ft_blob[g] + ((uint32_t)i << 12) : NULL;
+}
+static inline int ft_is_valid(uint32_t pg) { return (ft_valid[pg >> 3] >> (pg & 7u)) & 1; }
+
+static int ft_abi_ok(const gw_firmware_abi_t *abi)
+{
+    return abi->size >= offsetof(gw_firmware_abi_t, store_data_abort) + sizeof(void *)
+        && abi->lookup_data_in_flash && abi->store_data_begin && abi->store_data_append
+        && abi->store_data_finish && abi->store_data_abort;
+}
+
+/* "dosat/<image name>/z<gen>". One key per blob (x and y were drafts'). */
+X86_UC_TEXT(ft_key) static void ft_key(char *k, unsigned cap, unsigned gen)
+{
+    unsigned n = 0, dir = 0, i;
+    static const char pre[] = "dosat/";
+    for (i = 0; dsk_path[i]; i++)
+        if (dsk_path[i] == '/') dir = i + 1;
+    for (i = 0; pre[i]; i++) k[n++] = pre[i];
+    for (i = dir; dsk_path[i] && n < cap - 5u; i++) k[n++] = dsk_path[i];
+    k[n++] = '/'; k[n++] = 'z'; k[n++] = (char)('a' + gen); k[n] = 0;
+}
+
+/* At launch: every blob the cache still holds, in order, stopping at the first
+   gap (a blob the ring has overwritten ends the chain; the next capture reuses
+   its letter). */
+X86_UC_TEXT(ft_open) static void ft_open(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    char key[sizeof(dsk_path) + 16];
+    ft_gens = 0; x86_ft_pages = 0;
+    memset(ft_valid, 0, sizeof(ft_valid));
+    memset(ft_hot, 0, sizeof(ft_hot));
+    ft_gap_ms = ft_look_ms = 0;
+    if (!ft_abi_ok(abi))
+        return;
+    while (ft_gens < FT_GENS) {
+        uint32_t size = 0;
+        ft_key(key, sizeof(key), ft_gens);
+        const uint8_t *b = abi->lookup_data_in_flash(key, &size);
+        if (!b || size < 8192u || (size & 4095u))
+            break;
+        ft_blob[ft_gens++] = b;
+        x86_ft_pages += (size >> 12) - 1u;
+    }
+}
+
+static uint32_t ft_new_pages(void)
+{
+    uint32_t n = 0;
+    for (uint32_t pg = 0; pg < FT_PAGES; pg++)
+        if (!ft_is_valid(pg) && ft_hot[pg] >= FT_HOT_MIN) n++;
+    return n;
+}
+
+/* Write one more blob: every page read from the card FT_HOT_MIN times with no
+   store between that no blob serves. The source is RAM, in 256-byte multiples,
+   as the firmware's programmer requires; the flash is unreadable meanwhile, so
+   nothing here may touch another blob between begin and finish. */
+X86_UC_TEXT(ft_capture) static void ft_capture(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    struct { uint32_t w[8]; bool active; } st;       /* flash_stream_t, caller-owned */
+    char key[sizeof(dsk_path) + 16];
+    uint8_t buf[512];
+    FILE *xf = xms_file();
+    uint32_t n = ft_new_pages(), pg, i, done = 0;
+    const unsigned gen = ft_gens;
+    const uint32_t t0 = abi->HAL_GetTick();
+
+    if (!ft_abi_ok(abi) || !xf) { x86_ft_result = 1; return; }
+    if (gen >= FT_GENS) { x86_ft_result = 5; return; }
+    if (n < 16u) { x86_ft_result = 2; return; }
+#define FT_WANT(p) (!ft_is_valid(p) && ft_hot[p] >= FT_HOT_MIN)
+    memset(&st, 0, sizeof(st));
+    ft_key(key, sizeof(key), gen);
+    ft_bar(0);
+    if (!abi->store_data_begin(&st, key, (n + 1u) << 12)) { x86_ft_result = 3; return; }
+    for (pg = 0, i = 0; pg < FT_PAGES; pg += 256u) {            /* the map */
+        uint16_t *m = (uint16_t *)(void *)buf;
+        for (uint32_t j = 0; j < 256u; j++)
+            m[j] = FT_WANT(pg + j) ? (uint16_t)(++i) : 0u;
+        if (!abi->store_data_append(&st, buf, 512u)) goto fail;
+    }
+    for (pg = 0; pg < FT_PAGES; pg++) {                         /* the pages */
+        if (!FT_WANT(pg)) continue;
+        if (abi->fseek(xf, (long)(pg << 12), SEEK_SET) != 0) goto fail;
+        for (uint32_t o = 0; o < 4096u; o += 512u) {
+            size_t got = abi->fread(buf, 1, 512u, xf);
+            if (got < 512u) memset(buf + got, 0, 512u - got);
+            if (!abi->store_data_append(&st, buf, 512u)) goto fail;
+        }
+        if (!(++done & 7u))
+            ft_bar(done * 100u / n);
+    }
+    {
+        const uint8_t *b = abi->store_data_finish(&st);
+        if (!b) { x86_ft_result = 4; return; }
+        /* The window is D-cacheable and may still hold the previous occupant. */
+        for (uint32_t a = (uint32_t)b & ~31u; a < (uint32_t)b + ((n + 1u) << 12); a += 32u)
+            *(volatile uint32_t *)0xE000EF5Cu = a;              /* SCB->DCIMVAC */
+        __asm volatile ("dsb\n isb");
+        /* The file was the source one line ago: file == flash for each of them. */
+        for (pg = 0; pg < FT_PAGES; pg++)
+            if (FT_WANT(pg)) {
+                ft_valid[pg >> 3] |= (uint8_t)(1u << (pg & 7u));
+                ft_hot[pg] = (uint8_t)gen;
+            }
+        ft_blob[gen] = b; ft_gens = (uint8_t)(gen + 1u); x86_ft_pages += n;
+        x86_ft_result = 0x10000u + n;
+        x86_ft_captures++;
+        x86_ft_capture_ms = abi->HAL_GetTick() - t0;
+    }
+    return;
+fail:
+    abi->store_data_abort(&st);
+    x86_ft_result = 4;
+#undef FT_WANT
+}
+
+/* Once a frame-loop pass. A capture is wanted when FT_NEW_MIN pages have been
+   read from the card twice with no store between and no blob serves them: the
+   title is thrashing on them NOW. Measured first with the .dsk going quiet as
+   the trigger: Doom loads a level out of memory it already holds, so that fired
+   once at start-up (85 pages) and never in the level. FT_GAP_MS keeps a load
+   from being cut into many short writes. */
+static void ft_poll(uint32_t dt)
+{
+    if (x86_ft_capture_req) { x86_ft_capture_req = 0; ft_capture(); return; }
+    ft_gap_ms += dt;
+    ft_look_ms += dt;
+    if (ft_look_ms < 1000u)
+        return;
+    ft_look_ms = 0;
+    if (ft_gap_ms >= FT_GAP_MS && ft_gens < FT_GENS && ft_new_pages() >= FT_NEW_MIN) {
+        ft_capture();
+        ft_gap_ms = 0;
+    }
+}
+#endif /* X86_FLASH_TIER */
+
 static int xms_read(uint32_t off, void *dst, uint32_t bytes)
 {
+#if X86_FLASH_TIER
+    {
+        const uint32_t pg = off >> 12, np = (off + bytes + 4095u - (off & ~4095u)) >> 12;
+        if (ft_gens && !((off | bytes) & 4095u) && bytes && pg + np <= FT_PAGES) {
+            uint32_t i = 0;
+            while (i < np && ft_is_valid(pg + i)) i++;
+            if (i == np) {
+                for (i = 0; i < np; i++)
+                    memcpy((uint8_t *)dst + (i << 12), ft_page(ft_hot[pg + i], pg + i), 4096u);
+                x86_ft_reads += np;
+                return 0;
+            }
+        }
+        for (uint32_t i = 0; i < np && pg + i < FT_PAGES; i++)
+            if (!ft_is_valid(pg + i) && ft_hot[pg + i] != 255u) ft_hot[pg + i]++;
+    }
+#endif
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     FILE *xf = xms_file();
     if (!xf)
@@ -2440,7 +2726,7 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&xms_us_seek, NULL, t1 - t0);
     if (sk == 0) {
-        got = abi->fread(dst, 1, bytes, xf);
+        got = sd_fread(dst, bytes, xf);
         rc = 0;
     }
     pgf_acc(&xms_us_read, NULL, DWT_CYCCNT - t1);
@@ -2459,6 +2745,28 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
 
 static int xms_write(uint32_t off, const void *src, uint32_t bytes)
 {
+#if X86_FLASH_TIER
+    if (bytes) {
+        const uint32_t pg = off >> 12, np = (off + bytes + 4095u - (off & ~4095u)) >> 12;
+        const int whole = !((off | bytes) & 4095u);
+        for (uint32_t i = 0; i < np && pg + i < FT_PAGES; i++) {
+            const uint32_t p = pg + i;
+            unsigned g = 0;
+            ft_valid[p >> 3] &= (uint8_t)~(1u << (p & 7u));
+            ft_hot[p] = 0;
+            for (; whole && g < ft_gens; g++) {
+                const uint8_t *f = ft_page(g, p);
+                if (f && memcmp((const uint8_t *)src + (i << 12), f, 4096u) == 0)
+                    break;
+            }
+            if (whole && g < ft_gens) {
+                ft_valid[p >> 3] |= (uint8_t)(1u << (p & 7u));
+                ft_hot[p] = (uint8_t)g;
+                x86_ft_matched++;
+            }
+        }
+    }
+#endif
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     FILE *xf = xms_file();
     if (!xf)
@@ -2519,6 +2827,13 @@ static int parse_batch(const char *batpath, char *out, unsigned max,
     if (rc != FR_OK || got == 0)
         return -1;
     buf[got] = 0;
+    /* Ctrl-Z ends a DOS text file. Duke Nukem 1's DUKE1.BAT is the four bytes
+       "dn1\x1A", and the program to run came out as "dn1\x1A": not found. */
+    {
+        char *z = memchr(buf, 0x1A, got);
+        if (z)
+            *z = 0;
+    }
 
     char *p = buf;
     while (*p) {
@@ -2629,6 +2944,22 @@ static int exec_program(const char *cmd, const char *tail, int first)
     for (const char *c = cmd; *c; c++)
         if (*c == '/' || *c == '\\') rooted = 1;
     path_join(full, sizeof(full), rooted ? "" : x86_dos_get_cwd(), cmd);
+    /* A .BAT NAMED BY THE .cfg is followed once, as AUTOEXEC.BAT's own target
+       already was (parse_batch). The imager writes `DUKE1.BAT` in [autoexec]
+       for Duke Nukem 1, whose DUKE1.BAT is the one line `dn1`: handed to the
+       MZ loader the four bytes failed as a header and the title came up as
+       the built-in demo pattern (console, 2026-12-04). */
+    char bprog[64], btail[64];
+    {
+        size_t n = strlen(full);
+        if (n > 4 && !strncasecmp(full + n - 4, ".BAT", 4)) {
+            if (parse_batch(full, bprog, sizeof(bprog), btail, sizeof(btail), 1) != 0)
+                return -1;
+            path_join(full, sizeof(full), x86_dos_get_cwd(), bprog);
+            if (!*tail)
+                tail = btail;
+        }
+    }
     resolve_program_ext(full, sizeof(full));
     return first ? x86_dos_exec(full, tail) : x86_dos_exec_next(full, tail);
 }
@@ -3396,28 +3727,74 @@ X86_UC_BSS(x86_mods_freed) volatile uint32_t x86_mods_freed;   /* bytes */
 extern uint8_t __MOD_XMS_START__[], __MOD_FPU_START__[], __MOD_SB_START__[], __MOD_EMS_START__[],
                __MOD_CD_START__[], __MOD_ONCE_START__[];
 
-X86_ONCE_TEXT static void mods_claim(void)
+/*
+ * THE .cfg IS READ HERE, ONCE, AND ONLY HERE (2026-12-02). It used to be
+ * parsed three times -- here for the modules, in sound_cards_claim() for the
+ * FM chip, and in settings_load() for real -- which kept the parser (x86_cfg.o
+ * and x86_pad_parse, ~4.5 KB) resident in RAM_UC for the whole session. Now
+ * this parse is the real one: the base, the strings, the [gamepad] table and
+ * the mouse driver stay in force, and the parser lives in the ONCE section
+ * with this function, given to the guest with it.
+ */
+extern volatile uint32_t settings_cfg_status, settings_cfg_bytes, settings_cfg_applied,
+                         settings_pad_applied, settings_pad_bad;
+X86_ONCE_TEXT static int cfg_read_once(void)
 {
     char path[sizeof(dsk_path) + 24];
     unsigned char cfgbuf[X86_CFG_MAX_BYTES + 1];   /* stack: see settings_load */
     x86_cfg_result_t res;
+    x86_cfg_status_t st = X86_CFG_EABSENT;
+
+    /* No .cfg in force, and the compiled-in buttons, until one says otherwise. */
+    x86_cfg_parse(NULL, 0, &res);
+    x86_pad_defaults(pad_scancode);
+    x86_mouse_reset_state();
+    x86_mouse_enabled = 0;
+    if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
+        return 0;
+    strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
+    if (settings_path(path, sizeof(path), ".cfg") == 0) {
+        /* ONE BYTE MORE than the cap: a file exactly one byte too long is
+           reported TOOBIG rather than silently read as the largest legal one. */
+        size_t n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
+        settings_cfg_bytes = (uint32_t)n;
+        st = x86_cfg_parse(cfgbuf, (unsigned long)n, &res);
+        if (st == X86_CFG_OK) {
+            /* Same bytes, one more section: [gamepad] (x86_pad.h). */
+            x86_pad_result_t pr;
+            x86_pad_parse(cfgbuf, (unsigned long)n, &pr);
+            settings_pad_applied = pr.applied;
+            settings_pad_bad = pr.bad;
+            /* The driver answers INT 33h only for a title that asks. */
+            x86_mouse_enabled = x86_pad_mouse_driver;
+        }
+    }
+    settings_cfg_status = (uint32_t)st;
+    settings_cfg_applied = res.applied;
+    {
+        const char *base = path, *p;
+        for (p = path; *p; p++)
+            if (*p == '/') base = p + 1;
+        x86_cfg_report(base, st, &res);
+    }
+    return st == X86_CFG_OK;
+}
+
+X86_ONCE_TEXT static void mods_claim(void)
+{
     uint32_t end = (uint32_t)__MOD_ONCE_START__;
-    size_t n;
+    const int cfg_ok = cfg_read_once();
 
     if (ram_start != (uint32_t)&__CORE_BSS_END__)
         return;
     ram_start = end;
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
         return;
-    strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
-    x86_cfg_parse(NULL, 0, &res);
     /* No CD image named, no CD code: the default here is OFF, unlike the
        others -- a title with no .cfg has no disc. */
     x86_mod_cd = 0;
     end = (uint32_t)__MOD_CD_START__;
-    if (settings_path(path, sizeof(path), ".cfg") == 0
-        && (n = settings_slurp(path, cfgbuf, sizeof(cfgbuf))) != 0
-        && x86_cfg_parse(cfgbuf, (unsigned long)n, &res) == X86_CFG_OK) {
+    if (cfg_ok) {
         /* Only a key the .cfg actually SETS can drop a module: an absent key
            keeps the default, which is on for all three. */
         const int xms_said = x86_settings_base_is_set(X86_SET_XMS_KB);
@@ -3450,7 +3827,6 @@ X86_ONCE_TEXT static void mods_claim(void)
             }
         }
     }
-    x86_cfg_parse(NULL, 0, &res);
     x86_mods_freed = (uint32_t)&__CORE_BSS_END__ - end;
     ram_start = end;
 }
@@ -3465,25 +3841,10 @@ static void sound_cards_claim(const gw_firmware_abi_t *abi)
 #else
     int opl_on = 1, sb_on = 1;
 
-    if (ACTIVE_FILE && ACTIVE_FILE->path[0]) {
-        char path[sizeof(dsk_path) + 24];
-        unsigned char cfgbuf[X86_CFG_MAX_BYTES + 1];   /* stack: see settings_load */
-        x86_cfg_result_t res;
-
-        strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
-        x86_cfg_parse(NULL, 0, &res);
-        if (settings_path(path, sizeof(path), ".cfg") == 0) {
-            size_t n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
-            if (n && x86_cfg_parse(cfgbuf, (unsigned long)n, &res) == X86_CFG_OK) {
-                if (x86_settings_base_is_set(X86_SET_OPL)
-                    || x86_settings_base_is_set(X86_SET_SB)) {
-                    x86_settings_reset();
-                    opl_on = x86_settings_get(X86_SET_OPL) != 0;
-                    sb_on = x86_settings_get(X86_SET_SB) != 0;
-                }
-            }
-        }
-        x86_cfg_parse(NULL, 0, &res);   /* settings_load() does it for real */
+    /* The .cfg is already in force (mods_claim, cfg_read_once). */
+    if (x86_settings_base_is_set(X86_SET_OPL) || x86_settings_base_is_set(X86_SET_SB)) {
+        opl_on = x86_settings_get(X86_SET_OPL) != 0;
+        sb_on = x86_settings_get(X86_SET_SB) != 0;
     }
 
     x86_sb_enabled = (uint8_t)(sb_on && x86_mod_sb);   /* module gone: no SB */
@@ -3586,63 +3947,9 @@ static void settings_load(void)
        2 KB that lives for the length of one cold call has no business being
        static. */
     char path[sizeof(dsk_path) + 24];
-    x86_cfg_result_t res;
-    x86_cfg_status_t st = X86_CFG_EABSENT;
 
-    {
-        /* ON THE STACK, NOT STATIC, and that is worth 2,049 bytes of RAM_EMU --
-           which is HALF A PAGER FRAME (stride 4,104), i.e. the difference
-           between this feature costing the guest a page of memory and not.
-           RAM_EMU is the tightest budget in this core and the core's own code
-           and bss come out of the same pool the guest's pages do.
-
-           Safe because this runs exactly once, from app_main(), at the shallow
-           end of a 24 KB stack, and the parse copies out everything it keeps
-           (five ints and three short strings in x86_settings.c) before
-           returning. */
-        unsigned char cfgbuf[X86_CFG_MAX_BYTES + 1];
-        size_t n = 0;
-
-        /* Unconditionally, before anything below can go wrong: no .cfg is in
-           force. x86_cfg_parse(NULL, 0, ...) is the documented way to say that
-           and it clears the base itself, so there is no path out of here that
-           leaves a previous title's .cfg behind. */
-        x86_cfg_parse(NULL, 0, &res);
-        /* The compiled-in button table, until a [gamepad] section says
-           otherwise -- so a title with no .cfg gets exactly pad_scancode[]. */
-        x86_pad_defaults(pad_scancode);
-
-        if (settings_path(path, sizeof(path), ".cfg") == 0) {
-            /* ONE BYTE MORE than the cap, so a file exactly one byte too long
-               is reported TOOBIG rather than silently read as the largest legal
-               file. Truncating is the failure x86_cfg.h refuses. */
-            n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
-            settings_cfg_bytes = (uint32_t)n;
-            st = x86_cfg_parse(cfgbuf, (unsigned long)n, &res);
-            if (st == X86_CFG_OK) {
-                /* Same bytes, one more section: [gamepad] (x86_pad.h). */
-                x86_pad_result_t pr;
-                x86_pad_parse(cfgbuf, (unsigned long)n, &pr);
-                settings_pad_applied = pr.applied;
-                settings_pad_bad = pr.bad;
-                /* The driver answers INT 33h only for a title that asks
-                   (x86_mouse.h). Reset here, before the guest runs. */
-                x86_mouse_reset_state();
-                x86_mouse_enabled = x86_pad_mouse_driver;
-            }
-        }
-        settings_cfg_status = (uint32_t)st;
-        settings_cfg_applied = res.applied;
-        {
-            /* The BASE NAME only. The log ring is small and wraps, so the full
-               path is not affordable and is not what a user needs read back. */
-            const char *base = path, *p;
-            for (p = path; *p; p++)
-                if (*p == '/') base = p + 1;
-            x86_cfg_report(base, st, &res);
-        }
-    }
-
+    /* The .cfg was read before the pool was claimed and is in force
+       (cfg_read_once, beside mods_claim): its parser is gone by now. */
     {
         unsigned char dbuf[X86_SETTINGS_MAX_BYTES];
         size_t n = 0;
@@ -4518,6 +4825,21 @@ static void dma2d_sync(void) { }
  */
 X86_UC_BSS(fb_single) static uint8_t fb_single;   /* single_enter(), below */
 X86_UC_BSS(fb_single_clut) static uint8_t fb_single_clut; /* a palette was staged this frame */
+
+#if X86_FLASH_TIER
+/* The flash tier's progress box, on whatever the panel is showing: both
+   buffers, unless the second one is guest memory (fb_single). */
+X86_UC_TEXT(ft_bar) static void ft_bar(unsigned pct)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    for (unsigned which = 0; which < (fb_single ? 1u : 2u); which++) {
+        uint8_t *fb = (uint8_t *)(which ? abi->lcd_get_inactive_buffer()
+                                        : abi->lcd_get_active_buffer());
+        if (fb)
+            x86_osk_progress(fb, FRAME_W, "Guardando en la flash...", pct);
+    }
+}
+#endif
 X86_UC_BSS(fb_single_hold) static uint8_t fb_single_hold; /* frames before single_enter may run again */
 #define HUD_COPY_X 260u
 #define HUD_COPY_W (FRAME_W - HUD_COPY_X)
@@ -4599,13 +4921,30 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
    not name it. See X86_SET_VGA_PAGES in x86_settings.h. */
 int x86_video_modey_layout_flat(void)
 {
-    return x86_settings_base_is_set(X86_SET_VGA_PAGES)
-        && x86_settings_get(X86_SET_VGA_PAGES) == 3;
+    /* `vga_pages = 3`, or `vga_stride = 16384`: pages of exactly one 16 K
+       chunk ARE the flat card's layout, so a title that says so gets it --
+       with the off-screen cache as its fourth chunk when there is no page 3.
+       Doom keeps its status bar's background at 0xC000, which the three-page
+       model has no storage for (docs/08 §8). */
+    /* 1 = the card, read fix-up and all; 2 = its layout only (the stride
+       alone): stores keep the trap and the leaf, x86_vga_modey_set_flat(). */
+    if (x86_settings_base_is_set(X86_SET_VGA_PAGES)
+            && x86_settings_get(X86_SET_VGA_PAGES) == 3)
+        return 1;
+    return x86_settings_get(X86_SET_VGA_STRIDE) == 16384 ? 2 : 0;
 }
 
 int x86_video_modey_pages_pinned(void)
 {
     return x86_settings_base_is_set(X86_SET_VGA_PAGES);
+}
+
+/* `[video] vga_stride`, when it names a stride the Mode Y model can store
+   (X86_SET_VGA_STRIDE in x86_settings.h); WOLF3D's otherwise. */
+uint32_t x86_video_modey_page0(void)
+{
+    uint32_t v = (uint32_t)x86_settings_get(X86_SET_VGA_STRIDE);
+    return (v >= 16000u && v <= 20480u) ? v : 16640u;
 }
 
 unsigned x86_video_modey_extra_pages(void)
@@ -4643,12 +4982,45 @@ void x86_video_page_flip(void)
    core (x86_video_modey_paint_due), beside the store counter it reads and where
    tests/test_video.py can drive it without an LCD; this is only the switch that
    takes the whole scheme back to the tearing model. */
+/*
+ * ONE BUFFER, A SLOW MODE Y TITLE: PAINT WHEN IT FLIPPED (2026-12-03).
+ *
+ * With `vsync_lock = 2` the frame loop waited for the panel's vblank and
+ * repainted the Mode Y page on EVERY iteration -- 35 a second in Doom, whose
+ * picture changes on its own page flips, twice a second. Zones, Doom in play
+ * on the console: 11-13% of the wall waiting for the panel, for nothing.
+ * Now an iteration with no new flip (and no palette to load) owes no paint and
+ * no wait, except every X86_SLOW_PAINT_EVERY-th one, which keeps a title that
+ * draws onto its shown page without flipping from looking frozen.
+ */
+#ifndef X86_SLOW_PAINT_EVERY
+#define X86_SLOW_PAINT_EVERY 4u
+#endif
+static uint32_t slow_paint_flips, slow_paint_n;
+static int slow_paint_skip(void)
+{
+    extern uint8_t x86_vga_lock_early;
+    if (!X86_SLOW_PAINT_EVERY || !fb_single || !x86_vga_lock_early || !x86_vga_is_unchained()
+        || fb_single_clut || x86_osk_visible())
+        return 0;
+    if (x86_vga_modey_flips != slow_paint_flips) {
+        slow_paint_flips = x86_vga_modey_flips;
+        slow_paint_n = 0;
+        return 0;
+    }
+    return (++slow_paint_n % X86_SLOW_PAINT_EVERY) != 0u;
+}
+static uint8_t slow_paint_skipping;
+volatile uint32_t x86_slow_paint_skips;
+
 static int frame_owes_paint(void)
 {
 #if X86_MODEY_PRESENT_ON_FLIP
     {
         extern uint8_t x86_vga_lock_early;
         const int due = x86_video_modey_paint_due();   /* keeps the policy's state */
+        if (slow_paint_skipping)
+            return 0;
         return x86_vga_lock_early ? 1 : due;           /* see x86_video_page_flip() */
     }
 #else
@@ -4862,12 +5234,59 @@ X86_UC_TEXT(single_leave) static void single_leave(const gw_firmware_abi_t *abi)
     clut256_pushed = (const uint32_t *)1;
 }
 
+/*
+ * THE ARENA'S LOAN (x86_arena.h): the video arena's idle top, lent to the pager
+ * as guest frames while the mode does not need it. Dark Forces in a level
+ * holds only mode 13h's 64 KB of ~36 arena pages; its card time is the
+ * shortage of frames (console, 2026-12-02: 18 more frames, 40% less card).
+ *
+ * Taken back BEFORE any arena claim (the hook), so a mode change never fails
+ * or shrinks because of it: the guest's pages in those frames are written out
+ * first, the cost of one mode change. Re-lent from the frame loop once the
+ * same top pages are free again -- checked every 64 frames, a compare when a
+ * loan is already out.
+ */
+X86_UC_BSS(x86_arena_loans) volatile uint32_t x86_arena_loans;   /* loans made */
+
+X86_UC_TEXT(arena_loan_reclaim) static void arena_loan_reclaim(void)
+{
+    x86_pager_unlend_slot(1);
+    x86_arena_loan_return();
+    x86_arena_loan_reclaims++;
+}
+
+X86_UC_TEXT(arena_loan_tick) static void arena_loan_tick(void)
+{
+    static uint8_t n;
+    uint32_t pages;
+    void *base;
+
+    if (x86_arena_loaned || (++n & 63u) || !core_ready)
+        return;
+    pages = x86_arena_loan_max();
+    if (pages < 2u || !(base = x86_arena_loan_take(pages)))
+        return;
+    if (x86_pager_lend_slot(1, base, pages * X86_ARENA_PAGE) != 0) {
+        x86_arena_loan_return();
+        return;
+    }
+    x86_arena_loans++;
+}
+
 /* The frame's vsync: the swap's own wait, or the panel's vblank with one buffer. */
 X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
 {
     single_enter(abi);
     if (fb_single) {
-        abi->lcd_wait_for_vblank();
+        /* A frame whose slice already ran past a panel period is late: waiting
+           for the next vblank on top only adds idle. Dark Forces in a level
+           (console, 2026-12-02): 14.7 ms of card per frame instead of 24 with
+           fb2 lent -- and 8.8 ms of this wait took nearly all of it back. */
+        slow_paint_skipping = (uint8_t)slow_paint_skip();
+        if (slow_paint_skipping)
+            x86_slow_paint_skips++;
+        else if (guest_exec_ms < 17u)
+            abi->lcd_wait_for_vblank();
         /* The on-screen keyboard's TOP band never showed (owner's photo of
            Pinball Fantasies, 2026-12-01): the paint below outruns the beam
            with the GAME picture, the keyboard is drawn over it only after the
@@ -5505,7 +5924,8 @@ X86_UC_TEXT(ss_frame) static void ss_frame(void)
 
 /* Once, from app_main: the callbacks, the per-module keep lists, and a state
    to load after the first frame when the launcher asked to resume. */
-X86_UC_TEXT(ss_init) static void ss_init(uint8_t load_state, int8_t save_slot)
+/* Once, from app_init_once(): the ONCE section (2026-12-03, room for slow_paint_skip). */
+X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
 {
     /* RAM_UC .bss is NOLOAD and nothing promises it is zeroed. */
     ss_keep_n = 0;
@@ -5828,6 +6248,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         X86_ZONE_ENTER(X86_ZONE_INPUT);             /* ZONES */
         poll_input(abi);
         x86_mouse_events();
+        arena_loan_tick();
         /* A display start whose high byte came alone last frame (CRTC 0x0C
            with no 0x0D) is complete now: present it. */
         x86_vga_planar_start_flush();
@@ -5852,11 +6273,43 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             uint32_t dt  = now - tick_last_ms;      /* wraps correctly */
             tick_last_ms = now;
             guest_uptime_ms += dt;
+#if X86_FLASH_TIER
+            ft_poll(dt);
+#endif
 
             uint32_t stalled_ms = 0;
             if (dt > TICK_STALL_MS) {
                 stalled_ms = dt - TICK_STALL_MS;
                 dt = TICK_STALL_MS;   /* keeps dt * TICK_NUM inside 32 bits */
+            }
+
+            /* THE GUEST'S CLOCK DOES NOT OUTRUN THE GUEST. Time the last slice
+               spent blocked on the card (pager, XMS file) beyond its own CPU
+               time is time the guest did not live: handing it over as ticks
+               makes the title see one enormous step. Dark Forces integrates
+               gravity over that step -- the first frames of a mission page
+               half the level in, the player "fell" for a second in one frame
+               and died on the spot, shield untouched (console, 2026-12-03:
+               health 000 with the wall clock, 100 with it slowed). So when
+               the card took MORE than the slice's CPU time, twice the excess
+               is kept off the tick clocks, up to all of the card time: a slice
+               that is two thirds card or more runs its clocks on what is left,
+               one that is half card or less is untouched, and so is a
+               throttled or idle guest. Held time is counted
+               (x86_clock_held_ms). Not the whole story: some entries still
+               arrive at health 071-073. */
+            uint32_t tdt = dt, tstall = stalled_ms;
+            {
+                uint32_t io_ms = guest_io_us / 1000u;
+                uint32_t cpu_ms = guest_cpu_us() / 1000u;
+                uint32_t cut = io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
+                if (cut > io_ms)
+                    cut = io_ms;
+                if (cut > tdt + tstall)
+                    cut = tdt + tstall;
+                x86_clock_held_ms += cut;
+                if (cut > tstall) { tdt -= cut - tstall; tstall = 0; }
+                else              tstall -= cut;
             }
 
             /* --- clock 3: how many instructions this iteration may run. */
@@ -6059,10 +6512,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             plan_div = div;
             plan_ms = dt ? dt : 1u;
 
-            bda_acc += dt * TICK_NUM;
+            bda_acc += tdt * TICK_NUM;
             uint32_t bda_owed = bda_acc / TICK_DEN_MS;
             bda_acc -= bda_owed * TICK_DEN_MS;
-            bda_owed += (stalled_ms * TICK_NUM) / TICK_DEN_MS;
+            bda_owed += (tstall * TICK_NUM) / TICK_DEN_MS;
             if (bda_owed > TICK_CATCHUP_MAX)
                 bda_owed = TICK_CATCHUP_MAX;
             for (uint32_t i = 0; i < bda_owed; i++)
@@ -6072,7 +6525,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             /* After a mid-frame restart (below) the period started THERE:
                the part of the frame before it is not time towards a tick, and
                the ticks already planned after it are paid. */
-            tick_acc += dt * TICK_NUM;
+            tick_acc += tdt * TICK_NUM;
             uint32_t owed = tick_acc / den;
             tick_acc -= owed * den;
             if (tick_phase_on) {          /* the phase plans this frame's ticks */
@@ -6083,7 +6536,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             }
             /* Time lost to a stall is still time: count it as dropped rather
                than pretending the target was never away. */
-            owed += (stalled_ms * TICK_NUM) / den;
+            owed += (tstall * TICK_NUM) / den;
 
             /* The arrears cap is a TIME, not a count: 4 ticks was ~220 ms at
                the boot divisor, and holding it at 4 while the guest asks for

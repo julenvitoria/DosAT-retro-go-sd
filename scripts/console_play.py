@@ -270,11 +270,23 @@ def cmd_death(a):
         print("\n".join(l for l in r.stdout.splitlines() if "+00" in l or "CSIP" in l))
 
 MEASURE = ("guest_uptime_ms,frames_rendered,guest_insns_total,x86_pg_evictions,"
-           "guest_halted,x86_seam_overflow,x86_pg_io_errors,x86_video_mode_byte")
+           "guest_halted,x86_seam_overflow,x86_pg_io_errors,x86_video_mode_byte,"
+           # the card and the pager, for a title that does not fit in RAM (Doom,
+           # Dark Forces): printed as a second line when the build has them
+           "io_block_us,x86_pg_frames_total,x86_pg_drop_same,x86_pg_wb_file,"
+           "x86_pg_clean_pick,xms_bytes_read,xms_bytes_written,xms_us_read,"
+           "xms_us_write,xms_us_seek")
 
 
 def _sample(elf, watch):
     """One probe sample of `watch` (attach only, no reset) -> {name: int}."""
+    # Only what this ELF has: one unknown name and probe.py prints no sample,
+    # which is how an older build would measure as "NO SAMPLES".
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from common.elf import get_symbols
+    have = get_symbols(elf)
+    if have:                # no nm on PATH: ask for everything, as before
+        watch = ",".join(n for n in watch.split(",") if n in have)
     r = py("scripts/probe.py", "--retrogo", "--target", "hardware", "--no-flash",
            "--elf", elf, *FW, "--interval", "1", "--samples", "1",
            "--watch", watch, capture_output=True)
@@ -291,15 +303,39 @@ def _rates(a, b):
             f" evictions {d('x86_pg_evictions')},"
             f" mode {b.get('x86_video_mode_byte', 0):#x}, halted {b.get('guest_halted', 0)},"
             f" seam refusals +{d('x86_seam_overflow')},"
-            f" io errors {b.get('x86_pg_io_errors', 0)}")
+            f" io errors {b.get('x86_pg_io_errors', 0)}"
+            + _card_line(a, b, dt))
 
 
-def cmd_measure(a):
-    if os.path.exists(a.timeline):
-        tl, temp = a.timeline, None
+def _card_line(a, b, dt):
+    """The second line of a measurement: where the card time went."""
+    if "io_block_us" not in b:
+        return ""
+    def d(k):
+        return b.get(k, 0) - a.get(k, 0)
+    def per_kb(us, nbytes):
+        return d(us) / 1000 / (d(nbytes) / 1024) if d(nbytes) else 0.0
+    return (f"\n       card {d('io_block_us') / dt / 1e4:3.0f}% of the wall,"
+            f" {b.get('x86_pg_frames_total', 0)} frames,"
+            f" evictions/s {d('x86_pg_evictions') / dt:.0f}"
+            f" (unchanged {d('x86_pg_drop_same') / dt:.0f},"
+            f" written {d('x86_pg_wb_file') / dt:.0f},"
+            f" clean-first {d('x86_pg_clean_pick') / dt:.0f}),"
+            f" XMS read {d('xms_bytes_read') / dt / 1024:.0f} KB/s"
+            f" at {per_kb('xms_us_read', 'xms_bytes_read'):.2f} ms/KB,"
+            f" written {d('xms_bytes_written') / dt / 1024:.0f} KB/s"
+            f" at {per_kb('xms_us_write', 'xms_bytes_written'):.2f} ms/KB,"
+            f" seek {d('xms_us_seek') / dt / 1000:.0f} ms/s")
+
+
+def _play_and_rate(elf, timeline):
+    """Counters before and after the tool PLAYS `timeline` (a .tl file, or
+    step's inline events) -> the rate line, or None when a sample failed."""
+    if os.path.exists(timeline):
+        tl, temp = timeline, None
         events = [l.split() for l in open(tl) if l.strip() and l[0] != "#"]
     else:                                   # step's inline form
-        lines = [e.strip() for e in a.timeline.split(";") if e.strip()]
+        lines = [e.strip() for e in timeline.split(";") if e.strip()]
         events = [l.split() for l in lines]
         os.makedirs(RUN, exist_ok=True)
         temp = tl = os.path.join(RUN, f"measure-{os.getpid()}.tl")
@@ -310,16 +346,20 @@ def cmd_measure(a):
             with open(temp, "w") as fh:
                 fh.write("\n".join(" ".join(e) for e in events)
                          + f"\n{end + 0.5:.1f} quit\n")
-        before = _sample(a.elf, MEASURE)
+        before = _sample(elf, MEASURE)
         py("scripts/probe.py", "--retrogo", "--target", "hardware", "--no-flash",
-           "--elf", a.elf, *FW, "--timeline", tl, "--interval",
+           "--elf", elf, *FW, "--timeline", tl, "--interval",
            str(int(math.ceil(end)) + 1), "--samples", "1",
            "--watch", "frames_rendered", capture_output=True)
-        after = _sample(a.elf, MEASURE)
+        after = _sample(elf, MEASURE)
     finally:
         if temp and os.path.exists(temp):
             os.remove(temp)
-    print(_rates(before, after) if before and after else "NO SAMPLES")
+    return _rates(before, after) if before and after else None
+
+
+def cmd_measure(a):
+    print(_play_and_rate(a.elf, a.timeline) or "NO SAMPLES")
     shot(a.elf, a.out)
 
 
@@ -327,13 +367,19 @@ def cmd_sweep(a):
     os.makedirs(a.outdir, exist_ok=True)
     for rom in a.roms:
         cmd_launch(argparse.Namespace(rom=rom, wait=a.wait, oc=0, volume=0))
-        first = _sample(a.elf, MEASURE)
-        import time
-        time.sleep(a.gap)
-        second = _sample(a.elf, MEASURE)
         name = os.path.splitext(os.path.basename(rom))[0]
-        print(f"== {name:10s} " + (_rates(first, second) if first and second
-                                    else "NO SAMPLES (core not running?)"))
+        if a.keys:
+            # A title parked at "Press a key" (WOLF3D's memory screen) measures
+            # as that screen: 60 fps and no paging, twice mistaken for the game
+            # (2026-12-02/03). So the rate is taken over input the tool plays.
+            line = _play_and_rate(a.elf, a.keys)
+        else:
+            first = _sample(a.elf, MEASURE)
+            import time
+            time.sleep(a.gap)
+            second = _sample(a.elf, MEASURE)
+            line = _rates(first, second) if first and second else None
+        print(f"== {name:10s} " + (line or "NO SAMPLES (core not running?)"))
         shot(a.elf, os.path.join(a.outdir, name + ".png"))
 
 
@@ -478,6 +524,10 @@ def main():
     p.add_argument("--gap", type=float, default=6.0,
                    help="seconds between the two samples a rate is taken over")
     p.add_argument("--outdir", default=os.path.join(RUN, "sweep"))
+    p.add_argument("--keys", default="",
+                   help="step's inline events, played after --wait on every "
+                        "title; the rate is then taken over them instead of "
+                        "over --gap (gets past \"press a key\" screens)")
     p.set_defaults(fn=cmd_sweep)
     p = sub.add_parser("panel")
     p.add_argument("elf")

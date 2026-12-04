@@ -523,7 +523,7 @@ loop and say nothing. Read `x86_frame_phase` instead.
 | `x86_dos_sysvars_calls` / `x86_dos_parse_calls` | `AH=52h` (list of lists) and `AH=29h` (parse filename into FCB). Call counts ONLY, and deliberately so: the SysVars block is ordinary guest memory reached through the fold table, so **which OFFSETS a title reads cannot be seen without faulting the granule**, and the pager has no read-side mechanism for that -- the seam machinery is write-side and code-side. Knowing which fields matter is worth more than implementing all of them, so if a title ever needs that answer the way to get it is to put the block on its own granule and fault it, which is a pager change. What the counts DO settle is whether the call happened at all: Dark Forces reads 2 and 2 |
 | `x86_dos_file_log` / `x86_dos_path_log` | The **first 7** (16 until 2026-12-02: the other 144 B of RAM_UC went to the mouse driver's protected-mode call and `mouse = on` with a bound d-pad) file-family INT 21h calls, four words each -- `(func << 8) \| AL`, `(CF << 16) \| AX`, `BX`, `CX:DX` -- plus the last four paths. Read it with **`probe.py --dos-log`**, which decodes it to one line per call. It **SATURATES rather than wrapping**, and that is the point: a guest stuck in a loop overwrote a 32-slot ring with the loop body in milliseconds, so the call that ISSUED the handle the loop was failing on was always gone -- WOLF3D's 32 identical AH=42h slots said nothing, and with 96 saturating slots the answer was in entry 2. The old two-word form also could not say WHICH handle, which is the only question a failing seek raises. `x86_dos_file_calls` counts every call whether recorded or not; write 0 to `x86_dos_file_log_idx` to re-arm for a later phase. `x86_hle_log` cannot answer a file question at all: a guest polling the keyboard fills all 16 of its slots between one open and the next. **The MEMORY calls `48h`/`49h`/`4Ah` also take a slot** -- an arena that refuses an allocation is unreadable as a bare count, which is exactly how Dark Forces' 15 `4Ah` calls sat unexplained -- but they are NOT counted in `x86_dos_file_calls`, and for them slot+3 is `(ES << 16) \| DX`, since ES is the block for `49h`/`4Ah` and DX means nothing there. `--dos-log` prints those as `BX=... paras ES=...` |
 | `x86_opl_t1_gap` | **the AdLib probe's delay, in PIT ticks** -- the longest wait ever observed for OPL timer 1, read against the 96 that preset FFh needs. It is what separates "the card refused" from "the guest's wait was too short for our clock", and it is what named the Sound Blaster non-detection (`docs/03` §4e). `x86_io_isa_ticks` beside it is the ISA bus time charged to FM-port accesses; 0 means the negative control is built |
-| `x86_io_log` | Every port access, **coalesced by (direction, port)** into **2** runs by default (32 until 2026-10-24, then 16, 8, 4, 2 as RAM_EMU was needed), decoded by **`probe.py --io-log`**. A diagnostic build can lengthen it (`make -f Makefile.core pack EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512`); the decoder reads the length from `x86_io_log_slots`, which `dos_core.ld` KEEPs (`.keep.*`) -- `--gc-sections` used to drop it and the decoder then assumed 16 and printed 14 runs of unrelated memory. Without the symbol it now shows only the newest run. Coalescing is what makes it useful: a mode-13h palette upload is 768 consecutive writes to 0x3C9 and would flush every other port out of a raw ring. What it shows is the SHAPE of a guest's hardware conversation -- which register files it programs, in what order -- and that named WOLF3D's wall in one run: `OUT 3D4,0F / OUT 3D5,66 / IN 3D5` reading back 0xFF, i.e. a CRTC write-then-read-back probe against a register file that did not exist. It also caught the FIX overshooting -- answering the 0x3B4/0x3B5 mono alias too made the guest conclude MONO and poll 0x3BA 32,000 times |
+| `x86_io_log` | **OFF by default since 2026-12-03** (its 132 bytes on every IN/OUT paid for `[video] vga_stride`); build with `EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512` to use it, and `probe.py --io-log` says "symbols not in this build" otherwise. Every port access, **coalesced by (direction, port)** into **2** runs by default until then (32 until 2026-10-24, then 16, 8, 4, 2 as RAM_EMU was needed), decoded by **`probe.py --io-log`**. A diagnostic build can lengthen it (`make -f Makefile.core pack EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512`); the decoder reads the length from `x86_io_log_slots`, which `dos_core.ld` KEEPs (`.keep.*`) -- `--gc-sections` used to drop it and the decoder then assumed 16 and printed 14 runs of unrelated memory. Without the symbol it now shows only the newest run. Coalescing is what makes it useful: a mode-13h palette upload is 768 consecutive writes to 0x3C9 and would flush every other port out of a raw ring. What it shows is the SHAPE of a guest's hardware conversation -- which register files it programs, in what order -- and that named WOLF3D's wall in one run: `OUT 3D4,0F / OUT 3D5,66 / IN 3D5` reading back 0xFF, i.e. a CRTC write-then-read-back probe against a register file that did not exist. It also caught the FIX overshooting -- answering the 0x3B4/0x3B5 mono alias too made the guest conclude MONO and poll 0x3BA 32,000 times |
 | `x86_vga_planar_stores` / `_cls_plane` / `_cls_copy` / `_cls_general` | Guest stores that took the planar hook, split by WRITE CLASS -- the class is decided at `OUT` time, not per store. `_plane` is the CPU byte straight into the enabled planes (write mode 0, no Set/Reset, Bit Mask 0xFF, no rotate, no ALU); `_copy` is the write-mode-1 latched page copy; `_general` is everything else and is the only class still paying the full pipeline. **The MIX is the number that says whether a fast path is earning its risk**, and `_general` is the one to watch: WOLF3D in Mode Y gameplay reads 0 there, so the fast paths cover its whole frame. The class counters count PER BYTE while `_stores` counts per store, so a guest doing word stores makes them exceed it -- that is not a discrepancy. Read the set with `probe.py --watch planar` |
 | `x86_vga_planar_leaf_checked` / `_leaf_bad` / `_fill_runs` / `_fill_elems` | **diagnostic build only** (`EXTRA_CFLAGS=-DX86_PLANAR_LEAF_CHECK=1`): every cell the Mode Y store leaf and the `REP STOS` run fill resolve is compared with `vga_cell()`, the reference for where a plane byte lives. `_leaf_bad` must stay 0; `_fill_runs`/`_fill_elems` say the fill actually ran. `-DX86_PLANAR_FILL_NEGCTL=1` turns the fill off (back to one store call per element) for an A/B |
 | `x86_disk_reads` / `x86_disk_backend_reads` | guest-side `disk_read()` calls and how many of them reached the SD card. The RATIO is the sector cache's whole point, it is exact under gwemu, and it is the number to quote — TOPBENCH boots on 115 / 7 |
@@ -839,6 +839,14 @@ python3 scripts/trace_diff.py --dsk ... --args=-l --shift 0 --skip 43648
 python3 scripts/trace_diff.py --dsk ... --args=-l --shift 0 --skip 1032768 --reg CX
 ```
 
+**2026-12-04: the sampler no longer fits ITCM beside everything else** (24 B
+free). Run it as `EXTRA_CFLAGS=-DEGA16_HOT= python3 scripts/trace_diff.py ...`
+(takes the 0Dh row blit out of ITCM for that build) and pass `--firmware-dir`.
+`X86_CS_LOG=1` does not fit at all, so the script runs without it and says so.
+It also assumes the first sample is the program's entry: with the DOS shell in
+front (ours starts at 0x100) the two traces do not line up -- seen on Duke
+Nukem 1's `DN1.EXE`, NOT fixed.
+
 Rebuilds the core with the sampler in `cpu_exec.S` switched on (parameters in
 `x86_trace.inc`, rewritten by this script and restored on exit), runs it under
 gwemu, runs the identical image under Unicorn, and reports the first sample
@@ -1071,6 +1079,15 @@ plumbing is checked, not by trusting the cycles.
 the fetch/dispatch tail, the hottest and most register-starved code in the
 project, and it costs ~65 cycles per dispatch on top of a ~50-cycle instruction.
 Flags are not dependencies: build clean or you are profiling the previous core.
+
+**A title that pages: add `EXTRA_CFLAGS=-DX86_PG_PROF=1`** (2026-12-04). The
+profiler charges the delta between two dispatches to the first, so a page fill
+(90-220 k cycles) lands on whichever opcode faulted: Doom's `MOV Gv,Ev` read
+239 cycles and was really 49. With `X86_PG_PROF` the pager moves the open
+slot's start past each fill, and counts the fault path on its own, readable
+with `probe.py --watch`: `x86_pgp_n` fills, `x86_pgp_fault` / `_evict` /
+`_fill` / `_hash` in cycles >> 6. It works without `X86_PROFILE` too, for the
+counters alone. Off by default.
 
 Three things the tool says in its own output, because none of them is optional:
 
@@ -1965,6 +1982,7 @@ python3 tests/test_alu_fuzz.py           # DIFFERENTIAL fuzz vs Unicorn, 16-bit
 python3 tests/test_alu_fuzz.py --cases 20000 --seed 7
 python3 tests/test_alu_fuzz.py --group grp2
 python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes
+python3 tests/test_alu_fuzz.py --group wide  # the 32-bit operand forms (66 prefix): what a DOS/4GW title uses
 
 ### `tests/test_alu_fuzz.py` — the arithmetic, graded against Unicorn
 
@@ -2913,6 +2931,22 @@ implements the grammar above, from the source, and `tests/test_timeline.py
 to gameplay: TIME answers the joystick prompt with N, then the skill menu needs
 a LETTER, which is only reachable through the on-screen keyboard.
 
+### A panel that blinks — `probe.py --panel`
+
+```bash
+python3 scripts/probe.py --retrogo --target hardware --no-flash \
+    --elf build/core/dos_core.elf --interval 0.16 --samples 150 --panel \
+    --watch x86_vga_modey_flips,x86_vga_modey_pages
+```
+
+At every sample it reads what the LTDC is SCANNING OUT -- layer 1's registers
+and six rows of its buffer -- and, when the core has one, the same rows of the
+mode 13h aperture, and prints how uniform each is (`uniform=100%` is a blank
+frame). A capture taken afterwards never shows a blink; this does, and says
+which layer went blank. Works on both tiers (run it under gwemu first).
+Found with it, 2026-12-03: Dark Forces blanks one game frame in four because
+it page-flips in Mode Y and had one extra page (`[video] vga_pages`).
+
 ### Playing a title on the console — `console_play.py`
 
 Tier 3 only. Drives the real device over the ST-Link: launch a ROM, press and
@@ -2934,10 +2968,19 @@ python3 scripts/console_play.py death build/core/dos_core.elf   # a STOPPED gues
         # stale once the interpreter has left)
 python3 scripts/console_play.py measure build/core/dos_core.elf play.tl build/artifacts/m.png
         # counters before/after the tool PLAYS play.tl (or step's inline
-        # events): fps, M insns/s, evictions, seam refusals -- then a capture
+        # events): fps, M insns/s, evictions, seam refusals -- then a capture.
+        # A second line says where the card time went (share of the wall,
+        # frames, evictions unchanged / written / clean-first, XMS KB/s and
+        # ms/KB, seek) when the build has those counters; names an older ELF
+        # lacks are dropped rather than failing the sample. THE way to compare
+        # two cores on Doom or Dark Forces: same walk, 3 x ~45 s each.
 python3 scripts/console_play.py sweep build/core/dos_core.elf KEEN4.dsk RICK.dsk ...
         # launch each, two samples --gap 6 s apart after --wait 40 s, a capture
         # each in --outdir: does every title still REACH its first screens?
+        # --keys "0.5 press a; 3 press start; ..." plays those events on every
+        # title after --wait and takes the rate over THEM: without it a title
+        # parked at "Press a key" (WOLF3D's memory screen) is what gets
+        # measured. Look at each capture before quoting its line.
 python3 scripts/console_play.py panel build/core/dos_core.elf build/artifacts/p.png
         # what L1CFBAR really points at: L8 through the core's palette, or
         # RGB565 (the launcher). No reset, no wait for the core to draw

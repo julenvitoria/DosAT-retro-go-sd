@@ -139,7 +139,7 @@ typedef int (*x86_pg_write_fn)(uint32_t slot, const void *src);
 /* Frames the pager can ever hold (x86_pager.c's arrays), and one 32-bit
    content hash per frame after the three per-page arrays -- see
    x86_pager.c, "A FILE PAGE THAT DID NOT CHANGE". */
-#define X86_PG_MAX_FRAMES 180u   /* the pool is 160 frames at most (656,640 B); every frame here is 8 B of DTCM */
+#define X86_PG_MAX_FRAMES 210u   /* the pool is 160 frames at most (656,640 B) + 18 lent from fb2 + ~22 from the arena loan; every frame here is 8 B of DTCM, and pg_frame[] is a byte (0xFF = none) */
 /* ... and the frame -> page and free-list arrays (two uint16 per frame), plus
    four bytes of alignment slack. */
 #define X86_PG_TABLE_BYTES (3u * X86_PG_PAGES + 8u * X86_PG_MAX_FRAMES + 4u)
@@ -313,6 +313,9 @@ int x86_pager_reclaim_from_arena(void);
    guest put there and takes the extent out again. 0 on success. */
 int x86_pager_lend(void *base, uint32_t bytes);
 int x86_pager_unlend(void);
+/* The same for slot 1, the arena's loan (x86_arena.h); slot 0 is the above. */
+int x86_pager_lend_slot(unsigned slot, void *base, uint32_t bytes);
+int x86_pager_unlend_slot(unsigned slot);
 extern volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
 
 /* ---- the donation POLICY -------------------------------------------------
@@ -388,6 +391,8 @@ extern volatile uint32_t x86_pg_fill_nor;       /* filled from NOR            */
 extern volatile uint32_t x86_pg_fill_file;      /* read back from the pagefile */
 extern volatile uint32_t x86_pg_evictions;
 extern volatile uint32_t x86_pg_drop_clean;     /* evicted with NO SD write   */
+extern volatile uint32_t x86_pg_clean_pick;     /* evictions redirected to an unchanged page */
+extern volatile uint32_t x86_pg_clean_miss;     /* pages the clean-first hash found changed */
 extern volatile uint32_t x86_pg_drop_same;      /* FILE page unchanged since its fill:
                                                    dropped, its slot still valid */
 extern volatile uint32_t x86_pg_wb_zero;        /* dirty, but became all-zero */

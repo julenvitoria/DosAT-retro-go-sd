@@ -172,6 +172,14 @@ def main():
                    help="read a uint32 of guest LINEAR memory at every sample, "
                         "e.g. a game's own frame counter: --guest-watch "
                         "0x5f827=FRAMES")
+    p.add_argument("--panel", action="store_true",
+                   help="at every sample, read what the LTDC is SCANNING OUT "
+                        "(layer 1's registers and six rows of its buffer) and "
+                        "print how uniform it is: a panel that goes black for "
+                        "a moment (the owner's Dark Forces blinks) is a "
+                        "buffer, a layer or a colour table, and only a read "
+                        "at that moment says which. Halts a little longer "
+                        "per sample")
     p.add_argument("--guest-save", action="append", default=[],
                    metavar="LINADDR:BYTES:FILE",
                    help="write a guest LINEAR range to a file, for byte-"
@@ -284,6 +292,31 @@ def main():
         def on_sample(backend):
             if drainer:
                 drainer.drain(backend)
+            if args.panel:
+                # LTDC: GCR, then layer 1's control, pixel format, constant
+                # alpha and buffer address (RM0455 34.7).
+                gcr, cr, pf, alpha, fb = (backend.read_uint32(0x50001000 + o)
+                                          for o in (0x18, 0x84, 0x94, 0x98, 0xAC))
+                bpp = 1 if pf == 5 else 2               # L8, else RGB565
+                rows = b"".join(backend.read_memory(fb + r * 320 * bpp, 320 * bpp)
+                                for r in (30, 60, 90, 120, 150, 180))
+                px = rows if bpp == 1 else rows[0::2]
+                top = max(set(px), key=px.count)
+                src = ""
+                if "vga_aperture" in syms:
+                    # ...and the same six rows of what the guest drew: the
+                    # mode 13h aperture the blit copies from. Blank here too
+                    # is the GAME's doing; blank only on the panel is ours.
+                    ap = backend.read_uint32(syms["vga_aperture"])
+                    if ap:
+                        g = b"".join(backend.read_memory(ap + r * 320, 320)
+                                     for r in (25, 50, 75, 100, 125, 150))
+                        gt = max(set(g), key=g.count)
+                        src = (f" | aperture uniform={100 * g.count(gt) // len(g)}% "
+                               f"of {gt:#04x} distinct={len(set(g))}")
+                print(f"    panel: GCR={gcr:#x} L1CR={cr:#x} pf={pf} alpha={alpha:#x} "
+                      f"buffer={fb:#010x} uniform={100 * px.count(top) // len(px)}% "
+                      f"of value {top:#04x} distinct={len(set(px))}" + src)
             if gwatch:
                 vals = []
                 for lin, label in gwatch:

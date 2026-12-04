@@ -81,6 +81,17 @@ time   = f5           ; TIME: F5 (en Monkey Island, guardar partida)
 - Sin `[gamepad]` quedan los botones por defecto: cruceta = flechas,
   A = Espacio, B = Intro, TIME = Esc.
 - Un botón puede mandar hasta 3 teclas a la vez: `a = ctrl+x`.
+- **Juegos pesados con DOS/4GW** (Doom, Dark Forces): añade en `[video]`
+  `vsync_lock = 2`, que les presta el segundo búfer de pantalla como memoria
+  (18 páginas más). En **Doom** pon también `vga_stride = 16384`: sin ella la
+  barra de estado sale con rayas o sin fondo al empezar cada nivel.
+
+  ```ini
+  [video]
+  vga_pages  = 2
+  vsync_lock = 2
+  vga_stride = 16384    ; solo Doom
+  ```
 - **Todas las opciones**, perfiles de CPU, sonido y opciones de los propios
   juegos: [**docs/cfg.md**](docs/cfg.md).
 - **Nombres de las teclas**, y cómo saber cuáles usa un juego:

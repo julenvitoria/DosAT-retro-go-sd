@@ -490,8 +490,15 @@ volatile uint32_t x86_spk_log_idx = 0;
  * scripts/probe.py --io-log
  */
 #ifndef X86_IO_LOG_SLOTS
-#define X86_IO_LOG_SLOTS 2    /* 32 -> 16 (2026-10-24): RAM_EMU for the PIT phase; 16 -> 8 (2026-11-03): the SB ring; 8 -> 4 -> 2 (2026-11-04): the AHB reserve, the partial disk cache */
+/* 32 -> 16 (2026-10-24): RAM_EMU for the PIT phase; 16 -> 8 (2026-11-03): the
+   SB ring; 8 -> 4 -> 2 (2026-11-04): the AHB reserve, the partial disk cache;
+   2 -> 0 (2026-12-03): OFF by default. Two runs had stopped being a
+   diagnostic, and the 132 bytes it cost on every IN and OUT paid for
+   `[video] vga_stride`. A diagnostic build turns it on:
+   make -f Makefile.core pack EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512 */
+#define X86_IO_LOG_SLOTS 0
 #endif
+#if X86_IO_LOG_SLOTS
 volatile uint32_t x86_io_log[X86_IO_LOG_SLOTS * 2];
 /* The ring's length, published so the decoder follows a diagnostic build
    (EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512) instead of assuming 16. */
@@ -519,6 +526,9 @@ static void io_log(unsigned dir, uint32_t port, uint32_t value)
     x86_io_log[slot * 2 + 1] = value & 0xFFFu;
     x86_io_log_idx++;
 }
+#else
+#define io_log(dir, port, value) ((void)0)
+#endif
 
 
 /* ---------------------------------------------------------------------------

@@ -555,6 +555,105 @@ afterwards (the last three by the owner).
 **Cost.** RAM_EMU crossed the `0x24062000` step: the guest pool is 156 frames,
 not 157. ITCM had 24 B and RAM_UC 16 B, so there was nowhere else to put it.
 
+## 7. Four Mode Y pages, not three (Dark Forces) -- 2026-12-03
+
+**Symptom, on the console since the title first reached a level:** the panel
+goes black for 0.4-1 s every three seconds or so, and the two status gauges
+wink by themselves. Not the palette (no DAC write, no CLUT push in 40 s), not
+the pager's policy, not the arena's loan, and present with one framebuffer or
+two. `probe.py --panel` caught it: the buffer the LTDC scans is 100% one value
+for exactly one guest page flip in four, while the guest runs normally.
+
+**Cause.** Dark Forces is a Mode Y title (`x86_vga_modey_armed` = 1) whose
+display start cycles 0x0000, 0x4000, 0x8000, 0xC000: FOUR pages of 16,000
+offsets at a stride of 16,384. The model here is three pages plus an
+off-screen cache from 0xC300 (§4). So the fourth page's rows were stored in the
+cache -- which the blit will not show, painting black so a mis-learned layout
+is visible -- and its first 768 offsets, below the cache's base, had no storage
+at all (`x86_vga_modey_lost_tail`): the gauges.
+
+**What did not fix it.** `[video] vga_pages = 2`: three real pages are still
+three (35 blank samples of 150, and 34 pager frames gone). `vga_pages = 3`, the
+flat card, is the right SHAPE -- four 16,384 chunks -- but costs 50 frames and
+the title stops while loading its mission (`X86_EXIT_MEM_FAULT` at linear
+0x8D415E; the flat card serves every aperture access through the fold trap,
+and something in that path this title needs is missing. NOT chased.)
+
+**The fix (`MODEY_PAGE4`, `x86_video_planar.c`).** When the learned stride is
+exactly `X86_MODEY_PLANE` and the title has programmed a display start of
+0xC000, the fourth chunk is a page that shares page 1's storage, exactly as
+page 2 shares page 0's when it was not funded. Two buffers under four page
+numbers is sound for a title that never draws into the page it is showing: 0
+and 2 are never up together, nor 1 and 3. It costs no memory. The flag is per
+arming and is dropped if a smaller stride is learned; a title that only CACHES
+at those offsets never programs that display start, so its cache stays one.
+
+| DARKF in a level, console, `--panel` at 6 samples/s | blank samples | pager frames |
+|---|---|---|
+| before | 35-58 of 150-240 (one flip in four) | 187 |
+| `vga_pages = 2` | 35 of 150 | 153 |
+| `vga_pages = 3` | title halts loading the mission | 137 |
+| `MODEY_PAGE4` | 0 of 190, twice (34 flips each) | 187 |
+
+`tests/test_video.py`'s Mode Y page arm asserts it (8 checks, with the
+not-yet-shown and the re-armed cases as its negative controls). WOLF3D in play
+is unchanged (2.48 M insns/s, stride 16,640).
+
+## 8. Doom's status bar, and `vga_stride` -- 2026-12-03
+
+**Symptom (owner's photo):** stripes and missing background across Doom's
+status bar, present since the title first ran. Numbers and face are right.
+
+**What was measured, in order.** All of Doom's lost plane stores (1,816,
+`x86_vga_modey_lost_tail`) happen BEFORE its first page flip, while the stride
+is still the assumed 16,640 (Doom's is 16,384). Opening the automap repaints
+the whole bar and it comes out PERFECT and stays so (the owner's idea, from
+the published source: `st_firsttime` is set again by the automap) -- so the
+fault is the full repaint made before the stride is known. Assuming 16,384
+from the start (`[video] vga_stride = 16384`) cut the losses to 768, all at
+0xC000-0xC2FF, and the bar was still wrong: Doom keeps something at the start
+of the FOURTH 16 K chunk, which the three-page model has no storage for (the
+cache starts at 0xC300). A logging hook in `planar_byte()` saw no stores there
+because they go through the store leaf -- a probe on one store path is not a
+probe on all of them.
+
+**What fixed it.** Pages of exactly 16,384 offsets ARE the flat card's chunks
+(§ on `vga_pages = 3`), so `vga_stride = 16384` now also selects the flat
+layout -- with the off-screen cache as chunk 3 when there is no page 3, which
+costs no memory over `vga_pages = 2`. Console, Doom in play: the bar whole
+without touching the automap, 153 frames, 1.12-1.29 M insns/s against
+1.28-1.42 M without the line (different sessions; the flat card reads through
+the slow path, `x86_vga_readfix_reads`). Dark Forces does not need it (its
+picture is right with `MODEY_PAGE4`; the line only moved its losses from 3,096
+to 1,768) and keeps its four-page layout.
+
+**What it really was, and what it costs now -- 2026-12-04.** The flat card
+fixed the bar because of its READ fix-up, not its layout. Doom reads its
+screen back plane by plane for the melt between levels (`I_ReadScreen`), and
+the bar's background is repainted from that read-back: without the fix-up the
+read returns interleaved storage, so the background came back as garbage
+(which is also why the automap, a full repaint from Doom's own buffer, cured
+it). But the fix-up makes EVERY aperture access a fold miss through C: on the
+console a Doom pixel store (`88`) was 398 cycles, 16% of the guest's cycles
+(`X86_PROFILE` with the pager's time parked, `build/run/doomab/prof2-doom.txt`).
+So `vga_stride = 16384` now selects the flat LAYOUT only
+(`x86_video_modey_layout_flat()` returns 2): stores keep the fold trap and the
+store leaf (`modey_flat_run`), and the fix-up turns itself on when the title
+writes Read Map Select -- nobody reads a plane without choosing it -- and off
+after 4,096 stores with no read between (`x86_vga_readfix_enters`).
+`vga_pages = 3` keeps the fix-up always on, as before. Console, Doom E1M1
+walking, same session: 1.68 -> 1.90 M insns/s, bar whole, 35 enters in a
+level's start; WOLF3D 2.34 vs 2.32 M (noise).
+
+**Rejected on the way:** shifting pages 1 and 2 when the stride is learned
+(`modey_restride`, 4dfb835, reverted): striped the whole picture on the
+console though its tier-1 check passed; a debug build with it out of ITCM
+gave a black bar once and stripes the next run.
+
+**Not done:** choosing 16,384 automatically for titles in protected mode
+(Doom, Dark Forces) and 16,640 for real-mode ones (WOLF3D, Keen). Plausible,
+untested; Heretic and Duke Nukem 3D would be the test titles.
+
 ## Mode 12h (640x480, 16 colours) -- 2026-11-21
 
 Pinball Fantasies sets it for its title and its table menu. Refused, the title

@@ -237,6 +237,17 @@ typedef enum {
      */
     X86_SET_FPU = 12,
 
+    /*
+     * `[video] vga_stride`: the Mode Y page size, in plane offsets, assumed
+     * from the moment a title unchains -- before its first two page flips
+     * state its own. Without the key it is WOLF3D's 16,640 (X86_MODEY_PAGE0).
+     * Doom and Dark Forces use 16,384: Doom paints its status bar's background
+     * whole before its first flip, and under the wrong stride it lands 3.2 and
+     * 6.4 rows out of place (docs/08). 0 = the build's default; 16000..20480
+     * otherwise, the strides the model can store.
+     */
+    X86_SET_VGA_STRIDE = 13,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 

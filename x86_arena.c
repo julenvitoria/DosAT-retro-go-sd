@@ -29,6 +29,14 @@ volatile uint32_t x86_arena_claims_ok = 0;
 volatile uint32_t x86_arena_regions   = 0;
 volatile uint32_t x86_pinned_pages    = 0;
 volatile uint32_t x86_livemap_hits    = 0;
+volatile uint32_t x86_arena_loaned    = 0;
+volatile uint32_t x86_arena_loan_reclaims = 0;
+
+#define LOAN_OWNER 0xFEu
+/* What the loan leaves the arena: one 64 KB block, mode 13h's aperture -- or
+   text mode's 32 KB under it. Anything bigger reclaims the loan first. */
+#define X86_VGA_APERTURE_LOAN_KEEP X86_VGA_APERTURE_BYTES                /* page_owner value: lent to the pager */
+static void (*loan_reclaim)(void);
 
 /* Enough pages for every extent this part can offer: the bonus-pool hole plus
    whatever RAM_EMU has left plus pages the pager may later donate. 256 pages
@@ -101,6 +109,7 @@ static void arena_recount(void)
 
 void x86_arena_reset(void)
 {
+    x86_arena_loaned = 0;
     memset(regions, 0, sizeof(regions));
     memset(page_owner, 0, sizeof(page_owner));
     memset(claims, 0, sizeof(claims));
@@ -230,6 +239,10 @@ static int claim_inner(uint32_t id, uint32_t count, uint32_t block_bytes,
         return -1;
     }
 
+    /* The loan goes back before anything is placed (x86_arena.h). */
+    if (x86_arena_loaned && loan_reclaim)
+        loan_reclaim();
+
     uint32_t block_pages = (block_bytes + X86_ARENA_PAGE - 1u) / X86_ARENA_PAGE;
     uint8_t saved[ARENA_MAX_PAGES];
     memcpy(saved, page_owner, sizeof(saved));
@@ -306,6 +319,40 @@ int x86_arena_would_fit(uint32_t id, uint32_t count, uint32_t block_bytes)
     }
     return rc == 0;
 }
+
+/* ---- the loan (x86_arena.h) ------------------------------------------- */
+
+X86_UC_TEXT(x86_arena_loan_max) uint32_t x86_arena_loan_max(void)
+{
+    const uint32_t keep = X86_VGA_APERTURE_LOAN_KEEP / X86_ARENA_PAGE;
+    return (region_count && regions[0].pages > keep) ? regions[0].pages - keep : 0u;
+}
+
+X86_UC_TEXT(x86_arena_loan_take) void *x86_arena_loan_take(uint32_t pages)
+{
+    if (x86_arena_loaned || !region_count || !pages || pages > regions[0].pages)
+        return NULL;
+    const uint32_t first = regions[0].first + regions[0].pages - pages;
+    for (uint32_t i = 0; i < pages; i++)
+        if (page_owner[first + i])
+            return NULL;
+    for (uint32_t i = 0; i < pages; i++)
+        page_owner[first + i] = LOAN_OWNER;
+    x86_arena_loaned = pages;
+    arena_recount();
+    return page_addr(first);
+}
+
+X86_UC_TEXT(x86_arena_loan_return) void x86_arena_loan_return(void)
+{
+    for (uint32_t i = 0; i < total_pages; i++)
+        if (page_owner[i] == LOAN_OWNER)
+            page_owner[i] = 0;
+    x86_arena_loaned = 0;
+    arena_recount();
+}
+
+void x86_arena_set_loan_reclaim(void (*fn)(void)) { loan_reclaim = fn; }
 
 /* ---- pins --------------------------------------------------------------- */
 

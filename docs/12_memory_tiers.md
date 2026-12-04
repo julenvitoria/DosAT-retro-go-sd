@@ -677,3 +677,269 @@ throughout, 0 shrink signals; six captures walking left with no black block.
 while the set grows; SHRINK on the second thrash window and not the first).
 `x86_pager_reset()` also clears the sampler's history, which used to hand the
 next title the last title's working set as its reserve.
+
+### 9d. The arena's idle top, lent to the pager (2026-12-02)
+
+Dark Forces in a level holds only mode 13h's 64 KB of the ~36 arena pages,
+and its time goes on the card for want of frames. The arena now lends its
+free top -- everything above 64 KB -- to the pager as lend slot 1 (slot 0 is
+fb2, `src/main.c` single_fb): `x86_arena_loan_take()` marks the pages
+`LOAN_OWNER`, and `claim_inner()` calls the reclaim hook before ANY claim
+while a loan is out, so a mode change never fails or shrinks because of it;
+the guest's pages in those frames are written out first. The frame loop
+re-lends every 64 frames once the top is free again (`arena_loan_tick`).
+The 13h aperture is claimed before CGA so that in a 256-colour mode the free
+run is the whole top: 20 pages instead of 12.
+
+| Dark Forces level, console | 155 frames | + fb2 (`vsync_lock=2`) | + loan |
+|---|---|---|---|
+| frames | 155 | 173 | 185 |
+| insns/s | 0.79-0.91 M | 0.73-0.86 M | 0.89-0.92 M |
+| evictions/s | ~107 | 72-94 | 87-92 |
+| card share of the wall | 56-61% | 46-57% | 46-52% |
+
+A modest and noisy gain: the windows move 10% between runs of the same build.
+The card itself is not faster at any request size (~1.5 MB/s read, 0.42 MB/s
+XMS write: 9.7 ms a page, 3.5x a read). Writes are ~20 of the ~90 evictions
+a second and half the card time.
+
+### 9e. Clean first: the victim that costs no write (2026-12-02)
+
+`evict_one()` took the coldest page whatever it cost. When that page would be
+written (`frame_dirty()`: the eviction's own tests, hash included) and the
+coldest OTHER page still carrying `PG_FILE_SAME` is at most one ageing pass
+warmer (`pg_hot` up to twice the victim's) and its hash still matches, that
+page goes instead (`clean_redirect()`, `x86_pg_clean_pick`). A page found
+changed loses `PG_FILE_SAME` for good (`x86_pg_clean_miss`), so nothing is
+hashed twice for nothing. `X86_PG_CLEAN_WIN=0` builds it out.
+
+Two drafts never fired, and both are worth knowing: a fixed bound
+(`pg_hot < 0x20`) sits below the victims themselves, and trusting
+`PG_FILE_SAME` on the victim is wrong -- a page read from the pagefile keeps
+the flag until its hash is checked, so most WRITTEN pages carry it.
+
+| Dark Forces level, console, 185 frames, 3 x 20 s | coldest | clean first |
+|---|---|---|
+| insns/s | 0.89-0.92 M | 0.99-1.03 M (other runs 0.83-1.13) |
+| writebacks/s | 18-22 | 9-14 |
+| XMS written | 71-88 KB/s | 35-55 KB/s |
+| card share of the wall | 46-52% | ~40% |
+| redirected / found changed | -- | 47-69 / 8-13 a second |
+
+Where the 228 bytes went is a frame each way: inline it crossed RAM_EMU's page
+step, in RAM_UC it crossed that segment's page boundary (one arena page fewer
+for §9d's loan). `frame_dirty()` is in RAM_UC, `clean_redirect()` in ITCM
+(16 B left there), and `x86_pager_set_tables()` moved to the ONCE section.
+
+### 9f. Ageing by evictions -- built, measured, REMOVED (2026-12-02/03)
+
+§9a's history moves once every 30 PANEL frames, which is seconds for a
+card-bound title, while Doom turns its whole pool over in under one. So an
+eviction was made to count too: a quarter of the pool gone since the last pass
+ran `x86_pager_age()` between two interpreter calls. With 1 KB card commands
+it helped Doom (0.66-0.88 -> 0.82-0.95 M insns/s). After §9g it does not, and
+it weakens clean-first (the writebacks come back):
+
+| walking, console, 3 x 46 s, after §9g | Dark Forces | Doom |
+|---|---|---|
+| clean first, frames only (KEPT) | 1.27-1.43 M, wb 1-7/s | 1.06-1.26 M, wb 0-1/s |
+| + ageing every pool/4 evictions | 1.13-1.20 M, wb 18-23/s | 1.07-1.20 M, wb 8-17/s |
+| + ageing every pool/2 evictions | 1.18-1.21 M | 1.04-1.13 M |
+| clean first with window 0 (equal age only) | 1.09-1.10 M | 0.99-1.06 M |
+| no clean first, ageing by evictions | 1.10-1.14 M | 0.91-1.07 M |
+| no clean first, frames only | 1.16-1.19 M | 0.81-1.05 M |
+| the tree before §9d (1 KB commands) | 0.82-0.86 M | 0.69-0.75 M |
+
+Do not re-propose it without a new reason. `X86_PG_CLEAN_SHIFT` (1) is the
+window that won.
+
+**What clean-first costs, and one more thing that did not fix it.** During a
+LEVEL LOAD it evicts four times what the coldest-page picker did (Dark Forces
+to the HUD: 20,288 evictions against 5,007; pagefile reads 15.5 s against
+0.3 s), because the loader's fresh data pages are dirty and its code pages
+are clean, and with frame ageing they all look equally old. The load takes
+the same 171 s either way -- the card time is 49 s against 58 s, the faster
+transfers paying for the extra ones -- so nothing regressed, but ~20 s is
+there to be had. Refusing a clean page touched since the last ageing pass
+(`pg_hot >= 0x80`) took the load's card time to 28 s and gave play back to
+the no-clean-first number in Dark Forces (1.17 M against 1.26-1.36 M):
+REJECTED on that. (A Doom figure of 0.52-0.58 M was quoted for it at first;
+its capture shows the skill menu over the demo, not play, and it is
+withdrawn -- the variant has no valid Doom measurement.) A fix has to tell loading from
+playing, which `pg_hot` at frame granularity cannot.
+
+**And clean-first found a real seam bug.** `x86_seam_sync()` noted its two
+granules in the livemap AFTER faulting them in, so the low granule's fault
+could evict the neighbour (a stale `k1`: garbage pulled, the push refused at
+the flush, overflow reason 8) and the neighbour's could evict the low one from
+under `slack`. A coldest-page picker almost never chose them; clean-first did,
+6 times in five minutes of Doom (`X86_DBG_SEAM`). The notes are now made
+before either fault: 0 in the same run, 3,079 vetoes (`x86_livemap_hits`).
+The one overflow left is reason 3 at 0xAFFFC, the aperture's edge, as before.
+
+### 9g. One card command per READ (2026-12-02/03)
+
+**The card was never bus-limited at 1.5 MB/s; stdio was cutting every
+transfer into 1 KB pieces.** `abi->fread`/`fwrite` are the firmware's
+newlib-nano stdio and a stream's buffer there is 1 KB (read off the device:
+`_bf._size` = 1024 on every stream), so a 4 KB page was four `f_read()`s of two
+sectors each -- four card commands. The "same rate at any request size"
+measured earlier that day was this.
+
+`sd_fread()` (`src/main.c`) makes the caller's memory the stream's buffer for
+the length of one call: the refill is then ONE `f_read()` of the whole
+transfer, straight to where it belongs, with no copy. The stream's own buffer
+is put back before returning (`fclose()` frees it). It leans on newlib's
+`FILE` layout (`_p`, `_r`, `_flags`, `_bf`); `X86_SD_DIRECT=0` builds it out.
+Used for the pagefile, XMS, the `.dsk` and the CD image.
+
+**READS ONLY: the same trick for writes CORRUPTS, and it shipped for five
+hours.** The first version (`sd_xfer`) did writes too -- buffer = the page,
+`fwrite`, `fflush` -- and measured 3x faster (0.8 against 2.4 ms/KB). Doom and
+Dark Forces ran it for minutes at a time, twenty times over, with no visible
+fault. Then the owner's rule that every title be measured IN GAMEPLAY had
+Monkey Island launched for real, and it died in a wild jump two seconds in.
+Launched over and over (`build/run/doomab/arranques.sh`): MONKEY writes 13-14
+pages out when it sets its video mode, ~5.0 M instructions in, and with the
+direct write it crashed at that same point
+
+| build | crashes / launches |
+|---|---|
+| direct reads + direct writes | 2/8 |
+| ... without the read-ahead tail | 2/12 |
+| ... reads capped at 4 KB | 2/12 |
+| ... reads through a 32-byte-aligned bounce buffer | 1/12 |
+| ... `.dsk` and CD on stdio, paging files direct | 1/12 |
+| ... D-cache cleaned over the page before the write | 3/12 |
+| **direct reads, stdio writes** | **0/12, then 0/14** |
+| stdio for everything (`X86_SD_DIRECT=0`) | 0/12 |
+| the tree before any of this | 0/8 |
+
+About one pagefile write in a hundred, cause UNKNOWN: the stream's state was
+sane on every run and the reference firmware's SPI driver sends by polling,
+which rules out the obvious DMA/cache story (the console runs a different
+build of it). **Do not bring the direct write back without that launch test
+at N >= 25, and never judge it by Doom not crashing.**
+
+| Doom E1M1 walking, console, 3 x 46 s | 1 KB pieces | one command per read |
+|---|---|---|
+| XMS read | 0.68 ms/KB (1.5 MB/s) | 0.36-0.46 ms/KB (2.2-2.8 MB/s) |
+| XMS write (stdio either way) | 2.4 ms/KB | 2.4 ms/KB |
+| seek | 138 ms/s | 40-70 ms/s |
+
+**Independent evidence, and where the real fix belongs.** `sdbench-gnw`
+(landsat77), a card benchmark on the same firmware file functions, measured on
+THIS console and card (SanDisk 32 GB exFAT, v1.1.1, 2026-12-03): 1.80 MB/s at
+64 KB blocks, 1.82 at 512 B, random 4 KB read 2.33 ms, random 4 KB write
+12.9 ms. Block size makes no difference because the request size never reaches
+the card. The owner's file manager, music player and ScummVM cores all read
+through `fread` the same way. The fix that serves every core is in the
+FIRMWARE -- a larger stream buffer (`setvbuf`), or raw `f_read`/`f_write` in
+the ABI -- and it would do writes properly, which this core cannot.
+
+A 4 KB read is now ~1.6 ms, of which ~1.0 is the bus at 32 MHz: read-ahead
+does not pay. What is left is the NUMBER of reads -- more frames, or §10.
+`nor_cow_locked()`'s body is built out of the core to pay for `sd_fread` in
+RAM_UC (`X86_NOR_SNAP=0` never attaches a snapshot).
+
+**Open:** `tests/test_timeline.py` now fails about one run in six (a
+launcher-phase key attributed to the core). Not seen in 5 runs with
+`X86_SD_DIRECT=0`; not investigated.
+
+## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
+
+After §9g a page read is ~1.6 ms and there are 100-200 of them a second in
+Doom and Dark Forces: the card is still 25-45% of the wall and what is left is
+the NUMBER of reads. Most of them re-read a page that has not changed since it
+was last written out (`x86_pg_drop_same` is 80-95% of evictions). A 4 KB
+`memcpy` from memory-mapped NOR is expected to be ~0.1 ms (NOT measured).
+
+**The shape.** A promote-on-clean-drop log in the firmware's flash cache:
+
+- at start, `store_data_begin(key, N MB)` (the ABI has `store_data_begin/
+  append/finish/abort`, `lookup_data_in_flash`, `flash_cache_usable_size`:
+  `gw_firmware_abi.h`; check the slots for NULL on the console's firmware);
+- in `evict_frame()`'s drop-same branch, on a page's SECOND unchanged drop,
+  append the frame to the log, remember page -> log slot, set `PG_TIER_NOR`;
+- `fill_frame()`'s NOR case and `page_is_clean()`'s memcmp already exist
+  (§1); `nor_page_of()` becomes an index lookup;
+- a page found changed at eviction goes back to FILE through the ordinary
+  writeback and its log slot is abandoned; a full log stops promoting;
+- the stream is never finished and is aborted at reset, so nothing stale can
+  be found by a later run.
+
+**The API is proven on this console.** The owner's ScummVM core
+(`scummvm-retro-go-sd`, `src/platform_core.c`) copies whole games into the
+flash with exactly these calls -- `store_data_begin`, `store_data_append` in
+16 KB pieces behind a progress bar, `store_data_finish`, `lookup_data_in_flash`
+-- and reads them in place afterwards. Its README notes the granularity is the
+chip's erase block: 4 KB on most, 256 KB on Spansion parts. What it does NOT
+show is an append made while a game is running and playing audio.
+
+**What it needs before a line is written** -- all four on the console:
+
+1. `flash_cache_usable_size()`, and what the log would push out of the cache
+   (it is the owner's cached ROMs: THIS NEEDS HIS SAY-SO);
+2. the time of one 4 KB append (erase amortised + program), and what audio
+   does during it -- XIP is unmapped while the flash programs, so nothing of
+   ours may run from or read extflash in an interrupt then;
+3. the time of a 4 KB copy out of XIP;
+4. how many distinct pages are ever dropped unchanged twice (the log's size).
+
+**Cost.** A `uint16` index per alias page (4 KB: one frame, or the pager's
+table block in DTCM), ~200 B of code beside `writeback()`, and the begin/abort
+in the ONCE section. Flash wear: N MB erased per launch of such a title.
+A savestate must copy NOR-tier pages. gwemu proves nothing about OCTOSPI.
+
+**Not this:** mapping the fold straight at `0x9...` with no frame at all. The
+fold check is `ADDS; BMI` and flash has bit 31 set, so every access to such a
+page traps (`MEM_TRAP`); there are no permission bits, and a flash page has no
+seam slack. Only worth it for pages touched a few hundred times per residency,
+and only after the log's counters say such pages exist.
+
+## The flash tier (XMS pages that never change) — 2026-12-03, EXPERIMENTAL
+
+**Measured first (tier 3, Doom E1M1 walking, 138 s):** all 17,967 XMS-file
+reads fell on 178 distinct pages; the hottest 100 took 94.5%. Two other launches
+held the same bytes in the same place for 151–157 of those 178 (91–95% of the
+reads), and 92.6% of all 1,772 swapped pages. Only 22% of the reads were on
+pages that are the `.dsk` verbatim, so caching the image alone would not do it.
+The title's working set is about 180 pages larger than the pool, read-only in
+play, and repeatable.
+
+**What it does** (`src/main.c`, `X86_FLASH_TIER`, `ft_*`). Blobs in the
+firmware's flash cache (`store_data_begin/append/finish`,
+`lookup_data_in_flash`), key `dosat/<image>/z<a..p>`: a `uint16 map[2048]`
+block, then pages. A page is **valid** only after the guest's own bytes, on the
+way to the card, compare equal to a blob's copy; a store that differs clears it.
+A valid page is read with one `memcpy` from the mapped flash. The file is still
+written, so it remains the authority (savestates read it). Nothing in flash is
+ever trusted unproven, so a title that lays memory out differently simply gains
+nothing.
+
+**When it writes.** `ft_poll()`, once a second: at least `FT_NEW_MIN` (128)
+pages read from the card twice with no store between and served by no blob, and
+`FT_GAP_MS` (15 s) since the last write. Only the NEW pages go into a new blob
+(up to 16 per title). The first trigger tried — "the `.dsk` went quiet after a
+load" — fired once at Doom's start-up with 85 pages and never in the level,
+because Doom loads a level out of memory it already holds.
+
+**Numbers (tier 3, manual capture of 933 pages, 13 s):** same launch 1.23 →
+1.71–1.75 M insns/s, card 30% → 3–4% of wall; a NEW launch with the blob
+already there matched 875/933 and ran 1.54–1.60 M against ~1.30, card 7–12%,
+card bytes read up to the level 110 MB → 31 MB. **The automatic trigger with
+the 128-page rule is NOT yet measured.**
+
+**Costs and rules.** Two pager frames (tables). The flash cache is a ring shared
+with every other core: a write may evict another emulator's cached ROM, which is
+then re-cached on its next launch. Programming unmaps the flash, the source must
+be RAM in 256-byte multiples, and the D-cache over the blob is invalidated after
+`finish`. The firmware's own progress bar paints with its palette indices —
+under a 256-colour guest palette a pale box with no text — so the box is ours
+(`x86_osk_progress`). The swap files read as 0 bytes over `sdpull` while the
+core holds them open (FAT size is written at close): a study build has to close
+them periodically.
+
+**Not done:** skipping the card write when a page matches (the savestate path
+would have to read flash); Dark Forces and any title but Doom; audio during a
+write; what the progress box looks like in text/EGA modes.
