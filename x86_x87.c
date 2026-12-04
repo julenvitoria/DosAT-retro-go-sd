@@ -63,7 +63,7 @@
  * `x86_x87_escapes` -- which keeps that counter's old meaning exactly ("an ESC
  * the interpreter did not execute"):
  *
- *   - transcendentals: FSIN, FCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1,
+ *   - transcendentals (FSQRT is NOT one of them: it is built): FSIN, FCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1,
  *     FSCALE (1-2 static sites each in DF.EXE, all in phase-ambiguous
  *     regions);
  *   - FPREM / FPREM1;
@@ -314,6 +314,30 @@ static void store_int(void *p, unsigned bytes, double v)
 /* The eight arithmetic sub-opcodes, shared by every escape that has them.
    `rev` swaps the operands, which is how the DC/DE register forms encode
    FSUB/FSUBR and FDIV/FDIVR the other way round from the D8/DC memory forms. */
+/* sqrt of a non-negative double. The core is built for the FPv5-D16 and this
+ * is one VSQRT.F64, correctly rounded. The tier-1 test core is built WITHOUT
+ * an FPU, where it is Newton's iteration from an exponent-halving seed --
+ * exact for the perfect squares the fuzz grades, within an ULP otherwise, and
+ * never what a console runs. */
+static double x87_sqrt(double a)
+{
+#if defined(__ARM_FP) && (__ARM_FP & 8)
+    double r;
+    __asm__ volatile ("vsqrt.f64 %P0, %P1" : "=w"(r) : "w"(a));
+    return r;
+#else
+    union { double d; uint64_t u; } v;
+    double r;
+    int i;
+    if (a == 0.0 || a != a || a > 1.7e308) return a;
+    v.d = a;
+    v.u = (v.u >> 1) + (0x3FF0000000000000ull >> 1);
+    r = v.d;
+    for (i = 0; i < 6; i++) r = 0.5 * (r + a / r);
+    return r;
+#endif
+}
+
 static double x87_arith(unsigned sub, double a, double b)
 {
     switch (sub) {
@@ -535,6 +559,20 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
             if (rm == 7) { x87_top = (uint8_t)((x87_top + 1) & 7); return 0; } /* FINCSTP */
             break;
         case 7:
+            if (rm == 2) {                                     /* FSQRT     */
+                /* One VSQRT.F64 on the FPv5-D16, no libm. Dark Forces' level
+                 * loader takes each wall's LENGTH with it; while this was an
+                 * uncounted-by-anyone escape the length stayed dx*dx+dz*dz,
+                 * every wall direction came out 1/length long, and the
+                 * collision response refused every step the player took.
+                 * A negative operand gives the default NaN, as on a 387. */
+                a = *st_ref(0);
+                if (a < 0.0) { x87_sw |= SW_IE; a = 0.0 / 0.0; x87_sw &= (uint16_t)~SW_C1; }
+                else b = x87_sqrt(a);
+                *st_ref(0) = (a != a) ? a : b;
+                x87_set_tag(0, *st_ref(0));
+                return 0;
+            }
             if (rm == 4) {                                     /* FRNDINT   */
                 *st_ref(0) = x87_round_int(*st_ref(0));
                 x87_set_tag(0, *st_ref(0));

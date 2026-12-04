@@ -178,6 +178,11 @@ the loop it is in (`--guest-save` it, `ndisasm -b16 -o <lin>`); a sample that
 lands in firmware code shows a stale value. That is how Pinball Fantasies'
 raster calibration (0x3CFAA..0x3CFE5, `cmp bp,[0x45e]`) was found.
 
+`--guest-poke LINADDR=VALUE` writes a uint32 into guest LINEAR memory before
+sampling (refused if the page is not mapped), to see what a game does with
+another value of one of its own variables. A variable the game rewrites every
+frame just comes back -- that is an answer too.
+
 `--guest-watch LINADDR[=LABEL]` reads a uint32 of guest LINEAR memory at
 every sample, next to the `--watch` globals: a game's own counters become a
 rate. Ironman keeps a frame counter at 05F7:06B7 (`--guest-watch
@@ -1981,8 +1986,11 @@ python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
 python3 tests/test_alu_fuzz.py           # DIFFERENTIAL fuzz vs Unicorn, 16-bit
 python3 tests/test_alu_fuzz.py --cases 20000 --seed 7
 python3 tests/test_alu_fuzz.py --group grp2
-python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes
+python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes, and FSQRT
 python3 tests/test_alu_fuzz.py --group wide  # the 32-bit operand forms (66 prefix): what a DOS/4GW title uses
+python3 tests/test_alu_fuzz.py --group widemem     # the same with a MEMORY operand (d16, [BX+d8], 67 [EBX], SIB)
+python3 tests/test_alu_fuzz.py --group flagcc      # SETcc / Jcc straight after each kind of 32-bit instruction
+python3 tests/test_alu_fuzz.py --group carrychain  # CF handed on to RCL/RCR/ADC/SBB (CMP; RCL -- Dark Forces' atan2)
 
 ### `tests/test_alu_fuzz.py` — the arithmetic, graded against Unicorn
 
