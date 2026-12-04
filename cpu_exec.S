@@ -469,6 +469,74 @@
     .macro VGA_ST_B src, ptr, t
         VGA_ST STRB, 1, \src, \ptr, \t
     .endm
+    /* The same for a WORD: two cells, the second 4 bytes on -- unless the
+       first is the last of its 16 K chunk, which is the hook's. \src is
+       shifted once the store is taken here, so it must be DEAD after the
+       site. */
+    .macro VGA_ST_H_FAST src, ptr, t
+        LDR \t, [R8, #CPU_VGA_BASE]
+        SUBS \t, \ptr, \t
+        CMP \t, #0x10000
+        BLO 99f
+        STRH \src, [\ptr]
+98:
+        .pushsection .itcram_hot.norslow, "ax", %progbits
+99:     MVNS.W \ptr, \t, LSL #18       @ zero: offset 0x3FFF of its chunk
+        BEQ 97f
+        LSRS \ptr, \t, #14
+        ADD.W \ptr, R8, \ptr, LSL #2
+        LDR.W \ptr, [\ptr, #CPU_VGA_FAST]
+        CBZ \ptr, 97f
+        ADD.W \ptr, \ptr, \t, LSL #2
+        LDR.W \t, [R8, #(CPU_VGA_FAST + 16)]
+        STRB \src, [\ptr]
+        STRB.W \src, [\ptr, \t]
+        LSRS \src, \src, #8
+        STRB \src, [\ptr, #4]
+        ADD \ptr, \ptr, \t
+        STRB \src, [\ptr, #4]
+        B 98b
+97:     PUSH {R0-R3, R12, LR}
+        MOV R3, \src
+        MOV R0, \t                @ window offset, 0..0xFFFF
+        MOV R1, R3                @ value
+        MOV R2, #2
+        BL x86_vga_planar_store
+        POP {R0-R3, R12, LR}
+        B 98b
+        .popsection
+    .endm
+    /* The byte store with the Mode Y flat card's one-plane case inline: see
+       cpu->vga_fast (x86_cpu.h) and modey_fast_update(). \ptr is dead once
+       the window offset is in \t, so it is the scratch; \t is untouched
+       until the entry has been found non-zero, because the hook wants it. */
+    .macro VGA_ST_B_FAST src, ptr, t
+        LDR \t, [R8, #CPU_VGA_BASE]
+        SUBS \t, \ptr, \t
+        CMP \t, #0x10000
+        BLO 99f
+        STRB \src, [\ptr]
+98:
+        .pushsection .itcram_hot.norslow, "ax", %progbits
+99:     LSRS \ptr, \t, #14
+        ADD.W \ptr, R8, \ptr, LSL #2
+        LDR.W \ptr, [\ptr, #CPU_VGA_FAST]
+        CBZ \ptr, 97f
+        ADD.W \ptr, \ptr, \t, LSL #2   @ the first plane's byte of the cell
+        STRB \src, [\ptr]
+        LDR.W \t, [R8, #(CPU_VGA_FAST + 16)]
+        STRB.W \src, [\ptr, \t]        @ the second plane's, or the same again
+        B 98b
+97:     PUSH {R0-R3, R12, LR}
+        MOV R3, \src
+        MOV R0, \t                @ window offset, 0..0xFFFF
+        MOV R1, R3                @ value
+        MOV R2, #1
+        BL x86_vga_planar_store
+        POP {R0-R3, R12, LR}
+        B 98b
+        .popsection
+    .endm
     .macro VGA_ST_H src, ptr, t
         VGA_ST STRH, 2, \src, \ptr, \t
     .endm

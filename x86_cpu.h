@@ -249,6 +249,17 @@ struct X86CPUState {
        back` from inside x86_port_read. Its bytes resolve through code_k: the
        dispatch proved the IN within 0xFF0 of its granule's end. */
     uint32_t io_eip;
+    /* THE MODE Y BYTE STORE WITH NO CALL (cpu_exec.S VGA_ST_B_FAST). One entry
+       per 16 K chunk of the flat card, for a map mask of ONE or TWO planes
+       (Doom in high and in low detail): where the first enabled plane's byte
+       of that chunk's cell 0 lives, LESS 4 * the chunk's first window offset
+       -- so the store is `strb [entry + 4 * offset]` with the window offset
+       as it is. [4] is the second plane's distance from the first (0 with
+       one plane: the same byte twice). Entry zero: take the hook. Kept by
+       modey_fast_update() in x86_video_planar.c, and non-zero only while the
+       hook's own leaf would have made exactly those stores. At the END of
+       the struct: nothing before it moves. */
+    uint32_t vga_fast[5];
 };
 typedef struct X86CPUState X86CPUState;
 #define X86_SP_WRAP_16 0xFFFF0000u
