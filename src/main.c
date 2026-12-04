@@ -2533,6 +2533,7 @@ static void pgf_close_file(void)
 #define FT_GENS    16u         /* blobs per title: one per capture               */
 #define FT_HOT_MIN 2u          /* card reads with no store between: worth a place */
 #define FT_NEW_MIN 32u         /* new pages that make a write worth its pause (128 left Doom reading 60 hot pages from the card for good) */
+#define FT_BIG_MIN 64u         /* this many at once do not wait for the doubled gap */
 #define FT_HEAT_PAGES 8u       /* ...or this few, once they have cost            */
 #define FT_HEAT_MIN 512u       /* this many card reads between them              */
 #define FT_GAP_MS  15000u      /* and no two writes closer than this              */
@@ -2804,9 +2805,19 @@ static void ft_poll(uint32_t dt)
        launch -- the owner: "lo hacen en muchas ocasiones durante la partida y
        es molesto" (2026-12-04). What a title needs it reads in its first
        minutes; later pages wait and go together. */
-    if (ft_gap_ms >= (FT_GAP_MS << (ft_caps_n < 5u ? ft_caps_n : 5u))
-        && ((n = ft_new_pages(&heat)) >= FT_NEW_MIN
-            || (n >= FT_HEAT_PAGES && heat >= FT_HEAT_MIN))) {
+    /* ...BUT NOT A BIG ONE. Dark Forces, first launch of the evening
+       (console, 2026-12-04): minutes into its level it was still reading 175
+       pages a second from the card, 40% of the wall and 1.2 M insns/s, with
+       the doubled wait holding the write back; the next launch, the pages in
+       flash, ran at 1.77 M. FT_BIG_MIN pages waiting at once is a level's
+       worth, and that write keeps the plain FT_GAP_MS. */
+    if (ft_gap_ms < FT_GAP_MS)
+        return;
+    n = ft_new_pages(&heat);
+    if (n >= FT_BIG_MIN
+        || (ft_gap_ms >= (FT_GAP_MS << (ft_caps_n < 5u ? ft_caps_n : 5u))
+            && (n >= FT_NEW_MIN
+                || (n >= FT_HEAT_PAGES && heat >= FT_HEAT_MIN)))) {
         const uint32_t c0 = x86_ft_captures;
         ft_capture();
         ft_gap_ms = 0;
