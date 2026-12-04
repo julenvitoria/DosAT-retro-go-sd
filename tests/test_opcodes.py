@@ -4822,10 +4822,10 @@ def run_test(args):
             backend.write_memory(ram_addr, tc["code"])
             
             # Reset CPU state (EIP=0, clear all regs, then set initials)
-            backend.write_uint32(dtcm_addr + 0, 0)   # eip
-            backend.write_uint32(dtcm_addr + 4, tc.get("eflags_initial", 0))  # eflags
+            backend.write_uint32(dtcm_addr + OFF["CPU_EIP"], 0)   # eip
+            backend.write_uint32(dtcm_addr + OFF["CPU_EFLAGS"], tc.get("eflags_initial", 0))  # eflags
             for i in range(8):
-                backend.write_uint32(dtcm_addr + 8 + i * 4, tc["regs_initial"].get(i, 0))
+                backend.write_uint32(dtcm_addr + OFF["CPU_REGS"] + i * 4, tc["regs_initial"].get(i, 0))
             # Reset the whole segment cache, not just the bases. Selectors
             # used to survive from case to case, which was invisible while
             # nothing read them -- now that INT/RETF/MOV Sreg install a
@@ -4895,11 +4895,11 @@ def run_test(args):
                 continue
 
             # Check results
-            eip = backend.read_uint32(dtcm_addr + 0)
+            eip = backend.read_uint32(dtcm_addr + OFF["CPU_EIP"])
             passed = eip == tc["expected_eip"]
             
             for reg, expected_val in tc["regs_expected"].items():
-                actual_val = backend.read_uint32(dtcm_addr + 8 + reg * 4)
+                actual_val = backend.read_uint32(dtcm_addr + OFF["CPU_REGS"] + reg * 4)
                 if actual_val != expected_val:
                     passed = False
                     print(f"  -> FAIL: Reg {reg} was {actual_val}, expected {expected_val}")
@@ -4907,7 +4907,7 @@ def run_test(args):
             # Only the flags a case names are compared, so each case pins down
             # exactly what it means to and nothing more.
             if "flags_expected" in tc:
-                eflags = backend.read_uint32(dtcm_addr + 4)
+                eflags = backend.read_uint32(dtcm_addr + OFF["CPU_EFLAGS"])
                 for flag_name, expected_bit in tc["flags_expected"].items():
                     bit = FLAG_BITS[flag_name]
                     actual_bit = (eflags >> bit) & 1
@@ -4945,7 +4945,7 @@ def run_test(args):
                         passed = False
                         print(f"  -> FAIL: io.{key} was {got}, expected {want}")
 
-            eflags_now = backend.read_uint32(dtcm_addr + 4)
+            eflags_now = backend.read_uint32(dtcm_addr + OFF["CPU_EFLAGS"])
             exit_reason = backend.read_uint32(dtcm_addr + 2196)
             print(f"  -> {'PASS' if passed else 'FAIL'}: EIP: {eip} "
                   f"(Expected: {tc['expected_eip']}) eflags=0x{eflags_now:08x} "

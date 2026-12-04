@@ -87,9 +87,11 @@ typedef struct {
 #define X86_SEG_USABLE(s)  (((s)->flags & X86_DESC_P_FLAG) != 0)
 
 struct X86CPUState {
+    /* regs[] FIRST: at offset 0 a register operand is index*4 off R8 with no
+       bias to add (cpu_exec.S, REGS_BIAS). */
+    uint32_t regs[8];
     uint32_t eip;
     uint32_t eflags;
-    uint32_t regs[8];
     uint32_t idtr_base;
     uint16_t idtr_limit;
     X86CPUSeg segs[6];

@@ -225,6 +225,15 @@
      * R2 must still be the live mode record at the call site (see the Reserved
      * Register Contract), and the decoder clobbers R2-R5 and R12.
      * ------------------------------------------------------------------ */
+    /* The register file's offset in the CPU context, added to an index*4. It
+       is ZERO now (regs[] is the first member of X86CPUState, 2026-12-05), so
+       this emits nothing: one instruction saved per register operand. Kept as
+       a macro so the layout can move again without hunting for literal 8s. */
+    .macro REGS_BIAS r
+    .if CPU_REGS
+        ADD.W \r, \r, #CPU_REGS
+    .endif
+    .endm
     .macro MODRM_CALL
         LDR.W R12, [R2, #REC_MODRM_FN]
         BLX R12

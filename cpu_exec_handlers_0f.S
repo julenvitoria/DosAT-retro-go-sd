@@ -75,7 +75,7 @@ OP .op_0f_00
     BLO.W L(OP_LLDT_MEM)
     AND.W R5, R1, #7
     ADD.W R5, R8, R5, LSL #2
-    LDRH.W R5, [R5, #8]
+    LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_LLDT_GO)
 L(OP_LLDT_MEM):
     LDR.W R12, [R2, #REC_MODRM_FN]
@@ -782,7 +782,7 @@ OP .op_0f_setcc
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     STRB.W R3, [R8, R4]
     B.W .fetch_decode_loop
 
@@ -880,7 +880,7 @@ OP .op_0f_ba
     BLO.W L(BTGRP_MEM)
     AND.W R4, R1, #7
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #CPU_REGS
+    REGS_BIAS R4
     LDREG_V R5, R4
     CODE_PTR R3
     LDRB R3, [R3, #0]
@@ -996,7 +996,7 @@ L(BTSTR):
     ADD.W R10, R10, #1
     UBFX R3, R1, #3, #3            @ Gv -- the bit offset, SIGNED
     LSL.W R3, R3, #2
-    ADD.W R3, R3, #CPU_REGS
+    REGS_BIAS R3
     LDREG_V R5, R3
     VSEXT(R5)                      @ LDREG_V zero-extends at 16 bits
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -1004,7 +1004,7 @@ L(BTSTR):
     AND.W R3, R5, #(OPSZ * 8 - 1)  @ register form: modulo the operand size
     AND.W R4, R1, #7
     LSL.W R4, R4, #2
-    ADD.W R4, R4, #CPU_REGS
+    REGS_BIAS R4
     LDREG_V R5, R4
     LSR.W R12, R5, R3
     BFI R11, R12, #0, #1           @ CF = the bit as it was
@@ -1085,7 +1085,7 @@ L(BSFR):
     BLO.N L(BSFR_MEM)
     AND.W R3, R1, #7
     LSL.W R3, R3, #2
-    ADD.W R3, R3, #CPU_REGS
+    REGS_BIAS R3
     LDREG_V R5, R3
     B.N L(BSFR_DO)
 L(BSFR_MEM):
@@ -1107,7 +1107,7 @@ L(BSFR_DO):
     CLZ R5, R5                     @ BSF
 3:  UBFX R4, R1, #3, #3
     LSL.W R4, R4, #2
-    ADD.W R4, R4, #CPU_REGS
+    REGS_BIAS R4
     STREG_V R5, R4
     B.W .fetch_decode_loop
 
@@ -1155,7 +1155,7 @@ L(DSH):
     BLO.N L(DSH_MEM)
     AND.W R4, R1, #7
     LSL.W R4, R4, #2
-    ADD.W R4, R4, #CPU_REGS
+    REGS_BIAS R4
     LDREG_V R3, R4                 @ Ev, the destination
     B.N L(DSH_SRC)
 L(DSH_MEM):
@@ -1163,11 +1163,11 @@ L(DSH_MEM):
     BLX R12
     MEM_GET_PTR_RMW R2, R7         @ loaded and stored through one pointer
     LD_V R3, R2
-    MOV.W R4, #0                   @ 0 = the destination is memory, at R2
+    MOV.W R4, #1                   @ odd = the destination is memory, at R2 (0 is EAX now)
 L(DSH_SRC):
     UBFX R5, R1, #3, #3            @ Gv, the source of the shifted-in bits
     LSL.W R5, R5, #2
-    ADD.W R5, R5, #CPU_REGS
+    REGS_BIAS R5
     LDREG_V R5, R5
     TST.W R0, #2
     BEQ.N 1f
@@ -1230,7 +1230,8 @@ L(DSH_FLAGS):
 L(DSH_NOFLAGS):
     /* A masked-to-zero count: the value is unchanged and no flag moved. The
        write-back still happens, exactly as the Grp2 shifts' does. */
-    CBZ R4, 4f
+    LSLS R12, R4, #31              @ bit 0 set: memory. Not CBZ: offset 0 is EAX
+    BNE.N 4f
     STREG_V R3, R4
     B.W .fetch_decode_loop
 4:  VGA_ST_V R3, R2, R1
@@ -1247,7 +1248,7 @@ L(OP_0F_CR):
     ADD.W R10, R10, #1
     AND.W R2, R1, #7               @ the r32
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     UBFX R3, R1, #3, #3            @ which control register
     CBNZ R4, 1f
     MOV.W R5, #0
@@ -1296,7 +1297,7 @@ OP .op_0f_movzx_gv_eb
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R4, [R8, R4]
     B.N L(OP_0F_MOVZX_GV_EB_WRITE)
 
@@ -1311,7 +1312,7 @@ L(OP_0F_MOVZX_GV_EB_MEM):
 L(OP_0F_MOVZX_GV_EB_WRITE):
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3
     B.W .fetch_decode_loop
 
@@ -1323,7 +1324,7 @@ OP .op_0f_movzx_gv_ew
     BLO.N L(OP_0F_MOVZX_GV_EW_MEM)
     AND.W R4, R1, #7
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRH.W R4, [R8, R4]
     B.N L(OP_0F_MOVZX_GV_EW_WRITE)
 
@@ -1339,7 +1340,7 @@ L(OP_0F_MOVZX_GV_EW_MEM):
 L(OP_0F_MOVZX_GV_EW_WRITE):
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3
     B.W .fetch_decode_loop
 
@@ -1353,7 +1354,7 @@ OP .op_0f_movsx_gv_eb
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRSB.W R4, [R8, R4]
     B.N L(OP_0F_MOVSX_GV_EB_WRITE)
 
@@ -1368,7 +1369,7 @@ L(OP_0F_MOVSX_GV_EB_MEM):
 L(OP_0F_MOVSX_GV_EB_WRITE):
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3
     B.W .fetch_decode_loop
 
@@ -1380,7 +1381,7 @@ OP .op_0f_movsx_gv_ew
     BLO.N L(OP_0F_MOVSX_GV_EW_MEM)
     AND.W R4, R1, #7
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRSH.W R4, [R8, R4]
     B.N L(OP_0F_MOVSX_GV_EW_WRITE)
 
@@ -1396,7 +1397,7 @@ L(OP_0F_MOVSX_GV_EW_MEM):
 L(OP_0F_MOVSX_GV_EW_WRITE):
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3
     B.W .fetch_decode_loop
 
@@ -1433,7 +1434,7 @@ OP .op_0f_imul_AF
     BLO.N L(IMULAF_MEM)
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(IMULAF_DO)
 L(IMULAF_MEM):
@@ -1448,7 +1449,7 @@ L(IMULAF_MEM):
 L(IMULAF_DO):
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     /* Both operands arrived through LD_V/LDREG_V, which ZERO-extend at 16 bits.
        The low half of the product does not care, but the overflow test does,

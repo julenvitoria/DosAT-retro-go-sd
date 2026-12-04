@@ -221,7 +221,7 @@ python3 scripts/probe.py --retrogo --wait-magic \
 python3 scripts/probe.py --retrogo --wait-magic \
     --bytes-save '*vga_dac:768:build/artifacts/ours_dac.bin'
 python3 scripts/probe.py --retrogo --wait-magic \
-    --watch core_ready,core_dtcm_ok,benchmark_insns --deref cpu_state_ptr+8=EAX
+    --watch core_ready,core_dtcm_ok,benchmark_insns --deref cpu_state_ptr+0=EAX
 python3 scripts/probe.py --dump x86_cs_log:16x4=CSLOG  # needs X86_CS_LOG=1
 python3 scripts/probe.py --dump 0x2408bf48:16x4=STACK  # or a raw address
 python3 scripts/probe.py --target hardware --watch run_flag,benchmark_cycles

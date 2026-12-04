@@ -174,7 +174,7 @@ def capture(args, name):
             f"      --elf {args.core_elf} --timeline {args.timeline_file} \\\n"
             f"      --watch guest_halted,guest_exit_reason,guest_insns_total,"
             f"x86_video_mode_byte,dsk_exec_rc \\\n"
-            f"      --deref cpu_state_ptr+0=EIP --samples 3 --interval 4")
+            f"      --deref cpu_state_ptr+32=EIP --samples 3 --interval 4")
 
 
 def main():

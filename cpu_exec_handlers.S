@@ -407,7 +407,7 @@ OP_AGNOSTIC .op_nop
 OP .op_inc_r32
     AND.W R2, R0, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDREG_V R3, R2
     VNORM(R3)
     EOR.W R4, R3, #(1 << NSH)      @ AF aux: a ^ b, with b == 1
@@ -420,7 +420,7 @@ OP .op_inc_r32
 OP .op_dec_r32
     AND.W R2, R0, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDREG_V R3, R2
     VNORM(R3)
     EOR.W R4, R3, #(1 << NSH)
@@ -435,7 +435,7 @@ L(WRITE_REG):
 OP .op_push_r32
     AND.W R2, R0, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDREG_V R3, R2
     PUSH_V R3, R4, R12
     B.W .fetch_decode_loop
@@ -443,7 +443,7 @@ OP .op_push_r32
 OP .op_pop_r32
     AND.W R2, R0, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     POP_V R3, R4, R12
     STREG_V R3, R2
     B.W .fetch_decode_loop
@@ -451,7 +451,7 @@ OP .op_pop_r32
 OP .op_mov_r32_imm32
     AND.W R2, R0, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     CODE_PTR R3
     LD_V R3, R3
     EIP_ADV_V
@@ -468,13 +468,13 @@ OP_AGNOSTIC .op_alu_eb_gb
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     AND.W R2, R1, #7
     AND.W R3, R2, #3
     ADD.W R3, R8, R3, LSL #2
     ADD.W R2, R3, R2, LSR #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB R3, [R2, #0]
     B.N L(ALU_DISPATCH_8_SUBOP)
 L(ALU_EB_GB_MEM):
@@ -484,7 +484,7 @@ L(ALU_EB_GB_MEM):
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -506,11 +506,11 @@ OP .op_alu_ev_gv
     BLO.N L(ALU_EV_GV_MEM)
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(ALU_DISPATCH_32_SUBOP)
 L(ALU_EV_GV_MEM):
@@ -518,7 +518,7 @@ L(ALU_EV_GV_MEM):
     BLX R12
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
@@ -543,13 +543,13 @@ OP_AGNOSTIC .op_alu_gb_eb
     AND.W R3, R2, #3
     MOV.W R2, R2, LSR #2
     ADD.W R2, R2, R3, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB.W R5, [R8, R2]
     UBFX R4, R1, #3, #3
     AND.W R3, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R3, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     ADD.W R2, R8, R4
     LDRB R3, [R2, #0]
     B.N L(ALU_DISPATCH_8_GB_EB_SUBOP)
@@ -565,7 +565,7 @@ L(ALU_GB_EB_MEM):
     AND.W R3, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R3, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     ADD.W R2, R8, R4
     LDRB R3, [R2, #0]
 L(ALU_DISPATCH_8_GB_EB_SUBOP):
@@ -583,11 +583,11 @@ OP .op_alu_gv_ev
     BLO.N L(ALU_GV_EV_MEM)
     AND.W R2, R1, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDREG_V R5, R2
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     ADD.W R2, R8, R4
     LD_V R3, R2
     B.N L(ALU_DISPATCH_32_GV_EV_SUBOP)
@@ -602,7 +602,7 @@ L(ALU_GV_EV_MEM):
     LD_V R5, R2
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     ADD.W R2, R8, R4
     LD_V R3, R2
 L(ALU_DISPATCH_32_GV_EV_SUBOP):
@@ -616,7 +616,7 @@ OP_AGNOSTIC .op_alu_al_imm8
     CODE_PTR R5
     LDRB R5, [R5, #0]
     ADD.W R10, R10, #1
-    ADD.W R2, R8, #8
+    ADD.W R2, R8, #REG_EAX
     LDRB R3, [R2, #0]
 L(ALU_DISPATCH_8_AL_SUBOP):
     UBFX R12, R0, #3, #3
@@ -629,7 +629,7 @@ OP .op_alu_eax_imm32
     CODE_PTR R5
     LD_V R5, R5
     EIP_ADV_V
-    ADD.W R2, R8, #8
+    ADD.W R2, R8, #REG_EAX
     LD_V R3, R2
 L(ALU_DISPATCH_32_EAX_SUBOP):
     UBFX R12, R0, #3, #3
@@ -652,7 +652,7 @@ OP_AGNOSTIC .op_alu_eb_imm8_80
     AND.W R3, R2, #3
     ADD.W R3, R8, R3, LSL #2
     ADD.W R2, R3, R2, LSR #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB R3, [R2, #0]
     B.N L(ALU_DISPATCH_EB_IMM8_80_SUBOP)
 L(ALU_EB_IMM8_80_MEM):
@@ -685,7 +685,7 @@ OP .op_alu_ev_imm32_81
     EIP_ADV_V
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(ALU_DISPATCH_EV_IMM32_81_SUBOP)
 L(ALU_EV_IMM32_81_MEM):
@@ -719,7 +719,7 @@ OP .op_alu_ev_imm8_83
     ADD.W R10, R10, #1
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(ALU_DISPATCH_EV_IMM8_83_SUBOP)
 L(ALU_EV_IMM8_83_MEM):
@@ -755,13 +755,13 @@ OP_AGNOSTIC .op_test_eb_gb_84
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     AND.W R2, R1, #7               @ Eb
     AND.W R3, R2, #3
     MOV.W R2, R2, LSR #2
     ADD.W R2, R2, R3, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB.W R3, [R8, R2]
 L(TEST_EB_GB_84_FLAGS):
     AND.W R3, R3, R5
@@ -778,7 +778,7 @@ L(TEST_EB_GB_84_MEM):
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     B.N L(TEST_EB_GB_84_FLAGS)
 
@@ -790,11 +790,11 @@ OP .op_test_ev_gv_85
     BLO.N L(TEST_EV_GV_85_MEM)
     UBFX R4, R1, #3, #3            @ reg operand
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     AND.W R2, R1, #7               @ r/m operand (register form)
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDREG_V R3, R2
 L(TEST_EV_GV_85_FLAGS):
     AND.W R3, R3, R5               @ TEST sets flags and discards the result
@@ -810,7 +810,7 @@ L(TEST_EV_GV_85_MEM):
     LD_V R3, R12
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     B.N L(TEST_EV_GV_85_FLAGS)
 
@@ -824,13 +824,13 @@ OP_AGNOSTIC .op_xchg_eb_gb_86
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     AND.W R2, R1, #7
     AND.W R3, R2, #3
     MOV.W R2, R2, LSR #2
     ADD.W R2, R2, R3, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB.W R3, [R8, R2]
     STRB.W R5, [R8, R2]
     STRB.W R3, [R8, R4]
@@ -842,7 +842,7 @@ L(XCHG_EB_GB_86_MEM):
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     MEM_GET_PTR_RMW R12, R7
     LDRB R3, [R12]
@@ -858,11 +858,11 @@ OP .op_xchg_ev_gv_87
     BLO.N L(XCHG_EV_GV_87_MEM)
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     AND.W R2, R1, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDREG_V R3, R2
     STREG_V R5, R2
     STREG_V R3, R4
@@ -872,7 +872,7 @@ L(XCHG_EV_GV_87_MEM):
     BLX R12
     UBFX R4, R1, #3, #3            @ Gv, decoded after the call
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     MEM_GET_PTR_RMW R12, R7
     LD_V R3, R12
@@ -894,13 +894,13 @@ OP_AGNOSTIC .op_mov_eb_gb_88
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     AND.W R2, R1, #7
     AND.W R3, R2, #3
     MOV.W R2, R2, LSR #2
     ADD.W R2, R2, R3, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     STRB.W R5, [R8, R2]
     B.W .fetch_decode_loop
 
@@ -914,7 +914,7 @@ L(MOV_EB_GB_MEM):
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -932,11 +932,11 @@ OP .op_mov_ev_gv_89
     BLO.W L(MOV_EV_GV_MEM)
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     AND.W R2, R1, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     STREG_V R5, R2
     B.W .fetch_decode_loop
 
@@ -949,7 +949,7 @@ L(MOV_EV_GV_MEM):
     BLX R12
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
@@ -971,7 +971,7 @@ OP .op_lea_8D
     BHS.W .exit_loop
     UBFX R4, R1, #3, #3
     ADD.W R4, R8, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     PUSH {R2, R4}
     LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
     BLX R12
@@ -1002,13 +1002,13 @@ OP_AGNOSTIC .op_mov_gb_eb_8A
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     UBFX R2, R1, #3, #3
     AND.W R3, R2, #3
     MOV.W R2, R2, LSR #2
     ADD.W R2, R2, R3, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     STRB.W R5, [R8, R2]
     B.W .fetch_decode_loop
 
@@ -1025,7 +1025,7 @@ L(MOV_GB_EB_MEM):
     AND.W R3, R2, #3
     MOV.W R2, R2, LSR #2
     ADD.W R2, R2, R3, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     STRB.W R5, [R8, R2]
     B.W .fetch_decode_loop
 
@@ -1037,11 +1037,11 @@ OP .op_mov_gv_ev_8B
     BLO.W L(MOV_GV_EV_MEM)
     AND.W R4, R1, #7
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     UBFX R2, R1, #3, #3
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     STREG_V R5, R2
     B.W .fetch_decode_loop
 
@@ -1057,7 +1057,7 @@ L(MOV_GV_EV_MEM):
     LD_V R5, R2
     UBFX R2, R1, #3, #3
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     STREG_V R5, R2
     B.W .fetch_decode_loop
 
@@ -1069,7 +1069,7 @@ OP .op_pop_ev_8F
     BLO.N L(POP_EV_8F_MEM)
     AND.W R2, R1, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     POP_V R3, R4, R12
     STREG_V R3, R2
     B.W .fetch_decode_loop
@@ -1093,7 +1093,7 @@ L(POP_EV_8F_MEM):
 OP .op_xchg_eax_r32
     AND.W R2, R0, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDREG_V R4, #REG_EAX
     LDREG_V R3, R2
     STREG_V R4, R2
@@ -1172,7 +1172,7 @@ OP_AGNOSTIC .op_test_al_imm8_A8
     CODE_PTR R5
     LDRB R5, [R5, #0]
     ADD.W R10, R10, #1
-    LDRB.W R3, [R8, #8]
+    LDRB.W R3, [R8, #REG_EAX]
     AND.W R3, R3, R5
     LSLS.W R0, R3, #24
     X86_FLAGS_LOGIC R3, R0, R1
@@ -1402,7 +1402,7 @@ OP_AGNOSTIC .op_mov_r8_imm8
     AND.W R3, R2, #3
     MOV.W R2, R2, LSR #2
     ADD.W R2, R2, R3, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     CODE_PTR R3
     LDRB R3, [R3, #0]
     ADD.W R10, R10, #1
@@ -1448,7 +1448,7 @@ OP_AGNOSTIC .op_mov_eb_imm8_C6
     AND.W R3, R2, #3
     MOV.W R2, R2, LSR #2
     ADD.W R2, R2, R3, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     STRB.W R5, [R8, R2]
     B.W .fetch_decode_loop
 /* The memory form. The decoder has to run FIRST, because the immediate follows
@@ -1475,7 +1475,7 @@ OP .op_mov_ev_imm32_C7
     EIP_ADV_V
     AND.W R2, R1, #7
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     STREG_V R5, R2
     B.W .fetch_decode_loop
 L(MOV_EV_IMM_C7_MEM):
@@ -1502,7 +1502,7 @@ OP .op_shift_ev_imm8_C1
     BLO.N L(SHIFT_EV_IMM8_C1_MEM)
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     CODE_PTR R5
     LDRB R5, [R5, #0]
@@ -1535,14 +1535,14 @@ OP .op_shift_ev_cl_D3
     CODE_PTR R1
     LDRB R1, [R1, #0]
     ADD.W R10, R10, #1
-    LDRB.W R5, [R8, #12]
+    LDRB.W R5, [R8, #REG_ECX]
     AND.W R5, R5, #31
 L(SHIFT_EV_DECODE):
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(SHIFT_EV_MEM)
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(SHIFT_DISPATCH_32)
 L(SHIFT_EV_MEM):
@@ -1746,7 +1746,7 @@ OP_AGNOSTIC .op_shift_eb_imm8_C0
     AND.W R3, R2, #3
     ADD.W R3, R8, R3, LSL #2
     ADD.W R2, R3, R2, LSR #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB R3, [R2, #0]
     CODE_PTR R5
     LDRB R5, [R5, #0]
@@ -1778,7 +1778,7 @@ OP_AGNOSTIC .op_shift_eb_cl_D2
     CODE_PTR R1
     LDRB R1, [R1, #0]
     ADD.W R10, R10, #1
-    LDRB.W R5, [R8, #12]
+    LDRB.W R5, [R8, #REG_ECX]
     AND.W R5, R5, #31
 L(SHIFT_EB_DECODE):
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -1787,7 +1787,7 @@ L(SHIFT_EB_DECODE):
     AND.W R3, R2, #3
     ADD.W R3, R8, R3, LSL #2
     ADD.W R2, R3, R2, LSR #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB R3, [R2, #0]
     B.N L(SHIFT_DISPATCH_8)
 L(SHIFT_EB_MEM):
@@ -2225,7 +2225,7 @@ L(DECODE_MODRM_32):
     CMP R3, #4
     BEQ.N L(MODRM_SIB)
     ADD.W R4, R8, R3, LSL #2
-    LDR R7, [R4, #8]
+    LDR R7, [R4, #CPU_REGS]
     CMP R1, #64
     BLO.N L(MODRM_MOD0)
     CMP R3, #5                     @ rm==5 -> [(E)BP+disp], default SS
@@ -2268,7 +2268,7 @@ L(SIB_HAS_BASE):
     IT LO
     MOVLO R12, #SEG_SS_SEL         @ stack-relative base -> default SS
     ADD.W R4, R8, R4, LSL #2
-    LDR R7, [R4, #8]
+    LDR R7, [R4, #CPU_REGS]
     B.N L(SIB_DO_INDEX)
 L(SIB_BASE_DISP32):
     CODE_PTR R7
@@ -2279,7 +2279,7 @@ L(SIB_DO_INDEX):
     CMP R5, #4
     BEQ.N L(SIB_ADD_DISP)
     ADD.W R5, R8, R5, LSL #2
-    LDR R5, [R5, #8]
+    LDR R5, [R5, #CPU_REGS]
     UBFX R4, R3, #6, #2
     LSL.W R5, R5, R4
     ADD R7, R5
@@ -2469,7 +2469,7 @@ OP_AGNOSTIC .op_grp4_FE
     AND.W R3, R2, #3
     ADD.W R3, R8, R3, LSL #2
     ADD.W R2, R3, R2, LSR #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB R3, [R2, #0]
     B.N L(GRP4_DISPATCH)
 L(GRP4_MEM):
@@ -2532,7 +2532,7 @@ OP .op_grp5_FF
     BEQ.W .exit_loop
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(GRP5_DISPATCH)
 L(GRP5_MEM):
@@ -2871,7 +2871,7 @@ OP .op_imul_imm32_69
     BLO.N L(IMUL69_MEM)
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(IMUL69_DO)
 L(IMUL69_MEM):
@@ -2904,7 +2904,7 @@ OP .op_imul_imm8_6B
     BLO.N L(IMUL6B_MEM)
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(IMUL6B_DO)
 L(IMUL6B_MEM):
@@ -2946,7 +2946,7 @@ L(IMUL_IMM_DO):
     BFI R11, R0, #11, #1           @ OF
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     STREG_V R3, R4
     B.W .fetch_decode_loop
 
@@ -3014,11 +3014,11 @@ OP_AGNOSTIC .op_aam_D4
     ADD.W R10, R10, #1
     CMP R5, #0
     BEQ.W .exit_loop
-    LDRB.W R3, [R8, #8]
+    LDRB.W R3, [R8, #REG_EAX]
     UDIV R4, R3, R5
     MLS R3, R4, R5, R3
-    STRB.W R3, [R8, #8]
-    STRB.W R4, [R8, #9]
+    STRB.W R3, [R8, #REG_EAX]
+    STRB.W R4, [R8, #(REG_EAX + 1)]
     /* SF, ZF and PF are DEFINED for AAM and AAD and come from AL. Setting no
        flag at all left whatever the previous instruction wrote, so a guest's
        `aam / jz` branched on a stale ZF. CF, OF and AF are undefined and are
@@ -3033,14 +3033,14 @@ OP_AGNOSTIC .op_aad_D5
     CODE_PTR R5
     LDRB R5, [R5, #0]
     ADD.W R10, R10, #1
-    LDRB.W R3, [R8, #8]
-    LDRB.W R4, [R8, #9]
+    LDRB.W R3, [R8, #REG_EAX]
+    LDRB.W R4, [R8, #(REG_EAX + 1)]
     MUL.W R4, R4, R5
     ADD R3, R4
     AND.W R3, R3, #255
-    STRB.W R3, [R8, #8]
+    STRB.W R3, [R8, #REG_EAX]
     MOV.W R4, #0
-    STRB.W R4, [R8, #9]
+    STRB.W R4, [R8, #(REG_EAX + 1)]
     LSLS.W R0, R3, #24             @ SF/ZF/PF from AL, as for AAM above
     MRS  R0, APSR
     X86_SF_ZF R0, R1
@@ -3053,7 +3053,7 @@ OP_AGNOSTIC .op_salc_D6
     ITE EQ
     MOVEQ R4, #255
     MOVNE R4, #0
-    STRB.W R4, [R8, #8]
+    STRB.W R4, [R8, #REG_EAX]
     B.W .fetch_decode_loop
 
 /* D7 XLAT/XLATB: AL = DS:[BX + AL]. It used raw EBX + AL as a LINEAR address --
@@ -3065,7 +3065,7 @@ OP_AGNOSTIC .op_salc_D6
    descriptor pointer, exactly as MOFFS_ADDR uses them. */
 OP_AGNOSTIC .op_xlat_D7
     LDR.W R3, [R8, #REG_EBX]
-    LDRB.W R4, [R8, #8]            @ AL
+    LDRB.W R4, [R8, #REG_EAX]            @ AL
     ADD R3, R4
     TST.W R2, #ADDRSIZE_XOR
     IT EQ
@@ -3080,7 +3080,7 @@ OP_AGNOSTIC .op_xlat_D7
     ADDS R4, R4, R3
     MEM_TRAP_R R4
     LDRB R4, [R4, #0]
-    STRB.W R4, [R8, #8]
+    STRB.W R4, [R8, #REG_EAX]
     B.W .fetch_decode_loop
 
 /* 9B WAIT/FWAIT. It waits for the coprocessor to finish and then takes any
@@ -3131,7 +3131,7 @@ OP .op_bound_62
     LDS_V R5, R2                   @ upper bound, signed
     UBFX R4, R1, #3, #3            @ Gv, decoded AFTER the call
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R0, R4
     VSEXT(R0)                      @ LDREG_V zero-extends at 16 bits
     CMP R0, R3
@@ -3436,13 +3436,13 @@ L(DO_OUT_V):
     B.W .fetch_decode_loop
 
 OP_AGNOSTIC .op_sahf_9E
-    LDRB.W R3, [R8, #9]
+    LDRB.W R3, [R8, #(REG_EAX + 1)]
     BFI R11, R3, #0, #8
     B.W .fetch_decode_loop
 
 OP_AGNOSTIC .op_lahf_9F
     UBFX R3, R11, #0, #8
-    STRB.W R3, [R8, #9]
+    STRB.W R3, [R8, #(REG_EAX + 1)]
     B.W .fetch_decode_loop
 
 OP_AGNOSTIC .op_grp3_eb_F6
@@ -3455,7 +3455,7 @@ OP_AGNOSTIC .op_grp3_eb_F6
     AND.W R3, R2, #3
     ADD.W R3, R8, R3, LSL #2
     ADD.W R2, R3, R2, LSR #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LDRB R3, [R2, #0]
     B.N L(GRP3_F6_DISPATCH)
 L(GRP3_F6_MEM):
@@ -3603,7 +3603,7 @@ OP .op_grp3_ev_F7
     BLO.N L(GRP3_F7_MEM)
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(GRP3_F7_DISPATCH)
 L(GRP3_F7_MEM):
@@ -4003,7 +4003,7 @@ OP_AGNOSTIC .op_mov_seg_Ew_8E
     BLO.N L(MOV_SREG_MEM)
     AND.W R5, R1, #7
     MOV.W R5, R5, LSL #2
-    ADD.W R5, R5, #8
+    REGS_BIAS R5
     LDRH.W R5, [R8, R5]
     B.N L(MOV_SREG_SET)
 L(MOV_SREG_MEM):
@@ -4035,7 +4035,7 @@ OP_AGNOSTIC .op_mov_Ew_seg_8C
     LDRH.W R5, [R3, #SEG_ES_SEL]
     AND.W R4, R1, #7
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     STRH.W R5, [R8, R4]
     B.W .fetch_decode_loop
 /* The selector has to be read AFTER the decoder runs: DECODE_MODRM uses R4 and
@@ -4084,7 +4084,7 @@ L(LOAD_FAR_PTR):
     POP {R0, R1}
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3                 @ Gv <- offset
     MOV R4, R0
     PUSH {LR}

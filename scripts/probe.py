@@ -11,7 +11,7 @@ Examples:
     # Is our core progressing inside retro-go? Follow cpu_state_ptr to EAX.
     python3 scripts/probe.py --retrogo \\
         --watch core_ready,core_dtcm_ok,benchmark_insns \\
-        --deref cpu_state_ptr+8=EAX
+        --deref cpu_state_ptr+0=EAX
 
     # Bare-metal harness, on silicon
     python3 scripts/probe.py --target hardware --watch run_flag,benchmark_cycles

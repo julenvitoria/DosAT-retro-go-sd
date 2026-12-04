@@ -46,7 +46,7 @@ CORE_MAGIC = 0x54494E59
 # live at a watchpoint stop; cpu_state.eip is NOT -- it is only stored on exit.
 # The live linear EIP is ARM r10, which is why that is read from the register
 # file rather than from the struct.
-CPU_FIELDS = [("ECX", 12), ("EDX", 16), ("ESI", 32), ("EDI", 36),
+CPU_FIELDS = [("ECX", 4), ("EDX", 8), ("ESI", 24), ("EDI", 28),
               ("ES.base", 52), ("CS.base", 64), ("SS.base", 76),
               ("DS.base", 88)]
 GUEST_EIP_REG = "r10"

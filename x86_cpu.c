@@ -58,9 +58,9 @@ uint32_t *guest_page_table_ptr;
 // offsets that tests/test_opcodes.py, test_game.py and test_benchmark.py poke
 // over the debug backend. Change a field before one of these and the Python
 // harness reads the wrong word silently -- so fail the build here instead.
-_Static_assert(offsetof(X86CPUState, eflags) == 4, "EFLAGS_OFFSET");
-_Static_assert(offsetof(X86CPUState, regs) == 8, "REGS_OFFSET");
-_Static_assert(offsetof(X86CPUState, regs[4]) == 24, "REG_ESP_OFFSET");
+_Static_assert(offsetof(X86CPUState, eflags) == 36, "EFLAGS_OFFSET");
+_Static_assert(offsetof(X86CPUState, regs) == 0, "REGS_OFFSET");
+_Static_assert(offsetof(X86CPUState, regs[4]) == 16, "REG_ESP_OFFSET");
 _Static_assert(offsetof(X86CPUState, segs) == 48, "CS seg base");
 _Static_assert(offsetof(X86CPUState, cr0) == 120, "CR0 offset");
 _Static_assert(offsetof(X86CPUState, pit_counter) == 2184, "pit_counter offset");

@@ -862,11 +862,11 @@ def main():
             b.write_memory(ram, case.code + bytes([0xF4]))
             for addr, data in case.mem.items():
                 b.write_memory(ram + addr, data)
-            b.write_uint32(dtcm + 0, 0)
-            b.write_uint32(dtcm + 4, case.flags_in)
+            b.write_uint32(dtcm + OFF["CPU_EIP"], 0)
+            b.write_uint32(dtcm + OFF["CPU_EFLAGS"], case.flags_in)
             m = 0xFFFFFFFF if case.wide else 0xFFFF
             for i in range(8):
-                b.write_uint32(dtcm + 8 + i * 4, case.regs.get(i, 0) & m)
+                b.write_uint32(dtcm + OFF["CPU_REGS"] + i * 4, case.regs.get(i, 0) & m)
             for seg in SEG_ORDER:
                 off = SEG_BASE_OFFSETS[seg] - 4
                 b.write_uint32(dtcm + off, 0)              # sel 0, flags 0 -> 16-bit
@@ -896,8 +896,8 @@ def main():
                 checked -= 1
                 continue
 
-            got = [b.read_uint32(dtcm + 8 + i * 4) & m for i in range(8)]
-            gfl = b.read_uint32(dtcm + 4)
+            got = [b.read_uint32(dtcm + OFF["CPU_REGS"] + i * 4) & m for i in range(8)]
+            gfl = b.read_uint32(dtcm + OFF["CPU_EFLAGS"])
             bad = []
             for i in range(8):
                 if got[i] != want[0][i]:

@@ -111,7 +111,7 @@ def parse_watch(spec):
 
 
 def parse_deref(spec):
-    """'cpu_state_ptr+8=EAX' -> ('cpu_state_ptr', 8, 'EAX')"""
+    """'cpu_state_ptr+0=EAX' -> ('cpu_state_ptr', 8, 'EAX')"""
     label = None
     if "=" in spec:
         spec, label = spec.split("=", 1)
