@@ -178,6 +178,11 @@ the loop it is in (`--guest-save` it, `ndisasm -b16 -o <lin>`); a sample that
 lands in firmware code shows a stale value. That is how Pinball Fantasies'
 raster calibration (0x3CFAA..0x3CFE5, `cmp bp,[0x45e]`) was found.
 
+A page the guest is served STRAIGHT FROM THE EXTERNAL FLASH (host address in
+`0x90000000..0x9FFFFFFF`: the flash tier) is read from there. Until 2026-12-04
+such a page came back as `0xFF`, because bit 31 of the folded address was read
+as "unmapped" -- and the hot loop of Dark Forces' mission load lives in one.
+
 `--guest-poke LINADDR=VALUE` writes a uint32 into guest LINEAR memory before
 sampling (refused if the page is not mapped), to see what a game does with
 another value of one of its own variables. A variable the game rewrites every
@@ -1085,6 +1090,12 @@ plumbing is checked, not by trusting the cycles.
 the fetch/dispatch tail, the hottest and most register-starved code in the
 project, and it costs ~65 cycles per dispatch on top of a ~50-cycle instruction.
 Flags are not dependencies: build clean or you are profiling the previous core.
+
+**What a pager frame is worth: `EXTRA_CFLAGS=-DX86_DBG_FRAMES_LESS=N`** hands the
+pager N frames fewer, measurement only. Dark Forces level 1 (console,
+2026-12-04, DARKCD, standing in the level): 153 -> 137 frames = evictions
+480 -> 858 /s, 2.29 -> 2.02 M insns/s. With `X86_PG_PROF` the same scene costs
+~58 k cycles a fault (fill from flash 39 k, evict 15 k, hash 7 k).
 
 **A title that pages: add `EXTRA_CFLAGS=-DX86_PG_PROF=1`** (2026-12-04). The
 profiler charges the delta between two dispatches to the first, so a page fill

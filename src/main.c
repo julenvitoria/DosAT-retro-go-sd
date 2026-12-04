@@ -3375,7 +3375,11 @@ static void guest_reset(void)
         /* guest_ram_pages, NOT GUEST_RAM_SIZE/4096: the pool is sized to the
            RAM_EMU that was actually free (see the claim). Handing this the
            nominal count would describe frames that do not exist. */
+#ifdef X86_DBG_FRAMES_LESS      /* measurement only: how fault rate scales with the pool */
+        x86_pager_add_frames(guest_ram, X86_PG_POOL_BYTES(guest_ram_pages - X86_DBG_FRAMES_LESS));
+#else
         x86_pager_add_frames(guest_ram, X86_PG_POOL_BYTES(guest_ram_pages));
+#endif
     /*
      * The FILE tier. Without this call there is no backing store at all: the
      * victim picker may then only ever evict a page it can DROP, donation is
