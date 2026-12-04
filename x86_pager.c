@@ -591,18 +591,30 @@ static uint32_t take_free_frame(void)
 
 /* Once or twice per fault. It sat in ITCM while RAM_EMU had no room; ITCM is
    the scarcer of the two now (2026-11-21), so it is back here. */
+#define PGH_ROT(h) (((h) << 15) | ((h) >> 17))
 __attribute__((noinline)) static uint32_t file_hash(const uint8_t *p)
 {
+    /* FOUR LANES (2026-12-04). One murmur chain is five dependent operations
+       a word: 18.8 k cycles a page on the console, twice per fill, 3.7% of
+       the CPU with Doom paging 278 pages a second. A lane is (h ^ w) * odd --
+       a bijection in h for a given word and in the word for a given h, so a
+       page that differs in any one word differs in that lane for good -- and
+       four of them run side by side on a dual-issue core. A hash from an
+       older core in a savestate simply fails to match: the page is written
+       back once, which is the safe direction. */
     const uint32_t *w = (const uint32_t *)(const void *)p;
-    uint32_t h = 0x9E3779B9u;
+    uint32_t h0 = 0x9E3779B9u, h1 = 0x85EBCA6Bu, h2 = 0xC2B2AE35u, h3 = 0x27D4EB2Fu, h;
     PGP_T0(pt);
-    for (uint32_t i = 0; i < X86_PG_SIZE / 4u; i++) {
-        uint32_t k = w[i] * 0xCC9E2D51u;
-        k = (k << 15) | (k >> 17);
-        h ^= k * 0x1B873593u;
-        h = (h << 13) | (h >> 19);
-        h = h * 5u + 0xE6546B64u;
+    for (uint32_t i = 0; i < X86_PG_SIZE / 4u; i += 4u) {
+        /* The rotate (free on ARM: an operand shift) carries a difference
+           DOWN. A multiply only carries up: without it two words of a lane
+           that each flip their top bit cancel. */
+        h0 = (PGH_ROT(h0) ^ w[i])      * 0xCC9E2D51u;
+        h1 = (PGH_ROT(h1) ^ w[i + 1u]) * 0x1B873593u;
+        h2 = (PGH_ROT(h2) ^ w[i + 2u]) * 0x9E3779B1u;
+        h3 = (PGH_ROT(h3) ^ w[i + 3u]) * 0x85EBCA77u;
     }
+    h = h0 ^ ((h1 << 7) | (h1 >> 25)) ^ ((h2 << 15) | (h2 >> 17)) ^ ((h3 << 23) | (h3 >> 9));
     h ^= h >> 16; h *= 0x85EBCA6Bu;
     h ^= h >> 13; h *= 0xC2B2AE35u;
     PGP_ADD(x86_pgp_hash, pt);
