@@ -413,3 +413,17 @@ insns/s. Not with a fixed `cycles` (exact slices are owed) and not with a lock
 them. **NOT yet judged by eye for tearing** -- the captures read the buffer,
 not the panel. Costs one pager frame (RAM_EMU +~300 B with the flash tier's
 blob replacement of the same day crossed a frame step).
+
+### The slow-paint skip is NOT for a locked title (2026-12-04)
+
+`slow_paint_skip()` (paint only on a flip, else every 4th iteration) keyed on
+"one buffer, Mode Y", and `vsync_lock = 3` lends fb2 too. Pinball Fantasies
+scrolls by display start and draws its ball on the shown page: with the view
+still, three refreshes in four went unpainted, and a skipped iteration does not
+wait for the vblank either -- so the lock ran free. Tier 3, Partyland with the
+ball in play, owner's cfg (`cycles = 1600`, 70 Hz, lock 3): 90-92 "fps" and
+2.05-2.10 M insns/s against the 70 and 1.6 M the cfg asks for. That was the
+unexplained "2.1 M with cycles = 1600" of the morning, and it shipped in v0.0.9.
+The quiet run of sixteen (deferred-paint commit) made it visible to the owner.
+With `if (x86_vsync_lock) return 0;`: 70 fps, 1.58 M, 0 skips in 2,399 frames.
+**Any paint-saving scheme must name the lock states it applies to.**

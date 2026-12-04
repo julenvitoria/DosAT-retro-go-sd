@@ -5115,6 +5115,16 @@ static int slow_paint_skip(void)
     if (!X86_SLOW_PAINT_EVERY || !fb_single || !x86_vga_lock_early || !x86_vga_is_unchained()
         || fb_single_clut || x86_osk_visible())
         return 0;
+    /* NOT UNDER A LOCK (1, 3). A locked title owes the panel a picture every
+       refresh -- that is what the lock is. Pinball Fantasies (`vsync_lock = 3`,
+       which also lends fb2, so fb_single) scrolls by moving the display start
+       and draws its ball onto the shown page: with the view still there is no
+       flip, and three refreshes in four went unpainted -- the ball at 17 a
+       second. The owner saw it (2026-12-04) when the quiet run below made it
+       sixteen in a row. This scheme is for the title too slow to fill a
+       refresh: `vsync_lock = 2` or none, where x86_vsync_lock is 0. */
+    if (x86_vsync_lock)
+        return 0;
     if (x86_vga_modey_flips != slow_paint_flips) {
         slow_paint_flips = x86_vga_modey_flips;
         slow_paint_n = 0;
