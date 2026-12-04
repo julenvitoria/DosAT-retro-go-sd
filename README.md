@@ -80,8 +80,7 @@ time   = f5           ; TIME: F5 (en Monkey Island, guardar partida)
 - **Juegos pesados con DOS/4GW** (Doom, Dark Forces): añade en `[video]`
   `vsync_lock = 2`, que les presta el segundo búfer de pantalla como memoria
   (18 páginas más). En **Doom** pon también `vga_stride = 16384`: sin ella la
-  barra de estado sale con rayas o sin fondo al empezar cada nivel (cuesta en
-  torno a un 10% de velocidad).
+  barra de estado sale con rayas o sin fondo al empezar cada nivel.
 
   ```ini
   [video]

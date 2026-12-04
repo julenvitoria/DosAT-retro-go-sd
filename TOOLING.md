@@ -839,6 +839,14 @@ python3 scripts/trace_diff.py --dsk ... --args=-l --shift 0 --skip 43648
 python3 scripts/trace_diff.py --dsk ... --args=-l --shift 0 --skip 1032768 --reg CX
 ```
 
+**2026-12-04: the sampler no longer fits ITCM beside everything else** (24 B
+free). Run it as `EXTRA_CFLAGS=-DEGA16_HOT= python3 scripts/trace_diff.py ...`
+(takes the 0Dh row blit out of ITCM for that build) and pass `--firmware-dir`.
+`X86_CS_LOG=1` does not fit at all, so the script runs without it and says so.
+It also assumes the first sample is the program's entry: with the DOS shell in
+front (ours starts at 0x100) the two traces do not line up -- seen on Duke
+Nukem 1's `DN1.EXE`, NOT fixed.
+
 Rebuilds the core with the sampler in `cpu_exec.S` switched on (parameters in
 `x86_trace.inc`, rewritten by this script and restored on exit), runs it under
 gwemu, runs the identical image under Unicorn, and reports the first sample

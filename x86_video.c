@@ -1260,7 +1260,11 @@ X86_UC_TEXT(ega_sync_palette) static void ega_sync_palette(void)
  * into four pixel bytes, and four planes are four ORs per four pixels. Both
  * the table and the loop live in ITCM, beside the planar store path.
  */
+/* A diagnostic build that needs ITCM room (the trace sampler: scripts/
+   trace_diff.py) takes this one out with EXTRA_CFLAGS=-DEGA16_HOT= . */
+#ifndef EGA16_HOT
 #define EGA16_HOT __attribute__((section(".itcram_hot.ega16")))
+#endif
 __attribute__((section(".itcram_hot.ega16tab"), aligned(4)))
 static const uint32_t ega_nib[16] = {
     /* byte k of entry n = bit (3 - k) of n: bit 3 is the leftmost pixel */
