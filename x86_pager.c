@@ -774,9 +774,16 @@ static void evict_frame(uint32_t f)
 #ifndef X86_PG_CLEAN_WIN
 #define X86_PG_CLEAN_WIN 1
 #endif
-/* How many ageing passes warmer than the victim the unchanged page may be. */
+/* How many ageing passes warmer than the victim the unchanged page may be.
+   8 IS "ANY": a byte shifted by eight outranks every other byte, so the
+   unchanged page goes unless the victim has not been touched at all (0) and
+   the unchanged one has. The costs are that far apart -- writing a changed
+   page is ~10 ms of card and it comes back from the card, an unchanged one
+   is dropped and comes back from the flash tier in ~0.2 ms. Console,
+   2026-12-04, Dark Forces turning in level 1: 1.97-2.12 M insns/s against
+   1.74-1.80 at 1 (and 1.84-1.88 at 3); Doom 2.39-2.49 against 2.37-2.39. */
 #ifndef X86_PG_CLEAN_SHIFT
-#define X86_PG_CLEAN_SHIFT 1
+#define X86_PG_CLEAN_SHIFT 8
 #endif
 volatile uint32_t x86_pg_clean_pick = 0;  /* evictions the bias redirected */
 volatile uint32_t x86_pg_clean_miss = 0;  /* pages its hash found changed   */
