@@ -2546,6 +2546,7 @@ static uint8_t ft_valid[FT_PAGES / 8u];
 static uint8_t ft_hot[FT_PAGES];             /* not valid: card reads since the
                                                 last store. valid: its blob.    */
 static uint32_t ft_gap_ms, ft_look_ms;
+static uint8_t ft_caps_n;                    /* writes this launch: each doubles the wait for the next */
 volatile uint32_t x86_ft_reads;              /* pages served from flash         */
 volatile uint32_t x86_ft_matched;            /* stores that proved a flash page */
 volatile uint32_t x86_ft_pages;              /* pages in all blobs in use       */
@@ -2641,6 +2642,7 @@ X86_UC_TEXT(ft_open) static void ft_open(void)
     memset(ft_id, 0, sizeof(ft_id));
     ft_next_id = FT_GENS + 1u;
     ft_gap_ms = ft_look_ms = 0;
+    ft_caps_n = 0;
     if (!ft_abi_ok(abi))
         return;
     {
@@ -2796,10 +2798,20 @@ static void ft_poll(uint32_t dt)
        them, 40 card reads a second between them and ~10% of the wall, for good
        -- under FT_NEW_MIN, so never written (console, 2026-12-04). */
     uint32_t heat, n;
-    if (ft_gap_ms >= FT_GAP_MS && ((n = ft_new_pages(&heat)) >= FT_NEW_MIN
-                                   || (n >= FT_HEAT_PAGES && heat >= FT_HEAT_MIN))) {
+    /* FEWER AND BIGGER AS THE LAUNCH GOES ON: the wait doubles with every
+       write (15 s, 30, 60, ... 8 min). A launch of Doom made five of them, two
+       inside the level for 20 and 10 pages, and made them again on the next
+       launch -- the owner: "lo hacen en muchas ocasiones durante la partida y
+       es molesto" (2026-12-04). What a title needs it reads in its first
+       minutes; later pages wait and go together. */
+    if (ft_gap_ms >= (FT_GAP_MS << (ft_caps_n < 5u ? ft_caps_n : 5u))
+        && ((n = ft_new_pages(&heat)) >= FT_NEW_MIN
+            || (n >= FT_HEAT_PAGES && heat >= FT_HEAT_MIN))) {
+        const uint32_t c0 = x86_ft_captures;
         ft_capture();
         ft_gap_ms = 0;
+        if (x86_ft_captures != c0 && ft_caps_n != 255u)
+            ft_caps_n++;
     }
 }
 #endif /* X86_FLASH_TIER */
