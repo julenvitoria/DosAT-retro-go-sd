@@ -1072,6 +1072,15 @@ the fetch/dispatch tail, the hottest and most register-starved code in the
 project, and it costs ~65 cycles per dispatch on top of a ~50-cycle instruction.
 Flags are not dependencies: build clean or you are profiling the previous core.
 
+**A title that pages: add `EXTRA_CFLAGS=-DX86_PG_PROF=1`** (2026-12-04). The
+profiler charges the delta between two dispatches to the first, so a page fill
+(90-220 k cycles) lands on whichever opcode faulted: Doom's `MOV Gv,Ev` read
+239 cycles and was really 49. With `X86_PG_PROF` the pager moves the open
+slot's start past each fill, and counts the fault path on its own, readable
+with `probe.py --watch`: `x86_pgp_n` fills, `x86_pgp_fault` / `_evict` /
+`_fill` / `_hash` in cycles >> 6. It works without `X86_PROFILE` too, for the
+counters alone. Off by default.
+
 Three things the tool says in its own output, because none of them is optional:
 
 - **A gwemu profile is not a profile.** gwemu does not model the pipeline
