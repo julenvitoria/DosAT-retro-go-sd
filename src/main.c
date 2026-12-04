@@ -2537,8 +2537,9 @@ static void pgf_close_file(void)
 /* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
    then its pages. A capture writes ONLY the pages no blob serves yet, so a new
    level costs its own pages and never a rewrite of the earlier ones. */
-static const uint8_t *ft_blob[FT_GENS];
-static uint8_t ft_gens;                      /* blobs found or written           */
+static const uint8_t *ft_blob[FT_GENS];      /* NULL: the slot is free           */
+static uint16_t ft_id[FT_GENS];              /* its key (ft_key); 0 none         */
+static uint16_t ft_next_id;                  /* never used twice: see ft_capture */
 static uint8_t ft_valid[FT_PAGES / 8u];
 static uint8_t ft_hot[FT_PAGES];             /* not valid: card reads since the
                                                 last store. valid: its blob.    */
@@ -2553,8 +2554,9 @@ volatile uint32_t x86_ft_captures;
 
 static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
 {
-    uint16_t i = ((const uint16_t *)(const void *)ft_blob[g])[pg];
-    return i ? ft_blob[g] + ((uint32_t)i << 12) : NULL;
+    const uint8_t *b = ft_blob[g];
+    uint16_t i = b ? ((const uint16_t *)(const void *)b)[pg] : 0u;
+    return i ? b + ((uint32_t)i << 12) : NULL;
 }
 static inline int ft_is_valid(uint32_t pg) { return (ft_valid[pg >> 3] >> (pg & 7u)) & 1; }
 
@@ -2565,38 +2567,105 @@ static int ft_abi_ok(const gw_firmware_abi_t *abi)
         && abi->store_data_finish && abi->store_data_abort;
 }
 
-/* "dosat/<image name>/z<gen>". One key per blob (x and y were drafts'). */
-X86_UC_TEXT(ft_key) static void ft_key(char *k, unsigned cap, unsigned gen)
+/* "dosat/<image name>/z<a..p>" for ids 1..16 (the first sixteen blobs of a
+   title, and all there were before blobs could be replaced), then
+   "dosat/<image name>/y<id>". AN ID IS NEVER USED TWICE: the firmware's cache
+   has no delete, a second store under a key leaves two entries and a lookup
+   answers with either. */
+X86_UC_TEXT(ft_key) static void ft_key(char *k, unsigned cap, uint32_t id)
 {
     unsigned n = 0, dir = 0, i;
     static const char pre[] = "dosat/";
     for (i = 0; dsk_path[i]; i++)
         if (dsk_path[i] == '/') dir = i + 1;
     for (i = 0; pre[i]; i++) k[n++] = pre[i];
-    for (i = dir; dsk_path[i] && n < cap - 5u; i++) k[n++] = dsk_path[i];
-    k[n++] = '/'; k[n++] = 'z'; k[n++] = (char)('a' + gen); k[n] = 0;
+    for (i = dir; dsk_path[i] && n < cap - 14u; i++) k[n++] = dsk_path[i];
+    k[n++] = '/';
+    if (id <= FT_GENS) {
+        k[n++] = 'z'; k[n++] = (char)('a' + id - 1u);
+    } else {
+        char d[10]; unsigned m = 0;
+        k[n++] = 'y';
+        do { d[m++] = (char)('0' + id % 10u); id /= 10u; } while (id);
+        while (m) k[n++] = d[--m];
+    }
+    k[n] = 0;
 }
 
-/* At launch: every blob the cache still holds, in order, stopping at the first
-   gap (a blob the ring has overwritten ends the chain; the next capture reuses
-   its letter). */
+/* Which blobs are this title's NOW: "<image>.ftd" beside the image, 40 bytes.
+   Without it a replaced blob could not be told from its replacement at the
+   next launch. A lost or damaged file costs nothing but the replacements --
+   no page is served before the guest's own bytes have matched it. */
+#define FT_DIR_MAGIC 0x31445446u             /* "FTD1" */
+X86_UC_TEXT(ft_dir_path) static void ft_dir_path(char *p)
+{
+    unsigned i, dot = 0;
+    for (i = 0; dsk_path[i]; i++) {
+        p[i] = dsk_path[i];
+        if (dsk_path[i] == '.') dot = i;
+        else if (dsk_path[i] == '/') dot = 0;
+    }
+    if (!dot) dot = i;
+    memcpy(p + dot, ".ftd", 5);
+}
+
+X86_UC_TEXT(ft_dir_save) static void ft_dir_save(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    char path[sizeof(dsk_path) + 8];
+    uint32_t d[2u + FT_GENS / 2u];
+    FILE *f;
+    ft_dir_path(path);
+    d[0] = FT_DIR_MAGIC; d[1] = ft_next_id;
+    memcpy(d + 2, ft_id, sizeof(ft_id));
+    f = abi->fopen(path, "wb");
+    if (!f) return;
+    abi->fwrite(d, 1, sizeof(d), f);
+    abi->fclose(f);
+}
+
+/* At launch: the blobs the list names and the cache still holds. With no list
+   (a card from before there was one) the letters in order, to the first gap. */
 X86_UC_TEXT(ft_open) static void ft_open(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-    char key[sizeof(dsk_path) + 16];
-    ft_gens = 0; x86_ft_pages = 0;
+    char key[sizeof(dsk_path) + 24];
+    uint32_t d[2u + FT_GENS / 2u];
+    int listed = 0;
+    x86_ft_pages = 0;
     memset(ft_valid, 0, sizeof(ft_valid));
     memset(ft_hot, 0, sizeof(ft_hot));
+    memset(ft_blob, 0, sizeof(ft_blob));
+    memset(ft_id, 0, sizeof(ft_id));
+    ft_next_id = FT_GENS + 1u;
     ft_gap_ms = ft_look_ms = 0;
     if (!ft_abi_ok(abi))
         return;
-    while (ft_gens < FT_GENS) {
-        uint32_t size = 0;
-        ft_key(key, sizeof(key), ft_gens);
-        const uint8_t *b = abi->lookup_data_in_flash(key, &size);
-        if (!b || size < 8192u || (size & 4095u))
+    {
+        FILE *f;
+        ft_dir_path(key);
+        f = abi->fopen(key, "rb");
+        if (f) {
+            if (abi->fread(d, 1, sizeof(d), f) == sizeof(d) && d[0] == FT_DIR_MAGIC
+                && d[1] > FT_GENS && d[1] < 0xFFFFu)
+                listed = 1;
+            abi->fclose(f);
+        }
+    }
+    if (listed)
+        ft_next_id = (uint16_t)d[1];
+    for (unsigned g = 0; g < FT_GENS; g++) {
+        uint32_t size = 0, id = listed ? ((const uint16_t *)(const void *)(d + 2))[g] : g + 1u;
+        const uint8_t *b;
+        if (!id || id >= ft_next_id)
+            continue;
+        ft_key(key, sizeof(key), id);
+        b = abi->lookup_data_in_flash(key, &size);
+        if (!b || size < 8192u || (size & 4095u)) {
+            if (listed) continue;
             break;
-        ft_blob[ft_gens++] = b;
+        }
+        ft_blob[g] = b; ft_id[g] = (uint16_t)id;
         x86_ft_pages += (size >> 12) - 1u;
     }
 }
@@ -2612,24 +2681,44 @@ static uint32_t ft_new_pages(void)
 /* Write one more blob: every page read from the card FT_HOT_MIN times with no
    store between that no blob serves. The source is RAM, in 256-byte multiples,
    as the firmware's programmer requires; the flash is unreadable meanwhile, so
-   nothing here may touch another blob between begin and finish. */
+   nothing here may touch another blob between begin and finish.
+
+   WITH NO SLOT FREE the blob that serves the fewest pages is REPLACED, if it
+   serves fewer than half of what is waiting: its live pages go into the new
+   blob with the new ones. Measured on the console, 2026-12-04: after a night
+   of launches Doom's sixteen blobs held 1,443 pages and three of them served
+   869; the other thirteen served 2 between them -- pages that were steady
+   within one launch and different in the next -- and with every slot taken
+   nothing could be learnt: 100 card reads a second, 19% of the wall, for good. */
 X86_UC_TEXT(ft_capture) static void ft_capture(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     struct { uint32_t w[8]; bool active; } st;       /* flash_stream_t, caller-owned */
-    char key[sizeof(dsk_path) + 16];
+    char key[sizeof(dsk_path) + 24];
     uint8_t buf[512];
     FILE *xf = xms_file();
-    uint32_t n = ft_new_pages(), pg, i, done = 0;
-    const unsigned gen = ft_gens;
+    uint32_t n = ft_new_pages(), pg, i, done = 0, id;
+    unsigned gen = 0, keep = 0;
     const uint32_t t0 = abi->HAL_GetTick();
 
     if (!ft_abi_ok(abi) || !xf) { x86_ft_result = 1; return; }
-    if (gen >= FT_GENS) { x86_ft_result = 5; return; }
     if (n < 16u) { x86_ft_result = 2; return; }
-#define FT_WANT(p) (!ft_is_valid(p) && ft_hot[p] >= FT_HOT_MIN)
+    while (gen < FT_GENS && ft_blob[gen]) gen++;
+    if (gen >= FT_GENS) {
+        uint16_t live[FT_GENS];
+        memset(live, 0, sizeof(live));
+        for (pg = 0; pg < FT_PAGES; pg++)
+            if (ft_is_valid(pg)) live[ft_hot[pg] & (FT_GENS - 1u)]++;
+        for (gen = 0, i = 1; i < FT_GENS; i++)
+            if (live[i] < live[gen]) gen = i;
+        if ((uint32_t)live[gen] * 2u >= n) { x86_ft_result = 5; return; }
+        keep = 1;
+        n += live[gen];
+    }
+#define FT_WANT(p) (ft_is_valid(p) ? (keep && ft_hot[p] == gen) : ft_hot[p] >= FT_HOT_MIN)
     memset(&st, 0, sizeof(st));
-    ft_key(key, sizeof(key), gen);
+    id = ft_next_id;        /* never a letter again: one may still be in the cache */
+    ft_key(key, sizeof(key), id);
     ft_bar(0);
     if (!abi->store_data_begin(&st, key, (n + 1u) << 12)) { x86_ft_result = 3; return; }
     for (pg = 0, i = 0; pg < FT_PAGES; pg += 256u) {            /* the map */
@@ -2662,9 +2751,19 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
                 ft_valid[pg >> 3] |= (uint8_t)(1u << (pg & 7u));
                 ft_hot[pg] = (uint8_t)gen;
             }
-        ft_blob[gen] = b; ft_gens = (uint8_t)(gen + 1u); x86_ft_pages += n;
+        if (keep) {                 /* the pages the old blob held: its map's top */
+            const uint16_t *m = (const uint16_t *)(const void *)ft_blob[gen];
+            uint32_t top = 0;
+            for (pg = 0; pg < FT_PAGES; pg++)
+                if (m[pg] > top) top = m[pg];
+            x86_ft_pages -= top;
+        }
+        ft_blob[gen] = b; ft_id[gen] = (uint16_t)id;
+        if (id < 0xFFFEu) ft_next_id = (uint16_t)(id + 1u);
+        x86_ft_pages += n;
         x86_ft_result = 0x10000u + n;
         x86_ft_captures++;
+        ft_dir_save();
         x86_ft_capture_ms = abi->HAL_GetTick() - t0;
     }
     return;
@@ -2688,7 +2787,7 @@ static void ft_poll(uint32_t dt)
     if (ft_look_ms < 1000u)
         return;
     ft_look_ms = 0;
-    if (ft_gap_ms >= FT_GAP_MS && ft_gens < FT_GENS && ft_new_pages() >= FT_NEW_MIN) {
+    if (ft_gap_ms >= FT_GAP_MS && ft_new_pages() >= FT_NEW_MIN) {
         ft_capture();
         ft_gap_ms = 0;
     }
@@ -2700,7 +2799,7 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
 #if X86_FLASH_TIER
     {
         const uint32_t pg = off >> 12, np = (off + bytes + 4095u - (off & ~4095u)) >> 12;
-        if (ft_gens && !((off | bytes) & 4095u) && bytes && pg + np <= FT_PAGES) {
+        if (x86_ft_pages && !((off | bytes) & 4095u) && bytes && pg + np <= FT_PAGES) {
             uint32_t i = 0;
             while (i < np && ft_is_valid(pg + i)) i++;
             if (i == np) {
@@ -2754,12 +2853,12 @@ static int xms_write(uint32_t off, const void *src, uint32_t bytes)
             unsigned g = 0;
             ft_valid[p >> 3] &= (uint8_t)~(1u << (p & 7u));
             ft_hot[p] = 0;
-            for (; whole && g < ft_gens; g++) {
+            for (; whole && g < FT_GENS; g++) {
                 const uint8_t *f = ft_page(g, p);
                 if (f && memcmp((const uint8_t *)src + (i << 12), f, 4096u) == 0)
                     break;
             }
-            if (whole && g < ft_gens) {
+            if (whole && g < FT_GENS) {
                 ft_valid[p >> 3] |= (uint8_t)(1u << (p & 7u));
                 ft_hot[p] = (uint8_t)g;
                 x86_ft_matched++;
