@@ -5095,6 +5095,9 @@ void x86_video_page_flip(void)
 #ifndef X86_SLOW_PAINT_EVERY
 #define X86_SLOW_PAINT_EVERY 4u
 #endif
+#ifndef X86_SLOW_PAINT_QUIET
+#define X86_SLOW_PAINT_QUIET 16u     /* iterations with no flip before the every-Nth paint */
+#endif
 static uint32_t slow_paint_flips, slow_paint_n;
 static int slow_paint_skip(void)
 {
@@ -5107,10 +5110,30 @@ static int slow_paint_skip(void)
         slow_paint_n = 0;
         return 0;
     }
-    return (++slow_paint_n % X86_SLOW_PAINT_EVERY) != 0u;
+    /* A title that flipped a moment ago is one that flips: nothing is owed
+       between its flips. The every-Nth paint is for the one that stopped. */
+    if (++slow_paint_n < X86_SLOW_PAINT_QUIET)
+        return 1;
+    return (slow_paint_n % X86_SLOW_PAINT_EVERY) != 0u;
 }
 static uint8_t slow_paint_skipping;
 volatile uint32_t x86_slow_paint_skips;
+#ifndef X86_PAINT_DEFER
+#define X86_PAINT_DEFER 1
+#endif
+X86_UC_BSS(paint_defer_ms) static uint8_t paint_defer_ms;   /* frame_vsync(): the next slice ends at the vblank */
+X86_UC_BSS(paint_vb_line) static uint16_t paint_vb_line;    /* LTDC line at which lcd_wait_for_vblank() returns */
+X86_UC_BSS(x86_paint_defers) volatile uint32_t x86_paint_defers;
+X86_UC_BSS(paint_slice_cut) static uint8_t paint_slice_cut; /* the last slice was cut short on purpose */
+static int slow_paint_can_defer(void)
+{
+    extern uint8_t x86_vga_lock_early;
+    /* Only at Max and with no lock: a fixed `cycles` owes exact slices, and a
+       lock (1, 3) has already put the slice's end where it wants it. */
+    return X86_SLOW_PAINT_EVERY && fb_single && x86_vga_lock_early && !x86_vsync_lock
+        && guest_kips == 0u && x86_vga_is_unchained()
+        && !fb_single_clut && !x86_osk_visible();
+}
 
 static int frame_owes_paint(void)
 {
@@ -5381,11 +5404,41 @@ X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
            for the next vblank on top only adds idle. Dark Forces in a level
            (console, 2026-12-02): 14.7 ms of card per frame instead of 24 with
            fb2 lent -- and 8.8 ms of this wait took nearly all of it back. */
+        const int was_deferred = paint_defer_ms != 0u;
+        const volatile uint32_t *const lt = (const volatile uint32_t *)0x50001000u;
         slow_paint_skipping = (uint8_t)slow_paint_skip();
+        paint_defer_ms = 0;
+        if (was_deferred)
+            slow_paint_skipping = 0;            /* the paint put off last time */
         if (slow_paint_skipping)
             x86_slow_paint_skips++;
-        else if (guest_exec_ms < 17u)
-            abi->lcd_wait_for_vblank();
+        else if (guest_exec_ms < 17u) {
+#if X86_PAINT_DEFER
+            /* THE GUEST RUNS UNTIL THE VBLANK INSTEAD OF THE CORE SLEEPING TO
+               IT. A flipped page is whole and stays whole while the title
+               draws the next one elsewhere, so its paint can wait a slice: the
+               next slice is cut to end where the vblank is (paint_defer_ms,
+               read where the slice is set), and only the last millisecond or
+               so is slept here. Console, Doom E1M1 walking, 400 PC samples
+               (2026-12-04): 13% of them in lcd_wait_for_vblank's WFI. */
+            if (!was_deferred && slow_paint_can_defer() && paint_vb_line) {
+                const uint32_t total = (lt[0x14 / 4] & 0x7FFu) + 1u;
+                const uint32_t y = lt[0x44 / 4] & 0xFFFFu;
+                const uint32_t lines = (paint_vb_line + total - y) % total;
+                const uint32_t ms = lines * 17u / total;
+                if (ms >= 4u) {
+                    paint_defer_ms = (uint8_t)(ms - 1u);
+                    slow_paint_skipping = 1;
+                    x86_paint_defers++;
+                }
+            }
+            if (!paint_defer_ms)
+#endif
+            {
+                abi->lcd_wait_for_vblank();
+                paint_vb_line = (uint16_t)(lt[0x44 / 4] & 0xFFFFu);  /* where the firmware's vblank is */
+            }
+        }
         /* The on-screen keyboard's TOP band never showed (owner's photo of
            Pinball Fantasies, 2026-12-01): the paint below outruns the beam
            with the GAME picture, the keyboard is drawn over it only after the
@@ -6508,8 +6561,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 if (panel > PANEL_MS_MAX_SANE) panel = PANEL_MS_MAX_SANE;
                 uint32_t target = panel * GUEST_EXEC_PCT;   /* x100 */
                 guest_panel_ms_used = panel;
-                if (last_slice_halted) {
-                    /* Idle is not headroom: leave max_slice alone. */
+                if (last_slice_halted || paint_slice_cut) {
+                    /* Idle is not headroom: leave max_slice alone. Nor is a
+                       slice cut to end at the vblank (frame_vsync). */
+                    paint_slice_cut = 0;
                     guest_grow_blocked++;
                 } else if (guest_io_us > guest_cpu_us()) {
                     /* Mostly WAITING FOR THE CARD: this frame says nothing
@@ -6589,6 +6644,13 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                render, no input and no audio in it. */
             if (slice > max_slice)
                 slice = max_slice;
+            if (paint_defer_ms) {
+                /* A paint is waiting for the vblank (frame_vsync): run that
+                   long and no longer, at the rate the last slice made. */
+                uint32_t s = max_slice / (guest_exec_ms ? guest_exec_ms : 1u) * paint_defer_ms;
+                if (s < MAX_SLICE_FLOOR) s = MAX_SLICE_FLOOR;
+                if (slice > s) { slice = s; paint_slice_cut = 1; }
+            }
             guest_slice_now = slice;
 
             /* --- clock 2: the BIOS tick, at the divisor the GUEST programmed.

@@ -386,3 +386,30 @@ Room: `ss_init()` moved from RAM_UC to the ONCE section (it runs once, from
 zone read 34.4/34.4%, 38.4/38.4%, 39.3/39.3% over the same windows. The 27%
 against 44-50% quoted the day before came from different runs and routes:
 Doom's card share moves between ~26% and ~40% with where the player walks.
+
+## 11. The guest runs until the vblank instead of the core sleeping to it (2026-12-04)
+
+After §10 a flip still cost a wait: the paint is tear-free only from the
+vblank, and `frame_vsync()` slept in the firmware's `lcd_wait_for_vblank()`
+(a WFI loop) for whatever was left of the panel period. **Console, Doom E1M1
+walking, 400 PC samples: 13% of them in that WFI** (found by PC sampling with
+`probe.py --samples 400 --reg lr`; the firmware address was identified by its
+caller and by disassembling the 256 bytes around it, read off the device).
+
+A flipped Mode Y page is whole and stays whole while the title draws the next
+one elsewhere, so its paint can wait a slice. Now, at Max speed with
+`vsync_lock = 2` and one buffer: when a paint is owed and the vblank is 4 ms or
+more away (LTDC `CPSR.CYPOS` against the line at which the firmware's wait last
+returned), the paint is put off, the NEXT slice is cut to end about 1 ms short
+of the vblank at the rate the last slice made (`paint_defer_ms`, where the
+slice is set), and only that last millisecond is slept. The regulator ignores a
+slice cut this way. Also, the every-4th repaint of §10 now starts only after 16
+iterations with no flip (`X86_SLOW_PAINT_QUIET`): a title that flips owes
+nothing between flips.
+
+**Console, same level, three 46 s walks each:** 1.82-1.99 M -> 2.09-2.21 M
+insns/s. Not with a fixed `cycles` (exact slices are owed) and not with a lock
+(1, 3: the slice already ends where the lock wants). `x86_paint_defers` counts
+them. **NOT yet judged by eye for tearing** -- the captures read the buffer,
+not the panel. Costs one pager frame (RAM_EMU +~300 B with the flash tier's
+blob replacement of the same day crossed a frame step).
