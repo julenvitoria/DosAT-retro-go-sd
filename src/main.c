@@ -2827,6 +2827,13 @@ static int parse_batch(const char *batpath, char *out, unsigned max,
     if (rc != FR_OK || got == 0)
         return -1;
     buf[got] = 0;
+    /* Ctrl-Z ends a DOS text file. Duke Nukem 1's DUKE1.BAT is the four bytes
+       "dn1\x1A", and the program to run came out as "dn1\x1A": not found. */
+    {
+        char *z = memchr(buf, 0x1A, got);
+        if (z)
+            *z = 0;
+    }
 
     char *p = buf;
     while (*p) {
@@ -2937,6 +2944,22 @@ static int exec_program(const char *cmd, const char *tail, int first)
     for (const char *c = cmd; *c; c++)
         if (*c == '/' || *c == '\\') rooted = 1;
     path_join(full, sizeof(full), rooted ? "" : x86_dos_get_cwd(), cmd);
+    /* A .BAT NAMED BY THE .cfg is followed once, as AUTOEXEC.BAT's own target
+       already was (parse_batch). The imager writes `DUKE1.BAT` in [autoexec]
+       for Duke Nukem 1, whose DUKE1.BAT is the one line `dn1`: handed to the
+       MZ loader the four bytes failed as a header and the title came up as
+       the built-in demo pattern (console, 2026-12-04). */
+    char bprog[64], btail[64];
+    {
+        size_t n = strlen(full);
+        if (n > 4 && !strncasecmp(full + n - 4, ".BAT", 4)) {
+            if (parse_batch(full, bprog, sizeof(bprog), btail, sizeof(btail), 1) != 0)
+                return -1;
+            path_join(full, sizeof(full), x86_dos_get_cwd(), bprog);
+            if (!*tail)
+                tail = btail;
+        }
+    }
     resolve_program_ext(full, sizeof(full));
     return first ? x86_dos_exec(full, tail) : x86_dos_exec_next(full, tail);
 }
