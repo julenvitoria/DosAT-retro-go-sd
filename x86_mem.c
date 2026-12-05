@@ -199,8 +199,11 @@ void *x86_guest_ptr(uint32_t lin, uint32_t bytes)
        business and no HLE service writes planes. */
     if (X86_FOLD_IS_VGA(host))
         return (void *)X86_FOLD_VGA_HOST(host);
-    if (x86_nor_attached && (host & 0x80000000u)) {
-        uint32_t axi = x86_nor_cow(host);
+    if (host & 0x80000000u) {
+        /* ...and a flash-tier page read in place (x86_pager.c, DIRECT PAGES)
+           comes into a frame for the same reason. */
+        uint32_t axi = x86_nor_attached ? x86_nor_cow(host)
+                                        : x86_pager_direct_hit(host, 1);
         if (!axi)
             return NULL;
         return (void *)axi;

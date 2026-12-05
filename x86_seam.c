@@ -183,6 +183,12 @@ void x86_seam_sync(uint32_t lin)
     if ((x86_vga_readfix || x86_vga_ega_stale) && page >= 0xA0u && page <= 0xAFu)
         return;
 
+    /* A page read in place from the flash has no slack and cannot take a
+       pushed byte: a straddle brings both sides into frames first. */
+    if (x86_pager_is_direct(page))
+        x86_pager_fault(lin, 1);
+    if (x86_pager_is_direct(page + 1u))
+        x86_pager_fault((page + 1u) << FOLD_SHIFT, 1);
     uint32_t k  = guest_page_table_ptr[page];
     uint32_t k1 = guest_page_table_ptr[page + 1u];
 

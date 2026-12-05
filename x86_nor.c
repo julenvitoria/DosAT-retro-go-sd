@@ -372,9 +372,16 @@ void x86_nor_slow_r(uint32_t bad)
         return;
     }
 
+    if (!x86_nor_attached) {            /* a flash-tier page read in place */
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 0);
+        if (!cpu_state_ptr->nor_ptr)
+            x86_nor_unmapped++;
+        return;
+    }
+
     uint32_t off = nor_offset(bad);
 
-    if (!x86_nor_attached || off >= nor_len) {
+    if (off >= nor_len) {
         x86_nor_unmapped++;
         cpu_state_ptr->nor_ptr = 0;
         return;
@@ -450,9 +457,16 @@ void x86_nor_slow_w(uint32_t bad)
         return;
     }
 
+    if (!x86_nor_attached) {            /* a store to one: into a frame first */
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 1);
+        if (!cpu_state_ptr->nor_ptr)
+            x86_nor_unmapped++;
+        return;
+    }
+
     uint32_t off = nor_offset(bad);
 
-    if (!x86_nor_attached || off >= nor_len) {
+    if (off >= nor_len) {
         x86_nor_unmapped++;
         cpu_state_ptr->nor_ptr = 0;
         return;

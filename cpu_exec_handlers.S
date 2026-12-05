@@ -506,7 +506,7 @@ L(ALU_EB_GB_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LDRB R3, [R2, #0]
 L(ALU_DISPATCH_8_SUBOP):
     UBFX R12, R0, #3, #3
@@ -541,7 +541,7 @@ L(ALU_EV_GV_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LD_V R3, R2
 L(ALU_DISPATCH_32_SUBOP):
     UBFX R12, R0, #3, #3
@@ -681,7 +681,7 @@ L(ALU_EB_IMM8_80_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LDRB R3, [R2, #0]
 L(ALU_DISPATCH_EB_IMM8_80_SUBOP):
     UBFX R12, R1, #3, #3
@@ -715,7 +715,7 @@ L(ALU_EV_IMM32_81_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LD_V R3, R2
 L(ALU_DISPATCH_EV_IMM32_81_SUBOP):
     UBFX R12, R1, #3, #3
@@ -749,7 +749,7 @@ L(ALU_EV_IMM8_83_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LD_V R3, R2
 L(ALU_DISPATCH_EV_IMM8_83_SUBOP):
 .if PASS_16_BIT == 1
@@ -1541,7 +1541,7 @@ L(SHIFT_EV_IMM8_C1_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LD_V R3, R2
     CODE_PTR R5
     LDRB R5, [R5, #0]
@@ -1579,7 +1579,7 @@ L(SHIFT_EV_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LD_V R3, R2
 L(SHIFT_DISPATCH_32):
     UBFX R12, R1, #3, #3
@@ -1784,7 +1784,7 @@ L(SHIFT_EB_IMM8_C0_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LDRB R3, [R2, #0]
     CODE_PTR R5
     LDRB R5, [R5, #0]
@@ -1823,7 +1823,7 @@ L(SHIFT_EB_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LDRB R3, [R2, #0]
 L(SHIFT_DISPATCH_8):
     UBFX R12, R1, #3, #3
@@ -2503,7 +2503,7 @@ L(GRP4_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2                @ INC/DEC stores through it: a read trap left a flash-backed page read-only under the store
     LDRB R3, [R2, #0]
 L(GRP4_DISPATCH):
     UBFX R12, R1, #3, #3
@@ -2567,7 +2567,7 @@ L(GRP5_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LD_V R3, R2
 L(GRP5_DISPATCH):
     UBFX R12, R1, #3, #3
@@ -3493,7 +3493,7 @@ L(GRP3_F6_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LDRB R3, [R2, #0]
 L(GRP3_F6_DISPATCH):
     UBFX R12, R1, #3, #3
@@ -3655,7 +3655,7 @@ L(GRP3_F7_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RMW R2
     LD_V R3, R2
 L(GRP3_F7_DISPATCH):
     UBFX R12, R1, #3, #3

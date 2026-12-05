@@ -2564,6 +2564,16 @@ static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
 }
 static inline int ft_is_valid(uint32_t pg) { return (ft_valid[pg >> 3] >> (pg & 7u)) & 1; }
 
+/* Where a pager page's bytes are in the flash, for a read in place
+   (x86_pager.c, DIRECT PAGES); NULL when no blob vouches for it. */
+static const uint8_t *pgf_direct(uint32_t page)
+{
+    const uint32_t pg = page - ((8u * 1024u * 1024u) / X86_PG_SIZE);   /* XMS_ALIAS_FIRST_PAGE */
+    if (pg >= FT_PAGES || !x86_ft_pages || !ft_is_valid(pg))
+        return NULL;
+    return ft_page(ft_hot[pg], pg);
+}
+
 static int ft_abi_ok(const gw_firmware_abi_t *abi)
 {
     return abi->size >= offsetof(gw_firmware_abi_t, store_data_abort) + sizeof(void *)
@@ -2711,6 +2721,7 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
 
     if (!ft_abi_ok(abi) || !xf) { x86_ft_result = 1; return; }
     if (n < FT_HEAT_PAGES) { x86_ft_result = 2; return; }
+    x86_pager_direct_drop_all();    /* the flash is unreadable, then rearranged */
     while (gen < FT_GENS && ft_blob[gen]) gen++;
     if (gen >= FT_GENS) {
         uint16_t live[FT_GENS];
@@ -2884,6 +2895,7 @@ static int xms_write(uint32_t off, const void *src, uint32_t bytes)
         for (uint32_t i = 0; i < np && pg + i < FT_PAGES; i++) {
             const uint32_t p = pg + i;
             unsigned g = 0;
+            x86_pager_direct_drop(p + XMS_ALIAS_FIRST_PAGE);
             ft_valid[p >> 3] &= (uint8_t)~(1u << (p & 7u));
             ft_hot[p] = 0;
             for (; whole && g < FT_GENS; g++) {
@@ -3393,6 +3405,9 @@ static void guest_reset(void)
      */
     if (pgf_open_file() == 0) {
         x86_pager_set_backing(pgf_read, pgf_write);
+#if X86_FLASH_TIER
+        x86_pager_set_direct(pgf_direct);
+#endif
         /* And XMS, out of the same file above every slot the pager owns.
            X86_XMS_DEFAULT_KB is what AH=08h will advertise; it is bounded by
            the card and by transfer time, NOT by the AXI pool -- no XMS byte is
@@ -3413,6 +3428,7 @@ static void guest_reset(void)
         }
     } else {
         x86_pager_set_backing(NULL, NULL);
+        x86_pager_set_direct(NULL);
         /* No file, no extended memory, and INT 2Fh AX=4300h then answers
            "absent". Advertising XMS with nowhere to put a byte is the failure
            this project keeps hitting: the guest believes it, allocates, moves,
@@ -5942,6 +5958,7 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
         x86_ss_refused++;
         return false;
     }
+    x86_pager_direct_drop_all();         /* no pointer into the flash in a state */
     x86_dos_ss_sync();                   /* the .dsk on the card is current */
 
     memset(&h, 0, sizeof h);
@@ -6008,6 +6025,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         x86_ss_refused++;
         return false;
     }
+    x86_pager_direct_drop_all();
     f = abi->fopen(path, "rb");
     if (!f) { x86_ss_errors++; return false; }
     ss_regions(cur);
