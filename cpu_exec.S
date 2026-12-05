@@ -125,7 +125,7 @@
      * cpu->vga_latch is a HOST POINTER now, not a window offset: subtracting
      * the base needs a base, and that subtraction belongs on the cold side.
      * ---------------------------------------------------------------- */
-    .macro MEM_TRAP ptr, wr, latch=0
+    .macro MEM_TRAP ptr, wr, latch=0, fast=0
         BMI 99f
 98:
         .pushsection .itcram_hot.norslow, "ax", %progbits
@@ -136,7 +136,14 @@
         STR \ptr, [R8, #CPU_VGA_LATCH]
     .endif
         B 98b
-1:      PUSH {R0-R3, R12, LR}
+1:
+    .if \fast
+        /* A flash-tier page read IN PLACE: 0x9xxxxxxx is memory. The load
+           re-issues against it with no helper at all. */
+        CMP \ptr, #0x90000000
+        BHS 98b
+    .endif
+        PUSH {R0-R3, R12, LR}
         MOV R0, \ptr                  @ PUSH stores, it does not clobber
     .if \wr
       .if \latch
@@ -157,6 +164,12 @@
 
     .macro MEM_TRAP_R ptr
         MEM_TRAP \ptr, 0, 1
+    .endm
+
+    /* A hot READ site: flash-tier pages are read in place, no helper. Eight
+       bytes of ITCM a site, which is why it is not every read site. */
+    .macro MEM_TRAP_RF ptr
+        MEM_TRAP \ptr, 0, 1, 1
     .endm
 
     .macro MEM_TRAP_W ptr

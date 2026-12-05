@@ -576,7 +576,7 @@ L(ALU_GB_EB_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RF R2
     LDRB R5, [R2, #0]
     UBFX R4, R1, #3, #3
     AND.W R3, R4, #3
@@ -615,7 +615,7 @@ L(ALU_GV_EV_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RF R2
     LD_V R5, R2
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
@@ -1042,7 +1042,7 @@ L(MOV_GB_EB_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RF R2
     LDRB R5, [R2, #0]
     UBFX R2, R1, #3, #3
     AND.W R3, R2, #3
@@ -1076,7 +1076,7 @@ L(MOV_GV_EV_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_R R2
+    MEM_TRAP_RF R2
     LD_V R5, R2
     UBFX R2, R1, #3, #3
     MOV.W R2, R2, LSL #2
