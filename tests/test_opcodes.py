@@ -3935,6 +3935,37 @@ def run_test(args):
                 "expected_eip": 3,
             },
             {
+                # #DE is a FAULT: the frame carries the EIP of the DIV itself.
+                # Bytes 0..3 double as IVT[0] = 0000:06EB, whose handler pops
+                # the return EIP into EAX. Dark Forces' own divide handler
+                # steps over the instruction it is handed; handed the NEXT one
+                # it landed mid-instruction and the guest died (2026-12-05).
+                "name": "#DE pushes the EIP of the faulting DIV (register form)",
+                "code": bytes([0xEB, 0x06, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90,
+                               0xF7, 0xF1, 0xF4]),
+                "mode": 16,
+                "segs_initial": {"SS": 0x0000},
+                "ram_setup": [(0x6EB, bytes([0x58, 0xF4]))],
+                "regs_initial": {0: 0x1234, 1: 0, 2: 0, 4: 0x3800},
+                "regs_expected": {0: 8},
+                "expected_eip": 0x6ED,
+            },
+            {
+                # The same with everything in front of it: a byte that only
+                # LOOKS like a prefix (the 66 ending MOV BL,66h), then a real
+                # ES override, and a memory operand with a displacement.
+                "name": "#DE pushes the EIP of the faulting IDIV (override, disp16)",
+                "code": bytes([0xEB, 0x06, 0x00, 0x00, 0x90, 0x90, 0xB3, 0x66,
+                               0x26, 0xF7, 0x3E, 0x00, 0x03, 0xF4]),
+                "mode": 16,
+                "segs_initial": {"SS": 0x0000, "ES": 0x0000},
+                "ram_setup": [(0x6EB, bytes([0x58, 0xF4])),
+                              (0x300, bytes(4))],
+                "regs_initial": {0: 0x1234, 2: 0, 4: 0x3800},
+                "regs_expected": {0: 8},
+                "expected_eip": 0x6ED,
+            },
+            {
                 "name": "IDIV r32 with a negative 64-bit dividend",
                 # IDIV ECX ; HLT -- -0x1_00000000 / 0x100 = -0x1000000 r 0
                 "code": bytes([0xF7, 0xF9, 0xF4]),

@@ -580,6 +580,7 @@ void x86_a20_set(int open);
 extern volatile uint32_t x86_a20_changes;
 extern volatile uint32_t x86_a20_state;   /* host-readable mirror of the gate */
 void *x86_guest_ptr(uint32_t lin, uint32_t bytes);
+uint32_t x86_div_fault_eip(uint32_t r10, uint32_t op16, uint32_t seg_ovr);
 uint32_t x86_guest_copy_out(void *dst, uint32_t lin, uint32_t bytes);
 uint32_t x86_guest_copy_in(uint32_t lin, const void *src, uint32_t bytes);
 

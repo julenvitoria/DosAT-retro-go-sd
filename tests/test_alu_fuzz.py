@@ -775,9 +775,129 @@ def gen_x87(rng):
     return Case(name, code, regs, 0, 0, mem=mem, count=n)
 
 
+def gen_regform(rng):
+    """EVERY register-form handler the other groups do not reach, both widths.
+
+    Written for the day the register file moved to offset 0 of the CPU context
+    (2026-12-05): a handler that special-cases a register OFFSET -- SHLD/SHRD
+    used 0 for "the destination is memory" -- or indexes it with a literal is
+    wrong for one register only, and nothing above touches XCHG, MOVZX, SETcc,
+    BSWAP, XADD, CMPXCHG, LEA, the stack, IMUL's three-operand forms, ..."""
+    wide = rng.random() < 0.6
+    rnd = rnd32 if wide else rnd16
+    regs = {i: rnd(rng) for i in range(8)}
+    regs[4] = 0x8000                                       # a sane stack
+    d, s = rng.randrange(8), rng.randrange(8)
+    rr = 0xC0 | (d << 3) | s
+    if not wide:                       # a 16-bit SHLD/SHRD by more than 16 is undefined
+        regs[1] = (regs[1] & ~0x1F) | rng.randrange(16)
+    fin = rng.randrange(1 << 12) & (CF | PF | AF | ZF | SF | OF) | 2   # bit 1 reads 1
+    ALL = CF | PF | AF | ZF | SF | OF
+    imm8 = rng.randrange(256)
+    immv = list(rng.randrange(1 << (32 if wide else 16)).to_bytes(4 if wide else 2, "little"))
+    cc = rng.randrange(16)
+    T = [
+        ("XCHG r,r",    [0x87, rr], ALL, 1),
+        ("XCHG r8,r8",  [0x86, rr], ALL, 1),
+        ("XCHG AX,r",   [0x90 + (s or 1)], ALL, 1),
+        ("MOV r,r 89",  [0x89, rr], ALL, 1),
+        ("MOV r,r 8B",  [0x8B, rr], ALL, 1),
+        ("MOV r8,r8 88", [0x88, rr], ALL, 1),
+        ("MOV r8,r8 8A", [0x8A, rr], ALL, 1),
+        ("MOV r8,i8",   [0xB0 + d, imm8], ALL, 1),
+        ("MOV r,iv",    [0xB8 + d] + immv, ALL, 1),
+        ("MOV r,iv C7", [0xC7, 0xC0 | s] + immv, ALL, 1),
+        ("MOV r8,i8 C6", [0xC6, 0xC0 | s, imm8], ALL, 1),
+        ("MOVZX r,r8",  [0x0F, 0xB6, rr], ALL, 1),
+        ("MOVZX r,r16", [0x0F, 0xB7, rr], ALL, 1),
+        ("MOVSX r,r8",  [0x0F, 0xBE, rr], ALL, 1),
+        ("MOVSX r,r16", [0x0F, 0xBF, rr], ALL, 1),
+        ("SET%X r8" % cc, [0x0F, 0x90 + cc, 0xC0 | s], ALL, 1),
+        ("XADD r,r",    [0x0F, 0xC1, rr], ALL, 1),
+        ("XADD r8,r8",  [0x0F, 0xC0, rr], ALL, 1),
+        ("CMPXCHG r,r", [0x0F, 0xB1, rr], ALL, 1),
+        ("CMPXCHG r8",  [0x0F, 0xB0, rr], ALL, 1),
+        ("BT r,r",      [0x0F, 0xA3, rr], CF, 1),
+        ("BTS r,r",     [0x0F, 0xAB, rr], CF, 1),
+        ("BTR r,r",     [0x0F, 0xB3, rr], CF, 1),
+        ("BTC r,r",     [0x0F, 0xBB, rr], CF, 1),
+        ("BTx r,i8",    [0x0F, 0xBA, 0xC0 | (rng.randrange(4, 8) << 3) | s, imm8], CF, 1),
+        ("IMUL r,r",    [0x0F, 0xAF, rr], CF | OF, 1),
+        ("IMUL r,r,i8", [0x6B, rr, imm8], CF | OF, 1),
+        ("IMUL r,r,iv", [0x69, rr] + immv, CF | OF, 1),
+        ("INC r",       [0x40 + s], ALL, 1),
+        ("DEC r",       [0x48 + s], ALL, 1),
+        ("INC r FF",    [0xFF, 0xC0 | s], ALL, 1),
+        ("DEC r FF",    [0xFF, 0xC8 | s], ALL, 1),
+        ("INC r8",      [0xFE, 0xC0 | s], ALL, 1),
+        ("DEC r8",      [0xFE, 0xC8 | s], ALL, 1),
+        ("TEST r,r",    [0x85, rr], ALL & ~AF, 1),
+        ("TEST r8,r8",  [0x84, rr], ALL & ~AF, 1),
+        ("TEST r,iv",   [0xF7, 0xC0 | s] + immv, ALL & ~AF, 1),
+        ("TEST AX,iv",  [0xA9] + immv, ALL & ~AF, 1),
+        ("NOT r",       [0xF7, 0xD0 | s], ALL, 1),
+        ("NEG r",       [0xF7, 0xD8 | s], ALL, 1),
+        ("NOT r8",      [0xF6, 0xD0 | s], ALL, 1),
+        ("NEG r8",      [0xF6, 0xD8 | s], ALL, 1),
+        ("CBW/CWDE",    [0x98], ALL, 1),
+        ("CWD/CDQ",     [0x99], ALL, 1),
+        ("LAHF",        [0x9F], ALL, 1),
+        ("SAHF",        [0x9E], ALL, 1),
+        ("ALU r,iv 81", [0x81, 0xC0 | (rng.randrange(8) << 3) | s] + immv, ALL & ~AF, 1),
+        ("ALU r,i8 83", [0x83, 0xC0 | (rng.randrange(8) << 3) | s, imm8], ALL & ~AF, 1),
+        ("ALU r8,i8 80", [0x80, 0xC0 | (rng.randrange(8) << 3) | s, imm8], ALL & ~AF, 1),
+        ("ALU AX,iv",   [0x05 | (rng.randrange(8) << 3)] + immv, ALL & ~AF, 1),
+        ("ALU AL,i8",   [0x04 | (rng.randrange(8) << 3), imm8], ALL & ~AF, 1),
+        ("SHLD r,r,i8", [0x0F, 0xA4, rr, imm8 & (31 if wide else 15)], 0, 1),
+        ("SHRD r,r,i8", [0x0F, 0xAC, rr, imm8 & (31 if wide else 15)], 0, 1),
+        ("SHLD r,r,CL", [0x0F, 0xA5, rr], 0, 1),
+        ("SHRD r,r,CL", [0x0F, 0xAD, rr], 0, 1),
+    ]
+    if wide:
+        T += [("BSWAP r", [0x0F, 0xC8 + s], ALL, 1),
+              ("BSF r,r", [0x0F, 0xBC, rr], ZF, 1),
+              ("BSR r,r", [0x0F, 0xBD, rr], ZF, 1)]
+    # LEA: an address computation only, so every 16-bit ModRM form and (with
+    # 67) every 32-bit one with a SIB is graded without touching memory.
+    mod = rng.randrange(3)
+    rm = rng.randrange(8)
+    disp16 = list(rng.randrange(1 << 16).to_bytes(2, "little"))
+    disp32 = list(rng.randrange(1 << 32).to_bytes(4, "little"))
+    m16 = [(mod << 6) | (d << 3) | rm] + ([] if mod == 0 and rm != 6 else
+                                         disp16 if (mod == 2 or (mod == 0 and rm == 6))
+                                         else [imm8])
+    T.append(("LEA r,m16", [0x8D] + m16, ALL, 1))
+    if rm == 4:
+        sib = rng.randrange(256)
+        tail = disp32 if (mod == 2 or (mod == 0 and (sib & 7) == 5)) else \
+               ([imm8] if mod == 1 else [])
+        m32 = [(mod << 6) | (d << 3) | 4, sib] + tail
+    else:
+        tail = disp32 if (mod == 2 or (mod == 0 and rm == 5)) else \
+               ([imm8] if mod == 1 else [])
+        m32 = [(mod << 6) | (d << 3) | rm] + tail
+    T.append(("LEA r,m32", [0x67, 0x8D] + m32, ALL, 1))
+    # The stack: a PUSH and the POP that reads it back, into another register.
+    if s != 4 and d != 4:
+        T.append(("PUSH r; POP r", [0x50 + s, 0x58 + d], ALL, 2))
+        T.append(("PUSH r FF; POP r 8F", [0xFF, 0xF0 | s, 0x8F, 0xC0 | d], ALL, 2))
+        T.append(("PUSH iv; POP r", [0x68] + immv + [0x58 + d], ALL, 2))
+        T.append(("PUSHA; POPA", [0x60, 0x61], ALL, 2))
+        T.append(("PUSHF; POP r", [0x9C, 0x58 + d], 0, 2))
+    name, code, mask, count = rng.choice(T)
+    pre = [0x66] if wide else []
+    if wide and code[0] == 0x67:
+        pre, code = [0x67, 0x66], code[1:]
+    c = Case(name.replace(" ", "_", 1) + (" /32" if wide else " /16"), bytes(pre + code), regs, fin, mask,
+             count=count)
+    c.wide = wide
+    return c
+
+
 GROUPS = {"grp2": gen_grp2, "grp3": gen_grp3, "alu": gen_alu, "misc": gen_misc,
           "bits": gen_bits, "x87": gen_x87, "wide": gen_wide,
-          "widemem": gen_widemem, "flagcc": gen_flagcc, "carrychain": gen_carrychain}
+          "widemem": gen_widemem, "flagcc": gen_flagcc, "carrychain": gen_carrychain,
+          "regform": gen_regform}
 
 
 def unicorn_run(case):

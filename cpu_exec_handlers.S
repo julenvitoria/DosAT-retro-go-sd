@@ -3592,6 +3592,19 @@ L(DIVIDE_ERROR):
     ADD R12, R12, #1
     STR R12, [R3, #4]
 #endif
+    /* A FAULT carries the EIP of the DIV itself, and nothing recorded where
+       that was: x86_div_fault_eip() recovers it (x86_cpu.c, with the Dark
+       Forces freeze that found this). Cold; every path here leaves, so LR is
+       free, and R6/R8-R11 are callee-saved. */
+    MOV R0, R10
+#if NSH
+    MOV.W R1, #1
+#else
+    MOV.W R1, #0
+#endif
+    SUB.W R2, R6, R8               @ non-zero = a segment override is live
+    BL x86_div_fault_eip
+    MOV R10, R0
     MOV.W R4, #0
     B.W L(HANDLE_INTERRUPT)
 
