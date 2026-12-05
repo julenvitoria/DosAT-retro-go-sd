@@ -3965,6 +3965,73 @@ def run_test(args):
                 "regs_expected": {0: 8},
                 "expected_eip": 0x6ED,
             },
+            # ---- THE LAZY PARITY FLAG (cpu_exec_handlers.S, X86_PF) ----------
+            # PF is not kept in the flags register while the interpreter runs:
+            # it is put there wherever the flags word LEAVES (LAHF, PUSHF, an
+            # interrupt's push, JP/SETP) and rebuilt wherever one comes IN
+            # (SAHF, POPF). One arm per crossing.
+            {
+                "name": "lazy PF: ADD then LAHF sees PF=1 (even)",
+                # MOV AL,3 ; ADD AL,0 ; LAHF ; AND AH,4 ; HLT
+                "code": bytes([0xB0, 0x03, 0x04, 0x00, 0x9F, 0x80, 0xE4, 0x04, 0xF4]),
+                "regs_initial": {0: 0},
+                "regs_expected": {0: 0x0403},
+                "expected_eip": 9,
+            },
+            {
+                "name": "lazy PF: ADD then LAHF sees PF=0 (odd)",
+                "code": bytes([0xB0, 0x01, 0x04, 0x00, 0x9F, 0x80, 0xE4, 0x04, 0xF4]),
+                "regs_initial": {0: 0},
+                "regs_expected": {0: 0x0001},
+                "expected_eip": 9,
+            },
+            {
+                "name": "lazy PF: ADD then PUSHFD carries PF",
+                # MOV AL,3 ; ADD AL,0 ; PUSHFD ; POP EAX ; AND EAX,4 ; HLT
+                "code": bytes([0xB0, 0x03, 0x04, 0x00, 0x9C, 0x58, 0x83, 0xE0, 0x04, 0xF4]),
+                "regs_initial": {0: 0, 4: 0x3800},
+                "regs_expected": {0: 4},
+                "expected_eip": 10,
+            },
+            {
+                "name": "lazy PF: SAHF's PF wins over the last result (JP taken)",
+                # MOV AL,1 ; ADD AL,0 (PF=0) ; MOV AH,4 ; SAHF ; JP +1 ; HLT ; INC EAX ; HLT
+                "code": bytes([0xB0, 0x01, 0x04, 0x00, 0xB4, 0x04, 0x9E,
+                               0x7A, 0x01, 0xF4, 0x40, 0xF4]),
+                "regs_initial": {0: 0},
+                "regs_expected": {0: 0x0402},
+                "expected_eip": 12,
+            },
+            {
+                "name": "lazy PF: POPFD's PF wins over the last result (SETP = 0)",
+                # MOV AL,3 ; ADD AL,0 (PF=1) ; PUSH 2 ; POPFD ; SETP BL ; HLT
+                "code": bytes([0xB0, 0x03, 0x04, 0x00, 0x6A, 0x02, 0x9D,
+                               0x0F, 0x9A, 0xC3, 0xF4]),
+                "regs_initial": {0: 0, 3: 0xFF, 4: 0x3800},
+                "regs_expected": {3: 0},
+                "expected_eip": 11,
+            },
+            {
+                "name": "lazy PF: JP straight after an ALU op",
+                # MOV AL,3 ; ADD AL,0 ; JP +1 ; HLT ; INC EAX ; HLT
+                "code": bytes([0xB0, 0x03, 0x04, 0x00, 0x7A, 0x01, 0xF4, 0x40, 0xF4]),
+                "regs_initial": {0: 0},
+                "regs_expected": {0: 4},
+                "expected_eip": 9,
+            },
+            {
+                "name": "lazy PF: the FLAGS an interrupt pushes carry PF",
+                # IVT[0] = 0000:06EB as in the #DE arms. MOV AL,3 ; ADD AL,0 ;
+                # INT 0 -> POP AX ; POP AX ; POP AX (FLAGS) ; AND AX,4 ; HLT
+                "code": bytes([0xEB, 0x06, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90,
+                               0xB0, 0x03, 0x04, 0x00, 0xCD, 0x00, 0xF4]),
+                "mode": 16,
+                "segs_initial": {"SS": 0x0000},
+                "ram_setup": [(0x6EB, bytes([0x58, 0x58, 0x58, 0x25, 0x04, 0x00, 0xF4]))],
+                "regs_initial": {0: 0, 4: 0x3800},
+                "regs_expected": {0: 4},
+                "expected_eip": 0x6F2,
+            },
             {
                 "name": "IDIV r32 with a negative 64-bit dividend",
                 # IDIV ECX ; HLT -- -0x1_00000000 / 0x100 = -0x1000000 r 0

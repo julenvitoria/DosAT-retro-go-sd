@@ -94,6 +94,13 @@ struct X86CPUState {
     uint32_t eflags;
     uint32_t idtr_base;
     uint16_t idtr_limit;
+    /* THE LAZY PARITY FLAG (cpu_exec_handlers.S, X86_PF). While the
+       interpreter runs, EFLAGS.PF is NOT kept in R11: it is the even parity of
+       this byte, which every flag-setting instruction stores its result's low
+       byte into. PF is put into the flags word wherever the word leaves R11
+       (PF_TO_R11) and this byte is rebuilt wherever one comes in
+       (PF_FROM_R11). Lives in the padding after idtr_limit: the layout is unchanged. */
+    uint8_t  pf_src;
     X86CPUSeg segs[6];
     
     // 386 System Registers

@@ -557,6 +557,7 @@ L(HANDLE_INTERRUPT):
     TST.W R12, #1
     BNE.W L(INT_PMODE)
 
+    PF_TO_R11 R3
     PUSH_V R11, R3, R12            @ FLAGS
     LDRH.W R0, [R8, #SEG_CS_SEL]
     PUSH_V R0, R3, R12             @ CS
@@ -639,6 +640,7 @@ L(HANDLE_INTERRUPT):
  * Nothing is guessed here: if it does, this is the line to change.
  */
 L(INT_PMODE):
+    PF_TO_R11 R3
     LDR.W R3, [R8, #SEG_CS_BASE]
     SUB.W R3, R10, R3
     STR.W R3, [R8, #EIP_OFFSET]        @ the offset the frame must carry
@@ -650,6 +652,7 @@ L(INT_PMODE):
     BL x86_pmode_int_gate
     CBNZ R0, 1f
     LDR.W R11, [R8, #EFLAGS_OFFSET]
+    PF_FROM_R11 R3
     LDR.W R10, [R8, #EIP_OFFSET]
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R10, R3
@@ -691,6 +694,7 @@ OP .op_iret_CF
     MOVT R3, #:upper16:x86_iret_log
     STR R5, [R3, #4]
     POP_V R11, R3, R12             @ FLAGS
+    PF_FROM_R11 R3
     MOVW R3, #:lower16:x86_iret_log
     MOVT R3, #:upper16:x86_iret_log
     STR R11, [R3, #8]
@@ -721,6 +725,7 @@ OP .op_iret_CF
  * comes back from cpu->eflags, which the C side has masked by CPL.
  */
 L(IRET_PMODE):
+    PF_TO_R11 R0
     STR.W R11, [R8, #EFLAGS_OFFSET]
     MOV R0, R8
 #if OPSZ == 4
@@ -731,6 +736,7 @@ L(IRET_PMODE):
     BL x86_pmode_iret
     CBNZ R0, 1f
     LDR.W R11, [R8, #EFLAGS_OFFSET]
+    PF_FROM_R11 R3
     LDR.W R10, [R8, #EIP_OFFSET]
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R10, R3

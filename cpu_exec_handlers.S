@@ -23,14 +23,31 @@
  * conversion is a change to these macros, not to their ~30 call sites.
  * ------------------------------------------------------------------------ */
 
-/* PF = even parity of the low 8 bits of the result. Bits above 7 fold out of
-   bit 0 on their own, so no masking is needed. */
+/* PF = even parity of the low 8 bits of the result -- LAZY (2026-12-05).
+   The flag-setting instruction only STORES that byte (cpu->pf_src); R11 bit 2
+   is not kept while the interpreter runs. Whoever takes the flags word out of
+   R11 calls PF_TO_R11 first (PUSHF, LAHF, an interrupt's push, the P/NP
+   conditions, every store to cpu->eflags), and whoever loads a flags word
+   into R11 calls PF_FROM_R11 after (POPF, SAHF, IRET, every load of
+   cpu->eflags). MEASURED on the console, Doom E1M1, X86_PROFILE: the eager
+   five-instruction parity chain was ~2.0 of ~46 cycles a dispatch, 6-8 cycles
+   on every ALU/shift/INC/DEC, and 1.5 KB of ITCM. */
 .macro X86_PF res, t
-    EOR  \t, \res, \res, LSR #4
+    STRB.W \res, [R8, #CPU_PF_SRC]
+.endm
+.macro PF_TO_R11 t
+    LDRB.W \t, [R8, #CPU_PF_SRC]
+    EOR  \t, \t, \t, LSR #4
     EOR  \t, \t, \t, LSR #2
     EOR  \t, \t, \t, LSR #1
     MVN  \t, \t
     BFI  R11, \t, #2, #1
+.endm
+/* pf_src = !PF: 0 has even parity (PF=1), 1 has odd (PF=0). */
+.macro PF_FROM_R11 t
+    MVN  \t, R11, LSR #2
+    AND  \t, \t, #1
+    STRB.W \t, [R8, #CPU_PF_SRC]
 .endm
 
 /* SF/ZF from N/Z. LSR #30 puts Z at bit0 and N at bit1, which BFI drops
@@ -1134,6 +1151,7 @@ OP .op_cdq_99
     B.W .fetch_decode_loop
 
 OP .op_pushfd_9C
+    PF_TO_R11 R3
     PUSH_V R11, R4, R12
     B.W .fetch_decode_loop
 
@@ -1144,6 +1162,7 @@ OP .op_popfd_9D
 #else
     MOV.W R11, R3
 #endif
+    PF_FROM_R11 R4
     B.W .fetch_decode_loop
 
 OP_AGNOSTIC .op_mov_al_moffs8_A0
@@ -2774,11 +2793,13 @@ L(COND_9):
 L(COND_A):
     CMP R2, #10
     BNE.N L(COND_B)
+    PF_TO_R11 R3
     UBFX R3, R11, #2, #1
     BX LR
 L(COND_B):
     CMP R2, #11
     BNE.N L(COND_C)
+    PF_TO_R11 R0
     UBFX R0, R11, #2, #1
     EOR.W R3, R0, #1
     BX LR
@@ -3444,9 +3465,11 @@ L(DO_OUT_V):
 OP_AGNOSTIC .op_sahf_9E
     LDRB.W R3, [R8, #(REG_EAX + 1)]
     BFI R11, R3, #0, #8
+    PF_FROM_R11 R3
     B.W .fetch_decode_loop
 
 OP_AGNOSTIC .op_lahf_9F
+    PF_TO_R11 R3
     UBFX R3, R11, #0, #8
     STRB.W R3, [R8, #(REG_EAX + 1)]
     B.W .fetch_decode_loop
@@ -4158,6 +4181,7 @@ L(POP_SREG):
    have been freed while the interrupt ran, and its #GP handler is what
    copes with that on silicon. Same SS shadow as L(SET_SREG_PMODE). */
 L(POP_SREG_PM):
+    PF_TO_R11 R3
     STR.W R11, [R8, #EFLAGS_OFFSET]
     MOV R1, R0
     MOV R0, R8
@@ -4168,6 +4192,7 @@ L(POP_SREG_PM):
     BLO.W .fetch_decode_loop           @ 0: loaded
     BHI.N 2f                           @ >1: undeliverable, exit
     LDR.W R11, [R8, #EFLAGS_OFFSET]    @ 1: the fault was delivered
+    PF_FROM_R11 R3
     LDR.W R10, [R8, #EIP_OFFSET]
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R10, R3

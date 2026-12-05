@@ -672,6 +672,9 @@ x86_cpu_interp_asm:
     // Load cached x86 state
     LDR R10, [R8, #EIP_OFFSET]
     LDR R11, [R8, #EFLAGS_OFFSET]
+    MVN  R12, R11, LSR #2          @ PF_FROM_R11 (the macro is defined below)
+    AND  R12, R12, #1
+    STRB.W R12, [R8, #CPU_PF_SRC]
     LDR R12, [R8, #SEG_CS_BASE] // CS.base
     ADD R10, R10, R12
 
@@ -1324,6 +1327,7 @@ x86_cpu_interp_asm:
     LDR R12, [R8, #SEG_CS_BASE] // CS.base
     SUB R10, R10, R12
     STR R10, [R8, #EIP_OFFSET]
+    PF_TO_R11 R12
     STR R11, [R8, #EFLAGS_OFFSET]
     POP {R4-R11, PC}
 
