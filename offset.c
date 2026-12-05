@@ -99,6 +99,7 @@ int main(void)
     EMIT("CPU_SEAM_N",       offsetof(X86CPUState, seam_n));
     EMIT("CPU_CODE_K",       offsetof(X86CPUState, code_k));
     EMIT("CPU_CODE_END",     offsetof(X86CPUState, code_end));
+    EMIT("CPU_CODE_IP0",     offsetof(X86CPUState, code_ip0));
     EMIT("CPU_TABLE_BASE",       offsetof(X86CPUState, opcode_table_base));
     EMIT("CPU_SP_WRAP",          offsetof(X86CPUState, sp_wrap));
     EMIT("CPU_IO_EIP",           offsetof(X86CPUState, io_eip));

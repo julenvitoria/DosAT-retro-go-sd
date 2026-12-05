@@ -1228,9 +1228,41 @@ x86_cpu_interp_asm:
     .macro FETCH_SV dest
         LDRSH \dest, [R10], #2
     .endm
-    .macro JUMP_NEAR rel, t0, t1
+    .macro JUMP_HOST cand, t0
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \cand, \t0
+        CMP.W \t0, #0xFF0
+        ITT LS
+        MOVLS R10, \cand
+        BLS.W .fetch_decode_loop
     .endm
+    /* The 16-bit pass: the same window, AND the target's IP must still be
+       inside the 64 KB segment -- a granule that holds the segment's first or
+       last byte holds both sides of the wrap. code_ip0 is where IP 0 would be
+       under this k, so (cand - code_ip0) >> 16 is zero exactly when it is. */
+    .macro JUMP_NEAR rel, t0, t1
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        ADD.W \t1, R10, \rel
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \t1, \t0
+        CMP.W \t0, #0xFF0
+        BHI 93f
+        LDR.W \t0, [R8, #CPU_CODE_IP0]
+        SUB.W \t0, \t1, \t0
+        LSRS  \t0, \t0, #16
+        ITT EQ
+        MOVEQ R10, \t1
+        BEQ.W .fetch_decode_loop
+93:
+    .endm
+    /* \lin is a linear target; clobbers it. */
     .macro JUMP_LIN lin, t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        ADD.W \lin, \lin, \t0
+        JUMP_HOST \lin, \t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        SUB.W \lin, \lin, \t0
     .endm
     .macro LDS_V dest, ptr
         LDRSH \dest, [\ptr]
@@ -1372,6 +1404,10 @@ x86_cpu_interp_asm:
     SUB.W R12, R0, R12
     ADDW R12, R12, #0xFF1
     STR.W R12, [R8, #CPU_CODE_END]
+    LDR.W R12, [R8, #SEG_CS_BASE]
+    SUB.W R12, R10, R12            @ IP
+    SUB.W R12, R0, R12             @ where IP 0 would be, as a host address
+    STR.W R12, [R8, #CPU_CODE_IP0]
     MOV R10, R0
     B .dispatch_go
 

@@ -2589,8 +2589,12 @@ L(JCC_TAKEN):
     /* R10 is already past the displacement; it is the byte just below. Still
        inside the dispatched instruction, so CODE_PTR is sound here. */
     LDRSB.W R5, [R10, #-1]
+    /* rel == -7 may be the idle spin tested below, which is on the slow path
+       only: keep it there. */
+    CMN.W R5, #7
+    BEQ.N 92f
     JUMP_NEAR R5, R3, R12
-    EIP_LIN R12
+92: EIP_LIN R12
     ADD R10, R5
     EIP_WRAP
     /* A jump back over exactly ONE five-byte instruction may be a guest

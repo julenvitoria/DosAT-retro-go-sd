@@ -215,6 +215,10 @@ struct X86CPUState {
        x86_code_invalidate(), because the pointer R10 holds was made from the
        OLD entry. See CODE_PTR in cpu_exec.S. */
     uint32_t code_end;
+    /* Host address IP == 0 of CS would have under the current code_k; set by
+       the dispatch's fold. The 16-bit pass's in-granule jump uses it to prove
+       the target's IP did not wrap (JUMP_NEAR). Valid while code_end != 0. */
+    uint32_t code_ip0;
     uint8_t  code_buf[16];
     /* ---- PROTECTED MODE -------------------------------------------------
      *

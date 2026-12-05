@@ -7454,6 +7454,21 @@ static void code_seam_poke_prog(void)
                                                       0xA3, 0x40, 0, 0, 0, 0xF4}, 11);
         code_seam_emit(lo + 0x0D40, (const uint8_t[]){0xB8, 0x99, 0x99, 0, 0, 0xC3}, 6);
         break;
+    /* ---- the same window in a 16-BIT code segment (JUMP_NEAR's other body).
+       Payload: mov ax,imm16 / mov [40h],ax / hlt, seven bytes. */
+    case 10:                                 /* to 0xFF0 */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6E}, 2);
+        code_seam_emit(lo + 0x0FF0, (const uint8_t[]){0xB8, 0xAA, 0xAA, 0xA3, 0x40, 0, 0xF4}, 7);
+        break;
+    case 11:                                 /* to 0xFF1: must fold and stage */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6F}, 2);
+        code_seam_emit(lo + 0x0FF1, (const uint8_t[]){0xB8, 0xBB, 0xBB, 0xA3, 0x40, 0, 0xF4}, 7);
+        break;
+    case 12:                                 /* jnz backward, taken, in the granule */
+        code_seam_emit(lo + 0x0300, (const uint8_t[]){0xB8, 0xCC, 0xCC, 0xEB, 0x10}, 5);
+        code_seam_emit(lo + 0x0315, (const uint8_t[]){0x85, 0xC0, 0x75, 0xEC}, 4);   /* test ax,ax / jnz 0305h */
+        code_seam_emit(lo + 0x0305, (const uint8_t[]){0xA3, 0x40, 0, 0xF4}, 4);
+        break;
     default:                                 /* opcode is the last byte */
         seam_poke(lo + 0x0FFF, 0x89);        /* mov [disp16],ax        */
         seam_poke(lo + 0x1000, 0x06);        /* ModRM    -- NEIGHBOUR  */
@@ -7466,11 +7481,13 @@ static void code_seam_poke_prog(void)
 
 static void code_seam_test_run(void)
 {
-    static const uint16_t start_ip[10] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE,
-                                           0x0F80, 0x0F80, 0x0FE0, 0x0200, 0x1010, 0x0D00 };
-    static const uint16_t expect[10]   = { 0x5678, 0x1234, 0xABCD, 0x5678,
-                                           0x4444, 0x5555, 0x6666, 0x7777, 0x8888, 0x9999 };
-    uint32_t c = code_seam_case < 10 ? code_seam_case : 2;
+    static const uint16_t start_ip[13] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE,
+                                           0x0F80, 0x0F80, 0x0FE0, 0x0200, 0x1010, 0x0D00,
+                                           0x0F80, 0x0F80, 0x0300 };
+    static const uint16_t expect[13]   = { 0x5678, 0x1234, 0xABCD, 0x5678,
+                                           0x4444, 0x5555, 0x6666, 0x7777, 0x8888, 0x9999,
+                                           0xAAAA, 0xBBBB, 0xCCCC };
+    uint32_t c = code_seam_case < 13 ? code_seam_case : 2;
 
     for (uint32_t i = 0; i < 16; i++)
         code_seam_r[i] = 0;
@@ -7510,7 +7527,7 @@ static void code_seam_test_run(void)
         cpu_state_dtcm.segs[i].base  = (uint32_t)SEAM_SEG << 4;
     }
     cpu_state_dtcm.regs[0] = 0xABCD;   /* EAX -- case 2's stored value */
-    if (c >= 4) {                      /* the jump cases: a 32-bit code segment */
+    if (c >= 4 && c <= 9) {            /* the jump cases: a 32-bit code segment */
         cpu_state_dtcm.segs[X86_CPU_SEG_CS].flags |= 0x40;      /* D */
         cpu_state_dtcm.regs[4] = 0x0800;                        /* ESP, case 9 */
     }

@@ -96,6 +96,9 @@ JUMP_CASES = (
     (7, "jmp rel32 backward to offset 0",                     False),
     (8, "jmp rel32 backward out of the high granule",         False),
     (9, "call rel32 / ret inside the granule",                False),
+    (10, "16-bit: jmp rel8 to offset 0FF0h",                  True),   # its next insn, at 0FF3h
+    (11, "16-bit: jmp rel8 to offset 0FF1h: must stage",      True),
+    (12, "16-bit: jnz backward inside the granule",           False),
 )
 
 
@@ -161,7 +164,7 @@ def code_seam(b, syms, negative):
             ok &= good
     if negative:
         return ok
-    print("jumps through the host code pointer, 32-bit code segment:")
+    print("jumps through the host code pointer (cases 4-9 32-bit, 10-12 16-bit):")
     for case, name, must_stage in JUMP_CASES:
         r = run_code_arm(b, syms, case)
         if r is None:
