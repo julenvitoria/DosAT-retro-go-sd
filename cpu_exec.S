@@ -615,6 +615,27 @@
         LDR  \c, [\b, #8]
         ADD  \c, \c, #1
         STR  \c, [\b, #8]
+        /* Cycle HISTOGRAM of one watched slot (x86_prof_hist[0], set from the
+           probe): bins of 4 cycles, the last one open. A mean cannot tell a
+           handler that is uniformly slow from one that is fast with a tail of
+           cache misses; the shape can. \a still holds the delta. */
+        LDR  \b, [\base]                 @ the slot that just ended
+        MOVW \c, #:lower16:x86_prof_hist
+        MOVT \c, #:upper16:x86_prof_hist
+        LDR  \base, [\c]
+        CMP  \b, \base
+        BNE  97f
+        LSR  \a, \a, #2
+        CMP  \a, #126
+        IT   HI
+        MOVHI \a, #126
+        ADD  \c, \c, \a, LSL #2
+        LDR  \b, [\c, #4]
+        ADD  \b, \b, #1
+        STR  \b, [\c, #4]
+97:     MOVW \base, #:lower16:x86_profile_ptr
+        MOVT \base, #:upper16:x86_profile_ptr
+        LDR  \base, [\base]
         ADD  \a, \idx, #\bias
         STR  \a, [\base]                 @ this dispatch's slot
         MOVW \c, #:lower16:DWT_CYCCNT_ADDR

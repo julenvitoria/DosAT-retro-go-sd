@@ -9,6 +9,11 @@ uint32_t *x86_profile_ptr;
 
 #if X86_PROFILE
 
+/* [0] = the slot to histogram (opcode byte, +256 for 0F xx; write it from the
+   probe), [1..127] = dispatch-to-dispatch cycle deltas in bins of 4, the last
+   bin open. Zero the bins from the probe before a window. See PROF_DISPATCH. */
+uint32_t x86_prof_hist[128] = { 0x8B };
+
 /* Bare-metal harness (tier 1): DTCM is a load target, so the block is a plain
    section placement. The packed core has no such section -- DTCM there is a
    firmware bump pool -- and passes a block in instead. */
