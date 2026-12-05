@@ -721,7 +721,14 @@ static uint32_t tick_phase_plan(uint32_t first, uint32_t left, uint32_t per,
     return n;
 }
 volatile uint32_t guest_ticks = 0;          /* ticks handed to the guest     */
-volatile uint32_t x86_clock_held_ms = 0;    /* card time kept off the tick clocks */
+volatile uint32_t x86_clock_held_ms = 0;
+/* 1 = EVERY blocked ms is kept off the tick clocks, so they advance by what the
+   guest lived and no more; 0 = the older rule (twice the excess of blocked over
+   CPU time). Dark Forces entering mission 1, health on arrival, no probe
+   contact during the load (console, 2026-12-05): old rule 068 000 100 000 093;
+   every ms held, with the flash reads and the whole fault service counted as
+   blocked, 100 100 100 070 093 / 075 100 100 089 100 100. A probe can write 0. */
+volatile uint32_t x86_clock_hold_all = 1;    /* card time kept off the tick clocks */
 volatile uint32_t guest_ticks_dropped = 0;  /* owed but refused (see above)  */
 volatile uint32_t guest_tick_irq_lost = 0;  /* tick IRQ the 1-deep slot ate  */
 volatile uint32_t guest_tick_divisor = 65536; /* PIT ch0 divisor in force    */
@@ -2548,6 +2555,7 @@ static uint8_t ft_hot[FT_PAGES];             /* not valid: card reads since the
                                                 last store. valid: its blob.    */
 static uint32_t ft_gap_ms, ft_look_ms;
 static uint8_t ft_caps_n;                    /* writes this launch: each doubles the wait for the next */
+volatile uint32_t ft_us_read;                /* time in those reads (in io_block_us too) */
 volatile uint32_t x86_ft_reads;              /* pages served from flash         */
 volatile uint32_t x86_ft_matched;            /* stores that proved a flash page */
 volatile uint32_t x86_ft_pages;              /* pages in all blobs in use       */
@@ -2847,9 +2855,18 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
             uint32_t i = 0;
             while (i < np && ft_is_valid(pg + i)) i++;
             if (i == np) {
+                /* TIMED, AND CHARGED AS BLOCKED TIME like a card read. A page
+                   out of the flash is ~60 k cycles of memcpy the guest did not
+                   live, and a mission start pulls ~2,000 of them a second:
+                   Dark Forces ran at a tenth of its speed there with the tick
+                   clocks held for the card's share only, integrated gravity
+                   over the difference and arrived at health 068/000, shield
+                   untouched (console, 2026-12-05, 4 entries of 5). */
+                const uint32_t t0 = DWT_CYCCNT;
                 for (i = 0; i < np; i++)
                     memcpy((uint8_t *)dst + (i << 12), ft_page(ft_hot[pg + i], pg + i), 4096u);
                 x86_ft_reads += np;
+                pgf_acc(&ft_us_read, NULL, DWT_CYCCNT - t0);
                 return 0;
             }
         }
@@ -6519,7 +6536,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             {
                 uint32_t io_ms = guest_io_us / 1000u;
                 uint32_t cpu_ms = guest_cpu_us() / 1000u;
-                uint32_t cut = io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
+                uint32_t cut = x86_clock_hold_all ? io_ms : io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
                 if (cut > io_ms)
                     cut = io_ms;
                 if (cut > tdt + tstall)

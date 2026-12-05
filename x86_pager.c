@@ -1528,7 +1528,36 @@ uint32_t x86_pager_direct_hit(uint32_t bad, int write)
     return x86_pager_fault((page << X86_PG_SHIFT) | (bad & (X86_PG_SIZE - 1u)), 1);
 }
 
+/* THE WHOLE FAULT IS TIME THE GUEST DID NOT LIVE, not only its card or flash
+   read: eviction, the hash, the fold work are another ~20 k cycles each, and a
+   mission start takes ~2,000 faults a second. Whatever of the service was not
+   already charged to io_block_us by a read or a write is charged here, so the
+   tick clocks (src/main.c, "THE GUEST'S CLOCK DOES NOT OUTRUN THE GUEST") see
+   all of it. Dark Forces, 2026-12-05: with the reads alone 3 entries of 5
+   arrived at health 100, the others at 070 and 093. */
+/* Weak: src/main.c owns it; the bare-metal tests have no frame loop. */
+__attribute__((weak)) volatile uint32_t io_block_us;
+extern volatile uint32_t x86_disk_cycles_per_us;
+volatile uint32_t x86_pg_fault_us;          /* fault service not spent in I/O */
+static uint32_t pager_fault_inner(uint32_t lin, int write);
 uint32_t x86_pager_fault(uint32_t lin, int write)
+{
+    const uint32_t t0 = *(volatile uint32_t *)0xE0001004u;   /* DWT_CYCCNT */
+    const uint32_t io0 = io_block_us;
+    const uint32_t r = pager_fault_inner(lin, write);
+    const uint32_t per = x86_disk_cycles_per_us;
+    if (per) {
+        const uint32_t us = (*(volatile uint32_t *)0xE0001004u - t0) / per;
+        const uint32_t io = io_block_us - io0;
+        if (us > io) {
+            x86_pg_fault_us += us - io;
+            io_block_us += us - io;
+        }
+    }
+    return r;
+}
+
+static uint32_t pager_fault_inner(uint32_t lin, int write)
 {
     uint32_t page = lin >> X86_PG_SHIFT;
 
