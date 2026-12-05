@@ -1097,6 +1097,43 @@ x86_cpu_interp_asm:
     .macro EIP_ADV_V
         ADD.W R10, R10, #4            @ v-size immediate consumed
     .endm
+    /* A v-size immediate, fetched and stepped over in one load. */
+    .macro FETCH_V dest
+        LDR \dest, [R10], #4
+    .endm
+    .macro FETCH_SV dest
+        LDR \dest, [R10], #4
+    .endm
+    /* A JUMP THAT STAYS IN THE GRANULE needs no fold: \cand is the target's
+       host pointer (R10 + rel, or linear target + code_k). Taken only when it
+       is at granule offset <= 0xFF0 of the granule code_end describes, so the
+       dispatch's own proof holds for it; code_end == 0 makes the window test
+       fail by construction (the "start" is then 0xFFFFF00F and no host pointer
+       is within 0xFF0 of it). Falls through, R10 untouched, when the jump
+       leaves the granule. 32-BIT PASS ONLY: a 16-bit IP wraps inside the
+       segment, and a granule that holds the segment's first or last byte can
+       hold both sides of that wrap. */
+    .macro JUMP_HOST cand, t0
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \cand, \t0
+        CMP.W \t0, #0xFF0
+        ITT LS
+        MOVLS R10, \cand
+        BLS.W .fetch_decode_loop
+    .endm
+    .macro JUMP_NEAR rel, t0, t1
+        ADD.W \t1, R10, \rel
+        JUMP_HOST \t1, \t0
+    .endm
+    /* \lin is a linear target; clobbers it. */
+    .macro JUMP_LIN lin, t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        ADD.W \lin, \lin, \t0
+        JUMP_HOST \lin, \t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        SUB.W \lin, \lin, \t0
+    .endm
     /* Signed v-size immediate: branch displacements are signed, so the 16-bit
        form must sign-extend. LD_V uses LDRH and would turn every backward
        jump into a forward one. */
@@ -1150,6 +1187,11 @@ x86_cpu_interp_asm:
     .purgem LDREG_V
     .purgem STREG_V
     .purgem EIP_ADV_V
+    .purgem FETCH_V
+    .purgem FETCH_SV
+    .purgem JUMP_HOST
+    .purgem JUMP_NEAR
+    .purgem JUMP_LIN
     .purgem LDS_V
     .purgem EIP_WRAP
     .purgem SP_DEC
@@ -1183,6 +1225,16 @@ x86_cpu_interp_asm:
     .endm
     .macro EIP_ADV_V
         ADD.W R10, R10, #2
+    .endm
+    .macro FETCH_V dest
+        LDRH \dest, [R10], #2
+    .endm
+    .macro FETCH_SV dest
+        LDRSH \dest, [R10], #2
+    .endm
+    .macro JUMP_NEAR rel, t0, t1
+    .endm
+    .macro JUMP_LIN lin, t0
     .endm
     .macro LDS_V dest, ptr
         LDRSH \dest, [\ptr]

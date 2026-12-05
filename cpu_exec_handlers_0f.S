@@ -3,9 +3,7 @@ OP .op_0f_0F
        in R3 so R2 keeps pointing at the record -- the two-byte opcodes that
        take a ModRM still need its decoder pointer. */
     LDR.W R3, [R2, #REC_TABLE_0F]
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD R10, R10, #1
+    LDRB R1, [R10], #1
 #if X86_PROFILE
     /* Second dispatch of a two-byte opcode, so it CLOSES slot 0x0F (the escape
        fetch itself) and opens slot 256+n. R2 and R3 must survive -- the record
@@ -51,9 +49,7 @@ L(opcode_0f_dispatch_target):
  * The operand is a 16-bit selector however the operand size is set, for every
  * member of the group. */
 OP .op_0f_00
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     UBFX R3, R1, #3, #3
     CMP R3, #0
     BNE.N 1f
@@ -246,9 +242,7 @@ OP .op_0f_lsl_03
     /* R0 carries 0x0F02 or 0x0F03 from the two-byte dispatch and DECODE_MODRM
        does not clobber it (R2-R5 only), so bit 0 of R0 IS the LAR/LSL choice
        and nothing has to be stashed across the walk. */
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192
     BLO.W L(OP_LAR_MEM)
     AND.W R5, R1, #7
@@ -317,9 +311,7 @@ OP_AGNOSTIC .op_0f_clts_06
     B.W .fetch_decode_loop
 
 OP .op_0f_01
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     /* SMSW (/4) is decided BEFORE the ModRM walk, because it is the one member
      * of this group with a REGISTER form -- `0F 01 E0`, SMSW AX, which is what
      * a Microsoft/Borland C startup issues to read CR0.EM before it probes for
@@ -519,9 +511,7 @@ OP .op_into_CE
     B.N L(HANDLE_INTERRUPT)
 
 OP .op_int_imm8_CD
-    CODE_PTR R4
-    LDRB R4, [R4, #0]
-    ADD.W R10, R10, #1
+    LDRB R4, [R10], #1
     B.N L(HANDLE_INTERRUPT)
 L(raise_gp_fault):
     MOV.W R4, #13
@@ -762,12 +752,11 @@ L(IRET_PMODE):
    jumped by a number assembled out of the following instruction. */
 OP .op_0f_jcc_rel32
     UBFX R2, R1, #0, #4
-    CODE_PTR R4
-    LDS_V R4, R4
-    EIP_ADV_V
+    FETCH_SV R4
     BL L(EVAL_COND)
     CMP R3, #1
     BNE.W .fetch_decode_loop
+    JUMP_NEAR R4, R3, R12
     EIP_LIN R12
     ADD R10, R4
     EIP_WRAP
@@ -779,9 +768,7 @@ OP .op_0f_jcc_rel32
    symbol, which tied the address size to the operand size. */
 OP .op_0f_setcc
     AND.W R5, R1, #15              @ cond -- R1 is about to become the ModRM
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_SETCC_MEM)
     MOV R2, R5
@@ -878,9 +865,7 @@ OP_AGNOSTIC .op_0f_cpuid_A2
  * to tell a 386 from a 486 from a 586 -- and it was the title's SECOND wall,
  * three instructions after the x87 detection. */
 OP .op_0f_ba
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     UBFX R3, R1, #3, #3
     CMP R3, #4
     BLO.W .exit_loop
@@ -890,9 +875,7 @@ OP .op_0f_ba
     MOV.W R4, R4, LSL #2
     REGS_BIAS R4
     LDREG_V R5, R4
-    CODE_PTR R3
-    LDRB R3, [R3, #0]
-    ADD.W R10, R10, #1
+    LDRB R3, [R10], #1
     AND.W R3, R3, #(OPSZ * 8 - 1)
     LSR.W R12, R5, R3
     BFI R11, R12, #0, #1           @ CF = the bit as it was
@@ -916,9 +899,7 @@ OP .op_0f_ba
 L(BTGRP_MEM):
     LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
     BLX R12
-    CODE_PTR R3                    @ the imm8 comes AFTER the displacement
-    LDRB R3, [R3, #0]
-    ADD.W R10, R10, #1
+    LDRB R3, [R10], #1
     AND.W R3, R3, #(OPSZ * 8 - 1)
     UBFX R12, R1, #3, #3           @ R1 survives DECODE_MODRM; R2-R5 do not
     CMP R12, #4
@@ -999,9 +980,7 @@ OP .op_0f_btr_B3
 OP .op_0f_btc_BB
     MOV.W R0, #3
 L(BTSTR):
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     UBFX R3, R1, #3, #3            @ Gv -- the bit offset, SIGNED
     LSL.W R3, R3, #2
     REGS_BIAS R3
@@ -1086,9 +1065,7 @@ OP .op_0f_bsf_BC
 OP .op_0f_bsr_BD
     MOV.W R0, #1
 L(BSFR):
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(BSFR_MEM)
     AND.W R3, R1, #7
@@ -1156,9 +1133,7 @@ OP .op_0f_shld_cl_A5
 OP .op_0f_shrd_cl_AD
     MOV.W R0, #1
 L(DSH):
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(DSH_MEM)
     AND.W R4, R1, #7
@@ -1179,9 +1154,7 @@ L(DSH_SRC):
     LDREG_V R5, R5
     TST.W R0, #2
     BEQ.N 1f
-    CODE_PTR R12                   @ the imm8 comes AFTER the displacement
-    LDRB R12, [R12, #0]
-    ADD.W R10, R10, #1
+    LDRB R12, [R10], #1
     B.N 2f
 1:  LDRB.W R12, [R8, #(CPU_REGS + 4)]   @ CL
 2:  ANDS R12, R12, #31
@@ -1251,9 +1224,7 @@ OP_AGNOSTIC .op_0f_mov_r32_cr_20
 OP_AGNOSTIC .op_0f_mov_cr_r32_22
     MOV.W R4, #1
 L(OP_0F_CR):
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     AND.W R2, R1, #7               @ the r32
     MOV.W R2, R2, LSL #2
     REGS_BIAS R2
@@ -1296,9 +1267,7 @@ L(OP_0F_CR):
     B.W .fetch_decode_loop
 
 OP .op_0f_movzx_gv_eb
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_MOVZX_GV_EB_MEM)
     AND.W R4, R1, #7
@@ -1325,9 +1294,7 @@ L(OP_0F_MOVZX_GV_EB_WRITE):
     B.W .fetch_decode_loop
 
 OP .op_0f_movzx_gv_ew
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_MOVZX_GV_EW_MEM)
     AND.W R4, R1, #7
@@ -1353,9 +1320,7 @@ L(OP_0F_MOVZX_GV_EW_WRITE):
     B.W .fetch_decode_loop
 
 OP .op_0f_movsx_gv_eb
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_MOVSX_GV_EB_MEM)
     AND.W R4, R1, #7
@@ -1382,9 +1347,7 @@ L(OP_0F_MOVSX_GV_EB_WRITE):
     B.W .fetch_decode_loop
 
 OP .op_0f_movsx_gv_ew
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_MOVSX_GV_EW_MEM)
     AND.W R4, R1, #7
@@ -1435,9 +1398,7 @@ L(OP_0F_MOVSX_GV_EW_WRITE):
  * here -- that file belongs to another lane. docs/07 rows 69/6B still read
  * DEFECT. */
 OP .op_0f_imul_AF
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(IMULAF_MEM)
     AND.W R2, R1, #7
