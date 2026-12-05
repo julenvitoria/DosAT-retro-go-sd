@@ -735,6 +735,12 @@ L(ALU_EV_IMM8_83_MEM):
     MEM_TRAP_R R2
     LD_V R3, R2
 L(ALU_DISPATCH_EV_IMM8_83_SUBOP):
+.if PASS_16_BIT == 1
+    /* The sign-extended imm8 is a 16-bit operand here. ADC/SBB compute at full
+       width (X86_ADC_NARROW) and need both operands below 2^16, or the carry
+       out is wrong -- ADC SP,-30 read CF=0 (regform fuzz, 2026-12-05). */
+    UXTH R5, R5
+.endif
     UBFX R12, R1, #3, #3
 L(ALU_DISPATCH_EV_IMM8_83):
     TBH [PC, R12, LSL #1]
