@@ -400,22 +400,22 @@ static int fold_is_wrapped(uint32_t page)
 static void fold_install(uint32_t page, uint8_t *host)
 {
     if (!fold_is_wrapped(page))
-        guest_page_table_ptr[page] = FOLD_K(host, page);
+        guest_page_table_ptr[page] = FOLD_K(host, page); x86_code_invalidate();
     if (page < X86_HMA_PAGES && !x86_io.a20_open) {
         uint32_t a = X86_HMA_FIRST_PAGE + page;
         if (a < FOLD_ENTRIES)
-            guest_page_table_ptr[a] = FOLD_K(host, a);
+            guest_page_table_ptr[a] = FOLD_K(host, a); x86_code_invalidate();
     }
 }
 
 static void fold_clear(uint32_t page)
 {
     if (!fold_is_wrapped(page))
-        guest_page_table_ptr[page] = FOLD_INVALID;
+        guest_page_table_ptr[page] = FOLD_INVALID; x86_code_invalidate();
     if (page < X86_HMA_PAGES && !x86_io.a20_open) {
         uint32_t a = X86_HMA_FIRST_PAGE + page;
         if (a < FOLD_ENTRIES)
-            guest_page_table_ptr[a] = FOLD_INVALID;
+            guest_page_table_ptr[a] = FOLD_INVALID; x86_code_invalidate();
     }
 }
 
@@ -1476,7 +1476,7 @@ static void direct_unmap(uint32_t page)
                      >> X86_PG_SHIFT) & (DIRECT_SLOTS - 1u);
     if (direct_rev[slot] == page)
         direct_rev[slot] = DIRECT_NONE;
-    guest_page_table_ptr[page] = FOLD_INVALID;
+    guest_page_table_ptr[page] = FOLD_INVALID; x86_code_invalidate();
     pg_flags[page] &= (uint8_t)~PG_DIRECT;
     pg_hot[page] = 0;
 }
@@ -1594,7 +1594,7 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
             direct_rev[slot] = (uint16_t)page;
             pg_flags[page] |= PG_DIRECT;
             pg_hot[page] = 0;
-            guest_page_table_ptr[page] = FOLD_K((uint8_t *)(uintptr_t)fp, page);
+            guest_page_table_ptr[page] = FOLD_K((uint8_t *)(uintptr_t)fp, page); x86_code_invalidate();
             x86_pg_direct_maps++;
             return (uint32_t)(uintptr_t)fp + (lin & (X86_PG_SIZE - 1u));
         }

@@ -84,7 +84,7 @@ int x86_map_range(uint32_t guest, uint32_t bytes)
             continue;
         }
         memset(page, 0, PAGE_SIZE);
-        guest_page_table_ptr[idx] = FOLD_K(page, idx);
+        guest_page_table_ptr[idx] = FOLD_K(page, idx); x86_code_invalidate();
     }
     return failed;
 }
@@ -114,7 +114,7 @@ int x86_map_fixed(uint32_t guest, void *host, uint32_t bytes)
         uint32_t idx = first + i;
         if (idx >= FOLD_ENTRIES)
             return -1;
-        guest_page_table_ptr[idx] = FOLD_K((uint8_t *)host + i * PAGE_SIZE, idx);
+        guest_page_table_ptr[idx] = FOLD_K((uint8_t *)host + i * PAGE_SIZE, idx); x86_code_invalidate();
     }
     /* A plain mapping over the VGA aperture DISARMS the fold trap, because the
        trap IS a fold entry. The store hook would stay armed and the read latch
@@ -366,11 +366,11 @@ void x86_mem_wrap_1mb(void)
             break;
         uint32_t k = guest_page_table_ptr[i];
         if (k == FOLD_INVALID) {
-            guest_page_table_ptr[dst] = FOLD_INVALID;
+            guest_page_table_ptr[dst] = FOLD_INVALID; x86_code_invalidate();
             continue;
         }
         /* k is host - guest_index<<12, so re-bias it for this index. */
-        guest_page_table_ptr[dst] = k - ((dst - i) << FOLD_SHIFT);
+        guest_page_table_ptr[dst] = k - ((dst - i) << FOLD_SHIFT); x86_code_invalidate();
     }
     x86_a20_state = x86_io.a20_open ? 1u : 0u;
 }
@@ -388,7 +388,7 @@ void x86_a20_set(int open)
 void x86_unmap_all(void)
 {
     for (uint32_t i = 0; i < FOLD_ENTRIES; i++)
-        guest_page_table_ptr[i] = FOLD_INVALID;
+        guest_page_table_ptr[i] = FOLD_INVALID; x86_code_invalidate();
 }
 
 /*

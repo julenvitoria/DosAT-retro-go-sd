@@ -208,6 +208,13 @@ struct X86CPUState {
      * the buffer. Every fetch site then works unchanged, at one address in 273
      * as at the other 272. See cpu_exec.S's dispatch and x86_code_reloc(). */
     uint32_t code_k;
+    /* R10 IS A HOST POINTER (2026-12-05): linear EIP == R10 - code_k, always.
+       code_end is the host address at which the dispatch must fold again --
+       granule offset 0xFF1 of the granule R10 is in -- or 0 to force it at
+       the next instruction boundary. Whatever changes a fold entry calls
+       x86_code_invalidate(), because the pointer R10 holds was made from the
+       OLD entry. See CODE_PTR in cpu_exec.S. */
+    uint32_t code_end;
     uint8_t  code_buf[16];
     /* ---- PROTECTED MODE -------------------------------------------------
      *
@@ -546,6 +553,11 @@ int  x86_nor_attach(void *nor, uint32_t nor_bytes, void *ram, uint32_t ram_bytes
                     uint32_t first_page);
 uint32_t x86_nor_cow(uint32_t bad);   /* host-side pull-back; 0 = not NOR */
 void x86_nor_slow_r(uint32_t bad);
+/* The dispatch's own trap (an INSTRUCTION fetch): as _r, except that a
+   flash-tier page read in place is brought into a frame at once. Code runs
+   through a pointer for a whole granule now, so it would never collect the
+   hits that used to promote it, and would execute out of the flash. */
+void x86_nor_slow_x(uint32_t bad);
 void x86_nor_slow_w(uint32_t bad);
 void x86_nor_slow_rmw(uint32_t bad);
 extern volatile uint32_t x86_nor_attached, x86_nor_base_addr, x86_nor_bytes;
@@ -994,6 +1006,14 @@ extern volatile uint32_t x86_code_reloc_faults; /* bytes that would not fold  */
 /* Is a trapped pointer an aperture access, and what host address is it? */
 #define X86_FOLD_IS_VGA(bad)   ((uint32_t)(bad) >= X86_FOLD_VGA_MIN)
 #define X86_FOLD_VGA_HOST(bad) ((uint32_t)(bad) & ~X86_FOLD_VGA_TAG)
+/* A fold entry changed: the interpreter's code pointer may have been made
+   from the old one. Fold again at the next instruction boundary. */
+static inline void x86_code_invalidate(void)
+{
+    if (cpu_state_ptr)
+        cpu_state_ptr->code_end = 0;
+}
+
 /* Resolve `lin` through fold constant `k` the way the interpreter's trap stubs
    do, tag stripped. EVERY C-side walk of the fold table must use this: a raw
    `lin + k` over an aperture page yields 0xAxxxxxxx, which is not memory, and

@@ -553,6 +553,7 @@ L(raise_gp_fault):
     .thumb_func
 #endif
 L(HANDLE_INTERRUPT):
+    EIP_LIN R12                    @ the frame carries the linear EIP's offset
     LDR.W R12, [R8, #CPU_CR0]
     TST.W R12, #1
     BNE.W L(INT_PMODE)
@@ -607,7 +608,7 @@ L(HANDLE_INTERRUPT):
     POP {R0, LR}
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R0, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 /* ---------------------------------------------------------------------------
  * The PROTECTED-MODE arm. COLD and out of line, so the real-mode fall-through
@@ -656,7 +657,7 @@ L(INT_PMODE):
     LDR.W R10, [R8, #EIP_OFFSET]
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R10, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 1:  MOV.W R0, #X86_EXIT_GPF
     STR.W R0, [R8, #CPU_EXIT_REASON]
     LDR.W R0, [R8, #CPU_PMODE_ERR]
@@ -704,7 +705,7 @@ OP .op_iret_CF
     POP {R0, LR}
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R0, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 /* ---------------------------------------------------------------------------
  * IRET in PROTECTED MODE, same privilege. COLD and out of line.
@@ -740,7 +741,7 @@ L(IRET_PMODE):
     LDR.W R10, [R8, #EIP_OFFSET]
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R10, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 1:  MOV.W R0, #X86_EXIT_GPF
     STR.W R0, [R8, #CPU_EXIT_REASON]
     LDR.W R0, [R8, #CPU_PMODE_ERR]
@@ -766,8 +767,9 @@ OP .op_0f_jcc_rel32
     EIP_ADV_V
     BL L(EVAL_COND)
     CMP R3, #1
-    IT EQ
-    ADDEQ R10, R4
+    BNE.W .fetch_decode_loop
+    EIP_LIN R12
+    ADD R10, R4
     EIP_WRAP
     B.W .fetch_decode_loop
 

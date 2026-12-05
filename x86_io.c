@@ -692,7 +692,13 @@ void x86_idle_spin(uint32_t lin)
        staged it (granule offset > 0xFF0): keep all seven bytes below that. */
     if ((lin & 0xFFFu) > 0xFEBu)
         return;
-    const uint8_t *p = (const uint8_t *)x86_fold_ptr(lin, cpu_state_ptr->code_k);
+    /* The caller has already turned R10 into the linear EIP (code_k is 0 by
+       then), so fold `lin` here. Plain RAM or a flash page read in place; an
+       unmapped page or the aperture is simply not this loop. */
+    uint32_t hp = lin + guest_page_table_ptr[(lin >> FOLD_SHIFT) & 0xFFFu];
+    if (hp >= 0x80000000u && (hp < 0x90000000u || hp >= 0xA0000000u))
+        return;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)hp;
     if (!(((p[0] == 0xF6u && p[1] == 0x06u) || (p[0] == 0x80u && p[1] == 0x3Eu))
           && (p[5] == 0x74u || p[5] == 0x75u) && p[6] == 0xF9u))
         return;

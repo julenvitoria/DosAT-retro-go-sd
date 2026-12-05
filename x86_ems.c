@@ -158,7 +158,7 @@ static void ems_unmap_window(uint32_t w)
         if (frame_taken)
             guest_page_table_ptr[(X86_EMS_FRAME_LIN >> 12)
                                  + w * X86_EMS_SUBPAGES + s]
-                = frame_idle_fold[w * X86_EMS_SUBPAGES + s];
+                = frame_idle_fold[w * X86_EMS_SUBPAGES + s]; x86_code_invalidate();
     }
     win_handle[w] = 0;
     win_lpage[w] = EMS_NO_PAGE;
@@ -185,14 +185,14 @@ static int ems_map_window(uint32_t w, uint16_t handle, uint16_t lpage,
                 if (x86_ems_pinned_pages)
                     x86_ems_pinned_pages--;
                 guest_page_table_ptr[first + u] =
-                    frame_idle_fold[w * X86_EMS_SUBPAGES + u];
+                    frame_idle_fold[w * X86_EMS_SUBPAGES + u]; x86_code_invalidate();
             }
             x86_ems_map_fails++;
             return -1;
         }
         x86_pin_pages(back + s, 1);
         x86_ems_pinned_pages++;
-        guest_page_table_ptr[first + s] = FOLD_K(host, first + s);
+        guest_page_table_ptr[first + s] = FOLD_K(host, first + s); x86_code_invalidate();
     }
     /* The live-pointer ring saw four x86_guest_ptr() calls above. Those
        pointers do not outlive this function -- the fold entries do, and they

@@ -1438,7 +1438,7 @@ OP .op_ret_C3
     POP_V R4, R0, R12
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R4, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 OP .op_ret_imm16_C2
     CODE_PTR R5
@@ -1450,7 +1450,7 @@ OP .op_ret_imm16_C2
     ADD R4, R5
     SP_WRAP R4, R12
     STR.W R4, [R8, #REG_ESP]
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 OP .op_leave_C9
     LDR.W R3, [R8, #REG_EBP]
@@ -2459,6 +2459,7 @@ OP .op_call_rel32_E8
     CODE_PTR R5
     LDS_V R5, R5                   @ displacement is SIGNED
     EIP_ADV_V
+    EIP_LIN R12
     /* Push IP, not the linear EIP: R10 carries CS.base folded in, and the
        stack must hold the segment-relative offset or the matching RET lands
        CS.base too far along. */
@@ -2473,6 +2474,7 @@ OP .op_jmp_rel32_E9
     CODE_PTR R5
     LDS_V R5, R5                   @ displacement is SIGNED
     EIP_ADV_V
+    EIP_LIN R12
     ADD R10, R10, R5
     EIP_WRAP
     B.W .fetch_decode_loop
@@ -2481,6 +2483,7 @@ OP_AGNOSTIC .op_jmp_rel8_EB
     CODE_PTR R5
     LDRSB.W R5, [R5]
     ADD.W R10, R10, #1
+    EIP_LIN R12
     ADD R10, R5
     B.W .fetch_decode_loop
 
@@ -2633,6 +2636,7 @@ L(GRP5_DEC):
     VGA_ST_V R3, R2, R12
     B.W .fetch_decode_loop
 L(GRP5_CALL):
+    EIP_LIN R4
     LDR.W R4, [R8, #SEG_CS_BASE]
     SUB.W R5, R10, R4              @ return address, as an offset
     ADD.W R10, R3, R4
@@ -2641,7 +2645,7 @@ L(GRP5_CALL):
 L(GRP5_JMP):
     LDR.W R4, [R8, #SEG_CS_BASE]
     ADD.W R10, R3, R4
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 L(GRP5_PUSH):
     PUSH_V R3, R4, R12
     B.W .fetch_decode_loop
@@ -2701,6 +2705,7 @@ L(JCC_TAKEN):
        inside the dispatched instruction, so CODE_PTR is sound here. */
     CODE_PTR R5
     LDRSB.W R5, [R5, #-1]
+    EIP_LIN R12
     ADD R10, R5
     EIP_WRAP
     /* A jump back over exactly ONE five-byte instruction may be a guest
@@ -2726,6 +2731,7 @@ OP .op_jcc_rel8_7X
     BL L(EVAL_COND)
     CMP R3, #1
     BNE.W .fetch_decode_loop
+    EIP_LIN R12
     ADD R10, R5
     EIP_WRAP
     B.W .fetch_decode_loop
@@ -3009,7 +3015,7 @@ OP .op_retf_CB
     POP {R4, LR}
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R4, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 OP .op_retf_imm16_CA
     /* RETF imm16. It popped CS and discarded it -- the same defect CB had --
@@ -3033,7 +3039,7 @@ OP .op_retf_imm16_CA
     ADD R4, R5
     SP_WRAP R4, R12
     STR.W R4, [R8, #REG_ESP]
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 OP_AGNOSTIC .op_aam_D4
     CODE_PTR R5
@@ -3317,6 +3323,7 @@ OP .op_jcxz_E3
     BEQ.N L(LOOP_TAKEN)
     B.W .fetch_decode_loop
 L(LOOP_TAKEN):
+    EIP_LIN R12
     ADD R10, R5
     EIP_WRAP
     B.W .fetch_decode_loop
@@ -3412,7 +3419,8 @@ OP_AGNOSTIC .op_in_al_imm8_E4
 L(DO_IN_B):
     CHECK_IOPL R2, R3
     MOV.W R1, #1
-    STR.W R10, [R8, #CPU_IO_EIP]   @ next insn, for x86_retrace_skip()
+    EIP_GET R3
+    STR.W R3, [R8, #CPU_IO_EIP]    @ next insn (LINEAR), for x86_retrace_skip()
     BL x86_port_read
     STRB.W R0, [R8, #REG_EAX]
     B.W .fetch_decode_loop
@@ -3625,6 +3633,7 @@ L(DIVIDE_ERROR):
        that was: x86_div_fault_eip() recovers it (x86_cpu.c, with the Dark
        Forces freeze that found this). Cold; every path here leaves, so LR is
        free, and R6/R8-R11 are callee-saved. */
+    EIP_LIN R0
     MOV R0, R10
 #if NSH
     MOV.W R1, #1
@@ -4186,7 +4195,7 @@ L(POP_SREG_PM):
     MOV R1, R0
     MOV R0, R8
     MOV.W R2, #OPSZ
-    MOV R3, R10
+    EIP_GET R3
     BL x86_pmode_pop_sreg
     CMP R0, #1
     BLO.W .fetch_decode_loop           @ 0: loaded
@@ -4196,7 +4205,7 @@ L(POP_SREG_PM):
     LDR.W R10, [R8, #EIP_OFFSET]
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R10, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 2:  MOV.W R0, #X86_EXIT_GPF
     STR.W R0, [R8, #CPU_EXIT_REASON]
     LDR.W R0, [R8, #CPU_PMODE_ERR]
@@ -4218,6 +4227,7 @@ L(FAR_IMM):
     CODE_PTR R3
     LDRH R5, [R3, #0]              @ new selector
     ADD.W R10, R10, #2
+    EIP_LIN R3
     CMP R0, #0
     BEQ.N L(FAR_SET)
     /* CALL: push the RETURN CS:IP, which is the state before the transfer. */
@@ -4235,7 +4245,7 @@ L(FAR_SET):
     POP {R4}
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R4, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 /* ===========================================================================
  * REP (F3) / REPNE (F2).
@@ -4363,8 +4373,8 @@ L(FAR_SET):
        own first string op repeat. Both slow paths clear it; the prefix re-arms. */
 3:  MOV.W R3, #0
     STR.W R3, [R8, #CPU_REP_ACTIVE]
-    LDR.W R10, [R8, #CPU_REP_RESUME]   @ rewind to the prefix
-    B.W .fetch_decode_loop
+    LDR.W R10, [R8, #CPU_REP_RESUME]   @ rewind to the prefix (LINEAR)
+    B.W .fetch_new_eip
 9:  MOV.W R3, #0
     STR.W R3, [R8, #CPU_REP_ACTIVE]
 1:  B.W .fetch_decode_loop
@@ -4471,6 +4481,8 @@ L(REP_ONE):
     CMP R6, R8
     IT NE
     SUBNE R3, R3, #1               @ a segment override before the REP
+    LDR.W R12, [R8, #CPU_CODE_K]
+    SUB.W R3, R3, R12              @ kept LINEAR: the batch can move the fold
     STR.W R3, [R8, #CPU_REP_RESUME]
     /* The batch re-entry point, taken from the LIVE dispatch table with the
        opcode still in R0, so it is by construction the same handler the fetch
@@ -4546,6 +4558,7 @@ L(GRP5_FAR_ENTRY):
     CMP R0, #0
     BEQ.N L(GRP5_FAR_SET)
     /* CALL: push the return CS:IP before switching. */
+    EIP_LIN R3
     LDRH.W R3, [R8, #SEG_CS_SEL]
     PUSH_V R3, R0, R12
     LDR.W R3, [R8, #SEG_CS_BASE]
@@ -4558,5 +4571,5 @@ L(GRP5_FAR_SET):
     POP {R4, LR}
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R4, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
