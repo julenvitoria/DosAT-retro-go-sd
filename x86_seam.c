@@ -296,6 +296,9 @@ void x86_seam_sync(uint32_t lin)
     seam_slot[n].page  = page;
     seam_slot[n].slack = slack;
     cpu_state_ptr->seam_n = n + 1u;
+    /* The flush is taken on the dispatch's FOLD path now, not on every
+       instruction: force that path at the next boundary. */
+    cpu_state_ptr->code_end = 0;
     x86_seam_syncs++;
 }
 

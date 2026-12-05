@@ -771,14 +771,10 @@ x86_cpu_interp_asm:
      * lives in the CPU context for exactly that -- a global would need a
      * literal pool inside .itcram_hot. It is placed above the PIT load so the
      * load-use shadow is not lengthened. */
-#if X86_SEAM_FIX
-    LDR R1, [R8, #CPU_SEAM_N]
-    CBZ R1, 95f
-    PUSH {R0-R3, R12, LR}
-    BL x86_seam_flush
-    POP {R0-R3, R12, LR}
-95:
-#endif
+    /* (2026-12-05) NOT HERE ANY MORE: x86_seam.c zeroes cpu->code_end when it
+       parks bytes in the slack, so the very next dispatch takes .code_refold,
+       and the flush is there -- and at .handle_pit_or_irq, which is reached
+       from the test just below, before the fold. */
     // Decrement PIT cycle counter and check for hardware interrupts
     LDR R1, [R8, #CPU_PIT_COUNTER] // pit_counter
     // R6 carries a POINTER to the active segment's descriptor, not a base
@@ -1293,6 +1289,14 @@ x86_cpu_interp_asm:
 // existing HANDLE_INTERRUPT reads 8-byte protected-mode gates and pushes 32-bit
 // frames unconditionally, which is wrong for real mode.
 .handle_pit_or_irq:
+#if X86_SEAM_FIX
+    LDR.W R1, [R8, #CPU_SEAM_N]    @ an interrupt's pushes come before the fold
+    CBZ R1, 95f
+    PUSH {R0-R3, R12, LR}
+    BL x86_seam_flush
+    POP {R0-R3, R12, LR}
+95:
+#endif
     LDR R1, [R8, #CPU_PIT_RELOAD]
     STR R1, [R8, #CPU_PIT_COUNTER]
 
@@ -1343,6 +1347,14 @@ x86_cpu_interp_asm:
  * the PUSH; R1, R3, R4 and R12 are dead here and are saved only to keep the
  * frame eight-byte aligned and the AAPCS clobber set covered. */
 .code_refold:
+#if X86_SEAM_FIX
+    LDR.W R0, [R8, #CPU_SEAM_N]    @ THE SEAM FLUSH (see .fetch_decode_loop)
+    CBZ R0, 95f
+    PUSH {R0-R3, R12, LR}
+    BL x86_seam_flush
+    POP {R0-R3, R12, LR}
+95:
+#endif
     LDR.W R0, [R8, #CPU_CODE_K]
     SUB.W R10, R10, R0             @ the linear EIP
     UBFX R0, R10, #12, #12

@@ -7371,6 +7371,19 @@ static void direct_test_run(void)
  * back cannot itself straddle. Run tests/test_seam.py --code-negative for the
  * build that threads without proving, in which every one of these must fail.
  */
+static void code_seam_emit(uint32_t lin, const uint8_t *b, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        seam_poke(lin + i, b[i]);
+}
+
+static void code_seam_payload(uint32_t lin, uint16_t v)
+{
+    const uint8_t p[11] = { 0xB8, (uint8_t)v, (uint8_t)(v >> 8), 0, 0,
+                            0xA3, 0x40, 0, 0, 0, 0xF4 };
+    code_seam_emit(lin, p, 11);
+}
+
 static void code_seam_poke_prog(void)
 {
     uint32_t lo = SEAM_FIRST << 12;
@@ -7410,6 +7423,37 @@ static void code_seam_poke_prog(void)
         seam_poke(lo + 0x1003, 0x00);
         seam_poke(lo + 0x1004, 0xF4);
         break;
+    /* ---- JUMPS, in a 32-bit code segment (2026-12-05). R10 is a host pointer
+       and a jump that stays in the granule does not fold (JUMP_NEAR/JUMP_LIN,
+       cpu_exec.S). The window is "target at granule offset <= 0xFF0": one byte
+       further and the instruction at the target may not fit, so the dispatch
+       must fold and stage it. Each payload is mov eax,imm32 / mov [40h],eax /
+       hlt, eleven bytes. */
+    case 4:                                  /* to 0xFF0: last in-window start */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6E}, 2);
+        code_seam_payload(lo + 0x0FF0, 0x4444);
+        break;
+    case 5:                                  /* to 0xFF1: must fold and stage */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6F}, 2);
+        code_seam_payload(lo + 0x0FF1, 0x5555);
+        break;
+    case 6:                                  /* forward, out of the granule */
+        code_seam_emit(lo + 0x0FE0, (const uint8_t[]){0xEB, 0x22}, 2);
+        code_seam_payload(lo + 0x1004, 0x6666);
+        break;
+    case 7:                                  /* backward to offset 0 */
+        code_seam_emit(lo + 0x0200, (const uint8_t[]){0xE9, 0xFB, 0xFD, 0xFF, 0xFF}, 5);
+        code_seam_payload(lo + 0x0000, 0x7777);
+        break;
+    case 8:                                  /* backward, out of the HIGH granule */
+        code_seam_emit(lo + 0x1010, (const uint8_t[]){0xE9, 0xEB, 0xFD, 0xFF, 0xFF}, 5);
+        code_seam_payload(lo + 0x0E00, 0x8888);
+        break;
+    case 9:                                  /* call rel32 / ret, in the granule */
+        code_seam_emit(lo + 0x0D00, (const uint8_t[]){0xE8, 0x3B, 0, 0, 0,
+                                                      0xA3, 0x40, 0, 0, 0, 0xF4}, 11);
+        code_seam_emit(lo + 0x0D40, (const uint8_t[]){0xB8, 0x99, 0x99, 0, 0, 0xC3}, 6);
+        break;
     default:                                 /* opcode is the last byte */
         seam_poke(lo + 0x0FFF, 0x89);        /* mov [disp16],ax        */
         seam_poke(lo + 0x1000, 0x06);        /* ModRM    -- NEIGHBOUR  */
@@ -7422,9 +7466,11 @@ static void code_seam_poke_prog(void)
 
 static void code_seam_test_run(void)
 {
-    static const uint16_t start_ip[4] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE };
-    static const uint16_t expect[4]   = { 0x5678, 0x1234, 0xABCD, 0x5678 };
-    uint32_t c = code_seam_case < 4 ? code_seam_case : 2;
+    static const uint16_t start_ip[10] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE,
+                                           0x0F80, 0x0F80, 0x0FE0, 0x0200, 0x1010, 0x0D00 };
+    static const uint16_t expect[10]   = { 0x5678, 0x1234, 0xABCD, 0x5678,
+                                           0x4444, 0x5555, 0x6666, 0x7777, 0x8888, 0x9999 };
+    uint32_t c = code_seam_case < 10 ? code_seam_case : 2;
 
     for (uint32_t i = 0; i < 16; i++)
         code_seam_r[i] = 0;
@@ -7464,6 +7510,10 @@ static void code_seam_test_run(void)
         cpu_state_dtcm.segs[i].base  = (uint32_t)SEAM_SEG << 4;
     }
     cpu_state_dtcm.regs[0] = 0xABCD;   /* EAX -- case 2's stored value */
+    if (c >= 4) {                      /* the jump cases: a 32-bit code segment */
+        cpu_state_dtcm.segs[X86_CPU_SEG_CS].flags |= 0x40;      /* D */
+        cpu_state_dtcm.regs[4] = 0x0800;                        /* ESP, case 9 */
+    }
     cpu_state_dtcm.eip = start_ip[c];
     cpu_state_dtcm.pit_reload  = 0xFFFFFFFF;
     cpu_state_dtcm.pit_counter = 0xFFFFFFFF;

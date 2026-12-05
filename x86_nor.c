@@ -393,11 +393,15 @@ void x86_nor_slow_r(uint32_t bad)
     x86_nor_slow_cycles += DWT_CYCCNT - t0;
 }
 
+/* 1: code on a flash-tier page is brought into a frame at its first fetch.
+   0: it runs in place and counts hits like a data read. From the probe. */
+volatile uint32_t x86_pg_code_promote = 1;
+
 void x86_nor_slow_x(uint32_t bad)
 {
     uint32_t lin;
     if (!X86_FOLD_IS_VGA(bad) && !is_fold_miss(bad, &lin) && !x86_nor_attached) {
-        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 1);
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, (int)x86_pg_code_promote);
         if (!cpu_state_ptr->nor_ptr)
             x86_nor_unmapped++;
         return;
