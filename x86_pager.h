@@ -159,6 +159,10 @@ void x86_pager_set_backing(x86_pg_read_fn rd, x86_pg_write_fn wr);
 #endif
 typedef const uint8_t *(*x86_pg_direct_fn)(uint32_t page);
 void x86_pager_set_direct(x86_pg_direct_fn fn);
+/* Unchanged pages below `page` are not evicted ahead of their age (the
+   clean-first bias in evict_one): they come back from the pagefile, not from
+   the flash. 0, the default, keeps the bias on every page. */
+void x86_pager_set_clean_first(uint32_t page);
 int x86_pager_is_direct(uint32_t page);
 void x86_pager_direct_drop(uint32_t page);
 void x86_pager_direct_drop_all(void);

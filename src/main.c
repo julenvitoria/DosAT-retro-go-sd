@@ -3450,6 +3450,7 @@ static void guest_reset(void)
      */
     if (pgf_open_file() == 0) {
         x86_pager_set_backing(pgf_read, pgf_write);
+        x86_pager_set_clean_first(XMS_ALIAS_FIRST_PAGE);
 #if X86_FLASH_TIER
         x86_pager_set_direct(pgf_direct);
 #endif

@@ -818,6 +818,25 @@ static void evict_frame(uint32_t f)
 #ifndef X86_PG_CLEAN_SHIFT
 #define X86_PG_CLEAN_SHIFT 8
 #endif
+/* THE BIAS IS FOR THE XMS ALIAS ONLY. "Any unchanged page goes" also made
+   the ~150 pagefile pages of low memory the standing victim, and those are
+   not cold: DOS/4GW goes through them on every real-mode call, the pager just
+   cannot see a reference to a resident page. Console, 2026-12-06, boot to the
+   first level: Doom 25,862 pagefile reads (39.5 s) of 152 pages ever written,
+   Heretic 33,077 (52 s), Hexen 21,798 (35 s). Out of the bias they go by age
+   like any other page and are read ~200 times instead.
+
+   TRIED AND REJECTED the same day, so nobody repeats it: narrowing the bias
+   further to pages the FLASH holds (card-backed XMS pages by age, or with a
+   shift of 1 or 2). Doom's boot is the same to a second, but Dark Forces
+   then has only its flash pages to give and they are in use: evictions in
+   play 420/s -> 1,000-1,500/s, 2.4-3.0 M insns/s -> 2.0-2.5 M, the mission
+   load 25.7 s of card -> 30.7-34.7 s. */
+/* The first page the bias applies to. 0 -- every page, as before -- until the
+   platform says where its cheap-to-refill pages start: src/main.c passes the
+   XMS alias (linear 8 MB), which is its concept and not the pager's. */
+volatile uint32_t x86_pg_clean_first = 0;
+void x86_pager_set_clean_first(uint32_t page) { x86_pg_clean_first = page; }
 volatile uint32_t x86_pg_clean_pick = 0;  /* evictions the bias redirected */
 volatile uint32_t x86_pg_clean_miss = 0;  /* pages its hash found changed   */
 
@@ -894,8 +913,9 @@ static uint32_t evict_one(uint32_t exclude_page)
             continue;
         if (p == exclude_page || !(pg_flags[p] & PG_RESIDENT))
             continue;
-        int is_same = (pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
-                      == (PG_TIER_FILE | PG_FILE_SAME);
+        int is_same = p >= x86_pg_clean_first
+                      && (pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
+                         == (PG_TIER_FILE | PG_FILE_SAME);
         if (pg_hot[p] >= best_hot && !(is_same && pg_hot[p] < same2_hot))
             continue;
         /* The two vetoes. Pinned is display storage; the ring is a raw host
