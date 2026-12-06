@@ -2164,33 +2164,66 @@ L(DECODE_MODRM_32):
     ADDS R5, #1
     STR.W R5, [R4, R1, LSL #2]
 #endif
+    /* MOD FIRST, AND EACH FORM ENDS IN ITS OWN COPY OF THE SEGMENT TAIL
+       (2026-12-06). Counted on the console in Doom E1M1: 39% of instructions
+       come through here -- [disp32] 23%, [reg] 25%, [reg+disp8] 22%, SIB 27%
+       -- and every one of them used to load a base register before knowing
+       whether it had one, then take two branches to reach L(MODRM_SEG). Now
+       [reg] and [reg+disp8] fall through to the tail with no taken branch
+       after the mod test, and [disp32] takes one. */
+    .macro MODRM_BASE_REG
+    .if CPU_REGS
+        ADD.W R4, R8, R3, LSL #2
+        LDR R7, [R4, #CPU_REGS]
+    .else
+        LDR.W R7, [R8, R3, LSL #2]
+    .endif
+    .endm
+    .macro MODRM_SEG_TAIL
+#ifdef X86_DIAG_WILD
+        B.W L(MODRM_SEG)
+#else
+        SUBS R5, R6, R8                @ 0 iff no override prefix
+        IT EQ
+        ADDEQ R6, R8, R12
+        LDR.W R5, [R6, #4]             @ descriptor base
+        ADD R7, R7, R5
+        MOV R3, R7                     @ unwrapped, for LEA
+        BIC.W R7, R7, #0xFF000000      @ 24 address lines: see L(MODRM_SEG)
+        BX LR
+#endif
+    .endm
     MOV.W R12, #SEG_DS_SEL
     AND.W R3, R1, #7
+    CMP R1, #64
+    BHS.N L(MODRM_MOD12)
     CMP R3, #4
     BEQ.N L(MODRM_SIB)
-    ADD.W R4, R8, R3, LSL #2
-    LDR R7, [R4, #CPU_REGS]
-    CMP R1, #64
-    BLO.N L(MODRM_MOD0)
+    CMP R3, #5                     @ mod 0, rm 5: disp32 and no base
+    BEQ.N L(MODRM_DISP32)
+    MODRM_BASE_REG
+    MODRM_SEG_TAIL
+L(MODRM_DISP32):
+    LDR R7, [R10], #4
+    MODRM_SEG_TAIL
+L(MODRM_MOD12):
+    CMP R3, #4
+    BEQ.N L(MODRM_SIB)
+    MODRM_BASE_REG
     CMP R3, #5                     @ rm==5 -> [(E)BP+disp], default SS
     IT EQ
     MOVEQ R12, #SEG_SS_SEL
     CMP R1, #128
-    BLO.N L(MODRM_MOD1)
-    LDR R5, [R10], #4
-    ADD R7, R5
-    B.N L(MODRM_SEG)
-L(MODRM_MOD1):
-    /* The rm==5 -> SS default is hoisted above the mod1/mod2 split: both arms
-       need it and neither mod0 nor the SIB path does. */
+    BHS.N L(MODRM_MOD2)
     LDRSB R5, [R10], #1
     ADD R7, R5
-    B.N L(MODRM_SEG)
-L(MODRM_MOD0):
-    CMP R3, #5                     @ rm still unscaled in R3
-    BNE.N L(MODRM_SEG)
-    LDR R7, [R10], #4
-    B.N L(MODRM_SEG)
+    MODRM_SEG_TAIL
+L(MODRM_MOD2):
+    LDR R5, [R10], #4
+    ADD R7, R5
+    MODRM_SEG_TAIL
+    .purgem MODRM_BASE_REG
+    .purgem MODRM_SEG_TAIL
 L(MODRM_SIB):
     LDRB R3, [R10], #1
 #if X86_PROFILE
