@@ -3935,6 +3935,104 @@ def run_test(args):
                 "expected_eip": 3,
             },
             {
+                # #DE is a FAULT: the frame carries the EIP of the DIV itself.
+                # Bytes 0..3 double as IVT[0] = 0000:06EB, whose handler pops
+                # the return EIP into EAX. Dark Forces' own divide handler
+                # steps over the instruction it is handed; handed the NEXT one
+                # it landed mid-instruction and the guest died (2026-12-05).
+                "name": "#DE pushes the EIP of the faulting DIV (register form)",
+                "code": bytes([0xEB, 0x06, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90,
+                               0xF7, 0xF1, 0xF4]),
+                "mode": 16,
+                "segs_initial": {"SS": 0x0000},
+                "ram_setup": [(0x6EB, bytes([0x58, 0xF4]))],
+                "regs_initial": {0: 0x1234, 1: 0, 2: 0, 4: 0x3800},
+                "regs_expected": {0: 8},
+                "expected_eip": 0x6ED,
+            },
+            {
+                # The same with everything in front of it: a byte that only
+                # LOOKS like a prefix (the 66 ending MOV BL,66h), then a real
+                # ES override, and a memory operand with a displacement.
+                "name": "#DE pushes the EIP of the faulting IDIV (override, disp16)",
+                "code": bytes([0xEB, 0x06, 0x00, 0x00, 0x90, 0x90, 0xB3, 0x66,
+                               0x26, 0xF7, 0x3E, 0x00, 0x03, 0xF4]),
+                "mode": 16,
+                "segs_initial": {"SS": 0x0000, "ES": 0x0000},
+                "ram_setup": [(0x6EB, bytes([0x58, 0xF4])),
+                              (0x300, bytes(4))],
+                "regs_initial": {0: 0x1234, 2: 0, 4: 0x3800},
+                "regs_expected": {0: 8},
+                "expected_eip": 0x6ED,
+            },
+            # ---- THE LAZY PARITY FLAG (cpu_exec_handlers.S, X86_PF) ----------
+            # PF is not kept in the flags register while the interpreter runs:
+            # it is put there wherever the flags word LEAVES (LAHF, PUSHF, an
+            # interrupt's push, JP/SETP) and rebuilt wherever one comes IN
+            # (SAHF, POPF). One arm per crossing.
+            {
+                "name": "lazy PF: ADD then LAHF sees PF=1 (even)",
+                # MOV AL,3 ; ADD AL,0 ; LAHF ; AND AH,4 ; HLT
+                "code": bytes([0xB0, 0x03, 0x04, 0x00, 0x9F, 0x80, 0xE4, 0x04, 0xF4]),
+                "regs_initial": {0: 0},
+                "regs_expected": {0: 0x0403},
+                "expected_eip": 9,
+            },
+            {
+                "name": "lazy PF: ADD then LAHF sees PF=0 (odd)",
+                "code": bytes([0xB0, 0x01, 0x04, 0x00, 0x9F, 0x80, 0xE4, 0x04, 0xF4]),
+                "regs_initial": {0: 0},
+                "regs_expected": {0: 0x0001},
+                "expected_eip": 9,
+            },
+            {
+                "name": "lazy PF: ADD then PUSHFD carries PF",
+                # MOV AL,3 ; ADD AL,0 ; PUSHFD ; POP EAX ; AND EAX,4 ; HLT
+                "code": bytes([0xB0, 0x03, 0x04, 0x00, 0x9C, 0x58, 0x83, 0xE0, 0x04, 0xF4]),
+                "regs_initial": {0: 0, 4: 0x3800},
+                "regs_expected": {0: 4},
+                "expected_eip": 10,
+            },
+            {
+                "name": "lazy PF: SAHF's PF wins over the last result (JP taken)",
+                # MOV AL,1 ; ADD AL,0 (PF=0) ; MOV AH,4 ; SAHF ; JP +1 ; HLT ; INC EAX ; HLT
+                "code": bytes([0xB0, 0x01, 0x04, 0x00, 0xB4, 0x04, 0x9E,
+                               0x7A, 0x01, 0xF4, 0x40, 0xF4]),
+                "regs_initial": {0: 0},
+                "regs_expected": {0: 0x0402},
+                "expected_eip": 12,
+            },
+            {
+                "name": "lazy PF: POPFD's PF wins over the last result (SETP = 0)",
+                # MOV AL,3 ; ADD AL,0 (PF=1) ; PUSH 2 ; POPFD ; SETP BL ; HLT
+                "code": bytes([0xB0, 0x03, 0x04, 0x00, 0x6A, 0x02, 0x9D,
+                               0x0F, 0x9A, 0xC3, 0xF4]),
+                "regs_initial": {0: 0, 3: 0xFF, 4: 0x3800},
+                "regs_expected": {3: 0},
+                "expected_eip": 11,
+            },
+            {
+                "name": "lazy PF: JP straight after an ALU op",
+                # MOV AL,3 ; ADD AL,0 ; JP +1 ; HLT ; INC EAX ; HLT
+                "code": bytes([0xB0, 0x03, 0x04, 0x00, 0x7A, 0x01, 0xF4, 0x40, 0xF4]),
+                "regs_initial": {0: 0},
+                "regs_expected": {0: 4},
+                "expected_eip": 9,
+            },
+            {
+                "name": "lazy PF: the FLAGS an interrupt pushes carry PF",
+                # IVT[0] = 0000:06EB as in the #DE arms. MOV AL,3 ; ADD AL,0 ;
+                # INT 0 -> POP AX ; POP AX ; POP AX (FLAGS) ; AND AX,4 ; HLT
+                "code": bytes([0xEB, 0x06, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90,
+                               0xB0, 0x03, 0x04, 0x00, 0xCD, 0x00, 0xF4]),
+                "mode": 16,
+                "segs_initial": {"SS": 0x0000},
+                "ram_setup": [(0x6EB, bytes([0x58, 0x58, 0x58, 0x25, 0x04, 0x00, 0xF4]))],
+                "regs_initial": {0: 0, 4: 0x3800},
+                "regs_expected": {0: 4},
+                "expected_eip": 0x6F2,
+            },
+            {
                 "name": "IDIV r32 with a negative 64-bit dividend",
                 # IDIV ECX ; HLT -- -0x1_00000000 / 0x100 = -0x1000000 r 0
                 "code": bytes([0xF7, 0xF9, 0xF4]),
@@ -4822,10 +4920,10 @@ def run_test(args):
             backend.write_memory(ram_addr, tc["code"])
             
             # Reset CPU state (EIP=0, clear all regs, then set initials)
-            backend.write_uint32(dtcm_addr + 0, 0)   # eip
-            backend.write_uint32(dtcm_addr + 4, tc.get("eflags_initial", 0))  # eflags
+            backend.write_uint32(dtcm_addr + OFF["CPU_EIP"], 0)   # eip
+            backend.write_uint32(dtcm_addr + OFF["CPU_EFLAGS"], tc.get("eflags_initial", 0))  # eflags
             for i in range(8):
-                backend.write_uint32(dtcm_addr + 8 + i * 4, tc["regs_initial"].get(i, 0))
+                backend.write_uint32(dtcm_addr + OFF["CPU_REGS"] + i * 4, tc["regs_initial"].get(i, 0))
             # Reset the whole segment cache, not just the bases. Selectors
             # used to survive from case to case, which was invisible while
             # nothing read them -- now that INT/RETF/MOV Sreg install a
@@ -4895,11 +4993,11 @@ def run_test(args):
                 continue
 
             # Check results
-            eip = backend.read_uint32(dtcm_addr + 0)
+            eip = backend.read_uint32(dtcm_addr + OFF["CPU_EIP"])
             passed = eip == tc["expected_eip"]
             
             for reg, expected_val in tc["regs_expected"].items():
-                actual_val = backend.read_uint32(dtcm_addr + 8 + reg * 4)
+                actual_val = backend.read_uint32(dtcm_addr + OFF["CPU_REGS"] + reg * 4)
                 if actual_val != expected_val:
                     passed = False
                     print(f"  -> FAIL: Reg {reg} was {actual_val}, expected {expected_val}")
@@ -4907,7 +5005,7 @@ def run_test(args):
             # Only the flags a case names are compared, so each case pins down
             # exactly what it means to and nothing more.
             if "flags_expected" in tc:
-                eflags = backend.read_uint32(dtcm_addr + 4)
+                eflags = backend.read_uint32(dtcm_addr + OFF["CPU_EFLAGS"])
                 for flag_name, expected_bit in tc["flags_expected"].items():
                     bit = FLAG_BITS[flag_name]
                     actual_bit = (eflags >> bit) & 1
@@ -4945,7 +5043,7 @@ def run_test(args):
                         passed = False
                         print(f"  -> FAIL: io.{key} was {got}, expected {want}")
 
-            eflags_now = backend.read_uint32(dtcm_addr + 4)
+            eflags_now = backend.read_uint32(dtcm_addr + OFF["CPU_EFLAGS"])
             exit_reason = backend.read_uint32(dtcm_addr + 2196)
             print(f"  -> {'PASS' if passed else 'FAIL'}: EIP: {eip} "
                   f"(Expected: {tc['expected_eip']}) eflags=0x{eflags_now:08x} "

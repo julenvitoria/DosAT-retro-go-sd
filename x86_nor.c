@@ -166,12 +166,12 @@ static uint8_t *pool_take(void)
  */
 static void fold_repoint(uint32_t idx, uint8_t *host, const uint8_t *was)
 {
-    guest_page_table_ptr[idx] = FOLD_K(host, idx);
+    guest_page_table_ptr[idx] = FOLD_K(host, idx); x86_code_invalidate();
     if (idx >= X86_HMA_PAGES || x86_io.a20_open)
         return;
     uint32_t i = X86_HMA_FIRST_PAGE + idx;
     if (i < FOLD_ENTRIES && guest_page_table_ptr[i] == FOLD_K(was, i))
-        guest_page_table_ptr[i] = FOLD_K(host, i);
+        guest_page_table_ptr[i] = FOLD_K(host, i); x86_code_invalidate();
 }
 
 /*
@@ -372,9 +372,16 @@ void x86_nor_slow_r(uint32_t bad)
         return;
     }
 
+    if (!x86_nor_attached) {            /* a flash-tier page read in place */
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 0);
+        if (!cpu_state_ptr->nor_ptr)
+            x86_nor_unmapped++;
+        return;
+    }
+
     uint32_t off = nor_offset(bad);
 
-    if (!x86_nor_attached || off >= nor_len) {
+    if (off >= nor_len) {
         x86_nor_unmapped++;
         cpu_state_ptr->nor_ptr = 0;
         return;
@@ -384,6 +391,22 @@ void x86_nor_slow_r(uint32_t bad)
        the same address and reads the snapshot. */
     cpu_state_ptr->nor_ptr = bad;
     x86_nor_slow_cycles += DWT_CYCCNT - t0;
+}
+
+/* 1: code on a flash-tier page is brought into a frame at its first fetch.
+   0: it runs in place and counts hits like a data read. From the probe. */
+volatile uint32_t x86_pg_code_promote = 1;
+
+void x86_nor_slow_x(uint32_t bad)
+{
+    uint32_t lin;
+    if (!X86_FOLD_IS_VGA(bad) && !is_fold_miss(bad, &lin) && !x86_nor_attached) {
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, (int)x86_pg_code_promote);
+        if (!cpu_state_ptr->nor_ptr)
+            x86_nor_unmapped++;
+        return;
+    }
+    x86_nor_slow_r(bad);
 }
 
 /*
@@ -450,9 +473,16 @@ void x86_nor_slow_w(uint32_t bad)
         return;
     }
 
+    if (!x86_nor_attached) {            /* a store to one: into a frame first */
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 1);
+        if (!cpu_state_ptr->nor_ptr)
+            x86_nor_unmapped++;
+        return;
+    }
+
     uint32_t off = nor_offset(bad);
 
-    if (!x86_nor_attached || off >= nor_len) {
+    if (off >= nor_len) {
         x86_nor_unmapped++;
         cpu_state_ptr->nor_ptr = 0;
         return;

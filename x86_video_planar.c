@@ -1158,7 +1158,7 @@ void x86_vga_ega_ss_save(void)
     ega_vt_stashed = 1;
     x86_vga_ega_stale |= 0x8000u;
     ega_stale_hits[15] = 0;
-    guest_page_table_ptr[(0xA0000u >> FOLD_SHIFT) + 15u] = FOLD_INVALID;
+    guest_page_table_ptr[(0xA0000u >> FOLD_SHIFT) + 15u] = FOLD_INVALID; x86_code_invalidate();
 }
 
 static void ega_vmap_identity(void);
@@ -1646,7 +1646,7 @@ void x86_vga_ega_fresh(uint32_t g)
     x86_vga_ega_stale &= ~bit;
     x86_vga_ega_lazy_rebuilds++;
     guest_page_table_ptr[(0xA0000u >> FOLD_SHIFT) + g] =
-        X86_FOLD_VGA_K(ap + (g << FOLD_SHIFT), (0xA0000u >> FOLD_SHIFT) + g);
+        X86_FOLD_VGA_K(ap + (g << FOLD_SHIFT), (0xA0000u >> FOLD_SHIFT) + g); x86_code_invalidate();
 }
 
 /* An access at window offset a, in a granule that is stale or was until a
@@ -1690,7 +1690,7 @@ static void ega_shadow_changed(void)
         return;
     x86_vga_ega_stale = 0xFFFFu;
     for (uint32_t g = 0; g < 16u; g++)
-        guest_page_table_ptr[(0xA0000u >> FOLD_SHIFT) + g] = FOLD_INVALID;
+        guest_page_table_ptr[(0xA0000u >> FOLD_SHIFT) + g] = FOLD_INVALID; x86_code_invalidate();
 }
 
 /*
@@ -2472,7 +2472,7 @@ static void fold_trap_set(int on)
         guest_page_table_ptr[first + i] =
             (x86_vga_readfix || ((x86_vga_ega_stale >> i) & 1u)) ? FOLD_INVALID
             : on ? X86_FOLD_VGA_K(ap + (i << FOLD_SHIFT), first + i)
-                 : FOLD_K(ap + (i << FOLD_SHIFT), first + i);
+                 : FOLD_K(ap + (i << FOLD_SHIFT), first + i); x86_code_invalidate();
     x86_vga_fold_trap_armed = (uint32_t)on;
 }
 

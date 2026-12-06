@@ -58,9 +58,9 @@ uint32_t *guest_page_table_ptr;
 // offsets that tests/test_opcodes.py, test_game.py and test_benchmark.py poke
 // over the debug backend. Change a field before one of these and the Python
 // harness reads the wrong word silently -- so fail the build here instead.
-_Static_assert(offsetof(X86CPUState, eflags) == 4, "EFLAGS_OFFSET");
-_Static_assert(offsetof(X86CPUState, regs) == 8, "REGS_OFFSET");
-_Static_assert(offsetof(X86CPUState, regs[4]) == 24, "REG_ESP_OFFSET");
+_Static_assert(offsetof(X86CPUState, eflags) == 36, "EFLAGS_OFFSET");
+_Static_assert(offsetof(X86CPUState, regs) == 0, "REGS_OFFSET");
+_Static_assert(offsetof(X86CPUState, regs[4]) == 16, "REG_ESP_OFFSET");
 _Static_assert(offsetof(X86CPUState, segs) == 48, "CS seg base");
 _Static_assert(offsetof(X86CPUState, cr0) == 120, "CR0 offset");
 _Static_assert(offsetof(X86CPUState, pit_counter) == 2184, "pit_counter offset");
@@ -378,4 +378,74 @@ int x86_div64(uint32_t lo, uint32_t hi, uint32_t d, uint32_t sgn)
     cpu_state_ptr->regs[0] = (uint32_t)(int32_t)q;
     cpu_state_ptr->regs[2] = (uint32_t)(int32_t)(n - q * dv);
     return 0;
+}
+
+/*
+ * #DE IS A FAULT: the frame carries the EIP of the DIV/IDIV itself, not of the
+ * instruction after it. (The 8086 pushed the next one; every CPU since the 286
+ * pushes the faulting one, and DOSBox does the same.)
+ *
+ * Nothing records where an instruction started -- that would be a store per
+ * instruction -- so on this COLD path the start is recovered by decoding
+ * forward from each candidate start and keeping the one that is an F6/F7 /6
+ * or /7 ending exactly at `r10` (the linear EIP past ModRM and displacement).
+ * Bytes before the opcode that merely LOOK like prefixes are told apart by two
+ * facts the handler knows for certain: its operand-size pass (so whether a 66
+ * is there) and whether a segment override is live.
+ *
+ * Measured, owner's console 2026-12-05: Dark Forces' renderer divides by a
+ * zero wall length now and then (`idiv ecx` at code+0x4594D) and its own
+ * divide handler steps over the instruction it is handed. Handed the NEXT one
+ * (`mov ecx,[esp+0xc4]`) it stepped into the middle of it, executed
+ * `add [eax],al` with EAX = B75C0000 and the guest died of MEM_FAULT -- the
+ * "Dark Forces freezes now and then" that had no explanation.
+ *
+ * Returns r10 unchanged when no candidate decodes (the old behaviour).
+ */
+uint32_t x86_div_fault_eip(uint32_t r10, uint32_t op16, uint32_t seg_ovr)
+{
+    uint8_t b[16];
+    uint32_t cs16 = !(cpu_state_ptr->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG);
+    uint32_t has66 = (op16 != 0) != cs16;
+
+    uint32_t have = r10 < 16u ? r10 : 16u;
+
+    if (x86_guest_copy_out(b + 16u - have, r10 - have, have) != have)
+        return r10;
+    for (uint32_t strict = 2; strict-- > 0; )
+        for (uint32_t len = 2; len <= 12 && len <= have; len++) {
+            uint32_t i = 16u - len, n66 = 0, n67 = 0, nseg = 0;
+            for (; i < 14u; i++) {
+                uint8_t c = b[i];
+                if (c == 0x66) n66++;
+                else if (c == 0x67) n67++;
+                else if (c == 0x26 || c == 0x2E || c == 0x36 || c == 0x3E ||
+                         c == 0x64 || c == 0x65) nseg++;
+                else if (c != 0xF0 && c != 0xF2 && c != 0xF3) break;
+            }
+            if (i > 14u || (b[i] != 0xF6 && b[i] != 0xF7))
+                continue;
+            uint32_t m = b[i + 1], mod = m >> 6, rm = m & 7u;
+            if (((m >> 3) & 7u) < 6u)
+                continue;
+            i += 2;
+            if (mod != 3u) {
+                if (cs16 != (n67 & 1u)) {              /* 16-bit addressing */
+                    i += (mod == 1u) ? 1u : (mod == 2u || rm == 6u) ? 2u : 0u;
+                } else {
+                    uint32_t base = rm;
+                    if (rm == 4u) {
+                        if (i >= 16u) continue;
+                        base = b[i++] & 7u;
+                    }
+                    i += (mod == 1u) ? 1u : (mod == 2u || base == 5u) ? 4u : 0u;
+                }
+            }
+            if (i != 16u || (n66 != 0) != has66)
+                continue;
+            if (strict && (nseg != 0) != (seg_ovr != 0))
+                continue;
+            return r10 - len;
+        }
+    return r10;
 }

@@ -132,8 +132,8 @@ def main():
             if u32(b, syms["core_ready"]):
                 st = u32(b, syms["cpu_state_ptr"])
                 if st:
-                    eax = u32(b, st + 8) & 0xFFFF
-                    ebx = u32(b, st + 20) & 0xFFFF
+                    eax = u32(b, st + 0) & 0xFFFF
+                    ebx = u32(b, st + 12) & 0xFFFF
                     if eax == 0xC0DE or (eax & 0xFFF0) == 0xBAD0:
                         break
             time.sleep(0.5)

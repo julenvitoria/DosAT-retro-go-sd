@@ -151,6 +151,24 @@ int  x86_pager_add_frames(void *base, uint32_t bytes);
 /* Drop every frame and every page's state. */
 void x86_pager_reset(void);
 void x86_pager_set_backing(x86_pg_read_fn rd, x86_pg_write_fn wr);
+
+/* DIRECT PAGES (x86_pager.c): a FILE page read in place from memory-mapped
+   flash, with no frame. `fn` answers with where the page's bytes are, or NULL. */
+#ifndef X86_PG_DIRECT
+#define X86_PG_DIRECT 1
+#endif
+typedef const uint8_t *(*x86_pg_direct_fn)(uint32_t page);
+void x86_pager_set_direct(x86_pg_direct_fn fn);
+/* Unchanged pages below `page` are not evicted ahead of their age (the
+   clean-first bias in evict_one): they come back from the pagefile, not from
+   the flash. 0, the default, keeps the bias on every page. */
+void x86_pager_set_clean_first(uint32_t page);
+int x86_pager_is_direct(uint32_t page);
+void x86_pager_direct_drop(uint32_t page);
+void x86_pager_direct_drop_all(void);
+uint32_t x86_pager_direct_hit(uint32_t bad, int write);
+extern volatile uint32_t x86_pg_direct_on, x86_pg_direct_promote, x86_pg_direct_maps,
+                         x86_pg_direct_reads, x86_pg_direct_promoted, x86_pg_direct_bumped;
 /* Tell the pager which guest pages it owns. Pages outside this window are left
    exactly as they are -- VRAM, the mode 13h aperture, the open-bus filler and
    the BIOS id page are fixed mappings and must never be paged. */

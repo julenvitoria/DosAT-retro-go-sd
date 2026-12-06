@@ -11,7 +11,7 @@ Examples:
     # Is our core progressing inside retro-go? Follow cpu_state_ptr to EAX.
     python3 scripts/probe.py --retrogo \\
         --watch core_ready,core_dtcm_ok,benchmark_insns \\
-        --deref cpu_state_ptr+8=EAX
+        --deref cpu_state_ptr+0=EAX
 
     # Bare-metal harness, on silicon
     python3 scripts/probe.py --target hardware --watch run_flag,benchmark_cycles
@@ -172,6 +172,12 @@ def main():
                    help="read a uint32 of guest LINEAR memory at every sample, "
                         "e.g. a game's own frame counter: --guest-watch "
                         "0x5f827=FRAMES")
+    p.add_argument("--guest-poke", action="append", default=[],
+                   metavar="LINADDR=VALUE",
+                   help="write a uint32 into guest LINEAR memory through the "
+                        "fold table before sampling, e.g. to test what a game "
+                        "does with another value of one of its own variables. "
+                        "Refused if the page is not mapped")
     p.add_argument("--panel", action="store_true",
                    help="at every sample, read what the LTDC is SCANNING OUT "
                         "(layer 1's registers and six rows of its buffer) and "
@@ -196,6 +202,11 @@ def main():
                    help="copy the .png/.ppm a timeline's `screenshot` events "
                         "wrote out of the run directory before it is deleted "
                         "(default build/artifacts)")
+    p.add_argument("--zones", type=float, default=0.0, metavar="SECONDS",
+                   help="X86_ZONES=1 builds: ask the target to zero its zone "
+                        "counters, let it run SECONDS, and print where the "
+                        "wall time went (share per zone). Runs after the "
+                        "samples, on whatever the title is doing then")
     p.add_argument("--samples", type=int, default=10)
     p.add_argument("--interval", type=float, default=1.0)
     p.add_argument("--wait-magic", action="store_true",
@@ -282,6 +293,15 @@ def main():
                 sys.exit(f"--set: symbol {name} not found")
             target.backend.write_uint32(syms[name], int(val, 0))
             print(f"set {name} = {int(val, 0)}")
+        for spec in args.guest_poke:
+            lin_s, _, val = spec.partition("=")
+            lin = int(lin_s, 0)
+            base = target.backend.read_uint32(syms["guest_page_table_ptr"])
+            k = target.backend.read_uint32(base + 4 * (lin // 4096))
+            if k & 0x80000000 or lin % 4096 > 4092:   # FOLD_INVALID, or spans a page
+                sys.exit(f"--guest-poke: {lin:#x} is not mapped (k={k:#x})")
+            target.backend.write_uint32((lin + k) & 0xFFFFFFFF, int(val, 0))
+            print(f"guest {lin:#x} = {int(val, 0):#x}")
 
         drainer = LogDrainer(fw_elf) if fw_elf else None
         if drainer and not drainer.available:
@@ -328,6 +348,23 @@ def main():
                count=args.samples, interval=args.interval, symbol_maps=maps,
                on_sample=on_sample,
                regs=[r for r in args.reg.split(",") if r])
+
+        if args.zones > 0:
+            from scripts.common import zones as zmod
+            zb = target.backend
+            zaddr = zmod.block_address(zb, syms)
+            zmod.request_reset(zb, zaddr)
+            time.sleep(0.5)
+            if not zmod.reset_done(zb, zaddr):
+                print("zones: the target never took the reset (no frames?)")
+            time.sleep(args.zones)
+            zs = zmod.summarise(zmod.read(zb, zaddr))
+            print(f"zones over {zs['frames']} frames "
+                  f"(instrument >= {zs['overhead_pct']:.1f}% of wall, "
+                  f"overflow {zs['overflow']}, unbalanced {zs['unbalanced']}):")
+            for r in zs["rows"]:
+                print(f"  {r['name']:>8}  {r['pct']:5.1f}%  "
+                      f"{r['calls_per_frame']:7.1f} calls/frame")
 
         # After sampling, not before: an array read at t=0 shows the state
         # before the target has done anything, which is how a full log reads

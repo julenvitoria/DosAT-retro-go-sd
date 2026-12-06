@@ -178,6 +178,16 @@ the loop it is in (`--guest-save` it, `ndisasm -b16 -o <lin>`); a sample that
 lands in firmware code shows a stale value. That is how Pinball Fantasies'
 raster calibration (0x3CFAA..0x3CFE5, `cmp bp,[0x45e]`) was found.
 
+A page the guest is served STRAIGHT FROM THE EXTERNAL FLASH (host address in
+`0x90000000..0x9FFFFFFF`: the flash tier) is read from there. Until 2026-12-04
+such a page came back as `0xFF`, because bit 31 of the folded address was read
+as "unmapped" -- and the hot loop of Dark Forces' mission load lives in one.
+
+`--guest-poke LINADDR=VALUE` writes a uint32 into guest LINEAR memory before
+sampling (refused if the page is not mapped), to see what a game does with
+another value of one of its own variables. A variable the game rewrites every
+frame just comes back -- that is an answer too.
+
 `--guest-watch LINADDR[=LABEL]` reads a uint32 of guest LINEAR memory at
 every sample, next to the `--watch` globals: a game's own counters become a
 rate. Ironman keeps a frame counter at 05F7:06B7 (`--guest-watch
@@ -211,7 +221,7 @@ python3 scripts/probe.py --retrogo --wait-magic \
 python3 scripts/probe.py --retrogo --wait-magic \
     --bytes-save '*vga_dac:768:build/artifacts/ours_dac.bin'
 python3 scripts/probe.py --retrogo --wait-magic \
-    --watch core_ready,core_dtcm_ok,benchmark_insns --deref cpu_state_ptr+8=EAX
+    --watch core_ready,core_dtcm_ok,benchmark_insns --deref cpu_state_ptr+0=EAX
 python3 scripts/probe.py --dump x86_cs_log:16x4=CSLOG  # needs X86_CS_LOG=1
 python3 scripts/probe.py --dump 0x2408bf48:16x4=STACK  # or a raw address
 python3 scripts/probe.py --target hardware --watch run_flag,benchmark_cycles
@@ -592,6 +602,7 @@ x86_arena_refusals,x86_arena_deficit,x86_pinned_pages,x86_a20_state
 | `x86_arena_refusals` / `_claims_ok` | claims refused outright and claims satisfied. A claim is **all or nothing**: the previous port measured a partial EGA card as producing worse output than no EGA (8 KB/plane truncates cleanly; 16 KB and 32 KB alias the floating pages onto each other and fill the screen with noise that reads as a rendering defect). A rising `_refusals` with a black screen is the system working |
 | `x86_pinned_pages` | guest pages the pager may never evict. 24 with CGA VRAM and the 13h aperture mapped (8 + 16); a 0 here while a mode is up means the display's storage is evictable, which is a defect the picture would show a frame later |
 | `x86_livemap_hits` | evictions vetoed because a host pointer into the page might still be live. `cow_lost == 0` does NOT cover this -- the previous project measured 5 such evictions producing 26,329 wrong bytes with that invariant green throughout |
+| `x86_x87_esc_op[8]` / `x86_x87_esc_n[8]` | WHICH escapes were not executed: the first eight distinct ones as `opcode << 8 | modrm` (a memory form keeps only its /r field) with a count each. `probe.py --bytes x86_x87_esc_op:16 --bytes x86_x87_esc_n:32`. Dark Forces could not walk for want of FSQRT while the total said 3,307 and nothing said of what; level 1 now reads all zeros |
 | `x86_x87_escapes` | x87 ESCAPE opcodes (D8-DF) the interpreter did NOT execute. The x87 core (`x86_x87.c`) covers what the shipped library demands and no more, so this counts the REST: transcendentals, `FPREM`, BCD, `FSAVE`/`FRSTOR`/`FLDENV`/`FNSTENV`, m80 loads and stores, and `FCMOVcc`. **Non-zero after a Dark Forces run means one of those was reached and the arithmetic downstream of it is wrong** -- the full in/out list is [`docs/07`](docs/07_opcode_coverage.md) "x87 -- what is built". It was previously the count of every ignored ESC, back when nothing was implemented |
 | `x86_x87_ops` | x87 instructions the core DID execute. The companion to the above: a runtime's `FNINIT` probe costs a handful, a title actually computing in floating point runs millions |
 | `x86_a20_state` / `x86_a20_changes` | the A20 gate, and how many times a guest has actually MOVED it (a probe that writes an already-open gate is not a transition). While it is masked the HMA aliases the bottom of memory; while it is open there is memory above 1 MB at all |
@@ -1080,6 +1091,12 @@ the fetch/dispatch tail, the hottest and most register-starved code in the
 project, and it costs ~65 cycles per dispatch on top of a ~50-cycle instruction.
 Flags are not dependencies: build clean or you are profiling the previous core.
 
+**What a pager frame is worth: `EXTRA_CFLAGS=-DX86_DBG_FRAMES_LESS=N`** hands the
+pager N frames fewer, measurement only. Dark Forces level 1 (console,
+2026-12-04, DARKCD, standing in the level): 153 -> 137 frames = evictions
+480 -> 858 /s, 2.29 -> 2.02 M insns/s. With `X86_PG_PROF` the same scene costs
+~58 k cycles a fault (fill from flash 39 k, evict 15 k, hash 7 k).
+
 **A title that pages: add `EXTRA_CFLAGS=-DX86_PG_PROF=1`** (2026-12-04). The
 profiler charges the delta between two dispatches to the first, so a page fill
 (90-220 k cycles) lands on whichever opcode faulted: Doom's `MOV Gv,Ev` read
@@ -1331,6 +1348,17 @@ exists because the shuffle control is blind to byte CLUSTERING, which is how
 for fixed byte sequences (`DF E0 9E` = `FNSTSW AX; SAHF`, `DB E3` = `FNINIT`)
 that are x87 and nothing else. Needed because both statistical controls have
 opposite blind spots on x87 and both are wrong about it.
+
+### `probe.py --zones SECONDS` — where the wall time goes, on a title already running
+
+```bash
+python3 scripts/probe.py --target hardware --no-flash --elf build/run/X/dos_core.elf --samples 1 --zones 30
+```
+
+For an `X86_ZONES=1` build that is ALREADY in the scene to measure (a level
+reached by hand or by a timeline `profile_all.py` does not know): asks the
+target to zero its zone counters, waits, and prints each zone's share of the
+wall. Same instrument and reader as `profile_all.py` (`scripts/common/zones.py`).
 
 ### `profile_all.py` — ONE command, one workload, one full report
 
@@ -1981,8 +2009,11 @@ python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
 python3 tests/test_alu_fuzz.py           # DIFFERENTIAL fuzz vs Unicorn, 16-bit
 python3 tests/test_alu_fuzz.py --cases 20000 --seed 7
 python3 tests/test_alu_fuzz.py --group grp2
-python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes
+python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes, FSQRT, FPATAN/FSIN/FCOS (to 1e-12)
 python3 tests/test_alu_fuzz.py --group wide  # the 32-bit operand forms (66 prefix): what a DOS/4GW title uses
+python3 tests/test_alu_fuzz.py --group widemem     # the same with a MEMORY operand (d16, [BX+d8], 67 [EBX], SIB)
+python3 tests/test_alu_fuzz.py --group flagcc      # SETcc / Jcc straight after each kind of 32-bit instruction
+python3 tests/test_alu_fuzz.py --group carrychain  # CF handed on to RCL/RCR/ADC/SBB (CMP; RCL -- Dark Forces' atan2)
 
 ### `tests/test_alu_fuzz.py` — the arithmetic, graded against Unicorn
 
@@ -2958,7 +2989,7 @@ the module docstring).
 
 ```sh
 python3 scripts/console_play.py save-config          # FIRST, once per session
-python3 scripts/console_play.py launch KEEN4.dsk     # preselect + reset + wait 16 s; SILENT (--volume 0-9 to hear it)
+python3 scripts/console_play.py launch KEEN4.dsk     # preselect + reset + wait 16 s; SILENT and DIM (--volume 0-9 to hear it, --backlight 0-9 to see it)
 python3 scripts/console_play.py step build/core/dos_core.elf build/artifacts/k1.png \
         "1 press start; 4 press a; 7 hold left 2"    # then captures the panel
 python3 scripts/console_play.py shot  build/core/dos_core.elf build/artifacts/k2.png

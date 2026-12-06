@@ -84,7 +84,7 @@ int x86_map_range(uint32_t guest, uint32_t bytes)
             continue;
         }
         memset(page, 0, PAGE_SIZE);
-        guest_page_table_ptr[idx] = FOLD_K(page, idx);
+        guest_page_table_ptr[idx] = FOLD_K(page, idx); x86_code_invalidate();
     }
     return failed;
 }
@@ -114,7 +114,7 @@ int x86_map_fixed(uint32_t guest, void *host, uint32_t bytes)
         uint32_t idx = first + i;
         if (idx >= FOLD_ENTRIES)
             return -1;
-        guest_page_table_ptr[idx] = FOLD_K((uint8_t *)host + i * PAGE_SIZE, idx);
+        guest_page_table_ptr[idx] = FOLD_K((uint8_t *)host + i * PAGE_SIZE, idx); x86_code_invalidate();
     }
     /* A plain mapping over the VGA aperture DISARMS the fold trap, because the
        trap IS a fold entry. The store hook would stay armed and the read latch
@@ -199,8 +199,11 @@ void *x86_guest_ptr(uint32_t lin, uint32_t bytes)
        business and no HLE service writes planes. */
     if (X86_FOLD_IS_VGA(host))
         return (void *)X86_FOLD_VGA_HOST(host);
-    if (x86_nor_attached && (host & 0x80000000u)) {
-        uint32_t axi = x86_nor_cow(host);
+    if (host & 0x80000000u) {
+        /* ...and a flash-tier page read in place (x86_pager.c, DIRECT PAGES)
+           comes into a frame for the same reason. */
+        uint32_t axi = x86_nor_attached ? x86_nor_cow(host)
+                                        : x86_pager_direct_hit(host, 1);
         if (!axi)
             return NULL;
         return (void *)axi;
@@ -363,11 +366,11 @@ void x86_mem_wrap_1mb(void)
             break;
         uint32_t k = guest_page_table_ptr[i];
         if (k == FOLD_INVALID) {
-            guest_page_table_ptr[dst] = FOLD_INVALID;
+            guest_page_table_ptr[dst] = FOLD_INVALID; x86_code_invalidate();
             continue;
         }
         /* k is host - guest_index<<12, so re-bias it for this index. */
-        guest_page_table_ptr[dst] = k - ((dst - i) << FOLD_SHIFT);
+        guest_page_table_ptr[dst] = k - ((dst - i) << FOLD_SHIFT); x86_code_invalidate();
     }
     x86_a20_state = x86_io.a20_open ? 1u : 0u;
 }
@@ -385,7 +388,7 @@ void x86_a20_set(int open)
 void x86_unmap_all(void)
 {
     for (uint32_t i = 0; i < FOLD_ENTRIES; i++)
-        guest_page_table_ptr[i] = FOLD_INVALID;
+        guest_page_table_ptr[i] = FOLD_INVALID; x86_code_invalidate();
 }
 
 /*

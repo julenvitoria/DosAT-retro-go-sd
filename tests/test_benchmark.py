@@ -36,11 +36,11 @@ def run_benchmark(args):
             
         print("Benchmark complete! Reading results...")
         
-        ebx = backend.read_uint32(dtcm_addr + 8 + 3*4)
+        ebx = backend.read_uint32(dtcm_addr + 0 + 3*4)
         cycles = backend.read_uint32(benchmark_cycles_addr)
         insns = backend.read_uint32(syms["benchmark_insns"])
-        eip = backend.read_uint32(dtcm_addr + 0)
-        eax = backend.read_uint32(dtcm_addr + 8)
+        eip = backend.read_uint32(dtcm_addr + 32)
+        eax = backend.read_uint32(dtcm_addr + 0)
         if check_fault(backend, syms):
             return False
 

@@ -721,7 +721,14 @@ static uint32_t tick_phase_plan(uint32_t first, uint32_t left, uint32_t per,
     return n;
 }
 volatile uint32_t guest_ticks = 0;          /* ticks handed to the guest     */
-volatile uint32_t x86_clock_held_ms = 0;    /* card time kept off the tick clocks */
+volatile uint32_t x86_clock_held_ms = 0;
+/* 1 = EVERY blocked ms is kept off the tick clocks, so they advance by what the
+   guest lived and no more; 0 = the older rule (twice the excess of blocked over
+   CPU time). Dark Forces entering mission 1, health on arrival, no probe
+   contact during the load (console, 2026-12-05): old rule 068 000 100 000 093;
+   every ms held, with the flash reads and the whole fault service counted as
+   blocked, 100 100 100 070 093 / 075 100 100 089 100 100. A probe can write 0. */
+volatile uint32_t x86_clock_hold_all = 1;    /* card time kept off the tick clocks */
 volatile uint32_t guest_ticks_dropped = 0;  /* owed but refused (see above)  */
 volatile uint32_t guest_tick_irq_lost = 0;  /* tick IRQ the 1-deep slot ate  */
 volatile uint32_t guest_tick_divisor = 65536; /* PIT ch0 divisor in force    */
@@ -2536,6 +2543,8 @@ static void pgf_close_file(void)
 #define FT_BIG_MIN 64u         /* this many at once do not wait for the doubled gap */
 #define FT_HEAT_PAGES 8u       /* ...or this few, once they have cost            */
 #define FT_HEAT_MIN 512u       /* this many card reads between them              */
+#define FT_CARD_WIN 16u        /* seconds of XMS card time looked at ...          */
+#define FT_CARD_MIN_MS 800u    /* ... and how much of it makes a write worth it   */
 #define FT_GAP_MS  15000u      /* and no two writes closer than this              */
 /* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
    then its pages. A capture writes ONLY the pages no blob serves yet, so a new
@@ -2548,6 +2557,7 @@ static uint8_t ft_hot[FT_PAGES];             /* not valid: card reads since the
                                                 last store. valid: its blob.    */
 static uint32_t ft_gap_ms, ft_look_ms;
 static uint8_t ft_caps_n;                    /* writes this launch: each doubles the wait for the next */
+volatile uint32_t ft_us_read;                /* time in those reads (in io_block_us too) */
 volatile uint32_t x86_ft_reads;              /* pages served from flash         */
 volatile uint32_t x86_ft_matched;            /* stores that proved a flash page */
 volatile uint32_t x86_ft_pages;              /* pages in all blobs in use       */
@@ -2555,6 +2565,8 @@ volatile uint32_t x86_ft_capture_req;        /* probe: write 1 to capture now   
 volatile uint32_t x86_ft_result;             /* last capture: 0x10000+n, or 1..5 */
 volatile uint32_t x86_ft_capture_ms;         /* how long the last capture took  */
 volatile uint32_t x86_ft_captures;
+volatile uint32_t x86_ft_card_ms;            /* XMS card time over the last FT_CARD_WIN s */
+volatile uint32_t x86_ft_refused;            /* looks with enough pages and too little card */
 
 static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
 {
@@ -2563,6 +2575,16 @@ static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
     return i ? b + ((uint32_t)i << 12) : NULL;
 }
 static inline int ft_is_valid(uint32_t pg) { return (ft_valid[pg >> 3] >> (pg & 7u)) & 1; }
+
+/* Where a pager page's bytes are in the flash, for a read in place
+   (x86_pager.c, DIRECT PAGES); NULL when no blob vouches for it. */
+static const uint8_t *pgf_direct(uint32_t page)
+{
+    const uint32_t pg = page - ((8u * 1024u * 1024u) / X86_PG_SIZE);   /* XMS_ALIAS_FIRST_PAGE */
+    if (pg >= FT_PAGES || !x86_ft_pages || !ft_is_valid(pg))
+        return NULL;
+    return ft_page(ft_hot[pg], pg);
+}
 
 static int ft_abi_ok(const gw_firmware_abi_t *abi)
 {
@@ -2711,6 +2733,7 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
 
     if (!ft_abi_ok(abi) || !xf) { x86_ft_result = 1; return; }
     if (n < FT_HEAT_PAGES) { x86_ft_result = 2; return; }
+    x86_pager_direct_drop_all();    /* the flash is unreadable, then rearranged */
     while (gen < FT_GENS && ft_blob[gen]) gen++;
     if (gen >= FT_GENS) {
         uint16_t live[FT_GENS];
@@ -2811,9 +2834,33 @@ static void ft_poll(uint32_t dt)
        the doubled wait holding the write back; the next launch, the pages in
        flash, ran at 1.77 M. FT_BIG_MIN pages waiting at once is a level's
        worth, and that write keeps the plain FT_GAP_MS. */
+    /* ...AND ONLY FOR A TITLE THE CARD IS ACTUALLY COSTING. The rules above
+       count pages; they cannot tell Doom, reading the card for a third of the
+       wall, from Wolfenstein 3D, which fetches a death sound and its sprites
+       out of XMS once and is back at 60 fps -- 0-2% of the wall on the card
+       (console, 2026-12-05). There the write is all pause and no gain, and the
+       owner met it ten seconds into the first level (2026-12-06: "sería un
+       fastidio tener eso jugando"). So the XMS file's card time over the last
+       FT_CARD_WIN seconds has to reach FT_CARD_MIN_MS, 5% of the window: Doom's
+       24 leftover pages (40 reads a second, ~10% of the wall) pass, a burst of
+       32 pages at ~1.6 ms each (51 ms) does not. Refusals are counted. */
+    {
+        static uint32_t win[FT_CARD_WIN], wi, last_us;
+        const uint32_t now_us = xms_us_read;
+        win[wi] = now_us - last_us;
+        last_us = now_us;
+        wi = (wi + 1u) % FT_CARD_WIN;
+        uint32_t sum = 0;
+        for (uint32_t i = 0; i < FT_CARD_WIN; i++) sum += win[i];
+        x86_ft_card_ms = sum / 1000u;
+    }
     if (ft_gap_ms < FT_GAP_MS)
         return;
     n = ft_new_pages(&heat);
+    if (x86_ft_card_ms < FT_CARD_MIN_MS) {
+        if (n >= FT_NEW_MIN) x86_ft_refused++;
+        return;
+    }
     if (n >= FT_BIG_MIN
         || (ft_gap_ms >= (FT_GAP_MS << (ft_caps_n < 5u ? ft_caps_n : 5u))
             && (n >= FT_NEW_MIN
@@ -2836,9 +2883,18 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
             uint32_t i = 0;
             while (i < np && ft_is_valid(pg + i)) i++;
             if (i == np) {
+                /* TIMED, AND CHARGED AS BLOCKED TIME like a card read. A page
+                   out of the flash is ~60 k cycles of memcpy the guest did not
+                   live, and a mission start pulls ~2,000 of them a second:
+                   Dark Forces ran at a tenth of its speed there with the tick
+                   clocks held for the card's share only, integrated gravity
+                   over the difference and arrived at health 068/000, shield
+                   untouched (console, 2026-12-05, 4 entries of 5). */
+                const uint32_t t0 = DWT_CYCCNT;
                 for (i = 0; i < np; i++)
                     memcpy((uint8_t *)dst + (i << 12), ft_page(ft_hot[pg + i], pg + i), 4096u);
                 x86_ft_reads += np;
+                pgf_acc(&ft_us_read, NULL, DWT_CYCCNT - t0);
                 return 0;
             }
         }
@@ -2884,6 +2940,7 @@ static int xms_write(uint32_t off, const void *src, uint32_t bytes)
         for (uint32_t i = 0; i < np && pg + i < FT_PAGES; i++) {
             const uint32_t p = pg + i;
             unsigned g = 0;
+            x86_pager_direct_drop(p + XMS_ALIAS_FIRST_PAGE);
             ft_valid[p >> 3] &= (uint8_t)~(1u << (p & 7u));
             ft_hot[p] = 0;
             for (; whole && g < FT_GENS; g++) {
@@ -3375,7 +3432,11 @@ static void guest_reset(void)
         /* guest_ram_pages, NOT GUEST_RAM_SIZE/4096: the pool is sized to the
            RAM_EMU that was actually free (see the claim). Handing this the
            nominal count would describe frames that do not exist. */
+#ifdef X86_DBG_FRAMES_LESS      /* measurement only: how fault rate scales with the pool */
+        x86_pager_add_frames(guest_ram, X86_PG_POOL_BYTES(guest_ram_pages - X86_DBG_FRAMES_LESS));
+#else
         x86_pager_add_frames(guest_ram, X86_PG_POOL_BYTES(guest_ram_pages));
+#endif
     /*
      * The FILE tier. Without this call there is no backing store at all: the
      * victim picker may then only ever evict a page it can DROP, donation is
@@ -3389,6 +3450,10 @@ static void guest_reset(void)
      */
     if (pgf_open_file() == 0) {
         x86_pager_set_backing(pgf_read, pgf_write);
+        x86_pager_set_clean_first(XMS_ALIAS_FIRST_PAGE);
+#if X86_FLASH_TIER
+        x86_pager_set_direct(pgf_direct);
+#endif
         /* And XMS, out of the same file above every slot the pager owns.
            X86_XMS_DEFAULT_KB is what AH=08h will advertise; it is bounded by
            the card and by transfer time, NOT by the AXI pool -- no XMS byte is
@@ -3409,6 +3474,7 @@ static void guest_reset(void)
         }
     } else {
         x86_pager_set_backing(NULL, NULL);
+        x86_pager_set_direct(NULL);
         /* No file, no extended memory, and INT 2Fh AX=4300h then answers
            "absent". Advertising XMS with nowhere to put a byte is the failure
            this project keeps hitting: the guest believes it, allocates, moves,
@@ -5938,6 +6004,7 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
         x86_ss_refused++;
         return false;
     }
+    x86_pager_direct_drop_all();         /* no pointer into the flash in a state */
     x86_dos_ss_sync();                   /* the .dsk on the card is current */
 
     memset(&h, 0, sizeof h);
@@ -6004,6 +6071,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         x86_ss_refused++;
         return false;
     }
+    x86_pager_direct_drop_all();
     f = abi->fopen(path, "rb");
     if (!f) { x86_ss_errors++; return false; }
     ss_regions(cur);
@@ -6497,7 +6565,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             {
                 uint32_t io_ms = guest_io_us / 1000u;
                 uint32_t cpu_ms = guest_cpu_us() / 1000u;
-                uint32_t cut = io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
+                uint32_t cut = x86_clock_hold_all ? io_ms : io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
                 if (cut > io_ms)
                     cut = io_ms;
                 if (cut > tdt + tstall)

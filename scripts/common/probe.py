@@ -111,7 +111,7 @@ def parse_watch(spec):
 
 
 def parse_deref(spec):
-    """'cpu_state_ptr+8=EAX' -> ('cpu_state_ptr', 8, 'EAX')"""
+    """'cpu_state_ptr+0=EAX' -> ('cpu_state_ptr', 8, 'EAX')"""
     label = None
     if "=" in spec:
         spec, label = spec.split("=", 1)
@@ -438,10 +438,17 @@ def guest_read(backend, syms, lin, nbytes):
         page, off = a // GUEST_PAGE_SIZE, a % GUEST_PAGE_SIZE
         n = min(GUEST_PAGE_SIZE - off, nbytes - len(out))
         k = backend.read_uint32(base + 4 * page)
-        if k & FOLD_INVALID:
+        host = (a + k) & 0xFFFFFFFF
+        if 0x90000000 <= host < 0xA0000000:
+            # A page served straight from the memory-mapped external flash
+            # (the flash tier / NOR snapshot). Bit 31 makes the interpreter
+            # trap on it, but the bytes are there and are what the guest
+            # reads -- a hot loader loop read back as 0xFF until this.
+            out += backend.read_memory(host, n)
+        elif k & FOLD_INVALID:
             out += b"\xff" * n
         else:
-            out += backend.read_memory((a + k) & 0xFFFFFFFF, n)
+            out += backend.read_memory(host, n)
     return bytes(out)
 
 

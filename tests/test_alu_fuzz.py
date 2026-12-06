@@ -404,6 +404,283 @@ def gen_wide(rng):
     return c
 
 
+MEM_AT = 0x400
+
+
+def _mem_operand(rng, regs, reg_field):
+    """A ModRM (+ prefix) that addresses MEM_AT, in one of the shapes a 32-bit
+    title really emits. Returns (prefix_bytes, modrm_bytes, text). Sets the
+    address registers in `regs`; they are EBX and ECX only."""
+    k = rng.randrange(6)
+    r = reg_field << 3
+    if k == 0:                                             # [disp16]
+        return [], [0x06 | r, MEM_AT & 0xFF, MEM_AT >> 8], "[d16]"
+    if k == 1:                                             # [BX+disp8]
+        d = rng.randrange(-128, 128)
+        regs[3] = (MEM_AT - d) & 0xFFFF
+        return [], [0x47 | r, d & 0xFF], "[BX%+d]" % d
+    if k == 2:                                             # 67: [EBX]
+        regs[3] = MEM_AT
+        return [0x67], [0x03 | r], "[EBX]"
+    if k == 3:                                             # 67: [disp32]
+        return [0x67], [0x05 | r] + list(MEM_AT.to_bytes(4, "little")), "[d32]"
+    if k == 4:                                             # 67: [EBX+disp32]
+        d = rng.randrange(-0x300, 0x300)
+        regs[3] = (MEM_AT - d) & 0xFFFFFFFF
+        return [0x67], [0x83 | r] + list((d & 0xFFFFFFFF).to_bytes(4, "little")), "[EBX%+d]" % d
+    sc = rng.randrange(4)                                  # 67: [EBX+ECX*n+disp8]
+    idx = rng.randrange(0, 0x40)
+    d = rng.randrange(-128, 128)
+    regs[1] = idx
+    regs[3] = (MEM_AT - (idx << sc) - d) & 0xFFFFFFFF
+    return [0x67], [0x44 | r, (sc << 6) | (1 << 3) | 3, d & 0xFF], "[EBX+ECX*%d%+d]" % (1 << sc, d)
+
+
+def gen_widemem(rng):
+    """gen_wide's instructions with the r/m operand IN MEMORY, through 16-bit
+    and (67) 32-bit addressing with and without a SIB byte.
+
+    `wide` graded the register forms only, and a DOS/4GW title keeps its
+    fixed-point state in memory: `imul dword [x]`, `add [ebp-8], eax`,
+    `shrd [x], edx, 16`. A destination in memory is read back into EDI by a
+    second instruction so the register comparison grades it."""
+    regs = {i: rnd32(rng) for i in range(8)}
+    regs[4] = 0x8000
+    regs[3] = regs[1] = 0
+    val = rnd32(rng)
+    full = CF | PF | ZF | SF | OF
+    cin = rng.randrange(2) * CF
+    ops = [0, 2, 5, 6]                                     # operand regs: not the address regs, not EDI/ESP
+    d = rng.choice(ops)
+    readback = [0x66, 0x8B, 0x3E, MEM_AT & 0xFF, MEM_AT >> 8]   # MOV EDI,[MEM_AT]
+
+    def C(name, opc, reg_field, tail, mask, fl=cin, rb=True, pre=(0x66,)):
+        px, mrm, txt = _mem_operand(rng, regs, reg_field)
+        code = list(pre) + px + list(opc) + mrm + list(tail)
+        c = Case("%s %s" % (name, txt), bytes(code + (readback if rb else [])),
+                 regs, fl, mask, mem={MEM_AT: val.to_bytes(4, "little")},
+                 count=2 if rb else 1)
+        c.wide = True
+        return c
+
+    k = rng.randrange(12)
+    if k == 0:                                             # Grp2 on memory
+        op = rng.randrange(8)
+        names = ["ROL", "ROR", "RCL", "RCR", "SHL", "SHR", "SAL", "SAR"]
+        form = rng.choice(("1", "imm"))
+        count = 1 if form == "1" else rng.randrange(0, 40)
+        eff = count & 31
+        mask = (CF | PF | ZF | SF | (OF if eff == 1 else 0)) if op >= 4 else (CF | (OF if eff == 1 else 0))
+        if eff == 0:
+            mask = 0
+        return C("%s m,%d" % (names[op], count), [0xD1] if form == "1" else [0xC1], op,
+                 [] if form == "1" else [count], mask)
+    if k == 1:                                             # Grp3 on memory
+        op = rng.choice((3, 4, 5, 6, 7, 2))
+        names = ["TEST", "TEST", "NOT", "NEG", "MUL", "IMUL", "DIV", "IDIV"]
+        if op in (6, 7):
+            if val == 0:
+                val = 1
+            r = rng.random()
+            if r < 0.5:
+                regs[2] = 0xFFFFFFFF if regs[0] & 0x80000000 else 0
+            elif r < 0.9:
+                v = rng.randrange(-(1 << 30), 1 << 30)
+                q = (v << 16) & 0xFFFFFFFFFFFFFFFF
+                regs[0], regs[2] = q & 0xFFFFFFFF, q >> 32
+        mask = {2: 0, 3: full, 4: CF | OF, 5: CF | OF, 6: 0, 7: 0}[op]
+        return C(names[op] + " m", [0xF7], op, [], mask)
+    if k == 2:                                             # ALU m,r and r,m
+        op = rng.randrange(8)
+        names = ["ADD", "OR", "ADC", "SBB", "AND", "SUB", "XOR", "CMP"]
+        if rng.random() < 0.5:
+            return C("%s m,%s" % (names[op], REG32[d]), [(op << 3) | 1], d, [], full | AF)
+        return C("%s %s,m" % (names[op], REG32[d]), [(op << 3) | 3], d, [], full | AF, rb=False)
+    if k == 3:                                             # SHLD/SHRD m,r,imm
+        n = rng.randrange(0, 32)
+        opc = rng.choice((0xA4, 0xAC))
+        return C("%s m,%s,%d" % ("SHLD" if opc == 0xA4 else "SHRD", REG32[d], n),
+                 [0x0F, opc], d, [n], (CF | PF | ZF | SF) if n else 0, 0)
+    if k == 4:                                             # IMUL r,m
+        return C("IMUL %s,m" % REG32[d], [0x0F, 0xAF], d, [], CF | OF, rb=False)
+    if k == 5:                                             # IMUL r,m,imm
+        if rng.random() < 0.5:
+            i = rng.randrange(256)
+            return C("IMUL %s,m,i8 %02x" % (REG32[d], i), [0x6B], d, [i], CF | OF, rb=False)
+        i = rnd32(rng)
+        return C("IMUL %s,m,i32 %08x" % (REG32[d], i), [0x69], d,
+                 list(i.to_bytes(4, "little")), CF | OF, rb=False)
+    if k == 6:                                             # MOVSX/MOVZX r,m
+        opc = rng.choice((0xB6, 0xB7, 0xBE, 0xBF))
+        return C("MOV%sX %s,m(%d)" % ("Z" if opc < 0xBE else "S", REG32[d], opc & 1),
+                 [0x0F, opc], d, [], 0, rb=False)
+    if k == 7:                                             # INC/DEC m
+        op = rng.randrange(2)
+        return C("%s m" % ("INC", "DEC")[op], [0xFF], op, [], PF | ZF | SF | OF | AF)
+    if k == 8:                                             # ALU m,imm
+        op = rng.randrange(8)
+        names = ["ADD", "OR", "ADC", "SBB", "AND", "SUB", "XOR", "CMP"]
+        if rng.random() < 0.5:
+            i = rng.randrange(256)
+            return C("%s m,i8 %02x" % (names[op], i), [0x83], op, [i], full | AF)
+        i = rnd32(rng)
+        return C("%s m,i32 %08x" % (names[op], i), [0x81], op,
+                 list(i.to_bytes(4, "little")), full | AF)
+    if k == 9:                                             # MOV both ways, MOV m,imm, XCHG
+        w = rng.randrange(4)
+        if w == 0:
+            return C("MOV %s,m" % REG32[d], [0x8B], d, [], 0, rb=False)
+        if w == 1:
+            return C("MOV m,%s" % REG32[d], [0x89], d, [], 0)
+        if w == 2:
+            i = rnd32(rng)
+            return C("MOV m,i32", [0xC7], 0, list(i.to_bytes(4, "little")), 0)
+        return C("XCHG m,%s" % REG32[d], [0x87], d, [], 0)
+    if k == 10:                                            # LEA: the address arithmetic itself
+        return C("LEA %s,m" % REG32[d], [0x8D], d, [], 0, rb=False)
+    op = rng.choice((0x85, 0x39, 0x3B))                    # TEST / CMP against memory
+    return C("%s m,%s" % ({0x85: "TEST", 0x39: "CMP", 0x3B: "CMPr"}[op], REG32[d]), [op], d, [],
+             (full | AF) if op != 0x85 else full, rb=False)
+
+
+CC_NEEDS = [OF, OF, CF, CF, ZF, ZF, CF | ZF, CF | ZF, SF, SF, PF, PF,
+            SF | OF, SF | OF, ZF | SF | OF, ZF | SF | OF]
+
+
+def gen_flagcc(rng):
+    """A CONDITION read straight after each kind of 32-bit instruction.
+
+    The other groups grade EFLAGS as it is materialised at the HLT. A program
+    never looks at it that way: it runs Jcc or SETcc on whatever the last
+    instruction left, which here is a LAZY flag state with one specialised
+    handler per short Jcc. `wide` only tried SETcc after CMP. This tries
+    SETcc, Jcc short and Jcc near after ALU, INC/DEC, NEG, TEST, the shifts,
+    IMUL and SHLD/SHRD -- only conditions whose flags that instruction
+    defines (or preserves from the flags it was entered with)."""
+    regs = {i: rnd32(rng) for i in range(8)}
+    regs[4] = 0x8000
+    d, s = rng.choice((0, 1, 2, 5, 6, 7)), rng.choice((0, 1, 2, 5, 6, 7))
+    allf = CF | PF | ZF | SF | OF
+    fin = 0
+    for f in (CF, PF, ZF, SF, OF, AF):
+        if rng.random() < 0.5:
+            fin |= f
+    k = rng.randrange(9)
+    if k == 0:
+        op = rng.randrange(8)
+        nm = ["ADD", "OR", "ADC", "SBB", "AND", "SUB", "XOR", "CMP"][op]
+        code, defined = [0x66, (op << 3) | 1, 0xC0 | (s << 3) | d], allf
+        nm = "%s %s,%s" % (nm, REG32[d], REG32[s])
+    elif k == 1:
+        op = rng.randrange(8)
+        nm = ["ADD", "OR", "ADC", "SBB", "AND", "SUB", "XOR", "CMP"][op]
+        i = rng.randrange(256)
+        code, defined = [0x66, 0x83, 0xC0 | (op << 3) | d, i], allf
+        nm = "%s %s,i8 %02x" % (nm, REG32[d], i)
+    elif k == 2:
+        inc = rng.random() < 0.5
+        code, defined = [0x66, (0x40 if inc else 0x48) | d], allf     # CF is preserved
+        nm = "%s %s" % ("INC" if inc else "DEC", REG32[d])
+    elif k == 3:
+        code, defined = [0x66, 0xF7, 0xD8 | d], allf
+        nm = "NEG %s" % REG32[d]
+    elif k == 4:
+        code, defined = [0x66, 0x85, 0xC0 | (s << 3) | d], allf
+        nm = "TEST %s,%s" % (REG32[d], REG32[s])
+    elif k == 5:                                           # SHL/SHR/SAR
+        op = rng.choice((4, 5, 7))
+        n = rng.choice((1, 1, rng.randrange(2, 32)))
+        code = [0x66, 0xD1, 0xC0 | (op << 3) | d] if n == 1 else [0x66, 0xC1, 0xC0 | (op << 3) | d, n]
+        defined = CF | PF | ZF | SF | (OF if n == 1 else 0)
+        nm = "%s %s,%d" % ({4: "SHL", 5: "SHR", 7: "SAR"}[op], REG32[d], n)
+    elif k == 6:                                           # ROL/ROR by 1: the rest is preserved
+        op = rng.randrange(2)
+        code, defined = [0x66, 0xD1, 0xC0 | (op << 3) | d], allf
+        nm = "%s %s,1" % (("ROL", "ROR")[op], REG32[d])
+    elif k == 7:
+        code, defined = [0x66, 0x0F, 0xAF, 0xC0 | (d << 3) | s], CF | OF
+        nm = "IMUL %s,%s" % (REG32[d], REG32[s])
+    else:
+        n = rng.randrange(1, 32)
+        opc = rng.choice((0xA4, 0xAC))
+        code, defined = [0x66, 0x0F, opc, 0xC0 | (s << 3) | d, n], CF | PF | ZF | SF
+        nm = "%s %s,%s,%d" % ("SHLD" if opc == 0xA4 else "SHRD", REG32[d], REG32[s], n)
+    ccs = [c for c in range(16) if not (CC_NEEDS[c] & ~defined)]
+    cc = rng.choice(ccs)
+    how = rng.randrange(3)
+    regs[3] = 0x11223344
+    if how == 0:                                           # SETcc BL
+        tail, cnt, w = [0x0F, 0x90 | cc, 0xC3], 2, "SET"
+    elif how == 1:                                         # Jcc short over MOV BL,AA
+        tail, cnt, w = [0x70 | cc, 0x02, 0xB3, 0xAA], 0, "J"
+    else:                                                  # Jcc near (16-bit rel) over MOV BL,AA
+        tail, cnt, w = [0x0F, 0x80 | cc, 0x02, 0x00, 0xB3, 0xAA], 0, "JN"
+    c = Case("%s; %s%x" % (nm, w, cc), bytes(code + tail), regs, fin, 0, count=cnt)
+    c.wide = True
+    return c
+
+
+def gen_carrychain(rng):
+    """CARRY handed from one 32-bit instruction to the next.
+
+    ADC/SBB after ADD/SUB is every 64-bit sum and is everywhere. What a game's
+    hand-written maths also does is rarer: `CMP a,b; RCL r,1`, `SHL a,1; RCL
+    d,1`, `SHR a,1; RCL d,1` (Dark Forces' atan2) -- the carry of a LAZY flag
+    state consumed by a rotate-through-carry or an ADC/SBB, after every kind
+    of instruction that defines (or preserves) CF."""
+    regs = {i: rnd32(rng) for i in range(8)}
+    regs[4] = 0x8000
+    d, s = rng.choice((0, 1, 2, 5, 6, 7)), rng.choice((0, 1, 2, 5, 6, 7))
+    t, u = rng.choice((0, 1, 2, 3, 5, 6, 7)), rng.choice((0, 1, 2, 3, 5, 6, 7))
+    fin = 0
+    for f in (CF, PF, ZF, SF, OF, AF):
+        if rng.random() < 0.5:
+            fin |= f
+    k = rng.randrange(8)
+    if k == 0:
+        op = rng.randrange(8)
+        code = [0x66, (op << 3) | 1, 0xC0 | (s << 3) | d]
+        nm = "%s %s,%s" % (["ADD", "OR", "ADC", "SBB", "AND", "SUB", "XOR", "CMP"][op], REG32[d], REG32[s])
+    elif k == 1:
+        op, i = rng.randrange(8), rng.randrange(256)
+        code = [0x66, 0x83, 0xC0 | (op << 3) | d, i]
+        nm = "%s %s,i8 %02x" % (["ADD", "OR", "ADC", "SBB", "AND", "SUB", "XOR", "CMP"][op], REG32[d], i)
+    elif k == 2:
+        inc = rng.random() < 0.5
+        code = [0x66, (0x40 if inc else 0x48) | d]              # CF is preserved
+        nm = "%s %s" % ("INC" if inc else "DEC", REG32[d])
+    elif k == 3:
+        code, nm = [0x66, 0xF7, 0xD8 | d], "NEG %s" % REG32[d]
+    elif k == 4:
+        code, nm = [0x66, 0x85, 0xC0 | (s << 3) | d], "TEST %s,%s" % (REG32[d], REG32[s])
+    elif k == 5 or k == 6:                                  # SHL/SHR/SAR, mostly by 1
+        op = rng.choice((4, 5, 7))
+        n = rng.choice((1, 1, 1, rng.randrange(2, 32)))
+        code = [0x66, 0xD1, 0xC0 | (op << 3) | d] if n == 1 else [0x66, 0xC1, 0xC0 | (op << 3) | d, n]
+        nm = "%s %s,%d" % ({4: "SHL", 5: "SHR", 7: "SAR"}[op], REG32[d], n)
+    else:
+        n = rng.randrange(1, 32)
+        opc = rng.choice((0xA4, 0xAC))
+        code = [0x66, 0x0F, opc, 0xC0 | (s << 3) | d, n]
+        nm = "%s %s,%s,%d" % ("SHLD" if opc == 0xA4 else "SHRD", REG32[d], REG32[s], n)
+    j = rng.randrange(4)
+    if j == 0:                                              # RCL/RCR r,1
+        op = rng.choice((2, 3))
+        tail, tn = [0x66, 0xD1, 0xC0 | (op << 3) | t], "%s %s,1" % (("RCL", "RCR")[op - 2], REG32[t])
+    elif j == 1:                                            # RCL/RCR r,n
+        op, n = rng.choice((2, 3)), rng.randrange(2, 32)
+        tail, tn = [0x66, 0xC1, 0xC0 | (op << 3) | t, n], "%s %s,%d" % (("RCL", "RCR")[op - 2], REG32[t], n)
+    elif j == 2:                                            # ADC/SBB r,r
+        op = rng.choice((2, 3))
+        tail, tn = [0x66, (op << 3) | 1, 0xC0 | (u << 3) | t], "%s %s,%s" % (("ADC", "SBB")[op - 2], REG32[t], REG32[u])
+    else:                                                   # ADC/SBB r,imm8
+        op, i = rng.choice((2, 3)), rng.randrange(256)
+        tail, tn = [0x66, 0x83, 0xC0 | (op << 3) | t, i], "%s %s,i8 %02x" % (("ADC", "SBB")[op - 2], REG32[t], i)
+    c = Case("%s; %s" % (nm, tn), bytes(code + tail), regs, fin, 0, count=2)
+    c.wide = True
+    return c
+
+
 # ---------------------------------------------------------------------------
 # x87 (D8-DF). What is graded here is the CONDITION CODE, because the defect
 # this group was written for is a wrong BRANCH: `FNSTSW AX` moves C0/C2/C3 into
@@ -438,10 +715,46 @@ def gen_x87(rng):
     a, b = x87_exact(rng), x87_exact(rng)
     if rng.random() < 0.25:
         b = a                                               # force the equal case
+    if rng.random() < 0.25:
+        # FPATAN, FSIN, FCOS: graded as |result - expected| < 1e-12, because
+        # the oracle's 80-bit result and our double differ in the last bits.
+        # Dark Forces takes every wall's ANGLE with FPATAN as a level loads.
+        import math
+        k = rng.randrange(3)
+        code = bytes([0xDB, 0xE3, 0xDD, 0x06, 0x00, 0x04])            # fninit ; fld [0x400]
+        if k == 0:
+            y = rng.choice((0.0, 1.0, -1.0, rng.uniform(-300, 300), rng.uniform(-1, 1)))
+            x = rng.choice((0.0, 1.0, -1.0, rng.uniform(-300, 300), rng.uniform(-1, 1)))
+            a, b, exp = y, x, math.atan2(y, x)
+            code += bytes([0xDD, 0x06, 0x08, 0x04, 0xD9, 0xF3])       # fld [0x408] ; fpatan
+            name, n = "FPATAN %r %r" % (y, x), 8
+        else:
+            a = rng.choice((0.0, rng.uniform(-7, 7), rng.uniform(-1000, 1000), rng.uniform(-1e6, 1e6)))
+            b, exp = 0.0, (math.sin(a) if k == 1 else math.cos(a))
+            code += bytes([0xD9, 0xFE if k == 1 else 0xFF])           # fsin / fcos
+            name, n = "%s %r" % ("FSIN" if k == 1 else "FCOS", a), 7
+        mem = {0x400: struct.pack("<d", a), 0x408: struct.pack("<d", b),
+               0x410: struct.pack("<d", exp), 0x418: struct.pack("<d", 1e-12)}
+        code += bytes([0xDC, 0x26, 0x10, 0x04, 0xD9, 0xE1,            # fsub [0x410] ; fabs
+                       0xDC, 0x1E, 0x18, 0x04, 0xDF, 0xE0])           # fcomp [0x418] ; fnstsw ax
+        regs = {i: rnd16(rng) for i in range(8)}
+        regs[0] = 0xFFFF
+        return Case(name, code, regs, 0, 0, mem=mem, count=n)
+    sq = rng.random() < 0.15
+    if sq:
+        # FSQRT of a perfect square, compared with the root or a neighbour of
+        # it. Dark Forces takes every wall's length this way; as a no-op it
+        # left the SQUARE in ST(0), and the player could not take one step.
+        k = rng.randrange(0, 4096)
+        a, b = float(k * k), float(k + rng.choice((-1, 0, 0, 1)))
     mem = {0x400: struct.pack("<d", a), 0x408: struct.pack("<d", b)}
     # fninit ; fld qword [0x400] ; ... ; fnstsw ax
     code = bytes([0xDB, 0xE3, 0xDD, 0x06, 0x00, 0x04])
-    if rng.random() < 0.35:
+    if sq:
+        code += bytes([0xD9, 0xFA, 0xDC, 0x1E, 0x08, 0x04])   # fsqrt ; fcomp qword [0x408]
+        name = "FLD/FSQRT/FCOMP m64 %r %r" % (a, b)
+        n = 5
+    elif rng.random() < 0.35:
         sub, nm = rng.choice(X87_ARITH)
         c = x87_exact(rng)
         mem[0x410] = struct.pack("<d", c)
@@ -462,8 +775,129 @@ def gen_x87(rng):
     return Case(name, code, regs, 0, 0, mem=mem, count=n)
 
 
+def gen_regform(rng):
+    """EVERY register-form handler the other groups do not reach, both widths.
+
+    Written for the day the register file moved to offset 0 of the CPU context
+    (2026-12-05): a handler that special-cases a register OFFSET -- SHLD/SHRD
+    used 0 for "the destination is memory" -- or indexes it with a literal is
+    wrong for one register only, and nothing above touches XCHG, MOVZX, SETcc,
+    BSWAP, XADD, CMPXCHG, LEA, the stack, IMUL's three-operand forms, ..."""
+    wide = rng.random() < 0.6
+    rnd = rnd32 if wide else rnd16
+    regs = {i: rnd(rng) for i in range(8)}
+    regs[4] = 0x8000                                       # a sane stack
+    d, s = rng.randrange(8), rng.randrange(8)
+    rr = 0xC0 | (d << 3) | s
+    if not wide:                       # a 16-bit SHLD/SHRD by more than 16 is undefined
+        regs[1] = (regs[1] & ~0x1F) | rng.randrange(16)
+    fin = rng.randrange(1 << 12) & (CF | PF | AF | ZF | SF | OF) | 2   # bit 1 reads 1
+    ALL = CF | PF | AF | ZF | SF | OF
+    imm8 = rng.randrange(256)
+    immv = list(rng.randrange(1 << (32 if wide else 16)).to_bytes(4 if wide else 2, "little"))
+    cc = rng.randrange(16)
+    T = [
+        ("XCHG r,r",    [0x87, rr], ALL, 1),
+        ("XCHG r8,r8",  [0x86, rr], ALL, 1),
+        ("XCHG AX,r",   [0x90 + (s or 1)], ALL, 1),
+        ("MOV r,r 89",  [0x89, rr], ALL, 1),
+        ("MOV r,r 8B",  [0x8B, rr], ALL, 1),
+        ("MOV r8,r8 88", [0x88, rr], ALL, 1),
+        ("MOV r8,r8 8A", [0x8A, rr], ALL, 1),
+        ("MOV r8,i8",   [0xB0 + d, imm8], ALL, 1),
+        ("MOV r,iv",    [0xB8 + d] + immv, ALL, 1),
+        ("MOV r,iv C7", [0xC7, 0xC0 | s] + immv, ALL, 1),
+        ("MOV r8,i8 C6", [0xC6, 0xC0 | s, imm8], ALL, 1),
+        ("MOVZX r,r8",  [0x0F, 0xB6, rr], ALL, 1),
+        ("MOVZX r,r16", [0x0F, 0xB7, rr], ALL, 1),
+        ("MOVSX r,r8",  [0x0F, 0xBE, rr], ALL, 1),
+        ("MOVSX r,r16", [0x0F, 0xBF, rr], ALL, 1),
+        ("SET%X r8" % cc, [0x0F, 0x90 + cc, 0xC0 | s], ALL, 1),
+        ("XADD r,r",    [0x0F, 0xC1, rr], ALL, 1),
+        ("XADD r8,r8",  [0x0F, 0xC0, rr], ALL, 1),
+        ("CMPXCHG r,r", [0x0F, 0xB1, rr], ALL, 1),
+        ("CMPXCHG r8",  [0x0F, 0xB0, rr], ALL, 1),
+        ("BT r,r",      [0x0F, 0xA3, rr], CF, 1),
+        ("BTS r,r",     [0x0F, 0xAB, rr], CF, 1),
+        ("BTR r,r",     [0x0F, 0xB3, rr], CF, 1),
+        ("BTC r,r",     [0x0F, 0xBB, rr], CF, 1),
+        ("BTx r,i8",    [0x0F, 0xBA, 0xC0 | (rng.randrange(4, 8) << 3) | s, imm8], CF, 1),
+        ("IMUL r,r",    [0x0F, 0xAF, rr], CF | OF, 1),
+        ("IMUL r,r,i8", [0x6B, rr, imm8], CF | OF, 1),
+        ("IMUL r,r,iv", [0x69, rr] + immv, CF | OF, 1),
+        ("INC r",       [0x40 + s], ALL, 1),
+        ("DEC r",       [0x48 + s], ALL, 1),
+        ("INC r FF",    [0xFF, 0xC0 | s], ALL, 1),
+        ("DEC r FF",    [0xFF, 0xC8 | s], ALL, 1),
+        ("INC r8",      [0xFE, 0xC0 | s], ALL, 1),
+        ("DEC r8",      [0xFE, 0xC8 | s], ALL, 1),
+        ("TEST r,r",    [0x85, rr], ALL & ~AF, 1),
+        ("TEST r8,r8",  [0x84, rr], ALL & ~AF, 1),
+        ("TEST r,iv",   [0xF7, 0xC0 | s] + immv, ALL & ~AF, 1),
+        ("TEST AX,iv",  [0xA9] + immv, ALL & ~AF, 1),
+        ("NOT r",       [0xF7, 0xD0 | s], ALL, 1),
+        ("NEG r",       [0xF7, 0xD8 | s], ALL, 1),
+        ("NOT r8",      [0xF6, 0xD0 | s], ALL, 1),
+        ("NEG r8",      [0xF6, 0xD8 | s], ALL, 1),
+        ("CBW/CWDE",    [0x98], ALL, 1),
+        ("CWD/CDQ",     [0x99], ALL, 1),
+        ("LAHF",        [0x9F], ALL, 1),
+        ("SAHF",        [0x9E], ALL, 1),
+        ("ALU r,iv 81", [0x81, 0xC0 | (rng.randrange(8) << 3) | s] + immv, ALL & ~AF, 1),
+        ("ALU r,i8 83", [0x83, 0xC0 | (rng.randrange(8) << 3) | s, imm8], ALL & ~AF, 1),
+        ("ALU r8,i8 80", [0x80, 0xC0 | (rng.randrange(8) << 3) | s, imm8], ALL & ~AF, 1),
+        ("ALU AX,iv",   [0x05 | (rng.randrange(8) << 3)] + immv, ALL & ~AF, 1),
+        ("ALU AL,i8",   [0x04 | (rng.randrange(8) << 3), imm8], ALL & ~AF, 1),
+        ("SHLD r,r,i8", [0x0F, 0xA4, rr, imm8 & (31 if wide else 15)], 0, 1),
+        ("SHRD r,r,i8", [0x0F, 0xAC, rr, imm8 & (31 if wide else 15)], 0, 1),
+        ("SHLD r,r,CL", [0x0F, 0xA5, rr], 0, 1),
+        ("SHRD r,r,CL", [0x0F, 0xAD, rr], 0, 1),
+    ]
+    if wide:
+        T += [("BSWAP r", [0x0F, 0xC8 + s], ALL, 1),
+              ("BSF r,r", [0x0F, 0xBC, rr], ZF, 1),
+              ("BSR r,r", [0x0F, 0xBD, rr], ZF, 1)]
+    # LEA: an address computation only, so every 16-bit ModRM form and (with
+    # 67) every 32-bit one with a SIB is graded without touching memory.
+    mod = rng.randrange(3)
+    rm = rng.randrange(8)
+    disp16 = list(rng.randrange(1 << 16).to_bytes(2, "little"))
+    disp32 = list(rng.randrange(1 << 32).to_bytes(4, "little"))
+    m16 = [(mod << 6) | (d << 3) | rm] + ([] if mod == 0 and rm != 6 else
+                                         disp16 if (mod == 2 or (mod == 0 and rm == 6))
+                                         else [imm8])
+    T.append(("LEA r,m16", [0x8D] + m16, ALL, 1))
+    if rm == 4:
+        sib = rng.randrange(256)
+        tail = disp32 if (mod == 2 or (mod == 0 and (sib & 7) == 5)) else \
+               ([imm8] if mod == 1 else [])
+        m32 = [(mod << 6) | (d << 3) | 4, sib] + tail
+    else:
+        tail = disp32 if (mod == 2 or (mod == 0 and rm == 5)) else \
+               ([imm8] if mod == 1 else [])
+        m32 = [(mod << 6) | (d << 3) | rm] + tail
+    T.append(("LEA r,m32", [0x67, 0x8D] + m32, ALL, 1))
+    # The stack: a PUSH and the POP that reads it back, into another register.
+    if s != 4 and d != 4:
+        T.append(("PUSH r; POP r", [0x50 + s, 0x58 + d], ALL, 2))
+        T.append(("PUSH r FF; POP r 8F", [0xFF, 0xF0 | s, 0x8F, 0xC0 | d], ALL, 2))
+        T.append(("PUSH iv; POP r", [0x68] + immv + [0x58 + d], ALL, 2))
+        T.append(("PUSHA; POPA", [0x60, 0x61], ALL, 2))
+        T.append(("PUSHF; POP r", [0x9C, 0x58 + d], 0, 2))
+    name, code, mask, count = rng.choice(T)
+    pre = [0x66] if wide else []
+    if wide and code[0] == 0x67:
+        pre, code = [0x67, 0x66], code[1:]
+    c = Case(name.replace(" ", "_", 1) + (" /32" if wide else " /16"), bytes(pre + code), regs, fin, mask,
+             count=count)
+    c.wide = wide
+    return c
+
+
 GROUPS = {"grp2": gen_grp2, "grp3": gen_grp3, "alu": gen_alu, "misc": gen_misc,
-          "bits": gen_bits, "x87": gen_x87, "wide": gen_wide}
+          "bits": gen_bits, "x87": gen_x87, "wide": gen_wide,
+          "widemem": gen_widemem, "flagcc": gen_flagcc, "carrychain": gen_carrychain,
+          "regform": gen_regform}
 
 
 def unicorn_run(case):
@@ -548,11 +982,11 @@ def main():
             b.write_memory(ram, case.code + bytes([0xF4]))
             for addr, data in case.mem.items():
                 b.write_memory(ram + addr, data)
-            b.write_uint32(dtcm + 0, 0)
-            b.write_uint32(dtcm + 4, case.flags_in)
+            b.write_uint32(dtcm + OFF["CPU_EIP"], 0)
+            b.write_uint32(dtcm + OFF["CPU_EFLAGS"], case.flags_in)
             m = 0xFFFFFFFF if case.wide else 0xFFFF
             for i in range(8):
-                b.write_uint32(dtcm + 8 + i * 4, case.regs.get(i, 0) & m)
+                b.write_uint32(dtcm + OFF["CPU_REGS"] + i * 4, case.regs.get(i, 0) & m)
             for seg in SEG_ORDER:
                 off = SEG_BASE_OFFSETS[seg] - 4
                 b.write_uint32(dtcm + off, 0)              # sel 0, flags 0 -> 16-bit
@@ -582,8 +1016,8 @@ def main():
                 checked -= 1
                 continue
 
-            got = [b.read_uint32(dtcm + 8 + i * 4) & m for i in range(8)]
-            gfl = b.read_uint32(dtcm + 4)
+            got = [b.read_uint32(dtcm + OFF["CPU_REGS"] + i * 4) & m for i in range(8)]
+            gfl = b.read_uint32(dtcm + OFF["CPU_EFLAGS"])
             bad = []
             for i in range(8):
                 if got[i] != want[0][i]:

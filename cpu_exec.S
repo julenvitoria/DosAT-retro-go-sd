@@ -125,7 +125,7 @@
      * cpu->vga_latch is a HOST POINTER now, not a window offset: subtracting
      * the base needs a base, and that subtraction belongs on the cold side.
      * ---------------------------------------------------------------- */
-    .macro MEM_TRAP ptr, wr, latch=0
+    .macro MEM_TRAP ptr, wr, latch=0, fast=0
         BMI 99f
 98:
         .pushsection .itcram_hot.norslow, "ax", %progbits
@@ -136,7 +136,14 @@
         STR \ptr, [R8, #CPU_VGA_LATCH]
     .endif
         B 98b
-1:      PUSH {R0-R3, R12, LR}
+1:
+    .if \fast
+        /* A flash-tier page read IN PLACE: 0x9xxxxxxx is memory. The load
+           re-issues against it with no helper at all. */
+        CMP \ptr, #0x90000000
+        BHS 98b
+    .endif
+        PUSH {R0-R3, R12, LR}
         MOV R0, \ptr                  @ PUSH stores, it does not clobber
     .if \wr
       .if \latch
@@ -157,6 +164,12 @@
 
     .macro MEM_TRAP_R ptr
         MEM_TRAP \ptr, 0, 1
+    .endm
+
+    /* A hot READ site: flash-tier pages are read in place, no helper. Eight
+       bytes of ITCM a site, which is why it is not every read site. */
+    .macro MEM_TRAP_RF ptr
+        MEM_TRAP \ptr, 0, 1, 1
     .endm
 
     .macro MEM_TRAP_W ptr
@@ -225,6 +238,15 @@
      * R2 must still be the live mode record at the call site (see the Reserved
      * Register Contract), and the decoder clobbers R2-R5 and R12.
      * ------------------------------------------------------------------ */
+    /* The register file's offset in the CPU context, added to an index*4. It
+       is ZERO now (regs[] is the first member of X86CPUState, 2026-12-05), so
+       this emits nothing: one instruction saved per register operand. Kept as
+       a macro so the layout can move again without hunting for literal 8s. */
+    .macro REGS_BIAS r
+    .if CPU_REGS
+        ADD.W \r, \r, #CPU_REGS
+    .endif
+    .endm
     .macro MODRM_CALL
         LDR.W R12, [R2, #REC_MODRM_FN]
         BLX R12
@@ -284,9 +306,33 @@
      * and readable. Every byte a site fetches is in that granule by
      * construction, so a second trap could only ever repeat an answer.
      * ---------------------------------------------------------------- */
+    /* R10 IS THE HOST POINTER OF THE NEXT INSTRUCTION BYTE (2026-12-05), not
+       the linear EIP. The invariant, at every instant:
+
+           linear EIP == R10 - cpu->code_k
+
+       A sequential fetch is then a load through R10 with no fold at all, and
+       the dispatch folds only when R10 reaches cpu->code_end (the host address
+       of granule offset 0xFF1, or 0 to force it). Whoever needs the linear EIP
+       asks for it (EIP_GET), and whoever is about to treat R10 as linear --
+       every control transfer -- converts it IN PLACE first (EIP_LIN), which
+       zeroes code_k so the invariant still holds and zeroes code_end so the
+       next dispatch folds the new address. A site that ASSIGNS a fresh linear
+       EIP to R10 leaves through .fetch_new_eip, which does the same zeroing.
+       C code that changes a fold entry calls x86_code_invalidate(). */
     .macro CODE_PTR dest_ptr
-        LDR.W \dest_ptr, [R8, #CPU_CODE_K]
-        ADD \dest_ptr, \dest_ptr, R10
+        MOV \dest_ptr, R10
+    .endm
+    .macro EIP_GET dst
+        LDR.W \dst, [R8, #CPU_CODE_K]
+        SUB.W \dst, R10, \dst
+    .endm
+    .macro EIP_LIN t
+        LDR.W \t, [R8, #CPU_CODE_K]
+        SUB.W R10, R10, \t
+        MOV.W \t, #0
+        STR.W \t, [R8, #CPU_CODE_K]
+        STR.W \t, [R8, #CPU_CODE_END]
     .endm
 
     /* The dispatch site's read trap. Identical to MEM_TRAP_R except that it
@@ -310,7 +356,7 @@
         B 88b
 1:      PUSH {R0-R3, R12, LR}
         MOV R0, \ptr
-        BL x86_nor_slow_r
+        BL x86_nor_slow_x
         POP {R0-R3, R12, LR}
         LDR \ptr, [R8, #CPU_NOR_PTR]
         CMP \ptr, #0
@@ -593,6 +639,27 @@
         LDR  \c, [\b, #8]
         ADD  \c, \c, #1
         STR  \c, [\b, #8]
+        /* Cycle HISTOGRAM of one watched slot (x86_prof_hist[0], set from the
+           probe): bins of 4 cycles, the last one open. A mean cannot tell a
+           handler that is uniformly slow from one that is fast with a tail of
+           cache misses; the shape can. \a still holds the delta. */
+        LDR  \b, [\base]                 @ the slot that just ended
+        MOVW \c, #:lower16:x86_prof_hist
+        MOVT \c, #:upper16:x86_prof_hist
+        LDR  \base, [\c]
+        CMP  \b, \base
+        BNE  97f
+        LSR  \a, \a, #2
+        CMP  \a, #126
+        IT   HI
+        MOVHI \a, #126
+        ADD  \c, \c, \a, LSL #2
+        LDR  \b, [\c, #4]
+        ADD  \b, \b, #1
+        STR  \b, [\c, #4]
+97:     MOVW \base, #:lower16:x86_profile_ptr
+        MOVT \base, #:upper16:x86_profile_ptr
+        LDR  \base, [\base]
         ADD  \a, \idx, #\bias
         STR  \a, [\base]                 @ this dispatch's slot
         MOVW \c, #:lower16:DWT_CYCCNT_ADDR
@@ -663,8 +730,14 @@ x86_cpu_interp_asm:
     // Load cached x86 state
     LDR R10, [R8, #EIP_OFFSET]
     LDR R11, [R8, #EFLAGS_OFFSET]
+    MVN  R12, R11, LSR #2          @ PF_FROM_R11 (the macro is defined below)
+    AND  R12, R12, #1
+    STRB.W R12, [R8, #CPU_PF_SRC]
     LDR R12, [R8, #SEG_CS_BASE] // CS.base
     ADD R10, R10, R12
+    MOV.W R12, #0                  @ R10 is linear: k = 0, and fold at once
+    STR.W R12, [R8, #CPU_CODE_K]
+    STR.W R12, [R8, #CPU_CODE_END]
 
     // Pick the DEFAULT mode record from CS.D. Both axes follow D: a 32-bit code
     // segment defaults to 32-bit operands and 32-bit addressing, a 16-bit one
@@ -680,6 +753,12 @@ x86_cpu_interp_asm:
     ADDNE R12, R12, #ADDRSIZE_XOR  // ...and address size 32
     STR R12, [R8, #TABLE_BASE_OFFSET]
 
+.fetch_new_eip:
+    /* R10 has just been ASSIGNED a linear EIP (RET, IRET, a far transfer, an
+       interrupt): k = 0 keeps the invariant, code_end = 0 folds it below. */
+    MOV.W R1, #0
+    STR.W R1, [R8, #CPU_CODE_K]
+    STR.W R1, [R8, #CPU_CODE_END]
 .fetch_decode_loop:
     /* THE SEAM FLUSH. The instruction that just retired may have stored through
      * a granule boundary, and those bytes are sitting in the low granule's
@@ -692,14 +771,10 @@ x86_cpu_interp_asm:
      * lives in the CPU context for exactly that -- a global would need a
      * literal pool inside .itcram_hot. It is placed above the PIT load so the
      * load-use shadow is not lengthened. */
-#if X86_SEAM_FIX
-    LDR R1, [R8, #CPU_SEAM_N]
-    CBZ R1, 95f
-    PUSH {R0-R3, R12, LR}
-    BL x86_seam_flush
-    POP {R0-R3, R12, LR}
-95:
-#endif
+    /* (2026-12-05) NOT HERE ANY MORE: x86_seam.c zeroes cpu->code_end when it
+       parks bytes in the slack, so the very next dispatch takes .code_refold,
+       and the flush is there -- and at .handle_pit_or_irq, which is reached
+       from the test just below, before the fold. */
     // Decrement PIT cycle counter and check for hardware interrupts
     LDR R1, [R8, #CPU_PIT_COUNTER] // pit_counter
     // R6 carries a POINTER to the active segment's descriptor, not a base
@@ -954,48 +1029,16 @@ x86_cpu_interp_asm:
     // LDRH/ADR/ADD/ORR/BX -- 4 fewer instructions on EVERY dispatched x86
     // instruction -- and dissolves the +/-64KB anchor constraint that forced
     // every handler to sit near .fetch_decode_loop.
-    UBFX R0, R10, #12, #12
-    LDR.W R0, [R9, R0, LSL #2]
-    /* THREAD THE FOLD. R0 is still the raw k here -- one granule's worth of
-       host offset -- and every later fetch of this instruction wants exactly
-       it. Stored before the ADDS so no register has to be recovered; the trap
-       stub below re-derives it in the rare case the fold missed and the pager
-       installed a different frame. */
-    STR.W R0, [R8, #CPU_CODE_K]
-    ADDS R0, R0, R10
-    MEM_TRAP_R_CODE R0, R10
-    /* ...AND PROVE IT COVERS THE WHOLE INSTRUCTION.
-     *
-     * k is per granule. An x86 instruction is at most fifteen bytes, so the
-     * threaded k is sound for every byte of it iff the opcode sits at granule
-     * offset 0xFF0 or below. That is the ONE thing standing between this
-     * optimisation and reading a stranger's page once every 273 instruction
-     * addresses -- the granule seam, on the instruction stream instead of the
-     * operand.
-     *
-     * Two instructions, in SEAM_CHECK's shape and for its reason: 0xFF0 is not
-     * a Thumb-2 modified immediate but 0x00F00000 is, so shifting the offset to
-     * the top of a scratch register and testing the carry out of a CMN needs no
-     * literal pool inside ITCM.
-     *
-     *     LSLS  R12, R10, #20        ; granule offset, at the top of R12
-     *     CMN   R12, #0x00F00000     ; carry out iff offset >= 0xFF1
-     *
-     * The branch is NOT taken 4,081 times in 4,096 and both instructions are
-     * independent of the LDRB -> LDR PC chain below, so they slot into its
-     * load-use shadow. R12 is scratch and dead here.
-     *
-     * X86_CODE_THREAD_UNSAFE=1 removes the proof and keeps the threading. That
-     * is the NEGATIVE CONTROL for tests/test_seam.py --code-negative: it is the
-     * defect this whole block exists to prevent, and a test that cannot fail
-     * against it is not testing the straddle. */
-#if !X86_CODE_THREAD_UNSAFE
-    LSLS R12, R10, #20
-    CMN R12, #0x00F00000
-    BCS .code_reloc
-#endif
-    LDRB R0, [R0]
-    ADD R10, R10, #1
+    /* Sequential fetch: no fold. code_end is the host address just past the
+       last offset an instruction may START at in this granule (0xFF0), so one
+       compare proves both "still this granule" and "the whole instruction is
+       covered by this pointer"; 0 after anything that moved the EIP or the
+       fold table. The fold itself is .code_refold, out of line. */
+    LDR.W R0, [R8, #CPU_CODE_END]
+    CMP R10, R0
+    BHS .code_refold
+.dispatch_go:
+    LDRB R0, [R10], #1
 #if X86_PROFILE
     /* R1/R3/R4/R12 are all dead here: R1 last held the PIT counter, R0 is the
        opcode a handler receives, R2 the mode record. Nothing else is touched. */
@@ -1050,6 +1093,43 @@ x86_cpu_interp_asm:
     .macro EIP_ADV_V
         ADD.W R10, R10, #4            @ v-size immediate consumed
     .endm
+    /* A v-size immediate, fetched and stepped over in one load. */
+    .macro FETCH_V dest
+        LDR \dest, [R10], #4
+    .endm
+    .macro FETCH_SV dest
+        LDR \dest, [R10], #4
+    .endm
+    /* A JUMP THAT STAYS IN THE GRANULE needs no fold: \cand is the target's
+       host pointer (R10 + rel, or linear target + code_k). Taken only when it
+       is at granule offset <= 0xFF0 of the granule code_end describes, so the
+       dispatch's own proof holds for it; code_end == 0 makes the window test
+       fail by construction (the "start" is then 0xFFFFF00F and no host pointer
+       is within 0xFF0 of it). Falls through, R10 untouched, when the jump
+       leaves the granule. 32-BIT PASS ONLY: a 16-bit IP wraps inside the
+       segment, and a granule that holds the segment's first or last byte can
+       hold both sides of that wrap. */
+    .macro JUMP_HOST cand, t0
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \cand, \t0
+        CMP.W \t0, #0xFF0
+        ITT LS
+        MOVLS R10, \cand
+        BLS.W .fetch_decode_loop
+    .endm
+    .macro JUMP_NEAR rel, t0, t1
+        ADD.W \t1, R10, \rel
+        JUMP_HOST \t1, \t0
+    .endm
+    /* \lin is a linear target; clobbers it. */
+    .macro JUMP_LIN lin, t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        ADD.W \lin, \lin, \t0
+        JUMP_HOST \lin, \t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        SUB.W \lin, \lin, \t0
+    .endm
     /* Signed v-size immediate: branch displacements are signed, so the 16-bit
        form must sign-extend. LD_V uses LDRH and would turn every backward
        jump into a forward one. */
@@ -1103,6 +1183,11 @@ x86_cpu_interp_asm:
     .purgem LDREG_V
     .purgem STREG_V
     .purgem EIP_ADV_V
+    .purgem FETCH_V
+    .purgem FETCH_SV
+    .purgem JUMP_HOST
+    .purgem JUMP_NEAR
+    .purgem JUMP_LIN
     .purgem LDS_V
     .purgem EIP_WRAP
     .purgem SP_DEC
@@ -1136,6 +1221,48 @@ x86_cpu_interp_asm:
     .endm
     .macro EIP_ADV_V
         ADD.W R10, R10, #2
+    .endm
+    .macro FETCH_V dest
+        LDRH \dest, [R10], #2
+    .endm
+    .macro FETCH_SV dest
+        LDRSH \dest, [R10], #2
+    .endm
+    .macro JUMP_HOST cand, t0
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \cand, \t0
+        CMP.W \t0, #0xFF0
+        ITT LS
+        MOVLS R10, \cand
+        BLS.W .fetch_decode_loop
+    .endm
+    /* The 16-bit pass: the same window, AND the target's IP must still be
+       inside the 64 KB segment -- a granule that holds the segment's first or
+       last byte holds both sides of the wrap. code_ip0 is where IP 0 would be
+       under this k, so (cand - code_ip0) >> 16 is zero exactly when it is. */
+    .macro JUMP_NEAR rel, t0, t1
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        ADD.W \t1, R10, \rel
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \t1, \t0
+        CMP.W \t0, #0xFF0
+        BHI 93f
+        LDR.W \t0, [R8, #CPU_CODE_IP0]
+        SUB.W \t0, \t1, \t0
+        LSRS  \t0, \t0, #16
+        ITT EQ
+        MOVEQ R10, \t1
+        BEQ.W .fetch_decode_loop
+93:
+    .endm
+    /* \lin is a linear target; clobbers it. */
+    .macro JUMP_LIN lin, t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        ADD.W \lin, \lin, \t0
+        JUMP_HOST \lin, \t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        SUB.W \lin, \lin, \t0
     .endm
     .macro LDS_V dest, ptr
         LDRSH \dest, [\ptr]
@@ -1194,6 +1321,14 @@ x86_cpu_interp_asm:
 // existing HANDLE_INTERRUPT reads 8-byte protected-mode gates and pushes 32-bit
 // frames unconditionally, which is wrong for real mode.
 .handle_pit_or_irq:
+#if X86_SEAM_FIX
+    LDR.W R1, [R8, #CPU_SEAM_N]    @ an interrupt's pushes come before the fold
+    CBZ R1, 95f
+    PUSH {R0-R3, R12, LR}
+    BL x86_seam_flush
+    POP {R0-R3, R12, LR}
+95:
+#endif
     LDR R1, [R8, #CPU_PIT_RELOAD]
     STR R1, [R8, #CPU_PIT_COUNTER]
 
@@ -1243,17 +1378,52 @@ x86_cpu_interp_asm:
  * the segment descriptor -- both reserved, both preserved across the call by
  * the PUSH; R1, R3, R4 and R12 are dead here and are saved only to keep the
  * frame eight-byte aligned and the AAPCS clobber set covered. */
+.code_refold:
+#if X86_SEAM_FIX
+    LDR.W R0, [R8, #CPU_SEAM_N]    @ THE SEAM FLUSH (see .fetch_decode_loop)
+    CBZ R0, 95f
+    PUSH {R0-R3, R12, LR}
+    BL x86_seam_flush
+    POP {R0-R3, R12, LR}
+95:
+#endif
+    LDR.W R0, [R8, #CPU_CODE_K]
+    SUB.W R10, R10, R0             @ the linear EIP
+    UBFX R0, R10, #12, #12
+    LDR.W R0, [R9, R0, LSL #2]
+    STR.W R0, [R8, #CPU_CODE_K]
+    ADDS R0, R0, R10
+    MEM_TRAP_R_CODE R0, R10
+#if !X86_CODE_THREAD_UNSAFE
+    LSLS R12, R10, #20
+    CMN R12, #0x00F00000
+    BCS .code_reloc
+#endif
+    /* code_end = host address of granule offset 0xFF1. */
+    UBFX R12, R10, #0, #12
+    SUB.W R12, R0, R12
+    ADDW R12, R12, #0xFF1
+    STR.W R12, [R8, #CPU_CODE_END]
+    LDR.W R12, [R8, #SEG_CS_BASE]
+    SUB.W R12, R10, R12            @ IP
+    SUB.W R12, R0, R12             @ where IP 0 would be, as a host address
+    STR.W R12, [R8, #CPU_CODE_IP0]
+    MOV R10, R0
+    B .dispatch_go
+
 .code_reloc:
+    /* R10 is LINEAR here (from .code_refold). The staged copy is good for this
+       one instruction: code_k is re-pointed at it by x86_code_reloc(), R10
+       becomes the pointer into it, and code_end = 0 makes the next dispatch
+       fold again from R10 - code_k. */
     PUSH {R1-R4, R12, LR}
     MOV R0, R10
     BL x86_code_reloc
     POP {R1-R4, R12, LR}
-    LDRB R0, [R0]
-    ADD R10, R10, #1
-#if X86_PROFILE
-    PROF_DISPATCH R0, R12, R1, R3, R4
-#endif
-    LDR.W PC, [R2, R0, LSL #2]
+    MOV R10, R0
+    MOV.W R0, #0
+    STR.W R0, [R8, #CPU_CODE_END]
+    B .dispatch_go
 
 .mem_fault:
     MOV R0, #X86_EXIT_MEM_FAULT
@@ -1312,9 +1482,12 @@ x86_cpu_interp_asm:
     POP {R0-R3, R12, LR}
 94:
 #endif
+    LDR.W R12, [R8, #CPU_CODE_K]
+    SUB R10, R10, R12              @ host pointer -> linear EIP
     LDR R12, [R8, #SEG_CS_BASE] // CS.base
     SUB R10, R10, R12
     STR R10, [R8, #EIP_OFFSET]
+    PF_TO_R11 R12
     STR R11, [R8, #EFLAGS_OFFSET]
     POP {R4-R11, PC}
 

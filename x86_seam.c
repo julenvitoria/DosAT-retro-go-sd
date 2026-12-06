@@ -183,6 +183,12 @@ void x86_seam_sync(uint32_t lin)
     if ((x86_vga_readfix || x86_vga_ega_stale) && page >= 0xA0u && page <= 0xAFu)
         return;
 
+    /* A page read in place from the flash has no slack and cannot take a
+       pushed byte: a straddle brings both sides into frames first. */
+    if (x86_pager_is_direct(page))
+        x86_pager_fault(lin, 1);
+    if (x86_pager_is_direct(page + 1u))
+        x86_pager_fault((page + 1u) << FOLD_SHIFT, 1);
     uint32_t k  = guest_page_table_ptr[page];
     uint32_t k1 = guest_page_table_ptr[page + 1u];
 
@@ -290,6 +296,9 @@ void x86_seam_sync(uint32_t lin)
     seam_slot[n].page  = page;
     seam_slot[n].slack = slack;
     cpu_state_ptr->seam_n = n + 1u;
+    /* The flush is taken on the dispatch's FOLD path now, not on every
+       instruction: force that path at the next boundary. */
+    cpu_state_ptr->code_end = 0;
     x86_seam_syncs++;
 }
 

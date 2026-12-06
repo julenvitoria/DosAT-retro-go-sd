@@ -7164,6 +7164,172 @@ static void seam_test_run(void)
     guest_page_table[SEAM_FIRST + 1] = FOLD_INVALID;
 }
 
+/* ---- DIRECT PAGES: a flash-tier page read in place (x86_pager.c) ----------
+ *
+ * Two FILE pages whose bytes are also in memory-mapped flash. A read fault
+ * must map them INTO the flash with no frame; the interpreter must then read
+ * the flash's bytes through both kinds of read site (the inline fast path of
+ * MEM_TRAP_RF and the helper), a straddling read must come out right, and a
+ * store must bring the page into a frame with its contents intact. The
+ * negative control is the same read fault with the switch off: a frame.
+ */
+volatile uint32_t run_direct_flag = 0;
+volatile uint32_t direct_r[24] __attribute__((section(".test_bss")));
+#define DIRECT_F0_OFF (672u * 1024u)
+#define DIRECT_F1_OFF (688u * 1024u)
+static const uint8_t *direct_flash;
+
+static const uint8_t *direct_fn(uint32_t page)
+{
+    if (page - SEAM_FIRST >= 2u)
+        return NULL;
+    return direct_flash + (page - SEAM_FIRST) * 4096u;
+}
+
+/* Two other pages take both frames: A and B go to the file. */
+static void direct_evict_ab(void)
+{
+    for (uint32_t i = 2; i < 4; i++) {
+        uint32_t h = x86_pager_fault((SEAM_FIRST + i) << 12, 1);
+        x86_livemap_clear();
+        if (h)
+            *(uint8_t *)(uintptr_t)h = (uint8_t)i;
+    }
+}
+
+static void direct_run(const uint8_t *prog, uint32_t n)
+{
+    memcpy(test_ram, prog, n);
+    memset(&cpu_state_dtcm, 0, sizeof(cpu_state_dtcm));
+    cpu_state_dtcm.sp_wrap = X86_SP_WRAP_16;
+    for (int i = 0; i < 6; i++)
+        cpu_state_dtcm.segs[i].limit = 0xFFFFFFFF;
+    cpu_state_dtcm.pit_reload = 0xFFFFFFFF;
+    cpu_state_dtcm.pit_counter = 0xFFFFFFFF;
+    x86_cpu_interp_asm();
+}
+
+static void direct_test_run(void)
+{
+    const uint32_t lo = SEAM_FIRST << 12, hi = (SEAM_FIRST + 1u) << 12;
+    const uint8_t *f = (const uint8_t *)0x90000000u;
+    uint32_t on0 = x86_pg_direct_on, h;
+
+    for (uint32_t i = 0; i < 24; i++)
+        direct_r[i] = 0;
+
+    /* The "flash" is the extflash window, written with a pattern: gwemu lets
+       the harness store to it once OCTOSPI is memory-mapped (see the NOR arm).
+       Every byte is odd, so none is 0 and none is the 5Ah the arm stores. */
+    ospi_memmap_for_gwemu();
+    f += 0x200000u;
+    for (uint32_t i = 0; i < 2u * 4096u; i++)
+        ((uint8_t *)(uintptr_t)f)[i] = (uint8_t)(((i * 31u + (i >> 8) * 5u + 7u) & 0xFFu) | 1u);
+    direct_flash = f;
+    direct_r[0] = (uint32_t)(uintptr_t)f;
+
+    x86_arena_reset();
+    x86_pager_reset();
+    x86_livemap_clear();
+    x86_pager_set_backing(pgf_read, pgf_write);
+    pgf_first_slot = SEAM_FIRST;
+    x86_pager_own(SEAM_FIRST, 4);
+    x86_pager_add_frames(test_ram + DIRECT_F0_OFF, X86_PG_POOL_BYTES(1));
+    x86_pager_add_frames(test_ram + DIRECT_F1_OFF, X86_PG_POOL_BYTES(1));
+    for (uint32_t i = 0; i < 4; i++)
+        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+
+    /* The pages' truth is the flash's bytes, and it goes to the file. */
+    for (uint32_t i = 0; i < 2; i++) {
+        h = x86_pager_fault((SEAM_FIRST + i) << 12, 1);
+        x86_livemap_clear();
+        if (h)
+            memcpy((void *)(uintptr_t)h, f + i * 4096u, 4096u);
+    }
+    direct_evict_ab();
+
+    /* NEGATIVE CONTROL: switch off, a read fault takes a frame. */
+    x86_pager_set_direct(direct_fn);
+    x86_pg_direct_on = 0;
+    h = x86_pager_fault(hi + 5u, 0);
+    x86_livemap_clear();
+    direct_r[1] = (h != 0 && h < 0x90000000u);              /* 1 */
+    direct_r[2] = !x86_pager_is_direct(SEAM_FIRST + 1u);    /* 1 */
+    direct_evict_ab();
+
+    /* On: the same fault answers with the flash address and no frame. */
+    x86_pg_direct_on = 1;
+    h = x86_pager_fault(lo + 5u, 0);
+    x86_livemap_clear();
+    direct_r[3] = (h == (uint32_t)(uintptr_t)f + 5u);       /* 1 */
+    direct_r[4] = x86_pager_is_direct(SEAM_FIRST) != 0;     /* 1 */
+    direct_r[5] = (guest_page_table[SEAM_FIRST] + lo == (uint32_t)(uintptr_t)f);
+
+    /*
+     *   mov ax,0C000h           B8 00 C0
+     *   mov ds,ax               8E D8
+     *   mov bl,[0005h]          8A 1E 05 00     <- fast site, byte
+     *   mov cx,[0010h]          8B 0E 10 00     <- fast site, word
+     *   movzx dx,byte [0020h]   0F B6 16 20 00  <- fast site
+     *   mov ax,[0030h]          A1 30 00        <- helper site
+     *   hlt                     F4
+     */
+    static const uint8_t p1[] = {
+        0xB8, 0x00, 0xC0,  0x8E, 0xD8,
+        0x8A, 0x1E, 0x05, 0x00,
+        0x8B, 0x0E, 0x10, 0x00,
+        0x0F, 0xB6, 0x16, 0x20, 0x00,
+        0xA1, 0x30, 0x00,
+        0xF4,
+    };
+    direct_run(p1, sizeof(p1));
+    direct_r[6]  = cpu_state_dtcm.exit_reason;                              /* 6 */
+    direct_r[7]  = ((cpu_state_dtcm.regs[3] & 0xFFu) == f[5]);
+    direct_r[8]  = ((cpu_state_dtcm.regs[1] & 0xFFFFu) == (f[0x10] | (f[0x11] << 8)));
+    direct_r[9]  = ((cpu_state_dtcm.regs[2] & 0xFFFFu) == f[0x20]);
+    direct_r[10] = ((cpu_state_dtcm.regs[0] & 0xFFFFu) == (f[0x30] | (f[0x31] << 8)));
+    direct_r[11] = x86_pager_is_direct(SEAM_FIRST) != 0;    /* still in place */
+
+    /*
+     *   mov ax,0C000h           B8 00 C0
+     *   mov ds,ax               8E D8
+     *   mov si,[0FFFh]          8B 36 FF 0F     <- straddles A|B, both in flash
+     *   mov byte [0040h],5Ah    C6 06 40 00 5A  <- a store: into a frame
+     *   hlt                     F4
+     */
+    static const uint8_t p2[] = {
+        0xB8, 0x00, 0xC0,  0x8E, 0xD8,
+        0x8B, 0x36, 0xFF, 0x0F,
+        0xC6, 0x06, 0x40, 0x00, 0x5A,
+        0xF4,
+    };
+    direct_run(p2, sizeof(p2));
+    direct_r[12] = cpu_state_dtcm.exit_reason;                              /* 6 */
+    direct_r[13] = ((cpu_state_dtcm.regs[6] & 0xFFFFu) == (f[0xFFF] | (f[0x1000] << 8)));
+    direct_r[14] = !x86_pager_is_direct(SEAM_FIRST);        /* promoted */
+    direct_r[15] = (seam_peek(lo + 0x40u) == 0x5Au);
+    direct_r[16] = (seam_peek(lo + 0x41u) == f[0x41]);      /* the rest came along */
+    direct_r[17] = (seam_peek(lo + 0xFFFu) == f[0xFFF]);
+
+    /* drop_all: a page in place is simply unmapped, and faults again. */
+    direct_evict_ab();
+    h = x86_pager_fault(hi + 7u, 0);
+    x86_livemap_clear();
+    direct_r[18] = x86_pager_is_direct(SEAM_FIRST + 1u) != 0;
+    x86_pager_direct_drop_all();
+    direct_r[19] = !x86_pager_is_direct(SEAM_FIRST + 1u)
+                   && guest_page_table[SEAM_FIRST + 1u] == FOLD_INVALID;
+    direct_r[20] = (seam_peek(hi + 7u) == f[0x1007]);       /* host access: a frame */
+    direct_r[21] = !x86_pager_is_direct(SEAM_FIRST + 1u);
+
+    x86_pg_direct_on = on0;
+    x86_pager_set_direct(NULL);
+    x86_pager_set_backing(NULL, NULL);
+    x86_pager_reset();
+    for (uint32_t i = 0; i < 4; i++)
+        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+}
+
 /* ---- the CODE-STREAM seam -------------------------------------------------
  *
  * The arm above straddles the boundary with an OPERAND. This one straddles it
@@ -7205,6 +7371,19 @@ static void seam_test_run(void)
  * back cannot itself straddle. Run tests/test_seam.py --code-negative for the
  * build that threads without proving, in which every one of these must fail.
  */
+static void code_seam_emit(uint32_t lin, const uint8_t *b, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        seam_poke(lin + i, b[i]);
+}
+
+static void code_seam_payload(uint32_t lin, uint16_t v)
+{
+    const uint8_t p[11] = { 0xB8, (uint8_t)v, (uint8_t)(v >> 8), 0, 0,
+                            0xA3, 0x40, 0, 0, 0, 0xF4 };
+    code_seam_emit(lin, p, 11);
+}
+
 static void code_seam_poke_prog(void)
 {
     uint32_t lo = SEAM_FIRST << 12;
@@ -7244,6 +7423,52 @@ static void code_seam_poke_prog(void)
         seam_poke(lo + 0x1003, 0x00);
         seam_poke(lo + 0x1004, 0xF4);
         break;
+    /* ---- JUMPS, in a 32-bit code segment (2026-12-05). R10 is a host pointer
+       and a jump that stays in the granule does not fold (JUMP_NEAR/JUMP_LIN,
+       cpu_exec.S). The window is "target at granule offset <= 0xFF0": one byte
+       further and the instruction at the target may not fit, so the dispatch
+       must fold and stage it. Each payload is mov eax,imm32 / mov [40h],eax /
+       hlt, eleven bytes. */
+    case 4:                                  /* to 0xFF0: last in-window start */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6E}, 2);
+        code_seam_payload(lo + 0x0FF0, 0x4444);
+        break;
+    case 5:                                  /* to 0xFF1: must fold and stage */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6F}, 2);
+        code_seam_payload(lo + 0x0FF1, 0x5555);
+        break;
+    case 6:                                  /* forward, out of the granule */
+        code_seam_emit(lo + 0x0FE0, (const uint8_t[]){0xEB, 0x22}, 2);
+        code_seam_payload(lo + 0x1004, 0x6666);
+        break;
+    case 7:                                  /* backward to offset 0 */
+        code_seam_emit(lo + 0x0200, (const uint8_t[]){0xE9, 0xFB, 0xFD, 0xFF, 0xFF}, 5);
+        code_seam_payload(lo + 0x0000, 0x7777);
+        break;
+    case 8:                                  /* backward, out of the HIGH granule */
+        code_seam_emit(lo + 0x1010, (const uint8_t[]){0xE9, 0xEB, 0xFD, 0xFF, 0xFF}, 5);
+        code_seam_payload(lo + 0x0E00, 0x8888);
+        break;
+    case 9:                                  /* call rel32 / ret, in the granule */
+        code_seam_emit(lo + 0x0D00, (const uint8_t[]){0xE8, 0x3B, 0, 0, 0,
+                                                      0xA3, 0x40, 0, 0, 0, 0xF4}, 11);
+        code_seam_emit(lo + 0x0D40, (const uint8_t[]){0xB8, 0x99, 0x99, 0, 0, 0xC3}, 6);
+        break;
+    /* ---- the same window in a 16-BIT code segment (JUMP_NEAR's other body).
+       Payload: mov ax,imm16 / mov [40h],ax / hlt, seven bytes. */
+    case 10:                                 /* to 0xFF0 */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6E}, 2);
+        code_seam_emit(lo + 0x0FF0, (const uint8_t[]){0xB8, 0xAA, 0xAA, 0xA3, 0x40, 0, 0xF4}, 7);
+        break;
+    case 11:                                 /* to 0xFF1: must fold and stage */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6F}, 2);
+        code_seam_emit(lo + 0x0FF1, (const uint8_t[]){0xB8, 0xBB, 0xBB, 0xA3, 0x40, 0, 0xF4}, 7);
+        break;
+    case 12:                                 /* jnz backward, taken, in the granule */
+        code_seam_emit(lo + 0x0300, (const uint8_t[]){0xB8, 0xCC, 0xCC, 0xEB, 0x10}, 5);
+        code_seam_emit(lo + 0x0315, (const uint8_t[]){0x85, 0xC0, 0x75, 0xEC}, 4);   /* test ax,ax / jnz 0305h */
+        code_seam_emit(lo + 0x0305, (const uint8_t[]){0xA3, 0x40, 0, 0xF4}, 4);
+        break;
     default:                                 /* opcode is the last byte */
         seam_poke(lo + 0x0FFF, 0x89);        /* mov [disp16],ax        */
         seam_poke(lo + 0x1000, 0x06);        /* ModRM    -- NEIGHBOUR  */
@@ -7256,9 +7481,13 @@ static void code_seam_poke_prog(void)
 
 static void code_seam_test_run(void)
 {
-    static const uint16_t start_ip[4] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE };
-    static const uint16_t expect[4]   = { 0x5678, 0x1234, 0xABCD, 0x5678 };
-    uint32_t c = code_seam_case < 4 ? code_seam_case : 2;
+    static const uint16_t start_ip[13] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE,
+                                           0x0F80, 0x0F80, 0x0FE0, 0x0200, 0x1010, 0x0D00,
+                                           0x0F80, 0x0F80, 0x0300 };
+    static const uint16_t expect[13]   = { 0x5678, 0x1234, 0xABCD, 0x5678,
+                                           0x4444, 0x5555, 0x6666, 0x7777, 0x8888, 0x9999,
+                                           0xAAAA, 0xBBBB, 0xCCCC };
+    uint32_t c = code_seam_case < 13 ? code_seam_case : 2;
 
     for (uint32_t i = 0; i < 16; i++)
         code_seam_r[i] = 0;
@@ -7298,6 +7527,10 @@ static void code_seam_test_run(void)
         cpu_state_dtcm.segs[i].base  = (uint32_t)SEAM_SEG << 4;
     }
     cpu_state_dtcm.regs[0] = 0xABCD;   /* EAX -- case 2's stored value */
+    if (c >= 4 && c <= 9) {            /* the jump cases: a 32-bit code segment */
+        cpu_state_dtcm.segs[X86_CPU_SEG_CS].flags |= 0x40;      /* D */
+        cpu_state_dtcm.regs[4] = 0x0800;                        /* ESP, case 9 */
+    }
     cpu_state_dtcm.eip = start_ip[c];
     cpu_state_dtcm.pit_reload  = 0xFFFFFFFF;
     cpu_state_dtcm.pit_counter = 0xFFFFFFFF;
@@ -7787,6 +8020,11 @@ void Reset_Handler(void) {
         if (run_seam_flag == 1) {
             seam_test_run();
             run_seam_flag = 0;
+        }
+
+        if (run_direct_flag == 1) {
+            direct_test_run();
+            run_direct_flag = 0;
         }
 
         if (run_code_seam_flag == 1) {
