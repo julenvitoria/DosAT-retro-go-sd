@@ -2543,6 +2543,8 @@ static void pgf_close_file(void)
 #define FT_BIG_MIN 64u         /* this many at once do not wait for the doubled gap */
 #define FT_HEAT_PAGES 8u       /* ...or this few, once they have cost            */
 #define FT_HEAT_MIN 512u       /* this many card reads between them              */
+#define FT_CARD_WIN 16u        /* seconds of XMS card time looked at ...          */
+#define FT_CARD_MIN_MS 800u    /* ... and how much of it makes a write worth it   */
 #define FT_GAP_MS  15000u      /* and no two writes closer than this              */
 /* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
    then its pages. A capture writes ONLY the pages no blob serves yet, so a new
@@ -2563,6 +2565,8 @@ volatile uint32_t x86_ft_capture_req;        /* probe: write 1 to capture now   
 volatile uint32_t x86_ft_result;             /* last capture: 0x10000+n, or 1..5 */
 volatile uint32_t x86_ft_capture_ms;         /* how long the last capture took  */
 volatile uint32_t x86_ft_captures;
+volatile uint32_t x86_ft_card_ms;            /* XMS card time over the last FT_CARD_WIN s */
+volatile uint32_t x86_ft_refused;            /* looks with enough pages and too little card */
 
 static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
 {
@@ -2830,9 +2834,33 @@ static void ft_poll(uint32_t dt)
        the doubled wait holding the write back; the next launch, the pages in
        flash, ran at 1.77 M. FT_BIG_MIN pages waiting at once is a level's
        worth, and that write keeps the plain FT_GAP_MS. */
+    /* ...AND ONLY FOR A TITLE THE CARD IS ACTUALLY COSTING. The rules above
+       count pages; they cannot tell Doom, reading the card for a third of the
+       wall, from Wolfenstein 3D, which fetches a death sound and its sprites
+       out of XMS once and is back at 60 fps -- 0-2% of the wall on the card
+       (console, 2026-12-05). There the write is all pause and no gain, and the
+       owner met it ten seconds into the first level (2026-12-06: "sería un
+       fastidio tener eso jugando"). So the XMS file's card time over the last
+       FT_CARD_WIN seconds has to reach FT_CARD_MIN_MS, 5% of the window: Doom's
+       24 leftover pages (40 reads a second, ~10% of the wall) pass, a burst of
+       32 pages at ~1.6 ms each (51 ms) does not. Refusals are counted. */
+    {
+        static uint32_t win[FT_CARD_WIN], wi, last_us;
+        const uint32_t now_us = xms_us_read;
+        win[wi] = now_us - last_us;
+        last_us = now_us;
+        wi = (wi + 1u) % FT_CARD_WIN;
+        uint32_t sum = 0;
+        for (uint32_t i = 0; i < FT_CARD_WIN; i++) sum += win[i];
+        x86_ft_card_ms = sum / 1000u;
+    }
     if (ft_gap_ms < FT_GAP_MS)
         return;
     n = ft_new_pages(&heat);
+    if (x86_ft_card_ms < FT_CARD_MIN_MS) {
+        if (n >= FT_NEW_MIN) x86_ft_refused++;
+        return;
+    }
     if (n >= FT_BIG_MIN
         || (ft_gap_ms >= (FT_GAP_MS << (ft_caps_n < 5u ? ft_caps_n : 5u))
             && (n >= FT_NEW_MIN

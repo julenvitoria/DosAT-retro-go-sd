@@ -144,7 +144,8 @@ def cmd_launch(a):
         print(f"no extension given: launching {a.rom}")
     r = py("scripts/deploy_device.py", "--no-firmware", "--no-core",
            "--preselect", a.rom, "--oc-level", str(a.oc),
-           "--volume", str(a.volume), capture_output=True)
+           "--volume", str(a.volume),
+           "--backlight", str(getattr(a, "backlight", 0)), capture_output=True)
     print("\n".join(l for l in r.stdout.splitlines()
                     if "preselect" in l or "rror" in l))
     # deploy_device.py just saved the card's /CONFIG -- as it was BEFORE this
@@ -498,6 +499,10 @@ def main():
                    help="launcher volume while testing, 0-9 (default 0: "
                         "silent -- the console sits on someone's desk and the "
                         "core mixes the same at any volume)")
+    p.add_argument("--backlight", type=int, default=0,
+                   help="launcher backlight while testing, 0-9 (default 0: "
+                        "dimmest -- same reason as --volume; captures read "
+                        "the core's frame, not the panel)")
     p.set_defaults(fn=cmd_launch)
     p = sub.add_parser("shot")
     p.add_argument("elf")

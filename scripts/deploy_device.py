@@ -72,6 +72,14 @@ def main():
                         "exactly the same and only the amplitude is zero, so "
                         "it changes no measurement. --restore-config puts "
                         "the owner's own volume back")
+    p.add_argument("--backlight", type=int, default=6, choices=range(0, 10),
+                   metavar="0-9",
+                   help="launcher backlight level for --preselect (default 6, "
+                        "what a compose always wrote). 0 is the dimmest: a "
+                        "console left running tests on a desk need not light "
+                        "the room, and captures read the frame from the core, "
+                        "not the panel. --restore-config puts the owner's own "
+                        "level back")
     args = p.parse_args()
 
     intflash = os.path.join(args.firmware_dir, "gw_retro_go_intflash.bin")
@@ -139,6 +147,7 @@ def main():
         gnw.sd_write_file("/CONFIG", build_config(startup_file=startup,
                                                   menu_timeout_s=0,
                                                   volume=args.volume,
+                                                  backlight=args.backlight,
                                                   cpu_oc_level=oc))
         print(f"/CONFIG now preselects {startup}")
 
