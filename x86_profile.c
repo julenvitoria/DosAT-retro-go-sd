@@ -13,6 +13,10 @@ uint32_t *x86_profile_ptr;
    probe), [1..127] = dispatch-to-dispatch cycle deltas in bins of 4, the last
    bin open. Zero the bins from the probe before a window. See PROF_DISPATCH. */
 uint32_t x86_prof_hist[128] = { 0x8B };
+/* Which 32-bit addressing forms the guest runs: one count per ModRM byte that
+   reached the address decoder, and per SIB byte. Counts, so exact. */
+uint32_t x86_prof_modrm[256];
+uint32_t x86_prof_sib[256];
 
 /* Bare-metal harness (tier 1): DTCM is a load target, so the block is a plain
    section placement. The packed core has no such section -- DTCM there is a

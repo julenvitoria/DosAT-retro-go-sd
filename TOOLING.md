@@ -1349,6 +1349,17 @@ for fixed byte sequences (`DF E0 9E` = `FNSTSW AX; SAHF`, `DB E3` = `FNINIT`)
 that are x87 and nothing else. Needed because both statistical controls have
 opposite blind spots on x87 and both are wrong about it.
 
+### `probe.py --zones SECONDS` — where the wall time goes, on a title already running
+
+```bash
+python3 scripts/probe.py --target hardware --no-flash --elf build/run/X/dos_core.elf --samples 1 --zones 30
+```
+
+For an `X86_ZONES=1` build that is ALREADY in the scene to measure (a level
+reached by hand or by a timeline `profile_all.py` does not know): asks the
+target to zero its zone counters, waits, and prints each zone's share of the
+wall. Same instrument and reader as `profile_all.py` (`scripts/common/zones.py`).
+
 ### `profile_all.py` — ONE command, one workload, one full report
 
 ```bash

@@ -2157,6 +2157,13 @@ L(DECODE_MODRM_32):
        decoder by contract, so every later mod test can use it too.
        `rm` is kept UNSCALED in R3 so the BP test is `CMP R3,#5` and the base
        load folds the scale into the addressing mode. */
+#if X86_PROFILE
+    MOVW R4, #:lower16:x86_prof_modrm
+    MOVT R4, #:upper16:x86_prof_modrm
+    LDR.W R5, [R4, R1, LSL #2]
+    ADDS R5, #1
+    STR.W R5, [R4, R1, LSL #2]
+#endif
     MOV.W R12, #SEG_DS_SEL
     AND.W R3, R1, #7
     CMP R3, #4
@@ -2186,6 +2193,13 @@ L(MODRM_MOD0):
     B.N L(MODRM_SEG)
 L(MODRM_SIB):
     LDRB R3, [R10], #1
+#if X86_PROFILE
+    MOVW R4, #:lower16:x86_prof_sib
+    MOVT R4, #:upper16:x86_prof_sib
+    LDR.W R5, [R4, R3, LSL #2]
+    ADDS R5, #1
+    STR.W R5, [R4, R3, LSL #2]
+#endif
     AND.W R4, R3, #7
     CMP R4, #5
     BNE.N L(SIB_HAS_BASE)

@@ -202,6 +202,11 @@ def main():
                    help="copy the .png/.ppm a timeline's `screenshot` events "
                         "wrote out of the run directory before it is deleted "
                         "(default build/artifacts)")
+    p.add_argument("--zones", type=float, default=0.0, metavar="SECONDS",
+                   help="X86_ZONES=1 builds: ask the target to zero its zone "
+                        "counters, let it run SECONDS, and print where the "
+                        "wall time went (share per zone). Runs after the "
+                        "samples, on whatever the title is doing then")
     p.add_argument("--samples", type=int, default=10)
     p.add_argument("--interval", type=float, default=1.0)
     p.add_argument("--wait-magic", action="store_true",
@@ -343,6 +348,23 @@ def main():
                count=args.samples, interval=args.interval, symbol_maps=maps,
                on_sample=on_sample,
                regs=[r for r in args.reg.split(",") if r])
+
+        if args.zones > 0:
+            from scripts.common import zones as zmod
+            zb = target.backend
+            zaddr = zmod.block_address(zb, syms)
+            zmod.request_reset(zb, zaddr)
+            time.sleep(0.5)
+            if not zmod.reset_done(zb, zaddr):
+                print("zones: the target never took the reset (no frames?)")
+            time.sleep(args.zones)
+            zs = zmod.summarise(zmod.read(zb, zaddr))
+            print(f"zones over {zs['frames']} frames "
+                  f"(instrument >= {zs['overhead_pct']:.1f}% of wall, "
+                  f"overflow {zs['overflow']}, unbalanced {zs['unbalanced']}):")
+            for r in zs["rows"]:
+                print(f"  {r['name']:>8}  {r['pct']:5.1f}%  "
+                      f"{r['calls_per_frame']:7.1f} calls/frame")
 
         # After sampling, not before: an array read at t=0 shows the state
         # before the target has done anything, which is how a full log reads
