@@ -436,7 +436,8 @@ uint32_t x86_nor_cow(uint32_t bad)
 
 void x86_nor_slow_w(uint32_t bad);
 
-/* A READ-MODIFY-WRITE site's trap. The same as the write trap except for one
+/* A READ-MODIFY-WRITE site's trap. The same as the write trap except on the
+   video card, where the site READS first (flat card: see below) -- and for one
    case: a stale 0Dh shadow granule, where the site is about to READ through
    the pointer and so must get the latch record its inline stub would have
    made (x86_vga_slow_access, mode 2). */
@@ -444,9 +445,20 @@ void x86_nor_slow_rmw(uint32_t bad)
 {
     uint32_t lin;
 
-    if (x86_vga_ega_stale && is_fold_miss(bad, &lin)
-        && x86_vga_slow_access(lin, 2))
-        return;
+    if ((x86_vga_readfix | x86_vga_ega_stale) && is_fold_miss(bad, &lin)) {
+        if (x86_vga_ega_stale && x86_vga_slow_access(lin, 2))
+            return;
+        /* The flat card (2026-12-07). The site LOADS through this pointer
+           before it stores, so it needs what a read gets: the window address
+           with the plane bytes of Read Map Select put there for the
+           instruction, and the latch. The write trap's plain aperture pointer
+           made `or [di],al` read interleaved storage of other offsets --
+           Pinball Dreams' ball lost its top and the dot-matrix sign its
+           letters. The store still ends in VGA_ST, as x86_vga_slow_access's
+           own header says. */
+        if (x86_vga_readfix && x86_vga_slow_access(lin, 0))
+            return;
+    }
     x86_nor_slow_w(bad);
 }
 
