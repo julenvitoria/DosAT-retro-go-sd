@@ -205,6 +205,8 @@ typedef enum {
      * two guest flips and the next none (Pinball Dreams, measured on silicon
      * 2026-11-10). Needs a paced `cycles` (not max) and vga_hz near the
      * panel's 60. Default 0: no title changes unless its .cfg asks.
+     * 3 ends the slice 14/64 of a frame early and lends the second screen
+     * buffer to the pager; 4 is 3 without the loan (src/main.c).
      */
     X86_SET_VSYNC_LOCK = 9,
 

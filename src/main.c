@@ -4072,6 +4072,8 @@ static void sound_cards_claim(const gw_firmware_abi_t *abi)
 X86_UC_BSS(x86_vsync_lock) volatile uint32_t x86_vsync_lock;
 X86_UC_BSS(x86_vsync_lock_slices) volatile uint32_t x86_vsync_lock_slices;
 
+X86_UC_BSS(fb_single_never) static uint8_t fb_single_never;   /* vsync_lock = 4 */
+
 /* `[video] vsync_lock`, applied once per launch: cold, so in RAM_UC. */
 X86_UC_TEXT(vsync_lock_apply) static void vsync_lock_apply(void)
 {
@@ -4079,7 +4081,15 @@ X86_UC_TEXT(vsync_lock_apply) static void vsync_lock_apply(void)
         /* 1 = the lock at the end of the retrace, 3 = the same lock ending 14/64
            of a frame earlier (x86_vga_lock_early), 2 = exact cycles only */
         extern uint8_t x86_vga_lock_early;
-        const unsigned v = (unsigned)x86_settings_get(X86_SET_VSYNC_LOCK);
+        unsigned v = (unsigned)x86_settings_get(X86_SET_VSYNC_LOCK);
+        /* 4 = 3 keeping BOTH screen buffers: no loan of the second to the
+           pager. For a title that changes its palette every few frames, where
+           one buffer costs a refresh per palette; giving the loan back in the
+           middle of the game is a 0.3 s freeze (Pinball Dreams, console,
+           2026-12-08: 18 pages written back, a 299 ms frame). */
+        fb_single_never = (uint8_t)(v == 4u);
+        if (v == 4u)
+            v = 3u;
         x86_vsync_lock = v & 1u;
         x86_vga_lock_early = (uint8_t)((v >> 1) * 14u);
     }
@@ -5407,7 +5417,7 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
     extern uint8_t x86_vga_lock_early;
     uint8_t *fb2;
 
-    if (fb_single || !x86_vga_lock_early || fb_single_off)
+    if (fb_single || !x86_vga_lock_early || fb_single_off || fb_single_never)
         return;
     if (fb_single_hold) {
         fb_single_hold--;
