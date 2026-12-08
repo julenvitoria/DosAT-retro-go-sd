@@ -125,7 +125,7 @@
      * cpu->vga_latch is a HOST POINTER now, not a window offset: subtracting
      * the base needs a base, and that subtraction belongs on the cold side.
      * ---------------------------------------------------------------- */
-    .macro MEM_TRAP ptr, wr, latch=0, fast=0
+    .macro MEM_TRAP ptr, wr, latch=0, fast=0, b8=0
         BMI 99f
 98:
         .pushsection .itcram_hot.norslow, "ax", %progbits
@@ -147,12 +147,20 @@
         MOV R0, \ptr                  @ PUSH stores, it does not clobber
     .if \wr
       .if \latch
+       .if \b8
+        BL x86_nor_slow_rmwb         @ ...one BYTE: the flat card borrows one
+       .else
         BL x86_nor_slow_rmw          @ reads through the pointer too
+       .endif
       .else
         BL x86_nor_slow_w
       .endif
     .else
+     .if \b8
+        BL x86_nor_slow_rb           @ one BYTE: the flat card's cell itself
+     .else
         BL x86_nor_slow_r
+     .endif
     .endif
         POP {R0-R3, R12, LR}
         LDR \ptr, [R8, #CPU_NOR_PTR]
@@ -170,6 +178,20 @@
        bytes of ITCM a site, which is why it is not every read site. */
     .macro MEM_TRAP_RF ptr
         MEM_TRAP \ptr, 0, 1, 1
+    .endm
+
+    /* The same three for a site that accesses ONE BYTE through the pointer
+       (an LDRB, or LDRB + VGA_ST_B). Identical code; only the C helper they
+       reach differs, and only on the flat card, where a byte does not need the
+       eight-byte read stage (x86_vga_slow_access, modes 3 and 4). */
+    .macro MEM_TRAP_R8 ptr
+        MEM_TRAP \ptr, 0, 1, 0, 1
+    .endm
+    .macro MEM_TRAP_RF8 ptr
+        MEM_TRAP \ptr, 0, 1, 1, 1
+    .endm
+    .macro MEM_TRAP_RMW8 ptr
+        MEM_TRAP \ptr, 1, 1, 0, 1
     .endm
 
     .macro MEM_TRAP_W ptr
@@ -401,7 +423,7 @@
         UBFX \dest_ptr, \vaddr, #12, #12
         LDR \dest_ptr, [R9, \dest_ptr, LSL #2]
         ADDS \dest_ptr, \dest_ptr, \vaddr
-        MEM_TRAP_RMW \dest_ptr
+        MEM_TRAP_RMW8 \dest_ptr
     .endm
 
     /* ONE-BYTE variants. A single byte cannot straddle a 4 KB boundary, so the
@@ -417,7 +439,7 @@
         UBFX \dest_ptr, \vaddr, #12, #12
         LDR \dest_ptr, [R9, \dest_ptr, LSL #2]
         ADDS \dest_ptr, \dest_ptr, \vaddr
-        MEM_TRAP_R \dest_ptr
+        MEM_TRAP_R8 \dest_ptr
     .endm
 
     .macro MEM_GET_PTR_WB dest_ptr, vaddr
@@ -514,6 +536,28 @@
 
     .macro VGA_ST_B src, ptr, t
         VGA_ST STRB, 1, \src, \ptr, \t
+    .endm
+
+    /* MOVSB's store: the same hook, plus the SOURCE linear address in R2, so
+       that under a REP whose source is the aperture too the rest of the batch
+       is copied in one call (x86_vga_planar_movsb). \src must be R3. */
+    .macro VGA_ST_MOVSB src, ptr, t, slin
+        LDR \t, [R8, #CPU_VGA_BASE]
+        SUBS \t, \ptr, \t
+        CMP \t, #0x10000
+        BLO 99f
+        STRB \src, [\ptr]
+98:
+        .pushsection .itcram_hot.norslow, "ax", %progbits
+99:     PUSH {R0-R3, R12, LR}
+        MOV R1, \src                 @ value, read first: it is R3
+        MOV R0, \t                   @ window offset
+        MOV R2, \slin                @ source linear address
+        MOV R3, R11                  @ DF (bit 10)
+        BL x86_vga_planar_movsb
+        POP {R0-R3, R12, LR}
+        B 98b
+        .popsection
     .endm
     /* The same for a WORD: two cells, the second 4 bytes on -- unless the
        first is the last of its 16 K chunk, which is the hook's. \src is

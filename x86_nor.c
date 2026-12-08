@@ -462,6 +462,29 @@ void x86_nor_slow_rmw(uint32_t bad)
     x86_nor_slow_w(bad);
 }
 
+/* The BYTE forms of the read and read-modify-write traps (MEM_TRAP_R8,
+   _RF8, _RMW8). On the flat card with the read fix armed one byte needs
+   neither the eight-byte stage nor its put-back: a read is handed the plane
+   byte's own cell, a read-modify-write borrows the one aperture byte under it
+   (x86_vga_slow_access, modes 3 and 4). Everything else is the word form. */
+void x86_nor_slow_rb(uint32_t bad)
+{
+    uint32_t lin;
+
+    if (x86_vga_readfix && is_fold_miss(bad, &lin) && x86_vga_slow_access(lin, 3))
+        return;
+    x86_nor_slow_r(bad);
+}
+
+void x86_nor_slow_rmwb(uint32_t bad)
+{
+    uint32_t lin;
+
+    if (x86_vga_readfix && is_fold_miss(bad, &lin) && x86_vga_slow_access(lin, 4))
+        return;
+    x86_nor_slow_rmw(bad);
+}
+
 void x86_nor_slow_w(uint32_t bad)
 {
     uint32_t t0 = DWT_CYCCNT;
