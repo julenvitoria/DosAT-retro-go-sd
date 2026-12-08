@@ -9,7 +9,7 @@
 
 En la carpeta `/cores/dosat/`, con el mismo nombre que la imagen:
 `/roms/dos/MONKEY.dsk` → `/cores/dosat/MONKEY.cfg`. Así no sale en el menú de
-juegos, y el otro núcleo (DosXT, `dosxt.bin`, que lee `/cores/dosxt/`) puede tener su
+juegos, y el otro núcleo (DosXT, `dosxt.bin`, que lee `/data/dos/dosxt/`) puede tener su
 propio `.cfg` para el mismo juego sin que se mezclen. Un `.cfg` junto a la
 imagen ya no se lee. Todo es opcional: sin `.cfg` el juego arranca con lo
 que diga el `AUTOEXEC.BAT` de su `.dsk` y con los botones por defecto.

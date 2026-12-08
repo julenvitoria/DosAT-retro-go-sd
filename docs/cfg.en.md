@@ -9,7 +9,7 @@
 
 Next to the image, with the same name: `/roms/dos/MONKEY.dsk` →
 `/cores/dosat/MONKEY.cfg`, in the core's folder, so it does not show up in the
-game menu and the other core (DosXT, `dosxt.bin`, which reads `/cores/dosxt/`) can keep
+game menu and the other core (DosXT, `dosxt.bin`, which reads `/data/dos/dosxt/`) can keep
 its own `.cfg` for the same game. A `.cfg` next to the image is no longer read. All of it is optional: with no `.cfg` the game starts
 with whatever its `.dsk`'s `AUTOEXEC.BAT` says, and with the default buttons.
 

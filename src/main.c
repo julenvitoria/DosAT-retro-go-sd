@@ -3874,7 +3874,7 @@ X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const
     {
         /* The .cfg lives beside the CORE, in /cores/dosat/ (/cores/dos386/
            before the 2026-11-05 rename), where the game menu does not list
-           it, and apart from the XTulator core's /cores/dosxt/ so each core keeps its own .cfg for the same image.
+           it, and apart from the XTulator core's /data/dos/dosxt/ so each core keeps its own .cfg for the same image.
            The .dosset the menu writes stays beside the image. */
         const char *pre = (suffix[1] == 'c') ? X86_CFG_DIR "/" : dsk_path;
         size_t pl = (suffix[1] == 'c') ? sizeof(X86_CFG_DIR) : dir;
