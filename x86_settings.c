@@ -127,6 +127,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "fpu",          1, 0, 1 },
     /* X86_SET_VGA_STRIDE */
     { "vga_stride",   0, 0, 20480 },
+    /* X86_SET_MSCDEX: a CD-less MSCDEX answer (x86_hle.c) */
+    { "mscdex",       0, 0, 1 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

@@ -250,6 +250,15 @@ typedef enum {
      */
     X86_SET_VGA_STRIDE = 13,
 
+    /*
+     * `[dos] mscdex`: answer "MSCDEX installed, CD in D:" with NO drive and no
+     * CD module (x86_hle.c, mscdex_stub). For a title that only asks whether
+     * the CD software is there and keeps its data on C: -- Pinball Mania in
+     * Pinball Fantasies Deluxe, whose tables then had a page too few under a
+     * real `[cd]` (DOS error 8 on EXEC, console 2026-12-08). Default 0.
+     */
+    X86_SET_MSCDEX = 14,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 

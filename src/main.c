@@ -4110,6 +4110,10 @@ static void sound_cards_apply(void)
     /* 2 = the exact `cycles` (cpu profile code below) without the lock */
     vsync_lock_apply();
     x86_retrace_skip = (uint32_t)x86_settings_get(X86_SET_RETRACE_SKIP);
+    {
+        extern uint8_t x86_mscdex_stub_on;          /* x86_hle.c: `[dos] mscdex` */
+        x86_mscdex_stub_on = (uint8_t)(x86_settings_get(X86_SET_MSCDEX) != 0);
+    }
     x86_sb_enabled = (uint8_t)(x86_settings_get(X86_SET_SB) != 0 && x86_mod_sb);
     x86_opl_set_rate((unsigned)x86_settings_get(X86_SET_OPL_RATE));
     if (!x86_settings_get(X86_SET_OPL))
