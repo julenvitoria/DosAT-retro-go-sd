@@ -5023,6 +5023,22 @@ static void dma2d_sync(void) { }
  */
 X86_UC_BSS(fb_single) static uint8_t fb_single;   /* single_enter(), below */
 X86_UC_BSS(fb_single_clut) static uint8_t fb_single_clut; /* a palette was staged this frame */
+X86_UC_BSS(x86_single_clut_swaps) volatile uint32_t x86_single_clut_swaps; /* double lcd_swap() for a palette, one buffer */
+X86_UC_BSS(x86_single_clut_offs) volatile uint32_t x86_single_clut_offs;   /* runs that gave up one buffer for it */
+X86_UC_BSS(fb_single_off) static uint8_t fb_single_off;       /* palette-heavy title: two buffers from now on */
+X86_UC_BSS(single_clut_frames) static uint8_t single_clut_frames;
+X86_UC_BSS(single_clut_window) static uint8_t single_clut_window;
+X86_UC_BSS(single_clut_busy) static uint8_t single_clut_busy;   /* bad windows, net of good ones */
+X86_UC_BSS(single_clut_late0) static uint32_t single_clut_late0; /* frame_overruns at the window's start */
+#ifndef X86_SINGLE_CLUT_LATE
+#define X86_SINGLE_CLUT_LATE 2u     /* late frames in 64 (PD1 at 2600: ~6) */
+#endif
+#ifndef X86_SINGLE_CLUT_WINDOWS
+#define X86_SINGLE_CLUT_WINDOWS 4u  /* bad windows of 64 frames, net of good ones */
+#endif
+#ifndef X86_SINGLE_CLUT_MAX
+#define X86_SINGLE_CLUT_MAX 8u      /* palettes in 64 frames that send a title back to two buffers */
+#endif
 
 #if X86_FLASH_TIER
 /* The flash tier's progress box, on whatever the panel is showing: both
@@ -5391,7 +5407,7 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
     extern uint8_t x86_vga_lock_early;
     uint8_t *fb2;
 
-    if (fb_single || !x86_vga_lock_early)
+    if (fb_single || !x86_vga_lock_early || fb_single_off)
         return;
     if (fb_single_hold) {
         fb_single_hold--;
@@ -7451,6 +7467,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         if (!fb_single)
             abi->lcd_swap();
         else if (fb_single_clut) {
+            x86_single_clut_swaps++;
+            single_clut_window++;
             /* THE PALETTE, with one buffer. The LTDC takes a CLUT only from
                the firmware's own flush, in the reload interrupt lcd_swap()
                arms -- the owner's photos of sfb11: every new screen wore the
@@ -7465,6 +7483,34 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             *(volatile uint32_t *)0x500010ACu = FB_LOW;         /* L1CFBAR */
         }
         fb_single_clut = 0;
+        /* A PALETTE EVERY FEW FRAMES AND ONE BUFFER DO NOT MIX: each palette
+           costs the pair of swaps above, and the second waits for the first
+           one's vblank -- a whole refresh. Pinball Dreams changes its palette
+           ~23 times a second (console, 2026-12-08: vsync_lock = 3 at 2600
+           cycles, 62 fps and 6.3 overruns/s). Such a title keeps both buffers
+           for the rest of the run; the lock's early slice end, which is what
+           keeps its ball whole, does not need the loan. */
+        if (fb_single && ++single_clut_frames >= 64u) {
+            /* Only when it BITES, and only a STEADY habit. Pinball Fantasies
+               changes its palette 14-36 times a second on its table too, and
+               holds 70 fps with room to spare, so it keeps the loan it needs;
+               a fade is a second or two. Late frames are what sets PD apart. */
+            const uint32_t late = frame_overruns >= single_clut_late0
+                                ? frame_overruns - single_clut_late0 : frame_overruns;
+            single_clut_late0 = frame_overruns;
+            /* A score, not a run: PD1's late frames come and go with the
+               table's scroll, and a run of six took it 16 s to give up. */
+            if (single_clut_window < X86_SINGLE_CLUT_MAX || late < X86_SINGLE_CLUT_LATE) {
+                if (single_clut_busy)
+                    single_clut_busy--;
+            } else if (++single_clut_busy >= X86_SINGLE_CLUT_WINDOWS) {
+                single_leave(abi);
+                fb_single_off = 1;
+                x86_single_clut_offs++;
+            }
+            single_clut_frames = 0;
+            single_clut_window = 0;
+        }
 #if !X86_SWAP_WAIT_LATE
         swap_wait(abi);
 #endif
