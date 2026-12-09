@@ -801,8 +801,8 @@ protected mode (`LMSW AX`).
 
 | /reg | Op | Status |
 |---|---|---|
-| /0 | SGDT Ms | **missing** — `.exit_loop`, reporting `0xMM0F01` |
-| /1 | SIDT Ms | **missing** — same |
+| /0 | SGDT Ms | built (2026-12-09): six bytes, 24-bit base in the 16-bit form |
+| /1 | SIDT Ms | built (2026-12-09), for FrontLine Design's SETSOUND.EXE |
 | /2 | LGDT Ms | implemented — shares `L(LXXX_OPERAND)` with LIDT. (The "STUB that loads nothing" recorded here previously is fixed.) |
 | /3 | LIDT Ms | implemented: 16-bit limit and 32-bit base through the ModRM effective address. |
 | /4 | SMSW Ew | implemented, register **and** memory form. Unprivileged. |
