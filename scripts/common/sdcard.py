@@ -157,7 +157,7 @@ def push_tree(manager, local_dir):
 
 
 # Where DosAT looks for a title's .cfg: X86_CFG_DIR in src/main.c.
-CFG_DIR = "cores/dosat"
+CFG_DIR = "data/dos/dosat"
 
 
 def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
@@ -168,7 +168,7 @@ def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
                  fonts the launcher renders empty frames and nothing else.
     core_bin     packed core -> /cores/<core_name>.bin (creates the system tab)
     rom          guest .dsk -> /roms/<rom_dir>/, with .dosmeta/.jpg sidecars;
-                 its .cfg -> /cores/dosat/
+                 its .cfg -> /data/dos/dosat/
     config       /CONFIG -- preselects the ROM and disables idle standby
     """
     if content_dir:
@@ -176,7 +176,7 @@ def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
 
     # cores/ and roms/ are build products in sd_content; a clean firmware build
     # removes them, so create rather than assume.
-    for d in ("cores", CFG_DIR, "roms", f"roms/{rom_dir}"):
+    for d in ("cores", "data", "data/dos", CFG_DIR, "roms", f"roms/{rom_dir}"):
         manager.mkdir(d)
 
     if core_bin:
@@ -192,7 +192,7 @@ def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
             # .iso/.cue/.bin: a CD image the .cfg names (`[cd] image`).
             for ext in (".cfg", ".dosmeta", ".jpg", ".iso", ".cue", ".bin"):
                 if os.path.exists(base + ext):
-                    # the core reads a title's .cfg from /cores/dosat/
+                    # the core reads a title's .cfg from /data/dos/dosat/
                     where = CFG_DIR if ext == ".cfg" else f"roms/{rom_dir}"
                     manager.push_file(base + ext,
                                       f"{where}/{os.path.basename(base)}{ext}")

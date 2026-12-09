@@ -1825,7 +1825,7 @@ python3 scripts/sdcard.py --probe                      # device, over the probe
 
 Same content, three destinations. Lays down `sd_content` (fonts/lang/bios),
 `/cores/<name>.bin`, `/roms/<dir>/<rom>.dsk` + sidecars (a title's `.cfg` goes
-to `/cores/dosat/`, where the core reads it; a `.iso`/`.cue`/`.bin` of the same
+to `/data/dos/dosat/`, where the core reads it; a `.iso`/`.cue`/`.bin` of the same
 name -- its CD image -- goes beside the `.dsk`), and a `/CONFIG` that
 preselects the ROM and disables idle standby.
 

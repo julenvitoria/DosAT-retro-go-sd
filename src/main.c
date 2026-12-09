@@ -3839,8 +3839,8 @@ static size_t settings_slurp(const char *path, unsigned char *buf, size_t cap)
 }
 
 /*
- * `<TITLE>.dsk` -> `<TITLE><suffix>`, in the same directory (a .cfg in the
- * core's folder instead: /cores/dosat/KEEN4.cfg). The extension is
+ * `<TITLE>.dsk` -> `<TITLE><suffix>`, in the same directory (a .cfg in its
+ * own folder instead: /data/dos/dosat/KEEN4.cfg). The extension is
  * REPLACED, not appended, which is the derivation the prior port used and the
  * one the sidecars already on the card were named by: "KEEN4.dsk" -> "KEEN4.cfg".
  * Deliberately the same, so the files a title can have have names a user can
@@ -3856,9 +3856,10 @@ static size_t settings_slurp(const char *path, unsigned char *buf, size_t cap)
  * not follow it. That is what its savestates and its cover art already do.
  */
 #ifndef X86_CFG_DIR
-#define X86_CFG_DIR "/cores/dosat"
+#define X86_CFG_DIR "/data/dos/dosat"
 #endif
-X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const char *suffix)
+X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const char *suffix,
+                                                    const char *cfg_dir)
 {
     size_t n = 0, cut, dir = 0;
 
@@ -3872,18 +3873,21 @@ X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const
         if (dsk_path[i - 1] == '.' && cut == n) cut = i - 1;
     }
     {
-        /* The .cfg lives beside the CORE, in /cores/dosat/ (/cores/dos386/
-           before the 2026-11-05 rename), where the game menu does not list
-           it, and apart from the XTulator core's /cores/dosxt/ so each core keeps its own .cfg for the same image.
-           The .dosset the menu writes stays beside the image. */
-        const char *pre = (suffix[1] == 'c') ? X86_CFG_DIR "/" : dsk_path;
-        size_t pl = (suffix[1] == 'c') ? sizeof(X86_CFG_DIR) : dir;
+        /* The .cfg lives in `cfg_dir` (X86_CFG_DIR, /data/dos/dosat/), out of
+           /roms so the game menu does not list it, and apart from the
+           XTulator core's /data/dos/dosxt/ so each core keeps its own .cfg
+           for the same image.
+           The .dosset the menu writes stays beside the image (cfg_dir NULL). */
+        const char *pre = cfg_dir ? cfg_dir : dsk_path;
+        size_t pl = cfg_dir ? strlen(cfg_dir) : dir;
         size_t sl = 0;
         while (suffix[sl])
             sl++;
-        if (pl + (cut - dir) + sl + 1 > cap)
+        if (pl + 1 + (cut - dir) + sl + 1 > cap)
             return -1;
         memcpy(out, pre, pl);
+        if (cfg_dir)
+            out[pl++] = '/';
         memcpy(out + pl, dsk_path + dir, cut - dir);
         memcpy(out + pl + (cut - dir), suffix, sl + 1);
     }
@@ -3951,7 +3955,7 @@ X86_ONCE_TEXT static int cfg_read_once(void)
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
         return 0;
     strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
-    if (settings_path(path, sizeof(path), ".cfg") == 0) {
+    if (settings_path(path, sizeof(path), ".cfg", X86_CFG_DIR) == 0) {
         /* ONE BYTE MORE than the cap: a file exactly one byte too long is
            reported TOOBIG rather than silently read as the largest legal one. */
         size_t n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
@@ -4166,7 +4170,7 @@ static void settings_load(void)
         unsigned char dbuf[X86_SETTINGS_MAX_BYTES];
         size_t n = 0;
 
-        if (settings_path(path, sizeof(path), ".dosset") == 0)
+        if (settings_path(path, sizeof(path), ".dosset", NULL) == 0)
             n = settings_slurp(path, dbuf, sizeof(dbuf));
         settings_dset_bytes = (uint32_t)n;
         /* n == 0 covers both "no file" and "empty file", and load() treats that
@@ -4198,7 +4202,7 @@ static void settings_save(void)
     if (!x86_settings_dirty())
         return;
     n = x86_settings_save(buf, sizeof(buf));
-    if (!n || settings_path(path, sizeof(path), ".dosset") != 0)
+    if (!n || settings_path(path, sizeof(path), ".dosset", NULL) != 0)
         return;
 
     f = abi->fopen(path, "wb");

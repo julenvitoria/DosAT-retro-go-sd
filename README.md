@@ -19,7 +19,7 @@ en ensamblador para la consola.
 ```
 /cores/dosat.bin           <- el núcleo
 /roms/dos/MONKEY.dsk       <- cada juego, como imagen de disco .dsk
-/cores/dosat/MONKEY.cfg    <- su configuración (opcional), con el mismo nombre
+/data/dos/dosat/MONKEY.cfg <- su configuración (opcional), con el mismo nombre
 ```
 
 ## Crear el `.dsk` de un juego
@@ -51,7 +51,7 @@ El `.cfg` es opcional y usa el formato de DOSBox. Un ejemplo completo, con lo
 que más se usa:
 
 ```ini
-; /cores/dosat/MONKEY.cfg
+; /data/dos/dosat/MONKEY.cfg
 
 [cpu]
 cycles = max          ; velocidad: max, o 330 (PC XT) … 4500 (386DX a 25 MHz)
