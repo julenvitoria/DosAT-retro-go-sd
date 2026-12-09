@@ -342,9 +342,11 @@ OP .op_0f_01
     BEQ.N L(OP_LGDT)
     CMP R3, #3
     BEQ.N L(OP_LIDT)
+    CMP R3, #1
+    BLS.N L(OP_SXDT)
     /* A GROUP OPCODE IS NOT AN OPCODE. "0F 01 is unimplemented" is not a
-       reportable fact -- /2, /3, /4 and /6 are implemented and /0, /1, /7 are
-       not, and which one a guest issued is the entire question. R1 is the
+       reportable fact -- /0, /1, /2, /3, /4 and /6 are implemented and /5, /7
+       are not, and which one a guest issued is the entire question. R1 is the
        ModRM byte and is still live, so the exit carries it in the high half:
        exit_info reads 0xMM0F01. Cold path, one instruction. */
     ORR.W R0, R0, R1, LSL #16
@@ -464,6 +466,32 @@ L(OP_LIDT):
     BL L(LXXX_OPERAND)
     STRH.W R3, [R8, #CPU_IDTR_LIMIT]
     STR.W R4, [R8, #CPU_IDTR_BASE]
+    B.W .fetch_decode_loop
+
+/* SGDT (/0) and SIDT (/1): the six-byte store LGDT/LIDT read, unprivileged at
+   every CPL. FrontLine Design's SETSOUND.EXE (Pinball Fantasies Deluxe, F3)
+   issues `SIDT [disp16]` while it looks for a memory manager, and halted on it.
+   R3 is still the /reg field. The 16-bit form stores a 24-bit base and a zero
+   top byte, as a 386 does (a 286 stores 0xFF there). */
+L(OP_SXDT):
+    CMP R3, #0
+    ITTEE EQ
+    LDREQ.W R3, [R8, #CPU_GDT_LIMIT]
+    LDREQ.W R4, [R8, #CPU_GDT_BASE]
+    LDRHNE.W R3, [R8, #CPU_IDTR_LIMIT]
+    LDRNE.W R4, [R8, #CPU_IDTR_BASE]
+#if OPSZ == 2
+    BIC.W R4, R4, #0xFF000000
+#endif
+    SEAM_CHECK R2, R7, 8
+    UBFX R2, R7, #12, #12
+    LDR.W R2, [R9, R2, LSL #2]
+    ADDS R2, R2, R7
+    MEM_TRAP_W R2
+    STRH R3, [R2, #0]
+    STRH R4, [R2, #2]
+    LSRS R4, R4, #16
+    STRH R4, [R2, #4]
     B.W .fetch_decode_loop
 
 /* CPL 0, but only once protected mode is on: in real mode there is no CPL and

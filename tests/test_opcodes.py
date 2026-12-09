@@ -3551,6 +3551,36 @@ def run_test(args):
                 "regs_expected": {},
                 "expected_eip": 6,
             },
+            {
+                # FrontLine Design's SETSOUND.EXE (Pinball Fantasies Deluxe)
+                # halted on SIDT [disp16]: 0F 01 /0 and /1 were not built.
+                "name": "SIDT: stores what LIDT loaded, 24-bit base in the 16-bit form",
+                # LIDT [0x0310] ; SIDT [0x0300] ; HLT
+                "code": bytes([0x0F, 0x01, 0x1E, 0x10, 0x03,
+                               0x0F, 0x01, 0x0E, 0x00, 0x03, 0xF4]),
+                "mode": 16,
+                "ram_setup": [(0x300, bytes([0xEE] * 8)),
+                              (0x310, bytes([0x34, 0x12, 0x56, 0x34, 0x12, 0xAA]))],
+                "mem_expected": [(0x300, bytes([0x34, 0x12, 0x56, 0x34, 0x12, 0x00,
+                                                0xEE, 0xEE]))],
+                "regs_initial": {},
+                "regs_expected": {},
+                "expected_eip": 11,
+            },
+            {
+                "name": "SGDT: stores what LGDT loaded",
+                # LGDT [0x0310] ; SGDT [0x0300] ; HLT
+                "code": bytes([0x0F, 0x01, 0x16, 0x10, 0x03,
+                               0x0F, 0x01, 0x06, 0x00, 0x03, 0xF4]),
+                "mode": 16,
+                "ram_setup": [(0x300, bytes([0xEE] * 8)),
+                              (0x310, bytes([0xFF, 0x00, 0x00, 0x10, 0x02, 0x00]))],
+                "mem_expected": [(0x300, bytes([0xFF, 0x00, 0x00, 0x10, 0x02, 0x00,
+                                                0xEE, 0xEE]))],
+                "regs_initial": {},
+                "regs_expected": {},
+                "expected_eip": 11,
+            },
             # --------------------------------------------------------------
             # LMSW, and the EXIT REPORTING that hid it.
             #
