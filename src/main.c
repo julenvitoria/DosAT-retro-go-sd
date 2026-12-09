@@ -4335,6 +4335,91 @@ static int cpu_profile_from_kips(int kips)
     return best;
 }
 
+/*
+ * `[cpu] cycles_for = NAME KIPS` -- a second speed for ONE program the guest
+ * starts itself (AH=4Bh, any depth), put back when that program exits.
+ *
+ * Pinball Fantasies Deluxe is one launcher for two games: Pinball Fantasies
+ * (\PFD\FANTASY\PINBALL.EXE) holds steady only at `cycles = 2000`, and
+ * Pinball Mania (\PFD\MANIA\PINBALL.COM) wants more than the console has:
+ * Tarantula in play, console 2026-12-09 -- 2000: game clock 67/70 ticks a
+ * second, ~16 frames painted; 3000: 64 ticks, ~20 frames; 4000: the host
+ * tops out near 2.9 M insns/s and the whole game slows to 50 ticks.
+ * `cycles = 3000` + `cycles_for = PINBALL.EXE 2000` gives each its own.
+ *
+ * Only the program named and its own children run at the second speed; the
+ * match is on the file name, case-insensitive, extension optional. The
+ * PAUSE/SET menu's CPU row still works -- choosing a rung there while the
+ * program runs lasts until it exits.
+ */
+X86_UC_BSS(x86_cycles_for_kips) volatile uint32_t x86_cycles_for_kips;
+X86_UC_BSS(x86_cycles_for_hits) volatile uint32_t x86_cycles_for_hits;
+X86_UC_BSS(cycles_for_name) static char cycles_for_name[13];
+X86_UC_BSS(cycles_for_depth) static unsigned cycles_for_depth;
+X86_UC_BSS(cycles_for_saved) static uint32_t cycles_for_saved;
+
+X86_UC_TEXT(cycles_for_hook)
+static void cycles_for_hook(const char *path, unsigned depth)
+{
+    if (!path) {                         /* a program ended */
+        if (cycles_for_depth && depth < cycles_for_depth) {
+            cycles_for_depth = 0;
+            guest_kips = cycles_for_saved;
+            guest_insn_debt = 0;
+            guest_insn_deficit = 0;
+        }
+        return;
+    }
+    if (cycles_for_depth)                /* already inside it: a child */
+        return;
+    const char *b = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '\\' || *p == '/' || *p == ':')
+            b = p + 1;
+    unsigned i = 0;
+    for (; cycles_for_name[i]; i++) {
+        char c = b[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 32);
+        if (c != cycles_for_name[i])
+            return;
+    }
+    if (b[i] && b[i] != '.')
+        return;
+    if (b[i] == '.' && strchr(cycles_for_name, '.'))
+        return;                          /* NAME.EXE given, more follows */
+    cycles_for_saved = guest_kips;
+    cycles_for_depth = depth;
+    guest_kips = x86_cycles_for_kips;
+    guest_insn_debt = 0;
+    guest_insn_deficit = 0;
+    x86_cycles_for_hits++;
+}
+
+X86_UC_TEXT(cycles_for_init)
+static void cycles_for_init(void)
+{
+    const char *s = x86_settings_str(X86_STR_CYCLES_FOR);
+    unsigned n = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s && *s != ' ' && *s != '\t' && n < sizeof(cycles_for_name) - 1) {
+        char c = *s++;
+        cycles_for_name[n++] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    }
+    cycles_for_name[n] = 0;
+    uint32_t k = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9')
+        k = k * 10u + (uint32_t)(*s++ - '0');
+    if (!n || k < 100 || k >= KIPS_CEILING) {
+        x86_cycles_for_kips = 0;
+        x86_dos_set_exec_hook(NULL);
+        return;
+    }
+    x86_cycles_for_kips = k;
+    x86_dos_set_exec_hook(cycles_for_hook);
+}
+
 static void cpu_profile_init(const gw_firmware_abi_t *abi)
 {
     /*
@@ -4393,6 +4478,8 @@ static void cpu_profile_init(const gw_firmware_abi_t *abi)
        the machine is and `dirty` does not fire on a value nobody chose. */
     if (idx >= 0 && idx <= 15)
         x86_settings_set(X86_SET_CPU_PROFILE, idx);
+
+    cycles_for_init();
 }
 
 /* ====================================================================== *

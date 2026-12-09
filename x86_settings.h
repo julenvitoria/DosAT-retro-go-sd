@@ -298,6 +298,13 @@ typedef enum {
        of the .dsk, or rooted with a leading /. Unset, the CD module's code is
        guest memory (x86_modules.h). */
     X86_STR_CD    = 4,
+    /* `[cpu] cycles_for = PINBALL.EXE 2000`: while a program of that name runs
+       (one the guest STARTED with AH=4Bh, at any depth), the emulated CPU runs
+       at that many kips; when it exits, the speed it replaced comes back.
+       One launcher that runs two games with different needs -- Pinball
+       Fantasies Deluxe: Pinball Fantasies needs 2000, Pinball Mania 3000.
+       Name without a path; the extension may be left out. */
+    X86_STR_CYCLES_FOR = 5,
     X86_STR_COUNT
 } x86_setting_str_id_t;
 

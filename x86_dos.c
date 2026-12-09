@@ -1388,6 +1388,12 @@ static void dos_close_all(void)
  */
 static int (*dos_chain_next)(void);
 void x86_dos_set_chain(int (*fn)(void)) { dos_chain_next = fn; }
+
+static void (*dos_exec_hook)(const char *path, unsigned depth);
+void x86_dos_set_exec_hook(void (*fn)(const char *path, unsigned depth))
+{
+    dos_exec_hook = fn;
+}
 volatile uint32_t x86_dos_tsrs;          /* AH=31h calls honoured */
 
 static int dos_terminate(uint16_t code, int keep);
@@ -1398,6 +1404,8 @@ static int dos_terminate(uint16_t code, int keep)
     if (dos_exec_depth) {
         /* A CHILD is exiting. Give the parent its machine back. */
         dos_exec_frame_t *fr = &dos_exec_stack[--dos_exec_depth];
+        if (dos_exec_hook)
+            dos_exec_hook(NULL, dos_exec_depth);
 
         /* Close what the CHILD opened and nothing else. The parent's handles
            are still its own, and closing them here is the failure that would
@@ -1838,6 +1846,8 @@ static int dos_exec_child(void)
     dos_exec_depth++;
     if (dos_exec_depth > x86_dos_exec_depth_max)
         x86_dos_exec_depth_max = dos_exec_depth;
+    if (dos_exec_hook)
+        dos_exec_hook(path, dos_exec_depth);
     x86_dos_execs++;
     /* No CF to clear: the stacked FLAGS now belong to the CHILD's frame, and
        it was pushed with CF already clear. The parent's frame is untouched on

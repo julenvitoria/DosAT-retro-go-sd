@@ -731,6 +731,10 @@ int x86_dos_exec(const char *path, const char *cmdline);
    program" hook, which calls x86_dos_exec_next() from inside the previous
    program's terminating INT 21h. */
 void x86_dos_set_chain(int (*fn)(void));
+/* Told of every program the guest starts with AH=4Bh (path, the new depth)
+   and of every one that ends (NULL, the depth left behind). src/main.c's
+   `[cpu] cycles_for`. NULL = nobody listening. */
+void x86_dos_set_exec_hook(void (*fn)(const char *path, unsigned depth));
 int x86_dos_exec_next(const char *path, const char *cmdline);
 /* The guest's current directory, as a FatFs-shaped prefix ("DF", no trailing
    separator). FF_FS_RPATH is 0, so FatFs cannot hold this for us; every

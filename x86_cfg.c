@@ -165,6 +165,7 @@ static const x86_cfg_key_t x86_cfg_keys[] = {
     { "pre",          NULL,   X86_STR_PRE,         X86_CFG_T_STR  },
     /* The CD drive: `[cd] image = GAME.CUE` (x86_cd.h). */
     { "image",        "cd",   X86_STR_CD,          X86_CFG_T_STR  },
+    { "cycles_for",   "cpu",  X86_STR_CYCLES_FOR,  X86_CFG_T_STR  },
     { "use_cmdtail",  NULL,   X86_SET_USE_CMDTAIL, X86_CFG_T_BOOL },
     /* No x87 (X86_SET_FPU): its code becomes guest memory. */
     { "fpu",          "cpu",  X86_SET_FPU,         X86_CFG_T_BOOL },
