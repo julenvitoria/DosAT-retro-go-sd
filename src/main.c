@@ -3839,8 +3839,8 @@ static size_t settings_slurp(const char *path, unsigned char *buf, size_t cap)
 }
 
 /*
- * `<TITLE>.dsk` -> `<TITLE><suffix>`, in the same directory (a .cfg in the
- * core's folder instead: /cores/dosat/KEEN4.cfg). The extension is
+ * `<TITLE>.dsk` -> `<TITLE><suffix>`, in the same directory (a .cfg in its
+ * own folder instead: /data/dos/dosat/KEEN4.cfg). The extension is
  * REPLACED, not appended, which is the derivation the prior port used and the
  * one the sidecars already on the card were named by: "KEEN4.dsk" -> "KEEN4.cfg".
  * Deliberately the same, so the files a title can have have names a user can
@@ -3856,9 +3856,10 @@ static size_t settings_slurp(const char *path, unsigned char *buf, size_t cap)
  * not follow it. That is what its savestates and its cover art already do.
  */
 #ifndef X86_CFG_DIR
-#define X86_CFG_DIR "/cores/dosat"
+#define X86_CFG_DIR "/data/dos/dosat"
 #endif
-X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const char *suffix)
+X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const char *suffix,
+                                                    const char *cfg_dir)
 {
     size_t n = 0, cut, dir = 0;
 
@@ -3872,18 +3873,21 @@ X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const
         if (dsk_path[i - 1] == '.' && cut == n) cut = i - 1;
     }
     {
-        /* The .cfg lives beside the CORE, in /cores/dosat/ (/cores/dos386/
-           before the 2026-11-05 rename), where the game menu does not list
-           it, and apart from the XTulator core's /data/dos/dosxt/ so each core keeps its own .cfg for the same image.
-           The .dosset the menu writes stays beside the image. */
-        const char *pre = (suffix[1] == 'c') ? X86_CFG_DIR "/" : dsk_path;
-        size_t pl = (suffix[1] == 'c') ? sizeof(X86_CFG_DIR) : dir;
+        /* The .cfg lives in `cfg_dir` (X86_CFG_DIR, /data/dos/dosat/), out of
+           /roms so the game menu does not list it, and apart from the
+           XTulator core's /data/dos/dosxt/ so each core keeps its own .cfg
+           for the same image.
+           The .dosset the menu writes stays beside the image (cfg_dir NULL). */
+        const char *pre = cfg_dir ? cfg_dir : dsk_path;
+        size_t pl = cfg_dir ? strlen(cfg_dir) : dir;
         size_t sl = 0;
         while (suffix[sl])
             sl++;
-        if (pl + (cut - dir) + sl + 1 > cap)
+        if (pl + 1 + (cut - dir) + sl + 1 > cap)
             return -1;
         memcpy(out, pre, pl);
+        if (cfg_dir)
+            out[pl++] = '/';
         memcpy(out + pl, dsk_path + dir, cut - dir);
         memcpy(out + pl + (cut - dir), suffix, sl + 1);
     }
@@ -3951,7 +3955,7 @@ X86_ONCE_TEXT static int cfg_read_once(void)
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
         return 0;
     strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
-    if (settings_path(path, sizeof(path), ".cfg") == 0) {
+    if (settings_path(path, sizeof(path), ".cfg", X86_CFG_DIR) == 0) {
         /* ONE BYTE MORE than the cap: a file exactly one byte too long is
            reported TOOBIG rather than silently read as the largest legal one. */
         size_t n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
@@ -4072,6 +4076,8 @@ static void sound_cards_claim(const gw_firmware_abi_t *abi)
 X86_UC_BSS(x86_vsync_lock) volatile uint32_t x86_vsync_lock;
 X86_UC_BSS(x86_vsync_lock_slices) volatile uint32_t x86_vsync_lock_slices;
 
+X86_UC_BSS(fb_single_never) static uint8_t fb_single_never;   /* vsync_lock = 4 */
+
 /* `[video] vsync_lock`, applied once per launch: cold, so in RAM_UC. */
 X86_UC_TEXT(vsync_lock_apply) static void vsync_lock_apply(void)
 {
@@ -4079,7 +4085,15 @@ X86_UC_TEXT(vsync_lock_apply) static void vsync_lock_apply(void)
         /* 1 = the lock at the end of the retrace, 3 = the same lock ending 14/64
            of a frame earlier (x86_vga_lock_early), 2 = exact cycles only */
         extern uint8_t x86_vga_lock_early;
-        const unsigned v = (unsigned)x86_settings_get(X86_SET_VSYNC_LOCK);
+        unsigned v = (unsigned)x86_settings_get(X86_SET_VSYNC_LOCK);
+        /* 4 = 3 keeping BOTH screen buffers: no loan of the second to the
+           pager. For a title that changes its palette every few frames, where
+           one buffer costs a refresh per palette; giving the loan back in the
+           middle of the game is a 0.3 s freeze (Pinball Dreams, console,
+           2026-12-08: 18 pages written back, a 299 ms frame). */
+        fb_single_never = (uint8_t)(v == 4u);
+        if (v == 4u)
+            v = 3u;
         x86_vsync_lock = v & 1u;
         x86_vga_lock_early = (uint8_t)((v >> 1) * 14u);
     }
@@ -4100,6 +4114,10 @@ static void sound_cards_apply(void)
     /* 2 = the exact `cycles` (cpu profile code below) without the lock */
     vsync_lock_apply();
     x86_retrace_skip = (uint32_t)x86_settings_get(X86_SET_RETRACE_SKIP);
+    {
+        extern uint8_t x86_mscdex_stub_on;          /* x86_hle.c: `[dos] mscdex` */
+        x86_mscdex_stub_on = (uint8_t)(x86_settings_get(X86_SET_MSCDEX) != 0);
+    }
     x86_sb_enabled = (uint8_t)(x86_settings_get(X86_SET_SB) != 0 && x86_mod_sb);
     x86_opl_set_rate((unsigned)x86_settings_get(X86_SET_OPL_RATE));
     if (!x86_settings_get(X86_SET_OPL))
@@ -4152,7 +4170,7 @@ static void settings_load(void)
         unsigned char dbuf[X86_SETTINGS_MAX_BYTES];
         size_t n = 0;
 
-        if (settings_path(path, sizeof(path), ".dosset") == 0)
+        if (settings_path(path, sizeof(path), ".dosset", NULL) == 0)
             n = settings_slurp(path, dbuf, sizeof(dbuf));
         settings_dset_bytes = (uint32_t)n;
         /* n == 0 covers both "no file" and "empty file", and load() treats that
@@ -4184,7 +4202,7 @@ static void settings_save(void)
     if (!x86_settings_dirty())
         return;
     n = x86_settings_save(buf, sizeof(buf));
-    if (!n || settings_path(path, sizeof(path), ".dosset") != 0)
+    if (!n || settings_path(path, sizeof(path), ".dosset", NULL) != 0)
         return;
 
     f = abi->fopen(path, "wb");
@@ -4321,6 +4339,91 @@ static int cpu_profile_from_kips(int kips)
     return best;
 }
 
+/*
+ * `[cpu] cycles_for = NAME KIPS` -- a second speed for ONE program the guest
+ * starts itself (AH=4Bh, any depth), put back when that program exits.
+ *
+ * Pinball Fantasies Deluxe is one launcher for two games: Pinball Fantasies
+ * (\PFD\FANTASY\PINBALL.EXE) holds steady only at `cycles = 2000`, and
+ * Pinball Mania (\PFD\MANIA\PINBALL.COM) wants more than the console has:
+ * Tarantula in play, console 2026-12-09 -- 2000: game clock 67/70 ticks a
+ * second, ~16 frames painted; 3000: 64 ticks, ~20 frames; 4000: the host
+ * tops out near 2.9 M insns/s and the whole game slows to 50 ticks.
+ * `cycles = 3000` + `cycles_for = PINBALL.EXE 2000` gives each its own.
+ *
+ * Only the program named and its own children run at the second speed; the
+ * match is on the file name, case-insensitive, extension optional. The
+ * PAUSE/SET menu's CPU row still works -- choosing a rung there while the
+ * program runs lasts until it exits.
+ */
+X86_UC_BSS(x86_cycles_for_kips) volatile uint32_t x86_cycles_for_kips;
+X86_UC_BSS(x86_cycles_for_hits) volatile uint32_t x86_cycles_for_hits;
+X86_UC_BSS(cycles_for_name) static char cycles_for_name[13];
+X86_UC_BSS(cycles_for_depth) static unsigned cycles_for_depth;
+X86_UC_BSS(cycles_for_saved) static uint32_t cycles_for_saved;
+
+X86_UC_TEXT(cycles_for_hook)
+static void cycles_for_hook(const char *path, unsigned depth)
+{
+    if (!path) {                         /* a program ended */
+        if (cycles_for_depth && depth < cycles_for_depth) {
+            cycles_for_depth = 0;
+            guest_kips = cycles_for_saved;
+            guest_insn_debt = 0;
+            guest_insn_deficit = 0;
+        }
+        return;
+    }
+    if (cycles_for_depth)                /* already inside it: a child */
+        return;
+    const char *b = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '\\' || *p == '/' || *p == ':')
+            b = p + 1;
+    unsigned i = 0;
+    for (; cycles_for_name[i]; i++) {
+        char c = b[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 32);
+        if (c != cycles_for_name[i])
+            return;
+    }
+    if (b[i] && b[i] != '.')
+        return;
+    if (b[i] == '.' && strchr(cycles_for_name, '.'))
+        return;                          /* NAME.EXE given, more follows */
+    cycles_for_saved = guest_kips;
+    cycles_for_depth = depth;
+    guest_kips = x86_cycles_for_kips;
+    guest_insn_debt = 0;
+    guest_insn_deficit = 0;
+    x86_cycles_for_hits++;
+}
+
+X86_UC_TEXT(cycles_for_init)
+static void cycles_for_init(void)
+{
+    const char *s = x86_settings_str(X86_STR_CYCLES_FOR);
+    unsigned n = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s && *s != ' ' && *s != '\t' && n < sizeof(cycles_for_name) - 1) {
+        char c = *s++;
+        cycles_for_name[n++] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    }
+    cycles_for_name[n] = 0;
+    uint32_t k = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9')
+        k = k * 10u + (uint32_t)(*s++ - '0');
+    if (!n || k < 100 || k >= KIPS_CEILING) {
+        x86_cycles_for_kips = 0;
+        x86_dos_set_exec_hook(NULL);
+        return;
+    }
+    x86_cycles_for_kips = k;
+    x86_dos_set_exec_hook(cycles_for_hook);
+}
+
 static void cpu_profile_init(const gw_firmware_abi_t *abi)
 {
     /*
@@ -4379,6 +4482,8 @@ static void cpu_profile_init(const gw_firmware_abi_t *abi)
        the machine is and `dirty` does not fire on a value nobody chose. */
     if (idx >= 0 && idx <= 15)
         x86_settings_set(X86_SET_CPU_PROFILE, idx);
+
+    cycles_for_init();
 }
 
 /* ====================================================================== *
@@ -5023,6 +5128,22 @@ static void dma2d_sync(void) { }
  */
 X86_UC_BSS(fb_single) static uint8_t fb_single;   /* single_enter(), below */
 X86_UC_BSS(fb_single_clut) static uint8_t fb_single_clut; /* a palette was staged this frame */
+X86_UC_BSS(x86_single_clut_swaps) volatile uint32_t x86_single_clut_swaps; /* double lcd_swap() for a palette, one buffer */
+X86_UC_BSS(x86_single_clut_offs) volatile uint32_t x86_single_clut_offs;   /* runs that gave up one buffer for it */
+X86_UC_BSS(fb_single_off) static uint8_t fb_single_off;       /* palette-heavy title: two buffers from now on */
+X86_UC_BSS(single_clut_frames) static uint8_t single_clut_frames;
+X86_UC_BSS(single_clut_window) static uint8_t single_clut_window;
+X86_UC_BSS(single_clut_busy) static uint8_t single_clut_busy;   /* bad windows, net of good ones */
+X86_UC_BSS(single_clut_late0) static uint32_t single_clut_late0; /* frame_overruns at the window's start */
+#ifndef X86_SINGLE_CLUT_LATE
+#define X86_SINGLE_CLUT_LATE 2u     /* late frames in 64 (PD1 at 2600: ~6) */
+#endif
+#ifndef X86_SINGLE_CLUT_WINDOWS
+#define X86_SINGLE_CLUT_WINDOWS 4u  /* bad windows of 64 frames, net of good ones */
+#endif
+#ifndef X86_SINGLE_CLUT_MAX
+#define X86_SINGLE_CLUT_MAX 8u      /* palettes in 64 frames that send a title back to two buffers */
+#endif
 
 #if X86_FLASH_TIER
 /* The flash tier's progress box, on whatever the panel is showing: both
@@ -5391,7 +5512,7 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
     extern uint8_t x86_vga_lock_early;
     uint8_t *fb2;
 
-    if (fb_single || !x86_vga_lock_early)
+    if (fb_single || !x86_vga_lock_early || fb_single_off || fb_single_never)
         return;
     if (fb_single_hold) {
         fb_single_hold--;
@@ -7451,6 +7572,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         if (!fb_single)
             abi->lcd_swap();
         else if (fb_single_clut) {
+            x86_single_clut_swaps++;
+            single_clut_window++;
             /* THE PALETTE, with one buffer. The LTDC takes a CLUT only from
                the firmware's own flush, in the reload interrupt lcd_swap()
                arms -- the owner's photos of sfb11: every new screen wore the
@@ -7465,6 +7588,34 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             *(volatile uint32_t *)0x500010ACu = FB_LOW;         /* L1CFBAR */
         }
         fb_single_clut = 0;
+        /* A PALETTE EVERY FEW FRAMES AND ONE BUFFER DO NOT MIX: each palette
+           costs the pair of swaps above, and the second waits for the first
+           one's vblank -- a whole refresh. Pinball Dreams changes its palette
+           ~23 times a second (console, 2026-12-08: vsync_lock = 3 at 2600
+           cycles, 62 fps and 6.3 overruns/s). Such a title keeps both buffers
+           for the rest of the run; the lock's early slice end, which is what
+           keeps its ball whole, does not need the loan. */
+        if (fb_single && ++single_clut_frames >= 64u) {
+            /* Only when it BITES, and only a STEADY habit. Pinball Fantasies
+               changes its palette 14-36 times a second on its table too, and
+               holds 70 fps with room to spare, so it keeps the loan it needs;
+               a fade is a second or two. Late frames are what sets PD apart. */
+            const uint32_t late = frame_overruns >= single_clut_late0
+                                ? frame_overruns - single_clut_late0 : frame_overruns;
+            single_clut_late0 = frame_overruns;
+            /* A score, not a run: PD1's late frames come and go with the
+               table's scroll, and a run of six took it 16 s to give up. */
+            if (single_clut_window < X86_SINGLE_CLUT_MAX || late < X86_SINGLE_CLUT_LATE) {
+                if (single_clut_busy)
+                    single_clut_busy--;
+            } else if (++single_clut_busy >= X86_SINGLE_CLUT_WINDOWS) {
+                single_leave(abi);
+                fb_single_off = 1;
+                x86_single_clut_offs++;
+            }
+            single_clut_frames = 0;
+            single_clut_window = 0;
+        }
 #if !X86_SWAP_WAIT_LATE
         swap_wait(abi);
 #endif

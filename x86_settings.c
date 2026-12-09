@@ -109,7 +109,7 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "vga_hz",       70, 50, 75 },
 
     /* vsync_lock: one guest frame per panel frame (paced cycles only). */
-    { "vsync_lock",   0, 0, 3 },
+    { "vsync_lock",   0, 0, 4 },
 
     /* retrace_skip: the 0x3DA retrace spin costs no host time (paced only). */
     { "retrace_skip", 0, 0, 1 },
@@ -127,12 +127,14 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "fpu",          1, 0, 1 },
     /* X86_SET_VGA_STRIDE */
     { "vga_stride",   0, 0, 20480 },
+    /* X86_SET_MSCDEX: a CD-less MSCDEX answer (x86_hle.c) */
+    { "mscdex",       0, 0, 1 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and
    have no wire representation at all (x86_settings.h says why). */
 static const char *const x86_setting_str_name_tbl[X86_STR_COUNT] = {
-    "entry", "args", "cwd", "pre", "cd_image",
+    "entry", "args", "cwd", "pre", "cd_image", "cycles_for",
 };
 
 /*

@@ -737,7 +737,7 @@ int x86_vga_slow_access(uint32_t lin, int write)
     if (!x86_vga_readfix || a >= 0x10000u || !ap || !cpu_state_ptr)
         return 0;
     readfix_settle();
-    if (write) {
+    if (write == 1) {
         cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)(ap + a);
         if (modey_flat_auto && ++readfix_idle >= READFIX_IDLE) {
             modey_flat_noread = 1;      /* drawing again: back to the trap */
@@ -746,6 +746,34 @@ int x86_vga_slow_access(uint32_t lin, int write)
         return 1;
     }
     readfix_idle = 0;
+    /* ONE BYTE (2026-12-08): mode 3 is a site that only LOADS it, and gets
+       the plane byte's own cell -- nothing staged, nothing to put back; mode 4
+       loads it and stores through the same pointer, and so gets the window
+       address with the ONE plane byte borrowed under it. Below offset 8 the
+       borrowed byte could be a cell the store hook touches (header above), so
+       a mode 4 there takes the eight-byte path, as before. */
+    if (write >= 3u) {
+        const uint8_t *c = modey_flat_cell(a);
+        const uint8_t v = c ? c[gc[4] & 3u] : 0u;
+
+        x86_vga_readfix_reads++;
+        cpu_state_ptr->vga_latch = (uint32_t)(uintptr_t)(ap + a);
+        if (write == 3u) {
+            readfix_stage[0] = v;
+            cpu_state_ptr->nor_ptr = c ? (uint32_t)(uintptr_t)(c + (gc[4] & 3u))
+                                       : (uint32_t)(uintptr_t)readfix_stage;
+            return 1;
+        }
+        if (a >= 8u) {
+            readfix_keep[0] = ap[a];
+            ap[a] = v;
+            readfix_keep_a = a;
+            readfix_keep_n = 1;
+            cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)(ap + a);
+            return 1;
+        }
+        x86_vga_readfix_reads--;        /* counted again below */
+    }
     {
         const uint32_t rm = gc[4] & 3u;
         /* The flat card is contiguous within a 16 K-offset chunk, so a stage
@@ -2401,6 +2429,92 @@ void x86_vga_planar_stos(uint32_t off, uint32_t val, uint32_t size, uint32_t fla
         cpu->rep_batch -= k;
         cpu->pit_counter -= k;
     }
+}
+
+/*
+ * REP MOVSB FROM THE APERTURE TO THE APERTURE, THE REST OF THE BATCH IN ONE
+ * CALL (2026-12-08).
+ *
+ * MOVSB's hook, x86_vga_planar_stos's twin. Pinball Dreams scrolls its table
+ * with `rep movsb` inside the window -- the latch copy of write mode 1 -- and
+ * on the flat card every element was a read trap into C (the readfix stage),
+ * a write trap into C, and the store body: 23.7% of the guest's cycles in
+ * play, ~4,700 cycles a batch (console profile, 2026-12-08).
+ *
+ * The element that trapped is stored as any other store is. Then, under a
+ * REP whose source is in the window too (the read of this very element left
+ * cpu->vga_latch at it, which is the proof), each further element is what the
+ * per-element path would have done, in the same order: the READ -- the plane
+ * Read Map Select names on the flat card with the read fix armed, the
+ * aperture byte otherwise, exactly the two things the traps hand a site --
+ * the latch record, and then the same x86_vga_planar_store. Element by
+ * element, so a forward copy that overlaps itself reads what it just wrote,
+ * as it would. The bounds are .str_exit's and x86_vga_planar_stos's: DF
+ * clear, CX/ECX the same number, SI and DI and both window offsets inside
+ * 16 bits with no wrap, `rep_batch` and a slice budget that keeps one tick.
+ */
+volatile uint32_t x86_vga_movsb_runs, x86_vga_movsb_elems;
+
+void x86_vga_planar_movsb(uint32_t off, uint32_t val, uint32_t src_lin, uint32_t flags)
+{
+    X86CPUState *cpu = cpu_state_ptr;
+    uint8_t *ap = x86_vga_planar_aperture;
+    const uint32_t sa = src_lin - 0xA0000u;
+
+    x86_vga_planar_store(off, val, 1);
+#if !X86_VPROF
+    if (!cpu || !cpu->rep_active || (flags & 0x400u) || !ap
+        || !x86_vga_modey_armed || x86_vga_ega_stale || sa >= 0x10000u
+        || cpu->vga_latch != (uint32_t)(uintptr_t)(ap + sa))
+        return;
+    {
+        const uint32_t rem = cpu->regs[1];
+        const uint32_t esi = cpu->regs[6], edi = cpu->regs[7];
+        const uint32_t si = esi & 0xFFFFu, di = edi & 0xFFFFu;
+        const uint32_t readfix = x86_vga_readfix, rm = gc[4] & 3u;
+        uint32_t k = rem, hi, i;
+
+        if (!rem || (rem >> 16) || cpu->pit_counter < 2u)
+            return;
+        if (k > cpu->rep_batch)
+            k = cpu->rep_batch;
+        if (k > cpu->pit_counter - 1u)
+            k = cpu->pit_counter - 1u;
+        hi = off > di ? off : di;
+        if (sa > hi) hi = sa;
+        if (si > hi) hi = si;
+        if (0x10000u - hi < 2u)
+            return;
+        if (k > 0x10000u - hi - 1u)
+            k = 0x10000u - hi - 1u;
+        for (i = 1; i <= k; i++) {
+            const uint32_t s = sa + i;
+            uint8_t v;
+
+            if (readfix) {
+                const uint8_t *c = vga_cell(s);
+                v = c ? c[rm] : 0u;
+                x86_vga_readfix_reads++;
+            } else {
+                v = ap[s];
+            }
+            cpu->vga_latch = (uint32_t)(uintptr_t)(ap + s);
+            x86_vga_planar_store(off + i, v, 1);
+        }
+        /* every element read (idle back to 0) and then stored (one write) */
+        if (readfix)
+            readfix_idle = modey_flat_auto ? 1u : 0u;
+        x86_vga_movsb_runs++;
+        x86_vga_movsb_elems += k;
+        cpu->regs[1] = rem - k;
+        cpu->regs[6] = esi + k;
+        cpu->regs[7] = edi + k;
+        cpu->rep_batch -= k;
+        cpu->pit_counter -= k;
+    }
+#else
+    (void)flags; (void)sa;
+#endif
 }
 
 /* ---------------------------------------------------------------------------

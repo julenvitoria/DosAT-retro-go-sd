@@ -119,7 +119,9 @@ def main():
                    help="ELF for symbols (default depends on --retrogo)")
     p.add_argument("--watch", default="",
                    help="comma-separated globals to read as uint32; a GROUP "
-                        f"name expands to a whole set ({', '.join(WATCH_GROUPS)})")
+                        f"name expands to a whole set ({', '.join(WATCH_GROUPS)}); "
+                        "SYM+OFF reads inside a structure, e.g. vga_regs+12 "
+                        "(CRTC display start, big-endian in the low 16 bits)")
     p.add_argument("--reg", default="",
                    help="comma-separated CPU registers to print at every "
                         "sample, e.g. r10 (the guest's LINEAR EIP while the "
@@ -251,6 +253,12 @@ def main():
         sym, nbytes, _ = parse_bytes(head)
         byte_saves.append((sym, nbytes, path))
 
+    # `SYM+OFF` in --watch: a uint32 inside a structure that has one symbol
+    # for the whole of it (vga_regs+12 is the CRTC display start).
+    for w in watches:
+        base, plus, off = w.partition("+")
+        if plus and w not in syms and base in syms:
+            syms[w] = syms[base] + int(off, 0)
     missing = [w for w in watches if w not in syms]
     missing += [s for s, _, _ in derefs if s not in syms]
     missing += [n for n in (dump_symbol_name(s) for s, _, _, _ in dumps)

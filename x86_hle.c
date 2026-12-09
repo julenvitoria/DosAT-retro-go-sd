@@ -41,6 +41,81 @@ uint8_t x86_mod_xms = 1, x86_mod_fpu = 1, x86_mod_sb = 1, x86_mod_ems = 1, x86_m
 void x86_set_ax(uint16_t v) { GR(0) = (GR(0) & 0xFFFF0000u) | v; }
 void x86_set_bx(uint16_t v) { GR(3) = (GR(3) & 0xFFFF0000u) | v; }
 void x86_set_cx(uint16_t v) { GR(1) = (GR(1) & 0xFFFF0000u) | v; }
+
+/*
+ * `[dos] mscdex = true` (X86_SET_MSCDEX): MSCDEX is "there", with one drive,
+ * D:, and no disc behind it -- the CD module (x86_cd.c) is not loaded, so it
+ * costs the title none of its memory. Pinball Mania asks AX=1500h and nothing
+ * else; the Pinball Fantasies Deluxe menu around it also sends device
+ * requests (AX=1510h) and REPEATS one that comes back with the error bit, so
+ * every request is "done", with nothing filled in, except a READ, which is
+ * "drive not ready". Cold: in RAM_UC.
+ */
+#define MSCDEX_STUB_LETTER 3u                       /* D: */
+X86_UC_BSS(x86_mscdex_stub_on) uint8_t x86_mscdex_stub_on;   /* set from the .cfg (src/main.c) */
+X86_UC_TEXT(mscdex_stub) static int mscdex_stub(void)
+{
+    const uint8_t al = (uint8_t)GR(0);
+    const uint16_t cx = (uint16_t)GR(1);
+    const uint32_t es_bx = cpu_state_ptr->segs[0].base + (uint16_t)GR(3);
+
+    switch (al) {
+    case 0x00:                                      /* installed: one drive, D: */
+        x86_set_bx(1);
+        x86_set_cx(MSCDEX_STUB_LETTER);
+        break;
+    case 0x0B:                                      /* is CX a CD drive? */
+        x86_set_ax(cx == MSCDEX_STUB_LETTER ? 0x5AD8u : 0u);
+        x86_set_bx(0xADADu);
+        break;
+    case 0x0C:                                      /* version 2.21 */
+        x86_set_bx(0x0215u);
+        break;
+    case 0x0D: {                                    /* drive letters */
+        const uint8_t d = MSCDEX_STUB_LETTER;
+        x86_guest_copy_in(es_bx, &d, 1);
+        break;
+    }
+    case 0x10: {                                    /* device request */
+        uint8_t h[0x14];
+        memset(h, 0, sizeof(h));
+        x86_guest_copy_out(h, es_bx, sizeof(h));
+        const uint8_t cmd = h[2];
+        const uint16_t st = cx != MSCDEX_STUB_LETTER ? 0x810Fu        /* invalid drive */
+                          : (cmd == 128u || cmd == 130u) ? 0x8102u   /* READ: not ready */
+                          : 0x0100u;                                 /* done */
+        /* IOCTL input: the disc has ONE track. "Tracks 0 to 0" is not an
+           empty disc to the Deluxe menu: it counts the table down from 0, and
+           255 eight-byte entries went over its own data, its stack and the
+           next MCB -- every later EXEC and AH=48h then failed with error 8
+           (console, 2026-12-08). Track 1 at 00:02:00, data; lead-out at 04:00:00. */
+        if (st == 0x0100u && cmd == 3u) {
+            const uint32_t xfer = ((uint32_t)(h[0x10] | (h[0x11] << 8)) << 4)
+                                + (uint16_t)(h[0x0E] | (h[0x0F] << 8));
+            uint8_t cb[8];
+            memset(cb, 0, sizeof(cb));
+            x86_guest_copy_out(cb, xfer, 1);
+            if (cb[0] == 10u) {                     /* audio disk info */
+                cb[1] = 1; cb[2] = 1;
+                cb[5] = 4;                          /* lead-out: frame cb[3], s cb[4], min cb[5] */
+                x86_guest_copy_in(xfer, cb, 7);
+            } else if (cb[0] == 11u) {              /* audio track info */
+                cb[3] = 2;                          /* 00:02:00: frame cb[2], s cb[3], min cb[4] */
+                cb[6] = 0x40;                       /* data track */
+                x86_guest_copy_in(xfer + 2u, cb + 2, 5);
+            }
+        }
+        const uint8_t s2[2] = { (uint8_t)st, (uint8_t)(st >> 8) };
+        x86_guest_copy_in(es_bx + 3u, s2, 2);
+        break;
+    }
+    default:                                        /* everything else: no such drive */
+        x86_set_ax(0x000Fu);
+        x86_hle_set_cf(1);
+        break;
+    }
+    return 1;
+}
 void x86_set_dx(uint16_t v) { GR(2) = (GR(2) & 0xFFFF0000u) | v; }
 void x86_set_al(uint8_t v)  { GR(0) = (GR(0) & 0xFFFFFF00u) | v; }
 void x86_set_ah(uint8_t v)  { GR(0) = (GR(0) & 0xFFFF00FFu) | ((uint32_t)v << 8); }
@@ -594,7 +669,8 @@ int x86_hle_dispatch(uint8_t vector)
            AH=15h is MSCDEX, there only while a CD image is mounted: absent, the
            registers come back untouched -- BX=0 after AX=1500h, "no CD". */
         if ((uint8_t)(cpu_state_ptr->regs[0] >> 8) == 0x15u)
-            return x86_cd_letter ? x86_cd_int2f() : 1;
+            return x86_cd_letter ? x86_cd_int2f()
+                 : x86_mscdex_stub_on ? mscdex_stub() : 1;
         return x86_mod_xms ? x86_xms_int2f() : 1;
     case 0x33:
         /* The mouse driver (x86_mouse.h). Opt-in per title: with the .cfg not

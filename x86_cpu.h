@@ -564,6 +564,8 @@ void x86_nor_slow_r(uint32_t bad);
 void x86_nor_slow_x(uint32_t bad);
 void x86_nor_slow_w(uint32_t bad);
 void x86_nor_slow_rmw(uint32_t bad);
+void x86_nor_slow_rb(uint32_t bad);
+void x86_nor_slow_rmwb(uint32_t bad);
 extern volatile uint32_t x86_nor_attached, x86_nor_base_addr, x86_nor_bytes;
 extern volatile uint32_t x86_nor_pages_total, x86_nor_pages_nor, x86_nor_pages_axi;
 extern volatile uint32_t x86_nor_axi_free, x86_nor_reads, x86_nor_writes;
@@ -729,6 +731,10 @@ int x86_dos_exec(const char *path, const char *cmdline);
    program" hook, which calls x86_dos_exec_next() from inside the previous
    program's terminating INT 21h. */
 void x86_dos_set_chain(int (*fn)(void));
+/* Told of every program the guest starts with AH=4Bh (path, the new depth)
+   and of every one that ends (NULL, the depth left behind). src/main.c's
+   `[cpu] cycles_for`. NULL = nobody listening. */
+void x86_dos_set_exec_hook(void (*fn)(const char *path, unsigned depth));
 int x86_dos_exec_next(const char *path, const char *cmdline);
 /* The guest's current directory, as a FatFs-shaped prefix ("DF", no trailing
    separator). FF_FS_RPATH is 0, so FatFs cannot hold this for us; every

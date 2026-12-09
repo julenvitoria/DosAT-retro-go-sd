@@ -502,7 +502,7 @@ L(ALU_EB_GB_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_RMW R2
+    MEM_TRAP_RMW8 R2
     LDRB R3, [R2, #0]
 L(ALU_DISPATCH_8_SUBOP):
     UBFX R12, R0, #3, #3
@@ -568,7 +568,7 @@ L(ALU_GB_EB_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_RF R2
+    MEM_TRAP_RF8 R2
     LDRB R5, [R2, #0]
     UBFX R4, R1, #3, #3
     AND.W R3, R4, #3
@@ -661,7 +661,7 @@ L(ALU_EB_IMM8_80_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_RMW R2
+    MEM_TRAP_RMW8 R2
     LDRB R3, [R2, #0]
 L(ALU_DISPATCH_EB_IMM8_80_SUBOP):
     UBFX R12, R1, #3, #3
@@ -994,7 +994,7 @@ L(MOV_GB_EB_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_RF R2
+    MEM_TRAP_RF8 R2
     LDRB R5, [R2, #0]
     UBFX R2, R1, #3, #3
     AND.W R3, R2, #3
@@ -1163,7 +1163,7 @@ OP_AGNOSTIC .op_movsb_A4
     LDRB R3, [R3]
     STR_DST R5, R12
     MEM_GET_PTR_WB R12, R5
-    VGA_ST_B R3, R12, R5
+    VGA_ST_MOVSB R3, R12, R5, R4    @ R4: the source's linear address
     STR_DELTA R7, 1
     STR_ADV REG_ESI, R7, R4
     STR_ADV REG_EDI, R7, R5
@@ -1702,7 +1702,7 @@ L(SHIFT_EB_IMM8_C0_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_RMW R2
+    MEM_TRAP_RMW8 R2
     LDRB R3, [R2, #0]
     LDRB R5, [R10], #1
     AND.W R5, R5, #31
@@ -1735,7 +1735,7 @@ L(SHIFT_EB_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_RMW R2
+    MEM_TRAP_RMW8 R2
     LDRB R3, [R2, #0]
 L(SHIFT_DISPATCH_8):
     UBFX R12, R1, #3, #3
@@ -2440,7 +2440,7 @@ L(GRP4_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_RMW R2                @ INC/DEC stores through it: a read trap left a flash-backed page read-only under the store
+    MEM_TRAP_RMW8 R2                @ INC/DEC stores through it: a read trap left a flash-backed page read-only under the store
     LDRB R3, [R2, #0]
 L(GRP4_DISPATCH):
     UBFX R12, R1, #3, #3
@@ -3026,7 +3026,7 @@ OP_AGNOSTIC .op_xlat_D7
     UBFX R4, R3, #12, #12
     LDR.W R4, [R9, R4, LSL #2]
     ADDS R4, R4, R3
-    MEM_TRAP_R R4
+    MEM_TRAP_R8 R4
     LDRB R4, [R4, #0]
     STRB.W R4, [R8, #REG_EAX]
     B.W .fetch_decode_loop
@@ -3395,7 +3395,7 @@ L(GRP3_F6_MEM):
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
-    MEM_TRAP_RMW R2
+    MEM_TRAP_RMW8 R2
     LDRB R3, [R2, #0]
 L(GRP3_F6_DISPATCH):
     UBFX R12, R1, #3, #3

@@ -205,6 +205,8 @@ typedef enum {
      * two guest flips and the next none (Pinball Dreams, measured on silicon
      * 2026-11-10). Needs a paced `cycles` (not max) and vga_hz near the
      * panel's 60. Default 0: no title changes unless its .cfg asks.
+     * 3 ends the slice 14/64 of a frame early and lends the second screen
+     * buffer to the pager; 4 is 3 without the loan (src/main.c).
      */
     X86_SET_VSYNC_LOCK = 9,
 
@@ -248,6 +250,15 @@ typedef enum {
      */
     X86_SET_VGA_STRIDE = 13,
 
+    /*
+     * `[dos] mscdex`: answer "MSCDEX installed, CD in D:" with NO drive and no
+     * CD module (x86_hle.c, mscdex_stub). For a title that only asks whether
+     * the CD software is there and keeps its data on C: -- Pinball Mania in
+     * Pinball Fantasies Deluxe, whose tables then had a page too few under a
+     * real `[cd]` (DOS error 8 on EXEC, console 2026-12-08). Default 0.
+     */
+    X86_SET_MSCDEX = 14,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 
@@ -287,6 +298,13 @@ typedef enum {
        of the .dsk, or rooted with a leading /. Unset, the CD module's code is
        guest memory (x86_modules.h). */
     X86_STR_CD    = 4,
+    /* `[cpu] cycles_for = PINBALL.EXE 2000`: while a program of that name runs
+       (one the guest STARTED with AH=4Bh, at any depth), the emulated CPU runs
+       at that many kips; when it exits, the speed it replaced comes back.
+       One launcher that runs two games with different needs -- Pinball
+       Fantasies Deluxe: Pinball Fantasies needs 2000, Pinball Mania 3000.
+       Name without a path; the extension may be left out. */
+    X86_STR_CYCLES_FOR = 5,
     X86_STR_COUNT
 } x86_setting_str_id_t;
 

@@ -31,7 +31,7 @@ image, and whatever the game saves (saved games, settings) is written into it.
    `--autoexec` writes a one-line `AUTOEXEC.BAT` inside that starts that
    program. If you would rather say it in the `.cfg`, leave it out.
 4. Copy `MONKEY.dsk` to `/roms/dos/` and, if it has one, its `MONKEY.cfg` to
-   `/cores/dosat/`.
+   `/data/dos/dosat/`.
 
 ## Floppy or hard disk
 

@@ -188,6 +188,10 @@ sampling (refused if the page is not mapped), to see what a game does with
 another value of one of its own variables. A variable the game rewrites every
 frame just comes back -- that is an answer too.
 
+`--watch SYM+OFF` reads a uint32 inside a structure that has a single symbol:
+`--watch vga_regs+12` is the CRTC display start (bytes 0x0C high, 0x0D low),
+which is how a scrolling title's rows per second are measured.
+
 `--guest-watch LINADDR[=LABEL]` reads a uint32 of guest LINEAR memory at
 every sample, next to the `--watch` globals: a game's own counters become a
 rate. Ironman keeps a frame counter at 05F7:06B7 (`--guest-watch
@@ -1821,7 +1825,7 @@ python3 scripts/sdcard.py --probe                      # device, over the probe
 
 Same content, three destinations. Lays down `sd_content` (fonts/lang/bios),
 `/cores/<name>.bin`, `/roms/<dir>/<rom>.dsk` + sidecars (a title's `.cfg` goes
-to `/cores/dosat/`, where the core reads it; a `.iso`/`.cue`/`.bin` of the same
+to `/data/dos/dosat/`, where the core reads it; a `.iso`/`.cue`/`.bin` of the same
 name -- its CD image -- goes beside the `.dsk`), and a `/CONFIG` that
 preselects the ROM and disables idle standby.
 
