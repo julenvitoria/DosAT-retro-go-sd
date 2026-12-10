@@ -2645,6 +2645,30 @@ static int dos_int21_dispatch(uint8_t func)
         }
         return 1;
     }
+    case 0x58: {                                /* allocation strategy / UMB link */
+        /* Frankie Jones 3D (DJGPP + CWSDPMI) asks this as it starts; the
+           invalid-function answer made it quit after 45,000 instructions.
+           There are no upper memory blocks here, so the strategy is only
+           remembered (48h is first fit whatever it says) and the UMB link
+           reads back "not linked" -- exactly a DOS 5 without DOS=UMB.
+           AL=00 get strategy, 01 set (BX), 02 get UMB link, 03 set (BX). */
+        static uint16_t strategy;
+        uint8_t al = (uint8_t)cpu_state_ptr->regs[0];
+        if (al == 0u) {
+            x86_set_ax(strategy);
+        } else if (al == 1u) {
+            strategy = bx;
+        } else if (al == 2u) {
+            x86_set_ax(0);                      /* AL = 0: UMBs not linked */
+        } else if (al == 3u) {
+            if (bx) { fail(0x01); return 1; }   /* linking needs UMBs: none */
+        } else {
+            fail(0x01);
+            return 1;
+        }
+        ok_clear_cf();
+        return 1;
+    }
 
     /* ---- files ------------------------------------------------------ */
     /*
