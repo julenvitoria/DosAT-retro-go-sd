@@ -1282,6 +1282,25 @@ L(OP_0F_CR):
     POP {R0-R3, R12, LR}
     B.W .fetch_decode_loop
 
+/* 0F 21 /r  MOV r32, DRn      0F 23 /r  MOV DRn, r32
+ *
+ * The debug registers. No breakpoint is ever modelled, so a write is accepted
+ * and dropped and a read gives 0 (DR7 = 0: every breakpoint off). CWSDPMI --
+ * the DPMI host DJGPP programs carry -- clears DR7 as it enters protected mode;
+ * without these the interpreter stopped on the 0F escape there (Frankie Jones
+ * 3D, 45,000 instructions in). Always 32-bit, mod ignored, like MOV CRn. */
+OP_AGNOSTIC .op_0f_mov_r32_dr_21
+    LDRB R1, [R10], #1
+    AND.W R2, R1, #7               @ the r32
+    MOV.W R2, R2, LSL #2
+    REGS_BIAS R2
+    MOV.W R5, #0
+    STR.W R5, [R8, R2]
+    B.W .fetch_decode_loop
+OP_AGNOSTIC .op_0f_mov_dr_r32_23
+    ADD.W R10, R10, #1             @ the ModRM; the write itself is dropped
+    B.W .fetch_decode_loop
+
 OP .op_0f_movzx_gv_eb
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0

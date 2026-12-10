@@ -22,6 +22,7 @@
 #include "x86_modules.h"
 #include "x86_ems.h"          /* x86_ems_present() -- gates the EMMXXXX0 open */
 #include "x86_cd.h"           /* drive D: when a title has a CD image */
+#include "x86_xms.h"          /* X86_XMS_ENTRY_OFF -- its RETF is the case map */
 #include "lib/FatFs/ff.h"
 
 /*
@@ -1574,6 +1575,51 @@ static uint16_t dos_env_build(const char *path, uint16_t owner)
 }
 
 /*
+ * EXEC's child environment: a COPY of SRC's strings (the block the caller
+ * passed, or the parent's) with the CHILD's own path after them -- what DOS
+ * does on every EXEC. Handing the child the parent's block as it stood was
+ * wrong in one field that matters: the trailing program path still named the
+ * PARENT. DOS/4GW finds its own image through that path, so started from
+ * RALLY.EXE's stub it re-opened RALLY.EXE as its kernel and printed
+ * "DOS/16M error [23] not a DOS/16M executable" forever (DOS Rally, 2026-12-10).
+ */
+static uint16_t dos_env_copy(uint16_t src, const char *path, uint16_t owner)
+{
+    uint32_t lin = SEG(src);
+    unsigned len = 0;                           /* strings + the final NUL */
+    for (;;) {
+        uint8_t *b = x86_guest_ptr(lin + len, 2);
+        if (!b || len >= 0x7FF0u)
+            return dos_env_build(path, owner);
+        if (b[0] == 0 && (len == 0 || b[1] == 0)) {
+            len += (len == 0) ? 1u : 2u;
+            break;
+        }
+        len++;
+    }
+    uint8_t tail[3 + 80];
+    unsigned t = 0;
+    tail[t++] = 1; tail[t++] = 0;
+    tail[t++] = 'C'; tail[t++] = ':'; tail[t++] = '\\';
+    for (unsigned i = 0; path[i] && t < sizeof(tail) - 1; i++)
+        tail[t++] = (uint8_t)(path[i] == '/' ? '\\' : dos_up(path[i]));
+    tail[t++] = 0;
+
+    uint16_t largest = 0;
+    uint16_t seg = mcb_alloc(PARA(len + t), owner, &largest);
+    if (!seg)
+        return 0;
+    uint8_t chunk[64];
+    for (unsigned o = 0; o < len; o += sizeof(chunk)) {
+        unsigned c = len - o < sizeof(chunk) ? len - o : sizeof(chunk);
+        (void)x86_guest_copy_out(chunk, lin + o, c);
+        x86_guest_copy_in(SEG(seg) + o, chunk, c);
+    }
+    x86_guest_copy_in(SEG(seg) + len, tail, t);
+    return seg;
+}
+
+/*
  * AH=4Bh. ES:BX is the parameter block:
  *
  *   +0  dw  environment segment, 0 = inherit the parent's
@@ -1792,9 +1838,18 @@ static int dos_exec_child(void)
     fr->dta = dta_lin;
     fr->files = dos_file_mask();
 
+    /* The child's copy of the environment is made BEFORE the load: the
+       loader hands the child every free paragraph, so allocating it after
+       found no room and the child silently kept the parent's block -- whose
+       program path names the PARENT (see dos_env_copy). It is owned by the
+       child once the child has a PSP. */
+    uint16_t pre_env = env_seg ? dos_env_copy(env_seg, path, psp_seg) : 0;
+
     dos_prog_t p;
-    if (dos_load_mz(path, (const char *)tail, tail_len, fr->psp, env_seg,
-                    fcbs, &p) != 0) {
+    if (dos_load_mz(path, (const char *)tail, tail_len, fr->psp,
+                    pre_env ? pre_env : env_seg, fcbs, &p) != 0) {
+        if (pre_env)
+            (void)mcb_free(pre_env);
         /* Nothing was saved that needs undoing -- the frame is not committed
            until dos_exec_depth moves, and a failed load never reached
            psp_build(). x86_dos_last_error carries the DOS code the loader
@@ -1804,10 +1859,19 @@ static int dos_exec_child(void)
         fail((uint16_t)x86_dos_last_error);
         return 1;
     }
-    if (!env_seg) {
+    if (pre_env) {
+        mcb_t m;
+        if (mcb_read((uint16_t)(pre_env - 1u), &m)) {
+            m.owner = p.psp;
+            mcb_write((uint16_t)(pre_env - 1u), &m);
+        }
+        built_env = pre_env;
+    } else if (!env_seg) {
         built_env = dos_env_build(path, p.psp);
         uint8_t *q = x86_guest_ptr(SEG(p.psp) + 0x2Cu, 2);
-        if (q) { q[0] = (uint8_t)built_env; q[1] = (uint8_t)(built_env >> 8); }
+        if (q && built_env) {   /* no room: the child keeps the passed block */
+            q[0] = (uint8_t)built_env; q[1] = (uint8_t)(built_env >> 8);
+        }
     }
     fr->child_psp = p.psp;
     fr->child_env = built_env;
@@ -2645,6 +2709,30 @@ static int dos_int21_dispatch(uint8_t func)
         }
         return 1;
     }
+    case 0x58: {                                /* allocation strategy / UMB link */
+        /* Frankie Jones 3D (DJGPP + CWSDPMI) asks this as it starts; the
+           invalid-function answer made it quit after 45,000 instructions.
+           There are no upper memory blocks here, so the strategy is only
+           remembered (48h is first fit whatever it says) and the UMB link
+           reads back "not linked" -- exactly a DOS 5 without DOS=UMB.
+           AL=00 get strategy, 01 set (BX), 02 get UMB link, 03 set (BX). */
+        static uint16_t strategy;
+        uint8_t al = (uint8_t)cpu_state_ptr->regs[0];
+        if (al == 0u) {
+            x86_set_ax(strategy);
+        } else if (al == 1u) {
+            strategy = bx;
+        } else if (al == 2u) {
+            x86_set_ax(0);                      /* AL = 0: UMBs not linked */
+        } else if (al == 3u) {
+            if (bx) { fail(0x01); return 1; }   /* linking needs UMBs: none */
+        } else {
+            fail(0x01);
+            return 1;
+        }
+        ok_clear_cf();
+        return 1;
+    }
 
     /* ---- files ------------------------------------------------------ */
     /*
@@ -2982,6 +3070,33 @@ static int dos_int21_dispatch(uint8_t func)
            KIND of drive it runs from: Risky Woods disables "comenzar a Jugar"
            when the current drive is A: or B: (it will not run from floppy). */
         x86_set_al(x86_dos_cur_drive);
+        return 1;
+    case 0x38: {                                /* country information */
+        /* The United States (code 1), DOS 3+ layout, for "get" and for "set"
+           alike -- there is one country here. DOS/4GW reads it as it starts,
+           and with CF=1 it went on with a case map it had never been given.
+           The case-map routine (uppercase for characters >= 80h) is the bare
+           RETF at the end of the XMS entry stub: it leaves AL as it is. */
+        if (dx != 0xFFFFu) {
+            static const uint8_t us[34] = {
+                0, 0,  '$', 0, 0, 0, 0,  ',', 0,  '.', 0,  '-', 0,  ':', 0,
+                0, 2, 0,
+                X86_XMS_ENTRY_OFF + 3u, 0, (uint8_t)X86_DOS_STUB_SEG, 0,
+                ',', 0,
+            };
+            x86_guest_copy_in(cpu_state_ptr->segs[3].base + dx, us, sizeof(us));
+        }
+        x86_set_bx(1);
+        x86_set_ax(1);
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x0D:                                  /* disk reset: flush buffers */
+        /* Nothing is buffered on our side of the call, so there is nothing to
+           flush -- but it must not FAIL. DOS/4GW's loader (DOS Rally, 2026)
+           calls it after every header read and took our "unhandled" CF=1 for
+           a read error: three retries, then "DOS/16M error [23] not a DOS/16M
+           executable". Real DOS returns nothing and leaves the flags. */
         return 1;
     case 0x0E:                                  /* select drive */
         x86_set_al((uint8_t)(x86_dos_cur_drive + 1u));  /* LASTDRIVE */

@@ -63,15 +63,15 @@
  * `x86_x87_escapes` -- which keeps that counter's old meaning exactly ("an ESC
  * the interpreter did not execute"):
  *
- *   - F2XM1, FYL2X, FYL2XP1, FSCALE (FSQRT, FSIN, FCOS, FSINCOS, FPTAN and
+ *   - FYL2X, FYL2XP1 (F2XM1, FSCALE and FPREM are built -- DOS Rally; FSQRT, FSIN, FCOS, FSINCOS, FPTAN and
  *     FPATAN ARE built -- x87_sqrt, x87_sincos, x87_atan2; Dark Forces takes
  *     every wall's length and angle with them)
  *     ( (1-2 static sites each in DF.EXE, all in phase-ambiguous
  *     regions);
- *   - FPREM / FPREM1;
+ *   - FPREM1;
  *   - BCD: FBLD, FBSTP;
  *   - FSAVE / FRSTOR / FLDENV / FNSTENV (the 94/108-byte environment images);
- *   - m80 extended load and store, for the precision reason above;
+ *   - (m80 load and store ARE built, rounded to double -- DOS Rally);
  *   - the IEEE exception machinery beyond the status-word bits FNSTSW needs:
  *     no exception masking, no #MF, no denormal/precision reporting. The
  *     invalid-operation flag IS raised for stack faults and for compares
@@ -481,6 +481,135 @@ uint16_t x86_x87_peek_cw(void)       { return x87_cw; }
  * no-coprocessor behaviour preserved for exactly the opcodes listed at the top
  * of this file).
  */
+
+/* 2^e for e in [-1022, 1023], straight from the exponent field. */
+static double x87_mk2(int e)
+{
+    uint64_t b = (uint64_t)(e + 1023) << 52;
+    double d;
+    memcpy(&d, &b, 8);
+    return d;
+}
+
+static int x87_exp_of(double v)                         /* unbiased, normals */
+{
+    uint64_t b;
+    memcpy(&b, &v, 8);
+    return (int)((b >> 52) & 0x7FFu) - 1023;
+}
+
+/* v * 2^n, in steps the exponent field can hold. FSCALE. */
+static double x87_scale(double v, double n)
+{
+    const double BIG = 4503599627370496.0;             /* 2^52 */
+    double m = n < 0.0 ? -n : n;
+    if (m < BIG) {                                     /* truncate toward 0 */
+        double r = (m + BIG) - BIG;
+        if (r > m) r -= 1.0;
+        m = r;
+    }
+    if (m > 4000.0) m = 4000.0;
+    int k = (int)m;
+    if (n < 0.0) k = -k;
+    while (k > 1000)  { v *= x87_mk2(1000);  k -= 1000; }
+    while (k < -1000) { v *= x87_mk2(-1000); k += 1000; }
+    return v * x87_mk2(k);
+}
+
+/* 2^x - 1 for |x| <= 1. F2XM1. The series of e^y - 1 at y = x ln 2 (|y| <=
+   0.694): 25 terms leave the error below the double's own. */
+static double x87_f2xm1(double x)
+{
+    double y = x * 0.69314718055994530942;
+    double term = y, sum = y;
+    for (int k = 2; k <= 25; k++) {
+        term *= y / (double)k;
+        sum += term;
+    }
+    return sum;
+}
+
+/* FPREM: ST0 - Q*ST1 with Q = trunc(ST0/ST1), by long division on the
+   exponents so each subtraction is exact (Sterbenz) whatever Q is. Reports
+   Q's low three bits in C0/C3/C1 and the reduction as complete (C2 = 0).
+   Watcom's fmod() and its sin/cos argument reduction loop on it -- DOS Rally
+   (2026-12-10) executed 160,000 of these as no-ops before anything drew. */
+static void x87_fprem(double *a, double b)
+{
+    double r = *a < 0.0 ? -*a : *a;
+    double d = b < 0.0 ? -b : b;
+    unsigned q = 0;
+
+    x87_sw &= (uint16_t)~SW_CC;
+    if (d == 0.0 || r != r || d != d || r > 1.7e308) {
+        x87_sw |= SW_IE | SW_ES;
+        *a = 0.0 / 0.0;
+        return;
+    }
+    if (d > 1.7e308)                                   /* x rem inf = x */
+        return;
+    while (r >= d) {
+        int k = x87_exp_of(r) - x87_exp_of(d);
+        double t = d * x87_mk2(k > 1023 ? 1023 : k);
+        if (t > r) { t *= 0.5; k--; }
+        r -= t;
+        if (k < 3) q += 1u << k;
+    }
+    *a = *a < 0.0 ? -r : r;
+    if (q & 4) x87_sw |= SW_C0;
+    if (q & 1) x87_sw |= SW_C3;
+    if (q & 2) x87_sw |= SW_C1;
+}
+
+
+/* m80 <-> double. The 64-bit significand is rounded to the double's 53 on a
+   load, so a value that round-trips through memory as m80 is exact only to the
+   precision this core computes in anyway (see the header). Watcom spills
+   long-lived temporaries as m80 -- DOS Rally, 2026-12-10, 650 of them. */
+static double x87_load80(const uint8_t *p)
+{
+    uint32_t lo, hi;
+    uint16_t se;
+    memcpy(&lo, p, 4); memcpy(&hi, p + 4, 4); memcpy(&se, p + 8, 2);
+    int e = se & 0x7FFF;
+    double v;
+    if (e == 0x7FFF)
+        v = ((hi & 0x7FFFFFFFu) | lo) ? 0.0 / 0.0 : 1.0 / 0.0;
+    else if (!(hi | lo))
+        v = 0.0;
+    else
+        v = x87_scale((double)hi * 4294967296.0 + (double)lo,
+                      (double)(e - 16383 - 63));
+    return (se & 0x8000u) ? -v : v;
+}
+
+static void x87_store80(uint8_t *p, double v)
+{
+    uint64_t b;
+    uint32_t lo = 0, hi = 0;
+    uint16_t se;
+    memcpy(&b, &v, 8);
+    se = (b >> 63) ? 0x8000u : 0u;
+    int e = (int)((b >> 52) & 0x7FFu);
+    uint64_t m = b & 0xFFFFFFFFFFFFFull;
+    if (e == 0x7FF) {                                  /* inf / NaN */
+        se |= 0x7FFF;
+        hi = 0x80000000u | (m ? 0x40000000u : 0u);
+    } else if (e || m) {
+        int ex = e - 1023;
+        if (!e) {                                      /* denormal: normalise */
+            ex = -1022;
+            while (!(m & 0x10000000000000ull)) { m <<= 1; ex--; }
+        } else {
+            m |= 0x10000000000000ull;
+        }
+        m <<= 11;
+        hi = (uint32_t)(m >> 32); lo = (uint32_t)m;
+        se |= (uint16_t)(ex + 16383);
+    }
+    memcpy(p, &lo, 4); memcpy(p + 4, &hi, 4); memcpy(p + 8, &se, 2);
+}
+
 int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
 {
     unsigned sub = (modrm >> 3) & 7;
@@ -539,7 +668,9 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
             case 0: x87_push((double)load_i32(mem)); return 0;  /* FILD m32  */
             case 2: store_int(mem, 4, *st_ref(0)); return 0;    /* FIST m32  */
             case 3: store_int(mem, 4, *st_ref(0)); x87_pop(); return 0;
-            default: break;                        /* /5, /7 are m80        */
+            case 5: x87_push(x87_load80(mem)); return 0;        /* FLD m80   */
+            case 7: x87_store80(mem, *st_ref(0)); x87_pop(); return 0; /* FSTP m80 */
+            default: break;
             }
             break;
 
@@ -645,6 +776,14 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
             }
             break;
         case 6:
+            if (rm == 0) {                                     /* F2XM1     */
+                a = *st_ref(0);
+                if (a >= -1.0 && a <= 1.0) {
+                    *st_ref(0) = x87_f2xm1(a);
+                    x87_set_tag(0, *st_ref(0));
+                }
+                return 0;
+            }
             if (rm == 3) {                                     /* FPATAN    */
                 a = x87_atan2(*st_ref(1), *st_ref(0));
                 x87_pop();
@@ -690,6 +829,16 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
                 if (a < 0.0) { x87_sw |= SW_IE; a = 0.0 / 0.0; x87_sw &= (uint16_t)~SW_C1; }
                 else b = x87_sqrt(a);
                 *st_ref(0) = (a != a) ? a : b;
+                x87_set_tag(0, *st_ref(0));
+                return 0;
+            }
+            if (rm == 0) {                                     /* FPREM     */
+                x87_fprem(st_ref(0), *st_ref(1));
+                x87_set_tag(0, *st_ref(0));
+                return 0;
+            }
+            if (rm == 5) {                                     /* FSCALE    */
+                *st_ref(0) = x87_scale(*st_ref(0), *st_ref(1));
                 x87_set_tag(0, *st_ref(0));
                 return 0;
             }
