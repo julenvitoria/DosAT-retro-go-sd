@@ -3105,9 +3105,11 @@ OP_AGNOSTIC .op_esc_x87
     PUSH {R0, R1}                  @ 8-byte aligned; R0 is not in the walk's
     MODRM_CALL
     POP {R0, R1}
-    /* An m64 operand is EIGHT bytes and is exactly the shape the granule seam
-       eats: bytes=8 widens the predicate to offsets 0xFF8 and up. */
-    SEAM_CHECK R3, R7, 8
+    /* An m64 operand is EIGHT bytes and an m80 TEN, exactly the shape the
+       granule seam eats: bytes=10 widens the predicate to offsets 0xFF7 and
+       up. Only an m80 at 0xFFF needs more than the 8 bytes of slack, and
+       x86_seam_overflow counts that one. */
+    SEAM_CHECK R3, R7, 10          @ m80 is TEN (FLD/FSTP m80)
     /* Read or write is a property of the SUB-OPCODE here, not of the site, so
        the trap is chosen from a bitmask per escape: bit /reg set means that
        memory form STORES. Asking for the write trap on a pure load would COW a

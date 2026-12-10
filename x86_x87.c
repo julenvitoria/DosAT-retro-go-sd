@@ -71,7 +71,7 @@
  *   - FPREM1;
  *   - BCD: FBLD, FBSTP;
  *   - FSAVE / FRSTOR / FLDENV / FNSTENV (the 94/108-byte environment images);
- *   - m80 extended load and store, for the precision reason above;
+ *   - (m80 load and store ARE built, rounded to double -- DOS Rally);
  *   - the IEEE exception machinery beyond the status-word bits FNSTSW needs:
  *     no exception masking, no #MF, no denormal/precision reporting. The
  *     invalid-operation flag IS raised for stack faults and for compares
@@ -562,6 +562,54 @@ static void x87_fprem(double *a, double b)
 }
 
 
+/* m80 <-> double. The 64-bit significand is rounded to the double's 53 on a
+   load, so a value that round-trips through memory as m80 is exact only to the
+   precision this core computes in anyway (see the header). Watcom spills
+   long-lived temporaries as m80 -- DOS Rally, 2026-12-10, 650 of them. */
+static double x87_load80(const uint8_t *p)
+{
+    uint32_t lo, hi;
+    uint16_t se;
+    memcpy(&lo, p, 4); memcpy(&hi, p + 4, 4); memcpy(&se, p + 8, 2);
+    int e = se & 0x7FFF;
+    double v;
+    if (e == 0x7FFF)
+        v = ((hi & 0x7FFFFFFFu) | lo) ? 0.0 / 0.0 : 1.0 / 0.0;
+    else if (!(hi | lo))
+        v = 0.0;
+    else
+        v = x87_scale((double)hi * 4294967296.0 + (double)lo,
+                      (double)(e - 16383 - 63));
+    return (se & 0x8000u) ? -v : v;
+}
+
+static void x87_store80(uint8_t *p, double v)
+{
+    uint64_t b;
+    uint32_t lo = 0, hi = 0;
+    uint16_t se;
+    memcpy(&b, &v, 8);
+    se = (b >> 63) ? 0x8000u : 0u;
+    int e = (int)((b >> 52) & 0x7FFu);
+    uint64_t m = b & 0xFFFFFFFFFFFFFull;
+    if (e == 0x7FF) {                                  /* inf / NaN */
+        se |= 0x7FFF;
+        hi = 0x80000000u | (m ? 0x40000000u : 0u);
+    } else if (e || m) {
+        int ex = e - 1023;
+        if (!e) {                                      /* denormal: normalise */
+            ex = -1022;
+            while (!(m & 0x10000000000000ull)) { m <<= 1; ex--; }
+        } else {
+            m |= 0x10000000000000ull;
+        }
+        m <<= 11;
+        hi = (uint32_t)(m >> 32); lo = (uint32_t)m;
+        se |= (uint16_t)(ex + 16383);
+    }
+    memcpy(p, &lo, 4); memcpy(p + 4, &hi, 4); memcpy(p + 8, &se, 2);
+}
+
 int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
 {
     unsigned sub = (modrm >> 3) & 7;
@@ -620,7 +668,9 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
             case 0: x87_push((double)load_i32(mem)); return 0;  /* FILD m32  */
             case 2: store_int(mem, 4, *st_ref(0)); return 0;    /* FIST m32  */
             case 3: store_int(mem, 4, *st_ref(0)); x87_pop(); return 0;
-            default: break;                        /* /5, /7 are m80        */
+            case 5: x87_push(x87_load80(mem)); return 0;        /* FLD m80   */
+            case 7: x87_store80(mem, *st_ref(0)); x87_pop(); return 0; /* FSTP m80 */
+            default: break;
             }
             break;
 
