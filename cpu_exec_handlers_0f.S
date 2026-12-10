@@ -74,8 +74,7 @@ OP .op_0f_00
     LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_LLDT_GO)
 L(OP_LLDT_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12
     LDR.W R3, [R9, R3, LSL #2]
@@ -118,8 +117,7 @@ L(OP_STORE_SEL_MEM):
        (CLAUDE.md). It does not, so it is re-read after the walk -- and it is
        re-read from the same place the dispatch chose, carried in R4, because
        R1 alone cannot say whether /0 or /1 got here. */
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     /* R1 is the ModRM byte and survives the walk; R4 would NOT -- the decoder
        clobbers R2-R5 -- so the /reg field is recomputed here rather than
        carried across. */
@@ -144,8 +142,7 @@ L(OP_LTR):
     LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_LTR_GO)
 L(OP_LTR_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12
     LDR.W R3, [R9, R3, LSL #2]
@@ -183,8 +180,7 @@ L(OP_VERRW):
     LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_VERRW_GO)
 L(OP_VERRW_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12
     LDR.W R3, [R9, R3, LSL #2]
@@ -250,8 +246,7 @@ OP .op_0f_lsl_03
     LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_LAR_GO)
 L(OP_LAR_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     /* A HALFWORD load is a multi-byte fold site and needs SEAM_CHECK: two
        bytes can straddle a 4 KB granule whose neighbour is not the host memory
        after it (CLAUDE.md, docs/10). */
@@ -335,8 +330,7 @@ OP .op_0f_01
        whatever ESI pointed at. It never showed because nothing walked the IDT
        afterwards. Same defect the docs describe for the five handlers that
        ignore 0x67; this is a sixth. */
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     UBFX R3, R1, #3, #3
     CMP R3, #2
     BEQ.N L(OP_LGDT)
@@ -366,8 +360,7 @@ L(OP_SMSW):
     STRH.W R5, [R3, #CPU_REGS]
     B.W .fetch_decode_loop
 L(OP_SMSW_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     LDR.W R5, [R8, #CPU_CR0]
     MEM_GET_PTR R3, R7
     VGA_ST_H R5, R3, R12
@@ -413,8 +406,7 @@ L(OP_LMSW):
     LDRH.W R5, [R3, #CPU_REGS]
     B.N L(OP_LMSW_APPLY)
 L(OP_LMSW_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     /* A HALFWORD load is a multi-byte fold site, so it needs SEAM_CHECK --
        CLAUDE.md's rule, and the reason is that the two bytes can straddle a
        4 KB granule whose neighbour is not the host memory after it. */
@@ -925,8 +917,7 @@ OP .op_0f_ba
     B.W .fetch_decode_loop
 
 L(BTGRP_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     LDRB R3, [R10], #1
     AND.W R3, R3, #(OPSZ * 8 - 1)
     UBFX R12, R1, #3, #3           @ R1 survives DECODE_MODRM; R2-R5 do not
@@ -1041,8 +1032,7 @@ L(BTSTR):
 
 L(BTSTR_MEM):
     PUSH {R5}                      @ the offset does not survive the walk
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     POP {R5}
     ASR.W R4, R5, #3               @ floor(offset / 8), sign-propagating
     BIC.W R4, R4, #(OPSZ - 1)      @ ...rounded down to a whole operand
@@ -1102,8 +1092,7 @@ L(BSFR):
     LDREG_V R5, R3
     B.N L(BSFR_DO)
 L(BSFR_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     MEM_GET_PTR_R R2, R7
     LD_V R5, R2
 L(BSFR_DO):
@@ -1170,8 +1159,7 @@ L(DSH):
     LDREG_V R3, R4                 @ Ev, the destination
     B.N L(DSH_SRC)
 L(DSH_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     MEM_GET_PTR_RMW R2, R7         @ loaded and stored through one pointer
     LD_V R3, R2
     MOV.W R4, #1                   @ odd = the destination is memory, at R2 (0 is EAX now)
@@ -1435,8 +1423,7 @@ OP .op_0f_imul_AF
     LD_V R3, R2
     B.N L(IMULAF_DO)
 L(IMULAF_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]

@@ -491,8 +491,7 @@ OP_AGNOSTIC .op_alu_eb_gb
     LDRB R3, [R2, #0]
     B.N L(ALU_DISPATCH_8_SUBOP)
 L(ALU_EB_GB_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R4, R1, #3, #3
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
@@ -525,8 +524,7 @@ OP .op_alu_ev_gv
     LD_V R3, R2
     B.N L(ALU_DISPATCH_32_SUBOP)
 L(ALU_EV_GV_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
     REGS_BIAS R4
@@ -563,8 +561,7 @@ OP_AGNOSTIC .op_alu_gb_eb
     LDRB R3, [R2, #0]
     B.N L(ALU_DISPATCH_8_GB_EB_SUBOP)
 L(ALU_GB_EB_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
@@ -599,8 +596,7 @@ OP .op_alu_gv_ev
     LD_V R3, R2
     B.N L(ALU_DISPATCH_32_GV_EV_SUBOP)
 L(ALU_GV_EV_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -655,8 +651,7 @@ OP_AGNOSTIC .op_alu_eb_imm8_80
     LDRB R3, [R2, #0]
     B.N L(ALU_DISPATCH_EB_IMM8_80_SUBOP)
 L(ALU_EB_IMM8_80_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     LDRB R5, [R10], #1
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -682,8 +677,7 @@ OP .op_alu_ev_imm32_81
     LD_V R3, R2
     B.N L(ALU_DISPATCH_EV_IMM32_81_SUBOP)
 L(ALU_EV_IMM32_81_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     FETCH_V R5
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
@@ -710,8 +704,7 @@ OP .op_alu_ev_imm8_83
     LD_V R3, R2
     B.N L(ALU_DISPATCH_EV_IMM8_83_SUBOP)
 L(ALU_EV_IMM8_83_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     LDRSB R5, [R10], #1
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
@@ -759,8 +752,7 @@ L(TEST_EB_GB_84_FLAGS):
     B.W .fetch_decode_loop
 /* Gb is read AFTER the decoder: DECODE_MODRM uses R4 and R5 as scratch. */
 L(TEST_EB_GB_84_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     MEM_GET_PTR_R R12, R7
     LDRB R3, [R12]
     UBFX R4, R1, #3, #3
@@ -791,8 +783,7 @@ L(TEST_EV_GV_85_FLAGS):
 /* The ModRM decoder uses R4 and R5 as scratch, so the register operand has to
    be read AFTER the call, not before. R1 (the ModRM byte) does survive it. */
 L(TEST_EV_GV_85_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     MEM_GET_PTR_R R12, R7
     LD_V R3, R12
     UBFX R4, R1, #3, #3
@@ -821,8 +812,7 @@ OP_AGNOSTIC .op_xchg_eb_gb_86
     STRB.W R3, [R8, R4]
     B.W .fetch_decode_loop
 L(XCHG_EB_GB_86_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     UBFX R4, R1, #3, #3            @ Gb, decoded after the call
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
@@ -851,8 +841,7 @@ OP .op_xchg_ev_gv_87
     STREG_V R3, R4
     B.W .fetch_decode_loop
 L(XCHG_EV_GV_87_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     UBFX R4, R1, #3, #3            @ Gv, decoded after the call
     MOV.W R4, R4, LSL #2
     REGS_BIAS R4
@@ -889,8 +878,7 @@ OP_AGNOSTIC .op_mov_eb_gb_88
    non-register ModRM went straight to .exit_loop, and no test used a memory
    operand with MOV, so the suite was green over a hole. */
 L(MOV_EB_GB_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R4, R1, #3, #3
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
@@ -924,8 +912,7 @@ L(MOV_EV_GV_MEM):
        DECODE_MODRM uses R5 as scratch, so hoisting the load above the call to
        fill the walk's shadow silently corrupts the stored value. R1 survives
        the call, so the reg field is still available here. */
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
     REGS_BIAS R4
@@ -950,8 +937,7 @@ OP .op_lea_8D
     ADD.W R4, R8, R4, LSL #2
     REGS_BIAS R4
     PUSH {R2, R4}
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     POP {R2, R4}
     /* The decoder returns a LINEAR address -- L(MODRM_SEG) folds the segment
        base in, because that is what every memory operand needs. LEA is the one
@@ -989,8 +975,7 @@ OP_AGNOSTIC .op_mov_gb_eb_8A
 
 L(MOV_GB_EB_MEM):
     /* MOV Gb, Eb -- memory form. */
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
@@ -1020,8 +1005,7 @@ OP .op_mov_gv_ev_8B
 
 L(MOV_GV_EV_MEM):
     /* MOV Gv, Ev -- memory form. */
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -1047,8 +1031,7 @@ OP .op_pop_ev_8F
 L(POP_EV_8F_MEM):
     /* Address first, then the pop: on a [BP] or [SP] form the 8086 computes
        the effective address before SP moves. */
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     PUSH {R7}
     POP_V R3, R4, R12
     POP {R7}
@@ -1420,8 +1403,7 @@ OP_AGNOSTIC .op_mov_eb_imm8_C6
    the displacement -- reading it before the ModRM is consumed takes bytes out
    of the middle of the instruction. */
 L(MOV_EB_IMM8_C6_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     LDRB R5, [R10], #1
     MEM_GET_PTR R12, R7
     VGA_ST_B R5, R12, R4
@@ -1438,8 +1420,7 @@ OP .op_mov_ev_imm32_C7
     STREG_V R5, R2
     B.W .fetch_decode_loop
 L(MOV_EV_IMM_C7_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     FETCH_V R5
     MEM_GET_PTR R12, R7
     VGA_ST_V R5, R12, R4
@@ -1463,8 +1444,7 @@ OP .op_shift_ev_imm8_C1
     AND.W R5, R5, #31
     B.N L(SHIFT_DISPATCH_32)
 L(SHIFT_EV_IMM8_C1_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -1494,8 +1474,7 @@ L(SHIFT_EV_DECODE):
     B.N L(SHIFT_DISPATCH_32)
 L(SHIFT_EV_MEM):
     PUSH {R5}
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     POP {R5}
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
@@ -1697,8 +1676,7 @@ OP_AGNOSTIC .op_shift_eb_imm8_C0
     AND.W R5, R5, #31
     B.N L(SHIFT_DISPATCH_8)
 L(SHIFT_EB_IMM8_C0_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
@@ -1729,8 +1707,7 @@ L(SHIFT_EB_DECODE):
     B.N L(SHIFT_DISPATCH_8)
 L(SHIFT_EB_MEM):
     PUSH {R5}
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     POP {R5}
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -2144,6 +2121,7 @@ L(WRITEBACK_REG8):
     B.W .fetch_decode_loop
 #ifndef USE_16_BIT
     .global decode_modrm_addr32
+    .type decode_modrm_addr32, %function
 decode_modrm_addr32:
 L(DECODE_MODRM_32):
     /* R12 = offset of the DEFAULT segment descriptor for this addressing form.
@@ -2289,6 +2267,7 @@ L(SIB_DISP32):
  * segment and DOS code relies on that wrap.
  * ------------------------------------------------------------------------ */
     .global decode_modrm_addr16
+    .type decode_modrm_addr16, %function
 decode_modrm_addr16:
 L(DECODE_MODRM_32):
     /* mod is read straight off the ModRM byte: it is a byte, so mod==0 is
@@ -2392,6 +2371,14 @@ L(MODRM_SEG):
 2:
 #endif
     BIC.W R7, R7, #0xFF000000
+#ifdef USE_16_BIT
+    /* The 16-bit-address decoder returns PAST the rest of MODRM_CALL
+       (cpu_exec.S): its `B.N` (2 bytes) only skips the 32-bit BL (4 bytes),
+       and taking that branch cost Lemmings 6.5% of its instructions a second
+       on the console. Only the 16-bit decoder reaches this copy of the tail,
+       and MODRM_CALL is its only caller. */
+    ADD.W LR, LR, #6
+#endif
     BX LR
 
 OP .op_call_rel32_E8
@@ -2435,8 +2422,7 @@ OP_AGNOSTIC .op_grp4_FE
     LDRB R3, [R2, #0]
     B.N L(GRP4_DISPATCH)
 L(GRP4_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
@@ -2496,8 +2482,7 @@ OP .op_grp5_FF
     LD_V R3, R2
     B.N L(GRP5_DISPATCH)
 L(GRP5_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -2839,8 +2824,7 @@ OP .op_imul_imm32_69
     LD_V R3, R2
     B.N L(IMUL69_DO)
 L(IMUL69_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -2866,8 +2850,7 @@ OP .op_imul_imm8_6B
     LD_V R3, R2
     B.N L(IMUL6B_DO)
 L(IMUL6B_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -3060,8 +3043,7 @@ OP .op_bound_62
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0 -- no encoding
     BHS.W .exit_loop
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -3121,8 +3103,7 @@ OP_AGNOSTIC .op_esc_x87
     CMP R1, #192
     BHS.N 7f
     PUSH {R0, R1}                  @ 8-byte aligned; R0 is not in the walk's
-    LDR.W R12, [R2, #REC_MODRM_FN] @ contract, R1 is but costs nothing to keep
-    BLX R12
+    MODRM_CALL
     POP {R0, R1}
     /* An m64 operand is EIGHT bytes and is exactly the shape the granule seam
        eats: bytes=8 widens the predicate to offsets 0xFF8 and up. */
@@ -3390,8 +3371,7 @@ OP_AGNOSTIC .op_grp3_eb_F6
     LDRB R3, [R2, #0]
     B.N L(GRP3_F6_DISPATCH)
 L(GRP3_F6_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
     ADDS R2, R2, R7
@@ -3548,8 +3528,7 @@ OP .op_grp3_ev_F7
     LD_V R3, R2
     B.N L(GRP3_F7_DISPATCH)
 L(GRP3_F7_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -3944,8 +3923,7 @@ OP_AGNOSTIC .op_mov_seg_Ew_8E
     LDRH.W R5, [R8, R5]
     B.N L(MOV_SREG_SET)
 L(MOV_SREG_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12
     LDR.W R3, [R9, R3, LSL #2]
@@ -3977,8 +3955,7 @@ OP_AGNOSTIC .op_mov_Ew_seg_8C
    R5 as scratch, so hoisting the load above the call stored its leftovers
    instead of the segment register. MOV Ev,Gv had the identical defect. */
 L(MOV_EW_SREG_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     UBFX R4, R1, #3, #3
     MOV.W R3, #SEG_STRIDE
     MLA R3, R4, R3, R8
@@ -3998,8 +3975,7 @@ L(LOAD_FAR_PTR):
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BHS.W .exit_loop               @ a register source is #UD for these
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     PUSH {R0, R1}
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12

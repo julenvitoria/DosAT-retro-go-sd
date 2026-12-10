@@ -1885,9 +1885,38 @@ static int dma_page_decode(uint32_t port, unsigned *ch)
    spent talking to this card. See the ISA BUS TIME block above -- the delay a
    detection routine spends is nearly all bus, and none of it is visible in an
    instruction count. */
+/*
+ * AT MAX, THE CARD'S CLOCK IS A PERIOD MACHINE'S. Unthrottled, guest time is
+ * instructions at the nominal 5,500 kips -- a fast 486 -- and an AdLib probe
+ * that waits with a bare instruction loop instead of port reads then times
+ * out exactly as it did on a fast 486. LEMMINGS starts timer 1 at FFh (80 us,
+ * 96 ticks), runs `MOV CX,300 / LOOP $` and reads the status once: 78 ticks,
+ * "no AdLib", PC speaker only -- on the console, which really runs ~3,000
+ * kips and would have taken ~100 us. So at Max the FM timers alone are
+ * charged at OPL_MAX_KIPS = 3,000 (the console's real rate, and DOSBox's
+ * `cycles=auto` for real-mode titles): every instruction adds the difference
+ * between 1193/3000 and 1193/5500 ticks on top of the machine clock. Waits
+ * the HLE answers (INT 15h AH=86h, Monkey Island) still arrive through
+ * pit_now. Paced, the declared speed is the truth and nothing is added.
+ */
+#define OPL_MAX_KIPS 3000u
 static uint32_t opl_now(void)
 {
-    return x86_pit_ticks() + x86_io_isa_ticks;
+    static uint32_t extra, extra_frac, last_insns;
+    uint32_t now = x86_pit_ticks();               /* syncs x86_pit_insns */
+    uint32_t d = x86_pit_insns - last_insns;
+    last_insns = x86_pit_insns;
+    if (!x86_pit_kips && d) {
+        /* Millionths of a tick per instruction: 397,727 - 216,942. */
+        const uint32_t per = (uint32_t)((uint64_t)PIT_HZ * 1000u / OPL_MAX_KIPS
+                                      - (uint64_t)PIT_HZ * 1000u / PIT_NOMINAL_KIPS);
+        if (d > 1000000u)
+            d = 1000000u;
+        uint64_t f = (uint64_t)extra_frac + (uint64_t)d * per;
+        extra += (uint32_t)(f / 1000000u);
+        extra_frac = (uint32_t)(f % 1000000u);
+    }
+    return now + extra + x86_io_isa_ticks;
 }
 
 /* One 8-bit ISA cycle, charged on every access to an FM port -- index write,

@@ -286,7 +286,12 @@ observed for timer 1: **56 ticks against the 96 needed**, on hardware.
 
 **The fix is to charge the bus.** `x86_io.c` gives the FM card its own clock --
 machine ticks plus one PIT tick per access to an FM port (`X86_ISA_IO_TICKS`,
-`x86_io_isa_ticks`). Measured on silicon, WOLF3D:
+`x86_io_isa_ticks`). At Max the FM clock also runs at a period machine's
+3,000 kips (`OPL_MAX_KIPS`) instead of the nominal 5,500, since 2026-12-10:
+LEMMINGS' probe waits with `MOV CX,300 / LOOP $` and no port access, which on
+the nominal clock is 78 of the 96 ticks timer 1 needs -- "no AdLib", PC
+speaker only, the game's classic failure on fast PCs. Console: menu shows the
+music note, keyons rise in play, 2.83 M insns/s. Measured on silicon, WOLF3D:
 
 | | `X86_ISA_IO_TICKS=0` | `=1` (shipping) |
 |---|---|---|
