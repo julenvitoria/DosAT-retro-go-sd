@@ -22,6 +22,7 @@
 #include "x86_modules.h"
 #include "x86_ems.h"          /* x86_ems_present() -- gates the EMMXXXX0 open */
 #include "x86_cd.h"           /* drive D: when a title has a CD image */
+#include "x86_xms.h"          /* X86_XMS_ENTRY_OFF -- its RETF is the case map */
 #include "lib/FatFs/ff.h"
 
 /*
@@ -3069,6 +3070,33 @@ static int dos_int21_dispatch(uint8_t func)
            KIND of drive it runs from: Risky Woods disables "comenzar a Jugar"
            when the current drive is A: or B: (it will not run from floppy). */
         x86_set_al(x86_dos_cur_drive);
+        return 1;
+    case 0x38: {                                /* country information */
+        /* The United States (code 1), DOS 3+ layout, for "get" and for "set"
+           alike -- there is one country here. DOS/4GW reads it as it starts,
+           and with CF=1 it went on with a case map it had never been given.
+           The case-map routine (uppercase for characters >= 80h) is the bare
+           RETF at the end of the XMS entry stub: it leaves AL as it is. */
+        if (dx != 0xFFFFu) {
+            static const uint8_t us[34] = {
+                0, 0,  '$', 0, 0, 0, 0,  ',', 0,  '.', 0,  '-', 0,  ':', 0,
+                0, 2, 0,
+                X86_XMS_ENTRY_OFF + 3u, 0, (uint8_t)X86_DOS_STUB_SEG, 0,
+                ',', 0,
+            };
+            x86_guest_copy_in(cpu_state_ptr->segs[3].base + dx, us, sizeof(us));
+        }
+        x86_set_bx(1);
+        x86_set_ax(1);
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x0D:                                  /* disk reset: flush buffers */
+        /* Nothing is buffered on our side of the call, so there is nothing to
+           flush -- but it must not FAIL. DOS/4GW's loader (DOS Rally, 2026)
+           calls it after every header read and took our "unhandled" CF=1 for
+           a read error: three retries, then "DOS/16M error [23] not a DOS/16M
+           executable". Real DOS returns nothing and leaves the flags. */
         return 1;
     case 0x0E:                                  /* select drive */
         x86_set_al((uint8_t)(x86_dos_cur_drive + 1u));  /* LASTDRIVE */
