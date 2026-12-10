@@ -256,7 +256,8 @@
      * independent axes -- `66` alone (32-bit operand, 16-bit address, the
      * commonest 386 idiom in DOS code) then decodes the wrong grammar, and a
      * `67` prefix is ignored outright. The mode record's decoder pointer is
-     * the one that tracks 0x67. Costs one load and a BLX over the direct BL.
+     * the one that tracks 0x67 -- now read as bit 12 of R2 (ADDRSIZE_XOR),
+     * which selects between two DIRECT BLs (see the macro).
      * R2 must still be the live mode record at the call site (see the Reserved
      * Register Contract), and the decoder clobbers R2-R5 and R12.
      * ------------------------------------------------------------------ */
@@ -269,9 +270,29 @@
         ADD.W \r, \r, #CPU_REGS
     .endif
     .endm
+    /* The ModRM decoder is called with a DIRECT BL, picked by the address
+       size, which is bit 12 of the mode record (records are 2048 apart from
+       an 8 KB-aligned base, the 32-bit-address pair is the upper two, and
+       67h's EOR with ADDRSIZE_XOR flips exactly that bit). It used to be
+       `LDR R12,[R2,#REC_MODRM_FN] / BLX R12`: a register branch, which the
+       M7 does not predict, on ~40% of all instructions (Doom, console
+       2026-12-10: the decoder pieces were 12% of PC samples). Host flags are
+       dead here -- the decoder clobbers them anyway. REC_MODRM_FN stays in
+       the record for C and for anything that wants the pointer. */
     .macro MODRM_CALL
-        LDR.W R12, [R2, #REC_MODRM_FN]
-        BLX R12
+        /* LAYOUT IS A CONTRACT: the 16-bit decoder returns 6 bytes past its
+           BL (cpu_exec_handlers.S, end of L(MODRM_SEG)), i.e. straight to
+           .Lmodrm_done. Keep B.N (2) + BL (4) between them. */
+        TST.W R2, #ADDRSIZE_XOR
+        BNE.N .Lmodrm32_\@
+        BL decode_modrm_addr16
+        B.N .Lmodrm_done_\@           @ never runs: the decoder returns past it
+.Lmodrm32_\@:
+        BL decode_modrm_addr32
+.Lmodrm_done_\@:
+        .if (.Lmodrm_done_\@ - .Lmodrm32_\@) != 4
+        .error "MODRM_CALL: the 32-bit BL must be 4 bytes"
+        .endif
     .endm
     .macro SEAM_CHECK dest_ptr, vaddr, bytes=4
 #if X86_SEAM_FIX
