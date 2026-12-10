@@ -25,6 +25,19 @@ whether it does.
     python3 scripts/golden_screens.py capture --title KEEN4 --bless \\
         --verified-by doug --shows "Keen 4 startup screen, EGA 0Dh banner"
 
+    # the SAME capture under TWO cores, for titles that have no golden:
+    # "did this change move any picture?" across a whole library
+    python3 scripts/golden_screens.py ab --all-roms .../roms/dos \\
+        --core-bin dosat.bin --core-elf build/core/dos_core.elf \\
+        --core-bin-b old/dosat.bin --core-elf-b old/dos_core.elf
+
+`ab` gates nothing and blesses nothing: it has no golden to be wrong against,
+only two builds to disagree. It captures each title once per core at `--insns`
+instructions after the boot timeline, writes both pictures to
+`build/artifacts/ab/`, and reports the pixel difference and the counters that
+differ. A title waiting at a prompt is a static screen and compares exactly; an
+animated one differs for reasons of guest TIME and has to be looked at.
+
 ## The trap this is designed against
 
 **A golden captured from a broken build silently blesses the bug**, and every
@@ -137,6 +150,16 @@ def make_sd(name, entry, args):
     os.makedirs("build", exist_ok=True)
     cmd = [sys.executable, "scripts/sdcard.py", "--image", img,
            "--rom", entry["rom"], "--core", args.core_bin]
+    # sdcard.py's 128 MB image does not hold a CD-sized title (Indy 4 CD is
+    # 201 MB, Monkey Island 2 talkie 349 MB): room for the ROM plus the rest.
+    # A POWER OF TWO: gwemu would not start on a 265 MB card (QMP refused),
+    # as QEMU's SD model requires.
+    rom_mb = os.path.getsize(entry["rom"]) // (1024 * 1024)
+    if rom_mb > 96:
+        size = 256
+        while size < rom_mb + 32:
+            size *= 2
+        cmd += ["--size-mb", str(size)]
     import subprocess
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
@@ -182,6 +205,7 @@ def capture_frame(args, entry, name):
         want = int(entry["insns"])
         deadline = time.time() + args.run_timeout
         last = 0
+        short = False
         while time.time() < deadline:
             last = b.read_uint32(core["guest_insns_total"])
             if last >= want:
@@ -190,6 +214,11 @@ def capture_frame(args, entry, name):
             time.sleep(0.2 if behind > 20_000_000 else
                        0.02 if behind > 2_000_000 else 0.0)
         else:
+            short = True
+        if short and not entry.get("capture_short"):
+            # `ab` sets capture_short: a title parked at a prompt executes
+            # almost nothing and never reaches the count, and a parked screen
+            # is exactly the one that compares. A GOLDEN never takes this arm.
             raise GoldenError(
                 f"only {last:,} of the {want:,} instructions the capture point "
                 f"needs were executed in {args.run_timeout:g}s. This is a "
@@ -205,6 +234,7 @@ def capture_frame(args, entry, name):
         fw_syms = get_symbols(image.elf)
         clut, clut_src = read_active_clut(b, fw_syms, core)
         witness = {k: _read_u32(b, core, k) for k in WITNESS}
+        witness["short_of_capture_point"] = short
         # The CRTC geometry, read straight out of the register file. "How many
         # rows does the fitted card cover?" is pitch and start, and neither is
         # a global -- x86_vga_row_pitch() and x86_vga_crtc_start() derive them
@@ -428,15 +458,104 @@ def do_check(args):
     return 0
 
 
+AB_TIMELINE = "timelines/ab-boot.tl"
+
+
+def do_ab(args):
+    """The same capture under two cores, for any .dsk. See the module docstring."""
+    import copy
+    roms = list(args.rom or [])
+    if args.all_roms:
+        roms += sorted(os.path.join(args.all_roms, f)
+                       for f in os.listdir(args.all_roms)
+                       if f.lower().endswith(".dsk"))
+    if not roms:
+        raise GoldenError("ab needs --rom or --all-roms")
+    if not (args.core_bin_b and args.core_elf_b):
+        raise GoldenError("ab needs --core-bin-b and --core-elf-b")
+    out = os.path.join("build", "artifacts", "ab")
+    os.makedirs(out, exist_ok=True)
+    sides = (("a", args.core_bin, args.core_elf),
+             ("b", args.core_bin_b, args.core_elf_b))
+    rows = []
+    for rom in roms:
+        name = os.path.splitext(os.path.basename(rom))[0]
+        entry = {"rom": rom, "timeline": args.timeline or AB_TIMELINE,
+                 "insns": args.insns, "capture_short": True}
+        print(f"=== {name}")
+        shot, err = {}, None
+        for tag, core_bin, core_elf in sides:
+            a = copy.copy(args)
+            a.core_bin, a.core_elf, a.reuse_sd = core_bin, core_elf, False
+            try:
+                rgb, w, h, wit = capture_frame(a, entry, f"ab-{name}-{tag}")
+            except Exception as exc:    # noqa: BLE001 -- one title must not
+                # end the run: a target that went away mid-capture is a
+                # GDBError, not a GoldenError, and it took 24 titles with it.
+                first = str(exc).strip().splitlines()[0] if str(exc).strip() \
+                    else type(exc).__name__
+                err = f"core {tag.upper()}: {first[:150]}"
+                print(f"  {err}")
+                break
+            finally:
+                img = os.path.join("build", f"sd-golden-ab-{name}-{tag}.img".lower())
+                if os.path.exists(img):
+                    os.remove(img)          # ~128 MB each; 2 per title
+            shot[tag] = (rgb, w, h, wit)
+            write_png(os.path.join(out, f"{name}.{tag}.png"), w, h, rgb)
+        if err:
+            rows.append((name, None, err))
+            continue
+        (ra, wa, ha, wita), (rb, wb, hb, witb) = shot["a"], shot["b"]
+        if (wa, ha) != (wb, hb):
+            rows.append((name, None, f"geometry {wa}x{ha} against {wb}x{hb}"))
+            print("  " + rows[-1][2])
+            continue
+        res = compare(ra, rb, wa, ha, tol=0, mask=())
+        moved = [f"{k} {wita.get(k)}/{witb.get(k)}" for k in WITNESS
+                 if k not in ("frames_rendered", "guest_insns_total")
+                 and wita.get(k) != witb.get(k)]
+        if wita["short_of_capture_point"] or witb["short_of_capture_point"]:
+            # Captured where the time ran out, not at --insns.
+            moved.insert(0, "PARKED at {:,}/{:,} insns".format(
+                wita.get("guest_insns_total") or 0,
+                witb.get("guest_insns_total") or 0))
+        note = "; ".join(moved)
+        print(f"  {res['pct']:.3f}% of pixels differ"
+              + (f"   witness A/B: {note}" if note else ""))
+        if res["pct"] > 0:
+            for line in format_report(res):
+                print(line)
+        rows.append((name, res["pct"], note))
+    print("\ntitle            differ%   note")
+    for name, pct, note in rows:
+        print(f"{name:<16} {'  --   ' if pct is None else f'{pct:7.3f}'}   {note}")
+    same = sum(1 for _, p, _ in rows if p == 0)
+    print(f"\n{same} of {len(rows)} identical; pictures in {out}/ "
+          f"(<TITLE>.a.png = --core-bin, .b.png = --core-bin-b)")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for cmd in ("list", "capture", "check", "repeat"):
+    for cmd in ("list", "capture", "check", "repeat", "ab"):
         sp = sub.add_parser(cmd)
         sp.set_defaults(func={"list": do_list, "capture": do_capture,
-                              "check": do_check, "repeat": do_repeat}[cmd])
+                              "check": do_check, "repeat": do_repeat,
+                              "ab": do_ab}[cmd])
+        if cmd == "ab":
+            sp.add_argument("--rom", action="append",
+                            help="a .dsk to compare; repeatable")
+            sp.add_argument("--all-roms", metavar="DIR",
+                            help="every .dsk in a directory")
+            sp.add_argument("--insns", type=int, default=40_000_000,
+                            help="guest_insns_total at the capture point "
+                                 "(default 40M: past DOS and into the title)")
+            sp.add_argument("--core-bin-b", help="the OTHER packed core")
+            sp.add_argument("--core-elf-b", help="...and its ELF")
         if cmd == "repeat":
             sp.add_argument("--runs", type=int, default=2)
         if cmd == "list":

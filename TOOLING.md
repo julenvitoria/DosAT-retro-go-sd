@@ -1065,6 +1065,43 @@ render, a defect one pixel outside a mask, and a golden with no attestation. It
 needs no target and runs in under a second, and it also re-checks the shipped
 goldens' hashes.
 
+`ab` is the same capture under **two cores**, for any `.dsk`, with no golden
+involved: "did this change move any picture, across the whole library?"
+
+```bash
+python3 scripts/golden_screens.py ab --all-roms references/.../roms/dos \
+    --core-bin dosat.bin --core-elf build/core/dos_core.elf \
+    --core-bin-b OLD/dosat.bin --core-elf-b OLD/build/core/dos_core.elf
+python3 scripts/golden_screens.py ab --rom .../WOLF3D.dsk --insns 250000000 ...
+```
+
+It gates nothing. Each title is booted once per core with
+`timelines/ab-boot.tl` (the two A presses, no `quit`), captured at `--insns` (default 40 M), and the two
+pictures go to `build/artifacts/ab/<TITLE>.{a,b}.png` with the pixel difference
+and the witness counters that differ. **Read a difference before believing
+it**: the boot timeline's second A press reaches the guest or not depending on
+how fast it booted, so one core can be a prompt further on than the other
+(Alley Cat: title screen against "use a joystick?", 77% "different"), and an
+animated screen differs on guest time alone. Identical pictures are the strong
+result; different ones are a list to look at.
+
+Three things it does that the gate does not, each learned on the first run over
+25 titles (2026-11-19):
+
+- **A title that never reaches `--insns` is captured where the time ran out**
+  and marked `PARKED at A/B insns`. A game waiting at a prompt executes almost
+  nothing, and a parked screen is the easy one to compare. `check` still
+  refuses a short capture: a golden's capture point is not negotiable.
+- **AN IDENTICAL BLACK SCREEN PROVES NOTHING.** Doom, Doom II, Dark Forces and
+  Dune II compared 0.000% at the default `--run-timeout` because both cores
+  were still black; with `--run-timeout 240` three reach their text start-up
+  screen. Look at an "identical" picture once before counting it.
+- The SD image grows to the next power of two that holds a CD-sized `.dsk`
+  (gwemu will not start on any other size), and one title failing is a row in
+  the table, not the end of the run.
+
+It needs `gwemu` and the `mtools` binaries on `PATH` (it builds one SD image per title and core).
+
 ### `profile_opcodes.py` — which x86 opcodes burn the cycles
 
 ```bash
