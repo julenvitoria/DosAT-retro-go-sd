@@ -1574,6 +1574,51 @@ static uint16_t dos_env_build(const char *path, uint16_t owner)
 }
 
 /*
+ * EXEC's child environment: a COPY of SRC's strings (the block the caller
+ * passed, or the parent's) with the CHILD's own path after them -- what DOS
+ * does on every EXEC. Handing the child the parent's block as it stood was
+ * wrong in one field that matters: the trailing program path still named the
+ * PARENT. DOS/4GW finds its own image through that path, so started from
+ * RALLY.EXE's stub it re-opened RALLY.EXE as its kernel and printed
+ * "DOS/16M error [23] not a DOS/16M executable" forever (DOS Rally, 2026-12-10).
+ */
+static uint16_t dos_env_copy(uint16_t src, const char *path, uint16_t owner)
+{
+    uint32_t lin = SEG(src);
+    unsigned len = 0;                           /* strings + the final NUL */
+    for (;;) {
+        uint8_t *b = x86_guest_ptr(lin + len, 2);
+        if (!b || len >= 0x7FF0u)
+            return dos_env_build(path, owner);
+        if (b[0] == 0 && (len == 0 || b[1] == 0)) {
+            len += (len == 0) ? 1u : 2u;
+            break;
+        }
+        len++;
+    }
+    uint8_t tail[3 + 80];
+    unsigned t = 0;
+    tail[t++] = 1; tail[t++] = 0;
+    tail[t++] = 'C'; tail[t++] = ':'; tail[t++] = '\\';
+    for (unsigned i = 0; path[i] && t < sizeof(tail) - 1; i++)
+        tail[t++] = (uint8_t)(path[i] == '/' ? '\\' : dos_up(path[i]));
+    tail[t++] = 0;
+
+    uint16_t largest = 0;
+    uint16_t seg = mcb_alloc(PARA(len + t), owner, &largest);
+    if (!seg)
+        return 0;
+    uint8_t chunk[64];
+    for (unsigned o = 0; o < len; o += sizeof(chunk)) {
+        unsigned c = len - o < sizeof(chunk) ? len - o : sizeof(chunk);
+        (void)x86_guest_copy_out(chunk, lin + o, c);
+        x86_guest_copy_in(SEG(seg) + o, chunk, c);
+    }
+    x86_guest_copy_in(SEG(seg) + len, tail, t);
+    return seg;
+}
+
+/*
  * AH=4Bh. ES:BX is the parameter block:
  *
  *   +0  dw  environment segment, 0 = inherit the parent's
@@ -1792,9 +1837,18 @@ static int dos_exec_child(void)
     fr->dta = dta_lin;
     fr->files = dos_file_mask();
 
+    /* The child's copy of the environment is made BEFORE the load: the
+       loader hands the child every free paragraph, so allocating it after
+       found no room and the child silently kept the parent's block -- whose
+       program path names the PARENT (see dos_env_copy). It is owned by the
+       child once the child has a PSP. */
+    uint16_t pre_env = env_seg ? dos_env_copy(env_seg, path, psp_seg) : 0;
+
     dos_prog_t p;
-    if (dos_load_mz(path, (const char *)tail, tail_len, fr->psp, env_seg,
-                    fcbs, &p) != 0) {
+    if (dos_load_mz(path, (const char *)tail, tail_len, fr->psp,
+                    pre_env ? pre_env : env_seg, fcbs, &p) != 0) {
+        if (pre_env)
+            (void)mcb_free(pre_env);
         /* Nothing was saved that needs undoing -- the frame is not committed
            until dos_exec_depth moves, and a failed load never reached
            psp_build(). x86_dos_last_error carries the DOS code the loader
@@ -1804,10 +1858,19 @@ static int dos_exec_child(void)
         fail((uint16_t)x86_dos_last_error);
         return 1;
     }
-    if (!env_seg) {
+    if (pre_env) {
+        mcb_t m;
+        if (mcb_read((uint16_t)(pre_env - 1u), &m)) {
+            m.owner = p.psp;
+            mcb_write((uint16_t)(pre_env - 1u), &m);
+        }
+        built_env = pre_env;
+    } else if (!env_seg) {
         built_env = dos_env_build(path, p.psp);
         uint8_t *q = x86_guest_ptr(SEG(p.psp) + 0x2Cu, 2);
-        if (q) { q[0] = (uint8_t)built_env; q[1] = (uint8_t)(built_env >> 8); }
+        if (q && built_env) {   /* no room: the child keeps the passed block */
+            q[0] = (uint8_t)built_env; q[1] = (uint8_t)(built_env >> 8);
+        }
     }
     fr->child_psp = p.psp;
     fr->child_env = built_env;
