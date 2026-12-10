@@ -32,9 +32,9 @@
     .word .exit_loop + 1 // 0x1e
     .word .exit_loop + 1 // 0x1f
     .word .op_0f_mov_r32_cr_20 + 1 // 0x20
-    .word .exit_loop + 1 // 0x21
+    .word .op_0f_mov_r32_dr_21 + 1 // 0x21
     .word .op_0f_mov_cr_r32_22 + 1 // 0x22
-    .word .exit_loop + 1 // 0x23
+    .word .op_0f_mov_dr_r32_23 + 1 // 0x23
     .word .exit_loop + 1 // 0x24
     .word .exit_loop + 1 // 0x25
     .word .exit_loop + 1 // 0x26
