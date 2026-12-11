@@ -1645,6 +1645,14 @@ static uint32_t pgf_us(uint32_t cycles);
  * was 1 KB and its state sane throughout. Doom and Dark Forces ran minutes of
  * it without a visible fault, which proved nothing. Do not bring it back
  * without that test (build/run/doomab/arranques.sh, or its successor).
+ *
+ * 2026-12-11: IT IS NOT THE POINTER SWAP. A clean setvbuf-style 4 KB buffer
+ * from the firmware heap on the pagefile and XMS handles -- installed once on
+ * the fresh stream, never swapped, fflush after every write, so each page is
+ * ONE 8-sector f_write -- failed the same way: MONKEY.dsk halted at 5,038,068
+ * instructions in 2 of 12 launches (console). What every failing variant
+ * shares is a multi-sector write reaching the firmware's FatFs in one call,
+ * so the suspect is that path, below this core. Not fixable from here.
  */
 #ifndef X86_SD_DIRECT
 #define X86_SD_DIRECT 1
