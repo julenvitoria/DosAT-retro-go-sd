@@ -668,6 +668,35 @@ void x86_dos_set_cwd(const char *dir)
 
 const char *x86_dos_get_cwd(void) { return dos_cwd; }
 
+/* Fold "." and ".." components of a '/'-separated path in place. FatFs is
+   built without relative-path support, so it sees "./X" as a file named "."
+   and fails: Jazz Jackrabbit opens ".\SOUNDCRD.INF" and ".\MDRV000D.MUS",
+   found neither, and asked for SETUP on every start. ".." above the root
+   stays at the root, as DOS does. */
+static void dos_path_fold(char *p)
+{
+    unsigned n = 0;
+    for (const char *q = p; *q; ) {
+        const char *e = q;
+        while (*e && *e != '/')
+            e++;
+        unsigned len = (unsigned)(e - q);
+        if (len == 2 && q[0] == '.' && q[1] == '.') {
+            while (n && p[n - 1] != '/')
+                n--;
+            if (n)
+                n--;                            /* the separator before it */
+        } else if (len && !(len == 1 && q[0] == '.')) {
+            if (n)
+                p[n++] = '/';
+            memmove(p + n, q, len);             /* n <= q - p: never ahead */
+            n += len;
+        }
+        q = *e ? e + 1 : e;
+    }
+    p[n] = 0;
+}
+
 static void dos_path_from_guest(uint32_t lin, char *out, unsigned max)
 {
     char raw[64];
@@ -713,6 +742,7 @@ static void dos_path_from_guest(uint32_t lin, char *out, unsigned max)
         out[i++] = c;
     }
     out[i] = 0;
+    dos_path_fold(out);
 }
 
 /* --------------------------------------------------------------------------
@@ -2584,36 +2614,17 @@ int x86_dos_int27(void)
  * AH=3Bh, change directory. Was not handled at all: every chdir came back
  * "invalid function". Pinball Fantasies Deluxe's launchers CD into
  * \21STCENT\PFD (and the CD's \PFD\FANTASY) before running a table, and went
- * nowhere. "." and ".." are folded here, because dos_path_from_guest() only
- * joins. NOT in RAM_UC: that segment ends 2 KB short of a page, and these
+ * nowhere. "." and ".." are folded by dos_path_from_guest() (dos_path_fold). NOT in RAM_UC: that segment ends 2 KB short of a page, and these
  * 200 B pushed it over and cost the bonus pool a 4 KB page.
  */
 static void dos_chdir(uint32_t lin)
 {
-    char path[64], norm[sizeof(dos_cwd)];
-    dos_path_from_guest(lin, path, sizeof(path));
+    char path[64];
+    dos_path_from_guest(lin, path, sizeof(path));    /* folds . and .. */
     dos_log_path(path);
-    unsigned n = 0;
-    for (const char *p = path; *p; ) {
-        const char *e = p;
-        while (*e && *e != '/')
-            e++;
-        unsigned len = (unsigned)(e - p);
-        if (len == 2 && p[0] == '.' && p[1] == '.') {
-            while (n && norm[n - 1] != '/')
-                n--;
-            if (n)
-                n--;                            /* the separator before it */
-        } else if (len && !(len == 1 && p[0] == '.')) {
-            if (n + (n != 0) + len >= sizeof(norm)) { fail(0x03); return; }
-            if (n)
-                norm[n++] = '/';
-            memcpy(norm + n, p, len);
-            n += len;
-        }
-        p = *e ? e + 1 : e;
-    }
-    norm[n] = 0;
+    unsigned n = (unsigned)strlen(path);
+    if (n >= sizeof(dos_cwd)) { fail(0x03); return; }
+    const char *norm = path;
     FILINFO fno;
     if (n && (f_stat(norm, &fno) != FR_OK || !(fno.fattrib & AM_DIR))) {
         fail(0x03);                             /* path not found */
