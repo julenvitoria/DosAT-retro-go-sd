@@ -292,6 +292,15 @@ struct X86CPUState {
        as their marker -- 0 for a far transfer that did not record one (FF /3
        /5), whose fault still exits. See x86_pmode_far_fault. */
     uint32_t sreg_esp;
+    /* 1 while the guest runs in VIRTUAL-8086 mode (EFLAGS.VM). The core runs
+       V86 code AS REAL MODE -- CR0.PE is held clear and CPL is 3 -- so every
+       real-mode handler serves it unchanged; only an interrupt or exception
+       (x86_v86_int) and the IRET that enters it (x86_pmode_iret) know. */
+    uint32_t v86;
+    /* How far the guest moved each 8259's vector base from the AT one (08h,
+       70h), mod 256: 0 = not moved, so a zeroed state is a booted PC. The
+       core raises IRQs by AT vector; .handle_pit_or_irq adds these. */
+    uint8_t pic_delta[2];
 };
 typedef struct X86CPUState X86CPUState;
 #define X86_SP_WRAP_16 0xFFFF0000u
@@ -960,6 +969,12 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
                        uint32_t err);
 /* `op32` is the INSTRUCTION's operand size, not the gate's. */
 int x86_pmode_iret(X86CPUState *cpu, uint32_t op32);
+/* An interrupt, INT n / INT3 / INTO (`op` = the opcode) or exception raised in
+   V86 mode, or a hardware IRQ (`op` = 0x100): back to protected mode through
+   the IDT. 0 = delivered; else the fault is in pmode_excp / pmode_err. */
+int x86_v86_int(X86CPUState *cpu, uint32_t vec, uint32_t op);
+int x86_pmode_int_entry(X86CPUState *cpu, uint32_t vec, uint32_t op);
+extern volatile uint32_t x86_v86_entries;      /* IRETs into V86 mode        */
 int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel);
 int x86_pmode_far_fault(X86CPUState *cpu);
 int x86_pmode_priv_fault(X86CPUState *cpu, uint32_t lin_after);

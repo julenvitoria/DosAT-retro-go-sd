@@ -106,6 +106,8 @@ int main(void)
     EMIT("CPU_SREG_IP",          offsetof(X86CPUState, sreg_ip));
     EMIT("CPU_SREG_R6",          offsetof(X86CPUState, sreg_r6));
     EMIT("CPU_SREG_ESP",         offsetof(X86CPUState, sreg_esp));
+    EMIT("CPU_V86",              offsetof(X86CPUState, v86));
+    EMIT("CPU_PIC_DELTA",        offsetof(X86CPUState, pic_delta));
     EMIT("CPU_PF_SRC",           offsetof(X86CPUState, pf_src));
     printf("\n    .equ %-24s, %zu\n", "CPU_STATE_SIZE", sizeof(X86CPUState));
 

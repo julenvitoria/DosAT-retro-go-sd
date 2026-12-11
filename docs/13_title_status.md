@@ -969,9 +969,9 @@ every handler, and that is not a line count.
 `x86_cpu.h` already reserves 2 KB of `tlb_*` arrays that **nothing references**;
 that is the intended backing.
 
-**V86 is NOT needed.** It exists to run real-mode DOS under a supervisor, and
-our INT 21h never reaches guest code. tiny386 carries 18 `VM`-flag sites we
-would not have.
+**V86 was built anyway (2026-12-11), for SETSOUND.EXE** (Pinball Fantasies
+Deluxe's sound setup): see `docs/14` §1. No game needs it; DOS/4GW titles
+never enter it (Dark Forces: 0 V86 entries).
 
 **Do not start without a title that needs it AND fits in 640 KB.** DF does not
 fit, and nothing else in `roms/dos` sets `CR0` at all.

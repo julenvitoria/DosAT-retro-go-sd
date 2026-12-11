@@ -394,6 +394,32 @@ static void pit_ch2_gate(unsigned on)
 static uint8_t pic_ocw3_read = 2;   /* 2 = IRR, 3 = ISR */
 static uint8_t pic_imr = 0xB8;      /* the mask a booted PC/AT BIOS leaves  */
 static uint8_t pic_imr2 = 0xFF;     /* the SLAVE's, stored and read back    */
+/* The two 8259s' VECTOR BASES (ICW2). The rest of the core raises IRQs by
+   their AT vectors (08h-0Fh, 70h-77h); .handle_pit_or_irq moves them by
+   cpu->pic_delta at delivery, so a guest that reprograms the PICs -- a DOS
+   extender entering protected mode, where 08h-0Fh are CPU exceptions -- gets
+   its IRQs where it put them. pic_icw counts the ICW2..ICW4 writes still owed
+   after an ICW1, during which the data port is NOT the mask. */
+static uint8_t pic_icw[2], pic_icw1[2];
+static const uint8_t pic_at_base[2] = { 0x08, 0x70 };
+
+/* One write to a PIC's DATA port while its initialisation is in progress. */
+static void pic_icw_write(unsigned n, uint32_t value)
+{
+    unsigned left = pic_icw[n];
+    unsigned need3 = !(pic_icw1[n] & 2u), need4 = pic_icw1[n] & 1u;
+    unsigned total = 1u + need3 + need4, k = total - left;   /* 0 = ICW2 */
+    if (k == 0)
+        cpu_state_ptr->pic_delta[n] = (uint8_t)((value & 0xF8u) - pic_at_base[n]);
+    pic_icw[n] = (uint8_t)(left - 1u);
+}
+
+/* INT 15h AH=89h programs the PICs the way the BIOS would. */
+void x86_pic_set_bases(uint8_t master, uint8_t slave)
+{
+    cpu_state_ptr->pic_delta[0] = (uint8_t)((master & 0xF8u) - pic_at_base[0]);
+    cpu_state_ptr->pic_delta[1] = (uint8_t)((slave & 0xF8u) - pic_at_base[1]);
+}
 /* The 8259's in-service register. Levels 0 (timer), 1 (keyboard) and 5 (Sound
    Blaster) are tracked. A non-specific EOI clears the HIGHEST-PRIORITY set bit
    -- the lowest-numbered one -- exactly as the chip does, so a timer handler's
@@ -3562,6 +3588,11 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         spk_lv_put((uint8_t)value);
         break;
     case 0x20:
+        if (value & 0x10u) {            /* ICW1: initialisation begins */
+            pic_icw1[0] = (uint8_t)value;
+            pic_icw[0] = (uint8_t)(1u + !(value & 2u) + (value & 1u));
+            break;
+        }
         /* OCW3: bit 3 set with bit 4 clear selects which register the NEXT read
            of this port returns, and reading the IRR is how the Zen Timer
            detects overflow.
@@ -3595,11 +3626,23 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         }
         break;
     case 0xA0:                       /* the slave 8259: EOI accepted, inert */
+        if (value & 0x10u) {
+            pic_icw1[1] = (uint8_t)value;
+            pic_icw[1] = (uint8_t)(1u + !(value & 2u) + (value & 1u));
+        }
         break;
     case 0xA1:
+        if (pic_icw[1]) {
+            pic_icw_write(1, value);
+            break;
+        }
         pic_imr2 = (uint8_t)value;   /* stored and read back, not enforced  */
         break;
     case 0x21:                       /* IMR: stored and read back, not enforced */
+        if (pic_icw[0]) {
+            pic_icw_write(0, value);
+            break;
+        }
         pic_imr = (uint8_t)value;
         /* WHAT THE GUEST EVER UNMASKED. x86_pic_imr_now is the live value;
            x86_pic_imr_ever is every value ANDed together, so a zero bit there

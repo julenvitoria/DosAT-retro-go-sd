@@ -829,7 +829,6 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
 
     vec &= 0xFFu;
     cpl = cpu->cpl & 3u;
-
     rc = read_gate(cpu, vec, soft, &g1, &g2);
     if (rc)
         return rc;
@@ -905,6 +904,12 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
        they take -- the timer, INT 31h, a fault -- comes through here. */
     uint32_t inner = cdpl < cpl && !(ctype & X86_TYPE_CODE_CONF);
 
+    /* From V86 mode the handler MUST be ring 0 and non-conforming: anything
+       else is #GP(selector) (Intel SDM vol. 2, INT n, "INTERRUPT-FROM-
+       VIRTUAL-8086-MODE"). */
+    if (cpu->v86 && (!inner || cdpl != 0))
+        return fault(cpu, EX_GP, SEL_ERR(gsel) + (soft ? 0u : 1u));
+
     if (!(cflags & X86_DESC_P_FLAG))
         return fault(cpu, EX_NP, SEL_ERR(gsel) + (soft ? 0u : 1u));
 
@@ -931,7 +936,15 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
         }
         cpu->regs[4] = (cpu->segs[X86_CPU_SEG_SS].flags & X86_DESC_D_FLAG)
                        ? nesp : ((o_esp & 0xFFFF0000u) | (nesp & 0xFFFFu));
-        if (stack_push(cpu, o_ss, width) || stack_push(cpu, o_esp, width)) {
+        /* A V86 frame carries the four real-mode data selectors above the
+           usual SS:ESP, GS first: the handler's IRET pops them back. */
+        uint32_t vbad = 0;
+        if (cpu->v86) {
+            static const uint8_t vsegs[4] = { 5, 4, 3, 0 };  /* GS FS DS ES */
+            for (unsigned i = 0; i < 4 && !vbad; i++)
+                vbad = stack_push(cpu, cpu->segs[vsegs[i]].sel, width) != 0;
+        }
+        if (vbad || stack_push(cpu, o_ss, width) || stack_push(cpu, o_esp, width)) {
             cpu->cpl = o_cpl;
             cpu->segs[X86_CPU_SEG_SS] = o_ssc;
             cpu->sp_wrap = o_wrap;
@@ -951,7 +964,8 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
      * segment reached through a 386 trap gate gets a 32-bit frame, and its
      * IRET -- which reads the OPERAND size -- is then the guest's problem to
      * get right, exactly as it is on silicon. */
-    rc = stack_push(cpu, cpu->eflags, width);
+    rc = stack_push(cpu, (cpu->eflags & ~FLAG_VM) | (cpu->v86 ? FLAG_VM : 0u),
+                    width);
     if (rc)
         return rc;
     rc = stack_push(cpu, cpu->segs[X86_CPU_SEG_CS].sel, width);
@@ -975,6 +989,19 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
     rc = x86_pmode_load_seg(cpu, X86_CPU_SEG_CS, (gsel & 0xFFFCu) | cpl);
     if (rc)
         return rc;
+
+    /* Leaving V86: the data registers hold real-mode paragraphs, which mean
+       nothing as selectors, so all four are NULLED -- the frame has them. */
+    if (cpu->v86) {
+        static const uint8_t dsegs[4] = { 0, 3, 4, 5 };   /* ES DS FS GS */
+        for (unsigned i = 0; i < 4; i++) {
+            X86CPUSeg *d = &cpu->segs[dsegs[i]];
+            d->sel = 0;
+            d->base = 0;
+            d->flags = 0;
+        }
+        cpu->v86 = 0;
+    }
 
     cpu->eip = goff;
 
@@ -1159,6 +1186,108 @@ int x86_pmode_priv_fault(X86CPUState *cpu, uint32_t lin_after)
     return deliver_or_report(cpu, EX_GP, 0);
 }
 
+volatile uint32_t x86_v86_entries;
+volatile uint32_t x86_v86_ints;
+
+static void seg_real(X86CPUSeg *s, uint32_t sel)
+{
+    s->sel = (uint16_t)sel;
+    s->base = (sel & 0xFFFFu) << 4;
+    s->limit = 0xFFFFu;
+    s->flags = 0;                   /* the real-mode cache: no rights, D=0 */
+}
+
+static int iret_to_v86(X86CPUState *cpu, uint32_t n_eip, uint32_t n_cs,
+                       uint32_t n_flags, uint32_t saved_esp)
+{
+    uint32_t v[6];                  /* ESP SS ES DS FS GS */
+    static const uint8_t segs[5] = { X86_CPU_SEG_SS, X86_CPU_SEG_ES,
+                                     X86_CPU_SEG_DS, X86_CPU_SEG_FS,
+                                     X86_CPU_SEG_GS };
+    for (unsigned i = 0; i < 6; i++) {
+        int rc = stack_pop(cpu, &v[i], 4u);
+        if (rc) {
+            cpu->regs[4] = saved_esp;
+            return rc;
+        }
+    }
+    /* ---- COMMIT POINT --------------------------------------------------- */
+    seg_real(&cpu->segs[X86_CPU_SEG_CS], n_cs);
+    for (unsigned i = 0; i < 5; i++)
+        seg_real(&cpu->segs[segs[i]], v[i + 1]);
+    cpu->regs[4] = v[0];
+    cpu->eip = n_eip & 0xFFFFu;
+    cpu->eflags = (n_flags | FLAGS_FIXED) & ~FLAG_VM;
+    cpu->cpl = 3;
+    cpu->cr0 &= ~1u;                /* V86 runs as real mode; see v86 */
+    cpu->v86 = 1;
+    x86_pmode_sync_mode(cpu);
+    x86_v86_entries++;
+    return 0;
+}
+
+/*
+ * An interrupt or exception in V86 mode goes back to protected mode through
+ * the IDT, to a ring-0 handler, on the TSS's ring-0 stack, with the V86 frame
+ * (x86_pmode_int_gate builds it while cpu->v86 is set).
+ *
+ * INT n, INT3 and INTO are IOPL-sensitive: below IOPL 3 they are #GP(0) with
+ * EIP ON the instruction, which is how a V86 monitor finds out which INT the
+ * guest wanted -- SETSOUND's reads the byte at CS:IP, reflects CD nn through
+ * the real-mode IVT and treats CD FE / CD FF as "return to protected mode".
+ * At IOPL 3 they go through the gate, whose DPL below 3 is the same #GP, with
+ * the IDT error code.
+ *
+ * `op` is the opcode the interrupt came from (CD, CC, CE), 0x100 for a
+ * hardware IRQ, anything else for an exception raised by the instruction.
+ */
+int x86_v86_int(X86CPUState *cpu, uint32_t vec, uint32_t op)
+{
+    uint32_t soft = op == 0xCDu || op == 0xCCu || op == 0xCEu;
+    uint32_t start = cpu->eip - (op == 0xCDu ? 2u : 1u);
+    uint32_t flags = 0, err = 0;
+    int rc;
+
+    x86_v86_ints++;
+    cpu->cr0 |= 1u;
+    cpu->cpl = 3;
+    if (soft) {
+        if (((cpu->eflags >> 12) & 3u) < 3u) {
+            vec = EX_GP;
+            flags = X86_INT_HAS_ERROR;
+            cpu->eip = start & 0xFFFFu;
+        } else {
+            flags = X86_INT_SOFTWARE;
+        }
+    } else if (op != 0x100u) {
+        if (vec == 8u || (vec >= 10u && vec <= 14u) || vec == 17u)
+            flags = X86_INT_HAS_ERROR;
+    }
+    rc = x86_pmode_int_gate(cpu, vec, flags, err);
+    if (rc && soft && (flags & X86_INT_SOFTWARE) && rc == EX_GP) {
+        /* The gate refused the INT (DPL below 3): that #GP is delivered with
+           EIP back on the instruction. */
+        err = cpu->pmode_err;
+        cpu->eip = start & 0xFFFFu;
+        rc = x86_pmode_int_gate(cpu, EX_GP, X86_INT_HAS_ERROR, err);
+    }
+    if (rc) {
+        cpu->cr0 &= ~1u;            /* still in V86: the guest stops here */
+        return 1;
+    }
+    return 0;
+}
+
+/* L(INT_PMODE)'s one call: INT n / INT3 / INTO, an exception the assembly
+   raised, or an IRQ -- through the gate as a software interrupt, which is what
+   that path has always done in protected mode, or out of V86 mode. */
+int x86_pmode_int_entry(X86CPUState *cpu, uint32_t vec, uint32_t op)
+{
+    if (cpu->v86)
+        return x86_v86_int(cpu, vec, op);
+    return x86_pmode_int_gate(cpu, vec, X86_INT_SOFTWARE, 0);
+}
+
 int x86_pmode_iret(X86CPUState *cpu, uint32_t op32)
 {
     uint32_t width = op32 ? 4u : 2u;
@@ -1192,10 +1321,14 @@ int x86_pmode_iret(X86CPUState *cpu, uint32_t op32)
        the instruction: the three pops above are SPECULATIVE until the CS is
        known good. DOSBox-X restores `orig_esp` on its fault path
        (src/cpu/cpu.cpp:1520) for the same reason. */
-    if (n_flags & FLAG_VM) {
-        cpu->regs[4] = saved_esp;
-        return fault(cpu, EX_GP, 0);        /* IRET to V86 is not built */
-    }
+    /* A return to VIRTUAL-8086 mode: only a 32-bit IRET at CPL 0 can set VM
+       (above CPL 0 the bit is simply not taken). The frame has ESP, SS, ES,
+       DS, FS and GS above the usual three, and every one is a real-mode
+       paragraph. FrontLine Design's SETSOUND.EXE (Pinball Fantasies Deluxe,
+       F3) enters V86 this way to call DOS. */
+    if ((n_flags & FLAG_VM) && cpl == 0 && op32)
+        return iret_to_v86(cpu, n_eip, n_cs, n_flags, saved_esp);
+    n_flags &= ~FLAG_VM;
     if (SEL_IS_NULL(n_cs)) {
         cpu->regs[4] = saved_esp;
         return fault(cpu, EX_GP, 0);        /* cpu.cpp:1697 */

@@ -71,10 +71,10 @@ uint32_t x86_bios_conv_kb = 640;
  * machine has no extended memory at the exact moment the program is deciding
  * whether to go looking for it. Real BIOSes size it once at POST too.
  *
- * The other half of the interface stays refused, and honestly: AH=87h (move
- * block to extended memory) and AH=89h (switch to protected mode) are not
- * built, so they still answer CF=1/AH=86h. A program told "64 KB, and I cannot
- * move a block into it" is told the truth twice. */
+ * AH=87h (move block to extended memory) stays refused, and honestly: CF=1,
+ * AH=86h. A program told "64 KB, and I cannot move a block into it" is told
+ * the truth twice. AH=89h (switch to protected mode) IS built: see
+ * bios_pm_switch(). */
 #define EXT_MEM_KB   (X86_HMA_PAGES * 4u)   /* 16 pages x 4 KB = 64 KB */
 
 static uint8_t bda_r8(uint32_t lin)
@@ -807,6 +807,63 @@ int x86_bios_memsize(void)
     return 1;
 }
 
+/*
+ * INT 15h AH=89h -- the AT BIOS switches the caller to protected mode.
+ *
+ * FrontLine Design's SETSOUND.EXE (Pinball Fantasies Deluxe, F3) calls it and
+ * does NOT check CF: it goes straight on to load its own selectors, LIDT, LLDT
+ * and LTR. Refused (CF=1, AH=86h, as it was), it ran those in real mode, the
+ * LLDT walked a GDT that was never loaded, and the guest stopped on a #GP
+ * (exit 13, error 0x8964) a few instructions after the INT.
+ *
+ * ES:SI points at the caller's eight-entry GDT: +08h the descriptor of the GDT
+ * itself, +10h the IDT's, then DS (18h), ES (20h), SS (28h) and CS (30h). BH
+ * and BL are the master and slave PIC bases, and they ARE applied: SETSOUND
+ * moves the master off 08h, and leaving IRQ 0 there hands its first timer
+ * tick to its double-fault handler. IF is clear on return, as on a real BIOS. On
+ * return CS:IP is 30h:(the caller's IP from the IRET frame, which is
+ * dropped), AX=0 and every flag is clear. The same as DOSBox's
+ * (src/ints/bios.cpp, case 0x89).
+ */
+void x86_pic_set_bases(uint8_t master, uint8_t slave);
+
+static int bios_pm_switch(void)
+{
+    X86CPUState *c = cpu_state_ptr;
+    uint32_t t = c->segs[X86_CPU_SEG_ES].base + (c->regs[6] & 0xFFFFu);
+    uint32_t sp = c->regs[4] & 0xFFFFu;
+    const uint8_t *g = x86_guest_ptr(t + 0x08u, 6), *i = x86_guest_ptr(t + 0x10u, 6);
+    const uint8_t *r = x86_guest_ptr(c->segs[X86_CPU_SEG_SS].base + sp, 2);
+    if (!g || !i || !r) {
+        x86_set_ah(0x86);
+        x86_hle_set_cf(1);
+        return 1;
+    }
+    uint32_t ret = (uint32_t)r[0] | ((uint32_t)r[1] << 8);
+    c->gdt_limit = (uint32_t)g[0] | ((uint32_t)g[1] << 8);
+    c->gdt_base = (uint32_t)g[2] | ((uint32_t)g[3] << 8) | ((uint32_t)g[4] << 16);
+    c->idtr_limit = (uint16_t)(i[0] | (i[1] << 8));
+    c->idtr_base = (uint32_t)i[2] | ((uint32_t)i[3] << 8) | ((uint32_t)i[4] << 16);
+    c->regs[4] = (c->regs[4] & 0xFFFF0000u) | ((sp + 6u) & 0xFFFFu);
+    c->cr0 |= 1u;
+    c->cpl = 0;
+    x86_pic_set_bases((uint8_t)(c->regs[3] >> 8), (uint8_t)c->regs[3]);
+    if (x86_pmode_load_seg(c, X86_CPU_SEG_DS, 0x18u) != 0
+        || x86_pmode_load_seg(c, X86_CPU_SEG_ES, 0x20u) != 0
+        || x86_pmode_load_seg(c, X86_CPU_SEG_SS, 0x28u) != 0
+        || x86_pmode_load_seg(c, X86_CPU_SEG_CS, 0x30u) != 0) {
+        /* A bad table: the fault is recorded in pmode_excp and the guest
+           stops on it, which is louder than a silent real-mode return. */
+        c->exit_reason = X86_EXIT_GPF;
+        c->exit_info = c->pmode_err;
+    }
+    c->eip = ret;
+    c->eflags = 0x0002u;
+    c->regs[0] &= 0xFFFF0000u;
+    x86_pmode_sync_mode(c);
+    return 1;
+}
+
 int x86_bios_system(uint8_t func)
 {
     switch (func) {
@@ -829,9 +886,10 @@ int x86_bios_system(uint8_t func)
                            | (cpu_state_ptr->regs[2] & 0xFFFF));
         x86_hle_set_cf(0);
         return 1;
+    case 0x89:                      /* switch to protected mode */
+        return bios_pm_switch();
     case 0xC0:                      /* get system configuration table */
     case 0x87:                      /* move block to extended memory */
-    case 0x89:                      /* switch to protected mode */
     case 0x24:                      /* A20 gate control */
     case 0x83:                      /* event wait */
         /* A PC/XT-class BIOS does not have these, and it says so the way the

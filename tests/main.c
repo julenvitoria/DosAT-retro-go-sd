@@ -4931,6 +4931,87 @@ static void pmode_test_run(void)
                      | (cpu_state_dtcm.regs[1] << 16);      /* 0x12345678 */
         pmode_r[167] = test_ram[0x11FFC] | (test_ram[0x11FFD] << 8); /* 0x5678 */
     }
+
+    /* ---- VIRTUAL-8086 mode ---------------------------------------------
+       A V86 monitor's two halves: a 32-bit IRET at CPL 0 with VM set enters
+       V86, and an INT there comes back to ring 0 through the IDT with the V86
+       frame. FrontLine Design's SETSOUND.EXE (Pinball Fantasies Deluxe) is
+       the guest that needs it. Runs after the BIG-stack arm, whose GDT 0x78
+       (flat data, B=1) is the ring-0 stack here.
+         BC 00 80                 MOV SP,8000h
+         PM_ENTER
+         B8 58 00 0F 00 D8        MOV AX,0x58 / LTR AX
+         66 6A 00 (x2)            PUSH dword 0           GS, FS
+         66 68 10 34 00 00        PUSH dword 0x3410      DS
+         66 6A 00                 PUSH dword 0           ES
+         66 68 20 34 00 00        PUSH dword 0x3420      SS
+         66 68 00 01 00 00        PUSH dword 0x0100      ESP
+         66 68 02 F0 02 00        PUSH dword EFLAGS      VM | IOPL n
+         66 68 00 34 00 00        PUSH dword 0x3400      CS
+         66 6A 00                 PUSH dword 0           EIP
+         66 CF                    IRETD
+       V86 code at 3400:0000 -- real-mode addressing, or the byte lands
+       somewhere else:
+         B0 5A  A2 10 00          MOV AL,5Ah / MOV [0010],AL   -> 0x34110
+         CD 21                    INT 21h, at IP 5
+       #GP's gate (DPL 0) goes to a HLT at 0x30080. */
+    {
+        uint8_t v86[] = {
+            0xBC, 0x00, 0x80,                       /* MOV SP,8000h */
+            PM_ENTER,
+            0xB8, 0x58, 0x00, 0x0F, 0x00, 0xD8,
+            0x66, 0x6A, 0x00, 0x66, 0x6A, 0x00,
+            0x66, 0x68, 0x10, 0x34, 0x00, 0x00,
+            0x66, 0x6A, 0x00,
+            0x66, 0x68, 0x20, 0x34, 0x00, 0x00,
+            0x66, 0x68, 0x00, 0x01, 0x00, 0x00,
+            0x66, 0x68, 0x02, 0x00, 0x02, 0x00,     /* EFLAGS: IOPL in [47] */
+            0x66, 0x68, 0x00, 0x34, 0x00, 0x00,
+            0x66, 0x6A, 0x00,
+            0x66, 0xCF,
+        };
+        static const uint8_t body[] = { 0xB0, 0x5A, 0xA2, 0x10, 0x00,
+                                        0xCD, 0x21 };
+        const uint32_t fr = 0x12800u - 40u;     /* err EIP CS FL ESP SS ES DS FS GS */
+        uint32_t *f = (uint32_t *)(test_ram + fr);
+
+        memcpy(test_ram + 0x34000, body, sizeof(body));
+        test_ram[0x30080] = 0xF4;
+        pm_gate(PM_IDT + 13 * 8, 0x48, 0x80, 0x8E);     /* #GP, DPL 0 */
+        memset(test_ram + 0x35000, 0, 0x68);
+        test_ram[0x35004] = 0x00; test_ram[0x35005] = 0x28;   /* ESP0 0x12800 */
+        test_ram[0x35006] = 0x01;
+        test_ram[0x35008] = 0x78;                             /* SS0 0x78 */
+
+        /* IOPL 0: INT n is #GP(0), EIP ON the instruction. */
+        pm_desc(PM_GDT + 0x58, 0x35000, 0x0067, 0x89, 0x00);
+        test_ram[0x34110] = 0;
+        memset(f, 0, 40);
+        x86_v86_entries = 0;
+        pmode_r[168] = pm_run_int(v86, sizeof(v86));        /* 6 = HLT   */
+        pmode_r[169] = test_ram[0x34110];                   /* 0x5A      */
+        pmode_r[170] = x86_v86_entries;                     /* 1         */
+        pmode_r[171] = f[0];                                /* err 0     */
+        pmode_r[172] = f[1];                                /* EIP 5     */
+        pmode_r[173] = f[2];                                /* CS 0x3400 */
+        pmode_r[174] = (f[3] >> 17) & 1u;                   /* VM 1      */
+        pmode_r[175] = f[4] | (f[5] << 16);                 /* 0x34200100 */
+        pmode_r[176] = f[7];                                /* DS 0x3410 */
+        pmode_r[177] = cpu_state_dtcm.regs[4];              /* 0x127D8   */
+        pmode_r[178] = cpu_state_dtcm.segs[X86_CPU_SEG_DS].sel
+                     | (cpu_state_dtcm.v86 << 16)
+                     | (cpu_state_dtcm.cpl << 20);          /* 0         */
+        pmode_r[179] = cpu_state_dtcm.cr0 & 1u;             /* 1         */
+
+        /* IOPL 3: the INT goes to its gate, whose DPL 0 is #GP with the
+           IDT error code (0x21 * 8 + 2), still on the instruction. */
+        v86[47] = 0x30;                                     /* IOPL 3 */
+        pm_desc(PM_GDT + 0x58, 0x35000, 0x0067, 0x89, 0x00);
+        memset(f, 0, 40);
+        pmode_r[180] = pm_run_int(v86, sizeof(v86));        /* 6 = HLT   */
+        pmode_r[181] = f[0];                                /* 0x10A     */
+        pmode_r[182] = f[1];                                /* EIP 5     */
+    }
 }
 
 static void a20_test_run(void)

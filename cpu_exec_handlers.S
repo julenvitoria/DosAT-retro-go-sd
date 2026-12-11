@@ -1091,7 +1091,9 @@ OP .op_popfd_9D
 #if NSH
     BFI R11, R3, #0, #16           @ POPF at 16 bits leaves EFLAGS[31:16] alone
 #else
-    MOV.W R11, R3
+    /* POPFD never sets VM or RF: a V86 monitor pops a V86 frame's EFLAGS in
+       protected mode, and a VM left in R11 would reach the next frame. */
+    BIC.W R11, R3, #0x30000
 #endif
     PF_FROM_R11 R4
     B.W .fetch_decode_loop

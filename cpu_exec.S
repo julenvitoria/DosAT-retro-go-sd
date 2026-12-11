@@ -1419,6 +1419,21 @@ x86_cpu_interp_asm:
     MOV R0, #0
     STR R0, [R8, #CPU_HARD_INT_PENDING]
     MOV R4, R1
+    /* AT vector -> the vector the guest programmed into the PIC (ICW2):
+       pic_delta, 0 unless a guest moved the bases (x86_io.c). */
+    SUB.W R3, R4, #8
+    CMP R3, #8
+    BHS 1f
+    LDRB.W R12, [R8, #CPU_PIC_DELTA]
+    B 2f
+1:  SUB.W R3, R4, #0x70
+    CMP R3, #8
+    BHS 3f
+    LDRB.W R12, [R8, #CPU_PIC_DELTA + 1]
+2:  ADD R4, R4, R12
+    UXTB R4, R4
+3:
+    MOV.W R0, #0x100               @ "an IRQ" to x86_v86_int: no opcode
     B.W HANDLE_INTERRUPT_16
 
 .exit_timer:

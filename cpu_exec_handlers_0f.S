@@ -565,6 +565,8 @@ L(raise_gp_fault):
 L(HANDLE_INTERRUPT):
     EIP_LIN R12                    @ the frame carries the linear EIP's offset
     LDR.W R12, [R8, #CPU_CR0]
+    LDR.W R3, [R8, #CPU_V86]       @ V86 runs as real mode, but its
+    ORRS R12, R12, R3              @ interrupts go to the protected-mode IDT
     TST.W R12, #1
     BNE.W L(INT_PMODE)
 
@@ -656,11 +658,10 @@ L(INT_PMODE):
     SUB.W R3, R10, R3
     STR.W R3, [R8, #EIP_OFFSET]        @ the offset the frame must carry
     STR.W R11, [R8, #EFLAGS_OFFSET]
+    MOV R2, R0                         @ the opcode: CD/CC/CE, 0x100 = IRQ
     MOV R0, R8
     MOV R1, R4
-    MOV.W R2, #X86_INT_SOFTWARE
-    MOV.W R3, #0                       @ no error code
-    BL x86_pmode_int_gate
+    BL x86_pmode_int_entry             @ the gate, or the V86 exit
     CBNZ R0, 1f
     LDR.W R11, [R8, #EFLAGS_OFFSET]
     PF_FROM_R11 R3
