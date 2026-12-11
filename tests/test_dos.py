@@ -184,6 +184,11 @@ def arena_hardening(b, syms, ram):
              f"the live block at 0x{r[20]:04x}")
     if r[24] == 0:
         fail("the chain is malformed after the owner-0 allocation")
+    kept = b.read_uint32(syms["dos_r"] + 4 * 25)
+    if kept != 11:
+        fail(f"shrinking a block to 0 paragraphs kept {kept}/11 of the bytes "
+             f"after the new header's 5; DOS writes only type, owner and size, "
+             f"and the rest can be a live PSP's terminate address")
 
     # The DOS/4GW loop, and what it costs. Not a timing measurement: MCB header
     # reads, each one an x86_guest_ptr() call, which is where the emulator was

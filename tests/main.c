@@ -8360,6 +8360,20 @@ void Reset_Handler(void) {
                 dos_r[22] = y;
                 dos_r[23] = (y != z) ? 1 : 0;
                 dos_r[24] = dos_test_walk();
+                /* Shrinking a block to ZERO paragraphs puts the new free
+                   header on the block's own first paragraph. DOS writes 5
+                   bytes there (type, owner, size) and nothing else; we cleared
+                   all 16, and on a PSP that wiped PSP:000Ah -- Alone in the
+                   Dark's sound driver then went resident to 0000:0000. */
+                {
+                    uint8_t *q = &test_ram[(uint32_t)y << 4];
+                    memset(q + 5, 0xA5, 11);
+                    (void)dos_test_resize(y, 0, &l);
+                    unsigned kept = 0;
+                    for (int i = 5; i < 16; i++)
+                        kept += (q[i] == 0xA5);
+                    dos_r[25] = kept;                  /* must be 11 */
+                }
                 break;
             }
             case 7: {

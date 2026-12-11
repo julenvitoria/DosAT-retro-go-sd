@@ -118,7 +118,12 @@ static void mcb_write(uint16_t seg, const mcb_t *m)
     p[2] = (uint8_t)(m->owner >> 8);
     p[3] = (uint8_t)m->size;
     p[4] = (uint8_t)(m->size >> 8);
-    memset(p + 5, 0, 11);
+    /* Bytes 5-15 are left as they are, as DOS leaves them. A split puts the
+       new header wherever the shrunk block now ends, and that can be on top of
+       live data: Infogrames' sound driver (Alone in the Dark) shrinks its own
+       block to ZERO paragraphs before going resident, so the header lands on
+       its PSP -- and clearing these bytes wiped PSP:000Ah, the address its
+       AH=31h returns through, and it returned to 0000:0000. */
 }
 
 void x86_dos_arena_init(void)
