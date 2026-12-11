@@ -871,9 +871,36 @@ int x86_bios_time(uint8_t func)
         bda_w32(BDA_TICKS, ((uint32_t)(cpu_state_ptr->regs[1] & 0xFFFF) << 16)
                            | (cpu_state_ptr->regs[2] & 0xFFFF));
         return 1;
+    case 0x02: {                    /* read RTC time, BCD */
+        /* The same clock INT 21h AH=2Ch reads: the BIOS ticks plus noon. */
+        uint32_t s = bda_r32(BDA_TICKS) * 1099u / 20000u + 12u * 3600u;
+        uint32_t h = (s / 3600u) % 24u, m = (s / 60u) % 60u, sec = s % 60u;
+        x86_set_cx((uint16_t)((((h / 10u) << 4 | h % 10u) << 8) | ((m / 10u) << 4 | m % 10u)));
+        x86_set_dx((uint16_t)((((sec / 10u) << 4 | sec % 10u) << 8)));
+        x86_hle_set_cf(0);
+        return 1;
+    }
+    case 0x04:                      /* read RTC date, BCD */
+        /* 1990-01-01, the date INT 21h AH=2Ah reports. The CENTURY is what
+           matters: Borland's DPMI16BI (Jazz Jackrabbit) reads CH, and when it
+           is neither 19h nor 20h and AH=12h does not fail, it decides the
+           machine is a NEC PC-98, takes its extended memory from 0040:0001
+           and dies with "DPMI error (400A): insufficient extended memory". */
+        x86_set_cx(0x1990);
+        x86_set_dx(0x0101);
+        x86_hle_set_cf(0);
+        return 1;
+    case 0x03:                      /* set RTC time */
+    case 0x05:                      /* set RTC date */
+        x86_hle_set_cf(0);
+        return 1;
     default:
+        /* An AT BIOS answers a function it lacks with CF set. The bare IRET
+           returned the caller's own CF -- and DPMI16BI clears CF before its
+           AH=12h probe precisely to read "no failure" as "this is a PC-98". */
         x86_hle_unhandled_vector = 0x1A;
         x86_hle_unhandled_func = func;
-        return 0;
+        x86_hle_set_cf(1);
+        return 1;
     }
 }
