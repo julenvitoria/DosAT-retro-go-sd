@@ -619,15 +619,27 @@ static void dos_path_from_guest(uint32_t lin, char *out, unsigned max)
         if (i < max - 1)
             out[i++] = '/';
     }
-    unsigned j = 0;
+    unsigned j = 0, nlen = 0, elen = 0, in_ext = 0;
     while (s[j] && i < max - 1) {
         char c = (s[j] == '\\') ? '/' : s[j];
         j++;
         /* "C:\DARK\\LFD": DOS treats a run of separators as one, FatFs
            does not and fails the lookup (Dark Forces builds its LFD path by
            appending "\LFD" to a directory that already ends in '\'). */
-        if (c == '/' && i && out[i - 1] == '/')
+        if (c == '/') {
+            if (i && out[i - 1] == '/')
+                continue;
+            nlen = elen = in_ext = 0;
+        } else if (c == '.') {
+            if (nlen && !in_ext) {              /* "." and ".." pass whole */
+                in_ext = 1;
+                elen = 0;
+            }
+        } else if (in_ext ? elen++ >= 3u : nlen++ >= 8u) {
+            /* DOS keeps 8+3 and drops the rest of each field: Grand Prix
+               Circuit opens "Brazilian.PES" and its file is BRAZILIA.PES. */
             continue;
+        }
         out[i++] = c;
     }
     out[i] = 0;
