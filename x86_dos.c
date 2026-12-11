@@ -1652,6 +1652,38 @@ static int dos_terminate(uint16_t code, int keep)
         return 1;                       /* keep running: as the parent */
     }
 
+    /* A process whose PSP was made by AH=55h and switched to with AH=50h --
+       a loader's own child, not one of our EXECs. DOS ends it the way it ends
+       any process: INT 22h/23h/24h come back from its PSP, the parent becomes
+       current, its blocks are freed, and control goes to the terminate
+       address at PSP:000Ah. Infogrames' TATOU.COM (Alone in the Dark) runs
+       its menu and the game this way and gets back at CS:08DB; without this
+       the menu's AH=4Ch fell through into its C runtime's next bytes and
+       printed "Divide error" forever. The root program (parent = the shell)
+       still ends the session below. */
+    {
+        uint8_t p[0x18];
+        if (x86_guest_copy_out(p, SEG(psp_seg), sizeof(p)) == sizeof(p)) {
+            uint16_t parent = (uint16_t)(p[0x16] | (p[0x17] << 8));
+            uint16_t t_ip = (uint16_t)(p[0x0A] | (p[0x0B] << 8));
+            uint16_t t_cs = (uint16_t)(p[0x0C] | (p[0x0D] << 8));
+            if (parent != SHELL_PSP_SEG && parent != psp_seg && parent &&
+                (t_ip || t_cs)) {
+                (void)x86_guest_copy_in(0x88u, p + 0x0A, 12);  /* INT 22h-24h */
+                if (!keep)
+                    mcb_free_owner(psp_seg);
+                psp_seg = parent;
+                dos_ret_code = code;
+                uint8_t fr[4] = { (uint8_t)t_ip, (uint8_t)(t_ip >> 8),
+                                  (uint8_t)t_cs, (uint8_t)(t_cs >> 8) };
+                (void)x86_guest_copy_in(cpu_state_ptr->segs[2].base +
+                                        (cpu_state_ptr->regs[4] & 0xFFFFu),
+                                        fr, 4);   /* the stub's IRET goes there */
+                return 1;
+            }
+        }
+    }
+
     /* Real DOS closes the process's handles on exit, and it matters here:
        FatFs is built FF_FS_TINY, so the last sector of a file the guest wrote
        is still sitting in the filesystem window until something flushes it. */
@@ -3155,6 +3187,29 @@ static int dos_int21_dispatch(uint8_t func)
         return dos_sysvars();
     case 0x29:                                  /* parse filename into FCB */
         return dos_parse_filename();
+
+    case 0x50:                                  /* set PSP */
+        /* A loader that builds its own process (AH=55h, then this) makes the
+           child current so that the child's AH=4Ch ends the CHILD. */
+        psp_seg = bx;
+        return 1;
+
+    case 0x55: {                                /* create child PSP at DX */
+        /* A copy of the current PSP, made the child of it: parent link,
+           INT 22h-24h as they are now, SI as the memory top, its own JFT
+           pointer -- and current, as DOS 3+ leaves it. */
+        uint8_t p[256];
+        if (x86_guest_copy_out(p, SEG(psp_seg), 256) != 256)
+            return 1;
+        (void)x86_guest_copy_out(p + 0x0A, 0x88u, 12);
+        p[0x02] = (uint8_t)r[6];         p[0x03] = (uint8_t)(r[6] >> 8);
+        p[0x16] = (uint8_t)psp_seg;      p[0x17] = (uint8_t)(psp_seg >> 8);
+        p[0x34] = 0x18;                  p[0x35] = 0;
+        p[0x36] = (uint8_t)dx;           p[0x37] = (uint8_t)(dx >> 8);
+        (void)x86_guest_copy_in(SEG(dx), p, 256);
+        psp_seg = dx;
+        return 1;
+    }
 
     case 0x51:                                  /* get PSP (undocumented) */
     case 0x62:                                  /* get PSP */
