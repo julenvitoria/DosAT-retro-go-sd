@@ -103,6 +103,9 @@ int main(void)
     EMIT("CPU_TABLE_BASE",       offsetof(X86CPUState, opcode_table_base));
     EMIT("CPU_SP_WRAP",          offsetof(X86CPUState, sp_wrap));
     EMIT("CPU_IO_EIP",           offsetof(X86CPUState, io_eip));
+    EMIT("CPU_SREG_IP",          offsetof(X86CPUState, sreg_ip));
+    EMIT("CPU_SREG_R6",          offsetof(X86CPUState, sreg_r6));
+    EMIT("CPU_SREG_ESP",         offsetof(X86CPUState, sreg_esp));
     EMIT("CPU_PF_SRC",           offsetof(X86CPUState, pf_src));
     printf("\n    .equ %-24s, %zu\n", "CPU_STATE_SIZE", sizeof(X86CPUState));
 

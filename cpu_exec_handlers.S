@@ -2904,10 +2904,12 @@ OP .op_enter_C8
     STR.W R3, [R8, #REG_ESP]
     B.W .fetch_decode_loop
 
+
 OP .op_retf_CB
     /* RETF popped CS and threw it away, so a far return kept executing in the
        caller's segment. Pop IP then CS, install CS properly (which recomputes
        the base), and rebuild the linear EIP from it. */
+    BL .far_mark_sub               @ restart state for a pmode CS fault
     POP_V R4, R3, R12              @ IP
     POP_V R5, R3, R12              @ CS selector
     UXTH R5, R5
@@ -2924,6 +2926,7 @@ OP .op_retf_imm16_CA
        and used raw ESP as a linear address with a 4-byte slot. Pop IP then CS,
        install CS so the base is recomputed, rebuild the linear EIP from it,
        and only then drop the caller's arguments. */
+    BL .far_mark_sub               @ restart state for a pmode CS fault
     CODE_PTR R5
     LDRH R5, [R5, #0]              @ bytes to drop; always 16 bits
     PUSH {R5, LR}
@@ -3230,11 +3233,25 @@ OP_AGNOSTIC .op_hlt_F4
     LDRH.W R2, [R8, #SEG_CS_SEL]  // CS.sel
     AND.W R2, R2, #3            // CPL = CS.sel[1:0]
     CMP R2, #0
-    BNE.W .raise_gp_fault       // #GP if not ring 0
+    BNE.W L(PM_PRIV_GP)         // #GP if not ring 0: delivered (DPMI16BI)
 L(HLT_IDLE):
     MOV.W R2, #X86_EXIT_HALT
     STR.W R2, [R8, #CPU_EXIT_REASON]
     B.W .save_state_and_exit
+
+/* A one-byte privileged instruction (HLT, CLI, STI) above its ring: #GP(0)
+   delivered through the IDT with EIP on the instruction -- see
+   x86_pmode_priv_fault. Undeliverable (no usable IDT entry) ends the guest as
+   it always did. Out of line: no title at ring 0 ever comes here. */
+L(PM_PRIV_GP):
+    PF_TO_R11 R3
+    STR.W R11, [R8, #EFLAGS_OFFSET]
+    MOV R0, R8
+    EIP_GET R1
+    BL x86_pmode_priv_fault
+    CMP R0, #1
+    BNE.W .raise_gp_fault
+    B.W .pm_fault_resume
 
 OP_AGNOSTIC .op_cmc_F5
     EOR.W R11, R11, #1
@@ -3256,7 +3273,7 @@ OP_AGNOSTIC .op_cli_FA
     AND.W R2, R2, #3
     UBFX R3, R11, #12, #2
     CMP R2, R3
-    BHI.W .raise_gp_fault
+    BHI.W L(PM_PRIV_GP)
 L(OP_CLI_FA_OK):
     BIC.W R11, R11, #512
     B.W .fetch_decode_loop
@@ -3269,7 +3286,7 @@ OP_AGNOSTIC .op_sti_FB
     AND.W R2, R2, #3
     UBFX R3, R11, #12, #2
     CMP R2, R3
-    BHI.W .raise_gp_fault
+    BHI.W L(PM_PRIV_GP)
 L(OP_STI_FB_OK):
     /* THE STI SHADOW. Like a load of SS, STI holds interrupts off until the
        instruction after it has run, so `STI / IRETD` and `STI / HLT` cannot be
@@ -3908,14 +3925,20 @@ L(SET_SREG_PMODE):
     STR.W R12, [R8, #CPU_PIT_COUNTER]
 2:  POP {R0-R3, R12, PC}
 1:  POP {R0-R3, R12, LR}
-    MOV.W R0, #X86_EXIT_GPF
-    STR.W R0, [R8, #CPU_EXIT_REASON]
-    LDR.W R0, [R8, #CPU_PMODE_ERR]
-    STR.W R0, [R8, #CPU_EXIT_INFO]
-    B.W .save_state_and_exit
+    /* A CS load is a far transfer's; RETF / JMP / CALL ptr16:v recorded where
+       to restart, so the fault is DELIVERED (Borland's RTM loads code
+       segments from its #NP handler). The callers' pushes are dropped by
+       .pm_fault_resume, which reloads the host SP. */
+    CMP.W R4, #1
+    BNE.W L(PMODE_EXIT_GPF)
+    B.W .pm_far_fault
 
 /* MOV Sreg, Ew (8E). The source is always 16 bits regardless of operand size. */
 OP_AGNOSTIC .op_mov_seg_Ew_8E
+    LDR.W R12, [R8, #CPU_CODE_K]   @ restart point for a delivered pmode
+    SUB.W R12, R10, R12            @ fault (x86_pmode_mov_sreg): LINEAR, one
+    STR.W R12, [R8, #CPU_SREG_IP]  @ past the opcode, and whether an
+    STR.W R6, [R8, #CPU_SREG_R6]   @ override preceded it
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(MOV_SREG_MEM)
@@ -3934,10 +3957,26 @@ L(MOV_SREG_MEM):
     LDRH R5, [R3, #0]
 L(MOV_SREG_SET):
     UBFX R4, R1, #3, #3
+    LDR.W R12, [R8, #CPU_CR0]
+    TST.W R12, #1
+    BNE.N L(MOV_SREG_PM)
     PUSH {LR}
     BL L(SET_SREG)
     POP {LR}
     B.W .fetch_decode_loop
+/* Protected mode: a fault on the selector is DELIVERED (x86_pmode_mov_sreg)
+   rather than ending the guest. Same SS shadow as L(SET_SREG_PMODE). */
+L(MOV_SREG_PM):
+    PF_TO_R11 R3
+    STR.W R11, [R8, #EFLAGS_OFFSET]
+    MOV R0, R8
+    MOV R1, R4
+    UXTH R2, R5
+    BL x86_pmode_mov_sreg
+    CMP R0, #1
+    BLO.W .fetch_decode_loop           @ 0: loaded
+    BHI.W L(PMODE_EXIT_GPF)            @ >1: undeliverable, exit
+    B.W .pm_fault_resume             @ 1: delivered
 
 /* MOV Ew, Sreg (8C). Always a 16-bit store. */
 OP_AGNOSTIC .op_mov_Ew_seg_8C
@@ -3970,10 +4009,22 @@ L(MOV_EW_SREG_MEM):
    The selector is always 16 bits; the offset follows the operand size. */
 OP .op_les_C4
     MOV.W R0, #0                   @ ES
+    SUB.W R12, R10, #1             @ the opcode: restart point if the load faults
     B.N L(LOAD_FAR_PTR)
 OP .op_lds_C5
     MOV.W R0, #3                   @ DS
+    SUB.W R12, R10, #1
+/* R12 = host pointer of the opcode (0F B2/B4/B5 pass it two back), stored
+   LINEAR with R6 for x86_pmode_mov_sreg, which DELIVERS a protected-mode load fault with
+   EIP on the instruction. The selector is therefore loaded BEFORE Gv is
+   written: a faulting LES leaves every register as it was, as the CPU does,
+   so the restart (`les bx,[bx]` included) reads the same far pointer. */
 L(LOAD_FAR_PTR):
+    LDR.W R3, [R8, #CPU_CODE_K]    @ host -> LINEAR: the operand's pager
+    SUB.W R12, R12, R3             @ fault may re-point code_k
+    ADD.W R12, R12, #1             @ (one past the opcode, as MOV Sreg)
+    STR.W R12, [R8, #CPU_SREG_IP]
+    STR.W R6, [R8, #CPU_SREG_R6]
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BHS.W .exit_loop               @ a register source is #UD for these
@@ -3993,14 +4044,30 @@ L(LOAD_FAR_PTR):
     MEM_TRAP_R R3
     LDRH R5, [R3, #0]              @ selector, always 16 bits
     POP {R0, R1}
+    PUSH {R1, R4}                  @ ModRM and offset, across the load
+    MOV R4, R0
+    LDR.W R12, [R8, #CPU_CR0]
+    TST.W R12, #1
+    BNE.N 3f
+    PUSH {LR}
+    BL L(SET_SREG)
+    POP {LR}
+    B.N 4f
+3:  PF_TO_R11 R3
+    STR.W R11, [R8, #EFLAGS_OFFSET]
+    MOV R0, R8
+    MOV R1, R4
+    UXTH R2, R5
+    BL x86_pmode_mov_sreg
+    CMP R0, #1
+    BLO.N 4f                           @ 0: loaded
+    BHI.W L(PMODE_EXIT_GPF)            @ >1: undeliverable, exit
+    B.W .pm_fault_resume             @ 1: delivered, Gv untouched
+4:  POP {R1, R4}
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
     REGS_BIAS R3
     STREG_V R4, R3                 @ Gv <- offset
-    MOV R4, R0
-    PUSH {LR}
-    BL L(SET_SREG)
-    POP {LR}
     B.W .fetch_decode_loop
 
 /* PUSH/POP Sreg. The stack slot is operand-size wide, but a segment register
@@ -4060,12 +4127,9 @@ L(POP_SREG_PM):
     CMP R0, #1
     BLO.W .fetch_decode_loop           @ 0: loaded
     BHI.N 2f                           @ >1: undeliverable, exit
-    LDR.W R11, [R8, #EFLAGS_OFFSET]    @ 1: the fault was delivered
-    PF_FROM_R11 R3
-    LDR.W R10, [R8, #EIP_OFFSET]
-    LDR.W R3, [R8, #SEG_CS_BASE]
-    ADD.W R10, R10, R3
-    B.W .fetch_new_eip
+    /* 1: the fault was delivered. Shared by every delivered fault -- MOV
+       Sreg, the privileged one-byte instructions -- not only this one. */
+    B.W .pm_fault_resume              @ shared by every delivered fault
 2:  MOV.W R0, #X86_EXIT_GPF
     STR.W R0, [R8, #CPU_EXIT_REASON]
     LDR.W R0, [R8, #CPU_PMODE_ERR]
@@ -4081,6 +4145,7 @@ OP .op_jmp_far_EA
 OP .op_call_far_9A
     MOV.W R0, #1
 L(FAR_IMM):
+    BL .far_mark_sub               @ restart state for a pmode CS fault
     FETCH_V R4                    @ new offset
     LDRH R5, [R10], #2              @ new selector
     EIP_LIN R3
@@ -4402,6 +4467,8 @@ L(GRP5_FAR_ENTRY):
        instructions on every far CALL in ScalePost. Only the selector, OPSZ
        further on, still has to be fetched. */
     MOV R4, R3                     @ new IP/EIP, operand-size wide
+    MOV.W R12, #0                  @ no restart point: a CS fault here exits
+    STR.W R12, [R8, #CPU_SREG_IP]
     ADD.W R7, R7, #OPSZ
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12

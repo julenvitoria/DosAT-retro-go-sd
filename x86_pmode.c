@@ -73,7 +73,9 @@
  * protected-mode path needs (DPMI first among them), and it is deliberately
  * narrow -- the walk and the loads, with every check tested. Far transfers,
  * call gates, IRET across privilege and paging are NOT here and each needs its
- * own step and its own proof.
+ * own step and its own proof. (2026-12-11: interrupt entry into an inner
+ * ring and IRET to an outer one ARE now here -- Borland's DPMI16BI runs its
+ * client at ring 3. Call gates and RETF across rings are still not.)
  *
  * THREE PLACES WE ARE DELIBERATELY STRICTER THAN DOSBox-X, each because
  * DOSBox-X is loose there rather than because it disagrees:
@@ -726,8 +728,76 @@ static int read_gate(X86CPUState *cpu, uint32_t vec, uint32_t soft,
     return 0;
 }
 
+#define EX_TS 10
+
 /*
- * DELIVER an interrupt through the IDT. SAME PRIVILEGE ONLY.
+ * The inner ring's stack, from the TSS: SS0:SP0 for ring 0, SS1:SP1 for ring 1
+ * and so on. A 286 TSS (type 1/3) holds 16-bit SP:SS pairs from offset 2, a
+ * 386 TSS (type 9/B) 32-bit ESP and a 16-bit SS from offset 4. The TSS TYPE is
+ * re-read from the GDT rather than cached at LTR: it is two cold reads on a
+ * path that already walks the IDT, and a cache is one more thing to keep
+ * honest. Any failure is #TS with the TSS selector -- the fault a real CPU
+ * raises when the table it needs is not there.
+ */
+static int tss_stack(X86CPUState *cpu, uint32_t dpl, uint32_t *ss,
+                     uint32_t *esp)
+{
+    uint32_t w1, w2, type;
+    uint8_t b[6];
+
+    if (SEL_IS_NULL(cpu->tr_sel) || read_desc_raw(cpu, cpu->tr_sel, &w1, &w2))
+        return fault(cpu, EX_TS, SEL_ERR(cpu->tr_sel));
+    type = X86_DESC_TYPE(desc_flags(w2));
+    if (type & 0x8u) {                          /* 386 TSS */
+        uint32_t off = 4u + 8u * dpl;
+        if (off + 5u > cpu->tr_limit
+            || x86_guest_copy_out(b, cpu->tr_base + off, 6) != 6)
+            return fault(cpu, EX_TS, SEL_ERR(cpu->tr_sel));
+        *esp = (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
+               ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+        *ss = (uint32_t)b[4] | ((uint32_t)b[5] << 8);
+    } else {                                    /* 286 TSS */
+        uint32_t off = 2u + 4u * dpl;
+        if (off + 3u > cpu->tr_limit
+            || x86_guest_copy_out(b, cpu->tr_base + off, 4) != 4)
+            return fault(cpu, EX_TS, SEL_ERR(cpu->tr_sel));
+        *esp = (uint32_t)b[0] | ((uint32_t)b[1] << 8);
+        *ss = (uint32_t)b[2] | ((uint32_t)b[3] << 8);
+    }
+    return 0;
+}
+
+/*
+ * A stack selector good enough for ring `rpl`: RPL and DPL both equal to it, a
+ * writable data segment, present. The rule MOV SS applies against CPL, checked
+ * here against the ring being ENTERED -- before anything is committed, so a bad
+ * one faults with the machine untouched. `vec` is the fault a bad selector
+ * raises: #TS on the way in (a TSS field), #GP on the way out (a popped one).
+ */
+static int ss_ok_for(X86CPUState *cpu, uint32_t sel, uint32_t rpl, uint32_t vec)
+{
+    uint32_t w1, w2, f, t;
+
+    if (SEL_IS_NULL(sel) || (sel & 3u) != rpl)
+        return fault(cpu, vec, SEL_ERR(sel));
+    if (read_desc_raw(cpu, sel, &w1, &w2))
+        return fault(cpu, vec, SEL_ERR(sel));
+    f = desc_flags(w2);
+    t = X86_DESC_TYPE(f);
+    if (!(f & X86_DESC_S_FLAG) || (t & X86_TYPE_CODE) || !(t & X86_TYPE_WRITABLE)
+        || X86_DESC_DPL(f) != rpl)
+        return fault(cpu, vec, SEL_ERR(sel));
+    if (!(f & X86_DESC_P_FLAG))
+        return fault(cpu, EX_SS, SEL_ERR(sel));
+    return 0;
+}
+
+volatile uint32_t x86_pmode_ring_in;    /* interrupts that entered an inner ring */
+volatile uint32_t x86_pmode_ring_out;   /* IRETs that returned to an outer ring */
+
+/*
+ * DELIVER an interrupt through the IDT, at the same privilege or into an
+ * inner ring (the TSS stack switch, tss_stack).
  *
  * On entry cpu->eip is the EIP the frame must carry -- the assembly syncs it,
  * because R10 is LINEAR and the frame wants the segment offset -- and
@@ -743,11 +813,10 @@ static int read_gate(X86CPUState *cpu, uint32_t vec, uint32_t soft,
  * CS descriptor's carry a selector, so a wrong sequence produces a plausible
  * number pointing at the wrong table.
  *
- * A PRIVILEGE CHANGE IS REFUSED, NOT ATTEMPTED. cs_dpl < cpl is the inner-level
- * gate: it needs the TSS's SS0/ESP0, a stack switch and two more words in the
- * frame (src/cpu/cpu.cpp:1370-1428). None of that is built, so it comes back
- * as #GP with the gate's selector rather than being silently delivered onto
- * the caller's stack. If a title ever reaches it, the exit says so by name.
+ * cs_dpl < cpl is the inner-level gate: the TSS's SS:ESP for that ring, a
+ * stack switch and two more words in the frame (src/cpu/cpu.cpp:1370-1428).
+ * Built 2026-12-11 for Borland's DPMI16BI, which runs its clients at ring 3;
+ * x86_pmode_ring_in counts the deliveries. A task gate is still refused.
  */
 int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
                        uint32_t err)
@@ -827,16 +896,51 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
     if (cdpl > cpl)
         return fault(cpu, EX_GP, SEL_ERR(gsel) + (soft ? 0u : 1u));
 
-    /* SAME PRIVILEGE ONLY. A NON-CONFORMING code segment at a lower DPL is the
-       inner-level gate and needs the TSS stack switch; it is refused rather
-       than delivered onto a stack that was never switched. A CONFORMING
-       segment never changes ring, so it is the same-privilege case whatever
-       its DPL (src/cpu/cpu.cpp:1433-1441). */
-    if (cdpl < cpl && !(ctype & X86_TYPE_CODE_CONF))
-        return fault(cpu, EX_GP, SEL_ERR(gsel) + (soft ? 0u : 1u));
+    /* A NON-CONFORMING code segment at a lower DPL is the INNER-LEVEL gate:
+       the handler runs on the inner ring's own stack, taken from the TSS, and
+       the frame carries the interrupted SS:ESP above the usual three words. A
+       CONFORMING segment never changes ring, so it is the same-privilege case
+       whatever its DPL (src/cpu/cpu.cpp:1433-1441). Borland's 286 DPMI host
+       (DPMI16BI, under RTM) runs its clients at ring 3, and every interrupt
+       they take -- the timer, INT 31h, a fault -- comes through here. */
+    uint32_t inner = cdpl < cpl && !(ctype & X86_TYPE_CODE_CONF);
 
     if (!(cflags & X86_DESC_P_FLAG))
         return fault(cpu, EX_NP, SEL_ERR(gsel) + (soft ? 0u : 1u));
+
+    width = NEGCTL(15) ? 2u : (GATE_IS_32(gtype) ? 4u : 2u);
+
+    if (inner) {
+        uint32_t nss, nesp, o_ss = cpu->segs[X86_CPU_SEG_SS].sel;
+        uint32_t o_esp = cpu->regs[4], o_cpl = cpu->cpl;
+        X86CPUSeg o_ssc = cpu->segs[X86_CPU_SEG_SS];
+        uint32_t o_wrap = cpu->sp_wrap;
+
+        rc = tss_stack(cpu, cdpl, &nss, &nesp);
+        if (rc)
+            return rc;
+        rc = ss_ok_for(cpu, nss, cdpl, EX_TS);
+        if (rc)
+            return rc;
+        /* ---- COMMIT POINT (inner) -------------------------------------- */
+        cpu->cpl = cdpl;                /* SS's rule is RPL == DPL == CPL */
+        rc = x86_pmode_load_seg(cpu, X86_CPU_SEG_SS, nss);
+        if (rc) {
+            cpu->cpl = o_cpl;
+            return rc;
+        }
+        cpu->regs[4] = (cpu->segs[X86_CPU_SEG_SS].flags & X86_DESC_D_FLAG)
+                       ? nesp : ((o_esp & 0xFFFF0000u) | (nesp & 0xFFFFu));
+        if (stack_push(cpu, o_ss, width) || stack_push(cpu, o_esp, width)) {
+            cpu->cpl = o_cpl;
+            cpu->segs[X86_CPU_SEG_SS] = o_ssc;
+            cpu->sp_wrap = o_wrap;
+            cpu->regs[4] = o_esp;
+            return EX_SS;
+        }
+        cpl = cdpl;
+        x86_pmode_ring_in++;
+    }
 
     /* ---- COMMIT POINT ----------------------------------------------------
      * Everything above faults with nothing changed. From here the frame is
@@ -847,8 +951,6 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
      * segment reached through a 386 trap gate gets a 32-bit frame, and its
      * IRET -- which reads the OPERAND size -- is then the guest's problem to
      * get right, exactly as it is on silicon. */
-    width = NEGCTL(15) ? 2u : (GATE_IS_32(gtype) ? 4u : 2u);
-
     rc = stack_push(cpu, cpu->eflags, width);
     if (rc)
         return rc;
@@ -892,7 +994,7 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
 }
 
 /*
- * IRET in protected mode, SAME PRIVILEGE.
+ * IRET in protected mode, to the same ring or an outer one.
  *
  * Task 1 is useless without this: an interrupt that is delivered and never
  * returned from has moved the hang, not fixed it. It is a SEPARATE COMMIT for
@@ -904,10 +1006,24 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
  * gate's and on the way OUT is the instruction's; a guest that mismatches them
  * is wrong on silicon too, and emulating that faithfully is the point.
  *
- * NOT BUILT, and refused rather than approximated: a return to an OUTER ring
- * (n_cs_rpl > cpl), which pops SS:ESP as well and needs the privilege-change
- * lane, and a return to V86 mode. Both come back as #GP.
+ * A return to an OUTER ring (n_cs_rpl > cpl) pops SS:ESP as well, loads them
+ * for the new ring and nulls any data register that ring may not hold
+ * (x86_pmode_ring_out). A return to V86 mode is NOT BUILT and is #GP.
  */
+
+/* Deliver a restartable fault through the IDT. When the guest has no usable
+   gate for it the delivery itself faults; the guest then ends, and it must be
+   reported as the ORIGINAL fault -- vector and error code -- not as the IDT
+   fault that delivering it raised (tests/test_pmode.py arms D-H). */
+static int deliver_or_report(X86CPUState *cpu, uint32_t vec, uint32_t err)
+{
+    if (!x86_pmode_int_gate(cpu, vec, X86_INT_HAS_ERROR, err))
+        return 1;
+    cpu->pmode_excp = vec;
+    cpu->pmode_err = err;
+    return 2;
+}
+
 /*
  * POP Sreg in protected mode, whole: the pop, the descriptor load, and -- on a
  * descriptor fault -- DELIVERY of that fault through the IDT instead of ending
@@ -947,7 +1063,100 @@ int x86_pmode_pop_sreg(X86CPUState *cpu, uint32_t seg, uint32_t width,
     if (vec != EX_GP && vec != EX_NP && vec != EX_SS)
         return 2;
     x86_pmode_seg_faults_delivered++;
-    return x86_pmode_int_gate(cpu, vec, X86_INT_HAS_ERROR, err) ? 2 : 1;
+    return deliver_or_report(cpu, vec, err);
+}
+
+/*
+ * MOV Sreg in protected mode, whole: the load, and on a descriptor fault the
+ * DELIVERY of that fault through the IDT with EIP on the instruction -- what
+ * x86_pmode_pop_sreg does for POP. Before this a MOV Sreg fault ended the
+ * guest, which is wrong on silicon and fatal under Borland's RTM: its own code
+ * runs in protected mode with REAL-MODE paragraphs still in its far-function
+ * prologues (`mov ax,135Fh / ... / mov ds,ax`, the MZ relocation of 0DD7h),
+ * and its #GP handler turns each into a selector on first use and restarts.
+ * Also LES/LDS/LSS/LFS/LGS (L(LOAD_FAR_PTR)), which Borland's RTM faults on
+ * by design: it hands out NOT-PRESENT selectors and loads each segment from
+ * its #NP handler on first use. The restart point is the LINEAR address one
+ * past the opcode the handler stored (linear, because a pager fault in the
+ * operand fetch can move the code frame and re-point code_k), less the
+ * opcode, less a segment override if one was in force (R6 != R8 at entry). A 66/67 prefix would restart one byte late; no code seen has one.
+ * Returns 0 loaded, 1 fault delivered (resume at cpu->eip), 2 exit.
+ */
+volatile uint32_t x86_pmode_sreg_faults_delivered;
+X86_UC_TEXT(x86_pmode_mov_sreg)
+int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel)
+{
+    uint32_t vec, err, start;
+
+    if (!x86_pmode_load_seg(cpu, seg, sel & 0xFFFFu)) {
+        /* The SS interrupt shadow, as L(SET_SREG_PMODE) does it. */
+        if (seg == X86_CPU_SEG_SS && cpu->pit_counter == 1u)
+            cpu->pit_counter = 2u;
+        return 0;
+    }
+    vec = cpu->pmode_excp;
+    err = cpu->pmode_err;
+    if (vec != EX_GP && vec != EX_NP && vec != EX_SS)
+        return 2;
+    start = cpu->sreg_ip - 1u - (cpu->sreg_r6 != (uint32_t)(uintptr_t)cpu ? 1u : 0u);
+    cpu->eip = start - cpu->segs[X86_CPU_SEG_CS].base;
+    if (!(cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
+        cpu->eip &= 0xFFFFu;
+    x86_pmode_sreg_faults_delivered++;
+    return deliver_or_report(cpu, vec, err);
+}
+
+/*
+ * A far transfer's CS load faulted (L(SET_SREG_PMODE), CS): put ESP back to
+ * what it was before the RETF popped or the CALL pushed, EIP on the opcode,
+ * and deliver -- the CPU's own restartable fault. Borland's RTM marks the
+ * application's code segments NOT PRESENT and loads each from its #NP handler
+ * on the first far transfer into it; ending the guest there stopped Jazz
+ * Jackrabbit on its own entry point. FF /3 and /5 record no restart point
+ * (sreg_ip = 0) and still exit. Returns 1 delivered, 2 exit.
+ */
+volatile uint32_t x86_pmode_far_faults_delivered;
+X86_UC_TEXT(x86_pmode_far_fault)
+int x86_pmode_far_fault(X86CPUState *cpu)
+{
+    uint32_t vec = cpu->pmode_excp, err = cpu->pmode_err, ip = cpu->sreg_ip;
+
+    if (!ip || (vec != EX_GP && vec != EX_NP && vec != EX_SS))
+        return 2;
+    cpu->sreg_ip = 0;
+    cpu->regs[4] = cpu->sreg_esp;
+    cpu->eip = ip - cpu->segs[X86_CPU_SEG_CS].base;
+    if (!(cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
+        cpu->eip &= 0xFFFFu;
+    x86_pmode_far_faults_delivered++;
+    return deliver_or_report(cpu, vec, err);
+}
+
+/*
+ * #GP(0) on a ONE-BYTE privileged instruction -- HLT, CLI, STI -- executed
+ * above the ring that may: DELIVERED through the IDT with EIP on the
+ * instruction, as the CPU does, instead of ending the guest.
+ *
+ * This is not an error path for a DPMI host, it is its calling convention:
+ * Borland's DPMI16BI hands its ring-3 client entry points that are a bare HLT
+ * followed by data words, and its #GP handler reads CS:EIP, finds the F4 and
+ * dispatches on the words after it. Under DOS/4GW everything runs at ring 0,
+ * so nothing reached this before.
+ * `lin_after` is the linear EIP past the opcode (EIP_GET). A prefixed HLT
+ * would restart one byte late; no code we have seen prefixes one.
+ * Returns 1 delivered (resume at cpu->eip), 2 undeliverable.
+ */
+volatile uint32_t x86_pmode_priv_gp;
+X86_UC_TEXT(x86_pmode_priv_fault)
+int x86_pmode_priv_fault(X86CPUState *cpu, uint32_t lin_after)
+{
+    cpu->eip = lin_after - 1u - cpu->segs[X86_CPU_SEG_CS].base;
+    if (!(cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
+        cpu->eip &= 0xFFFFu;
+    cpu->pmode_excp = EX_GP;
+    cpu->pmode_err = 0;
+    x86_pmode_priv_gp++;
+    return deliver_or_report(cpu, EX_GP, 0);
 }
 
 int x86_pmode_iret(X86CPUState *cpu, uint32_t op32)
@@ -999,12 +1208,25 @@ int x86_pmode_iret(X86CPUState *cpu, uint32_t op32)
         cpu->regs[4] = saved_esp;
         return fault(cpu, EX_GP, SEL_ERR(n_cs));
     }
-    /* An OUTER-ring return pops SS:ESP as well and is the privilege-change
-       lane, which is not built. Refused with the selector rather than
-       returned onto a stack that was never switched. */
+    /* An OUTER-ring return pops SS:ESP as well: the frame an inner-level
+       interrupt built (x86_pmode_int_gate), or the one a DPMI host builds by
+       hand to start its ring-3 client. The SS is checked here, against the
+       ring being RETURNED TO, before anything is committed. */
+    uint32_t n_esp = 0, n_ss = 0;
     if (rpl > cpl) {
-        cpu->regs[4] = saved_esp;
-        return fault(cpu, EX_GP, SEL_ERR(n_cs));
+        rc = stack_pop(cpu, &n_esp, width);
+        if (!rc)
+            rc = stack_pop(cpu, &n_ss, width);
+        if (rc) {
+            cpu->regs[4] = saved_esp;
+            return rc;
+        }
+        n_ss &= 0xFFFFu;
+        rc = ss_ok_for(cpu, n_ss, rpl, EX_GP);
+        if (rc) {
+            cpu->regs[4] = saved_esp;
+            return rc;
+        }
     }
 
     rc = read_desc(cpu, n_cs, &w1, &w2);
@@ -1063,6 +1285,37 @@ int x86_pmode_iret(X86CPUState *cpu, uint32_t op32)
     }
     cpu->eflags = ((cpu->eflags & ~mask) | (n_flags & mask) | FLAGS_FIXED)
                   & ~FLAG_VM;
+
+    if (rpl > cpl) {
+        /* CPL is already the outer ring (the CS load set it), which is the
+           ring SS was checked against above. */
+        rc = x86_pmode_load_seg(cpu, X86_CPU_SEG_SS, n_ss);
+        if (rc)
+            return rc;
+        if (cpu->segs[X86_CPU_SEG_SS].flags & X86_DESC_D_FLAG)
+            cpu->regs[4] = n_esp;
+        else
+            cpu->regs[4] = (cpu->regs[4] & 0xFFFF0000u) | (n_esp & 0xFFFFu);
+        /* A data register the outer ring may not use is NULLED, so ring 3
+           cannot keep a ring-0 selector the handler left loaded: a data or
+           non-conforming code segment with DPL below the new CPL. */
+        static const uint8_t dsegs[4] = { 0, 3, 4, 5 };   /* ES DS FS GS */
+        for (unsigned i = 0; i < 4; i++) {
+            X86CPUSeg *d = &cpu->segs[dsegs[i]];
+            uint32_t df = d->flags, dt = X86_DESC_TYPE(df);
+            if (!(df & X86_DESC_P_FLAG))
+                continue;
+            if ((dt & X86_TYPE_CODE) && (dt & X86_TYPE_CODE_CONF))
+                continue;
+            if (X86_DESC_DPL(df) < rpl) {
+                d->sel = 0;
+                d->base = 0;
+                d->limit = 0;
+                d->flags = 0;
+            }
+        }
+        x86_pmode_ring_out++;
+    }
 
     x86_pmode_irets++;
     EVR('I', cpu->segs[X86_CPU_SEG_CS].sel, cpu->eip | (cpu->eflags & 0x200u ? 0x80000000u : 0));

@@ -1495,6 +1495,49 @@ x86_cpu_interp_asm:
     STR R0, [R8, #CPU_EXIT_REASON]
     B .save_state_and_exit
 
+.far_mark_sub:
+    /* The restart state of a far transfer (RETF, RETF imm16, JMP/CALL
+       ptr16:v), recorded before it pops or pushes: the opcode's LINEAR
+       address and ESP. Read only if its CS load faults (x86_pmode_far_fault). Once,
+       not per operand-size pass: ITCM is full. */
+    LDR.W R12, [R8, #CPU_CODE_K]   @ LINEAR, not the host pointer: a pager
+    SUB.W R12, R10, R12            @ fault in the CALL's own push can move
+    SUB.W R12, R12, #1             @ the code frame and re-point code_k
+    STR.W R12, [R8, #CPU_SREG_IP]
+    LDR.W R12, [R8, #REG_ESP]
+    STR.W R12, [R8, #CPU_SREG_ESP]
+    BX LR
+
+/* A far transfer's CS load faulted in protected mode: deliver it, or exit. */
+.pm_far_fault:
+    PF_TO_R11 R3
+    STR.W R11, [R8, #EFLAGS_OFFSET]
+    MOV R0, R8
+    BL x86_pmode_far_fault
+    CMP R0, #1
+    BNE.N .raise_gp_from_pmode_err
+    /* FALL THROUGH */
+
+/* Every protected-mode fault the interpreter DELIVERED (POP/MOV Sreg, LES
+   and kin, far transfers, the privileged one-byte instructions) resumes here:
+   the host SP back to the prologue's (the handler may have been deep in its
+   own pushes), the flags and EIP the gate walk left, and a fresh fold. */
+.pm_fault_resume:
+    LDR.W SP, [R8, #CPU_HOST_SP]
+    LDR.W R11, [R8, #EFLAGS_OFFSET]
+    PF_FROM_R11 R3
+    LDR.W R10, [R8, #EIP_OFFSET]
+    LDR.W R3, [R8, #SEG_CS_BASE]
+    ADD.W R10, R10, R3
+    B.W .fetch_new_eip
+
+.raise_gp_from_pmode_err:
+    MOV.W R0, #X86_EXIT_GPF
+    STR.W R0, [R8, #CPU_EXIT_REASON]
+    LDR.W R0, [R8, #CPU_PMODE_ERR]
+    STR.W R0, [R8, #CPU_EXIT_INFO]
+    B .save_state_and_exit
+
 .raise_gp_fault:
     MOV R0, #X86_EXIT_GPF
     STR R0, [R8, #CPU_EXIT_REASON]

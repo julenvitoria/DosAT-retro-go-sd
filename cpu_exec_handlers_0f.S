@@ -1514,13 +1514,16 @@ OP .op_0f_pop_gs_A9
  * stack. We do not model that inhibit -- `MOV SS,x` does not either, and it is
  * the same known gap (docs/07), not a new one. */
 OP .op_0f_lss_B2
-    MOV.W R0, #2                   @ SS
+    MOV.W R0, #2
+    SUB.W R12, R10, #2             @ 0F xx: the restart point                   @ SS
     B.W L(LOAD_FAR_PTR)
 OP .op_0f_lfs_B4
-    MOV.W R0, #4                   @ FS
+    MOV.W R0, #4
+    SUB.W R12, R10, #2             @ 0F xx: the restart point                   @ FS
     B.W L(LOAD_FAR_PTR)
 OP .op_0f_lgs_B5
-    MOV.W R0, #5                   @ GS
+    MOV.W R0, #5
+    SUB.W R12, R10, #2             @ 0F xx: the restart point                   @ GS
     B.W L(LOAD_FAR_PTR)
 
 #ifndef USE_16_BIT

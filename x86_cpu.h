@@ -280,6 +280,18 @@ struct X86CPUState {
        hook's own leaf would have made exactly those stores. At the END of
        the struct: nothing before it moves. */
     uint32_t vga_fast[5];
+    /* The restart point of MOV Sreg and LES/LDS/LSS/LFS/LGS: the LINEAR
+       address one past the opcode and R6 as the handler found it, so a protected-mode load
+       fault can be DELIVERED with EIP on the instruction (and on a segment
+       override prefix before it) -- see x86_pmode_mov_sreg. Two stores in the
+       handler; nothing on any other path. At the END: nothing before moves. */
+    uint32_t sreg_ip;
+    uint32_t sreg_r6;
+    /* The far transfers' restart state (RETF, RETF imm16, JMP/CALL ptr16:v):
+       ESP before the instruction popped or pushed anything. sreg_ip doubles
+       as their marker -- 0 for a far transfer that did not record one (FF /3
+       /5), whose fault still exits. See x86_pmode_far_fault. */
+    uint32_t sreg_esp;
 };
 typedef struct X86CPUState X86CPUState;
 #define X86_SP_WRAP_16 0xFFFF0000u
@@ -948,6 +960,9 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
                        uint32_t err);
 /* `op32` is the INSTRUCTION's operand size, not the gate's. */
 int x86_pmode_iret(X86CPUState *cpu, uint32_t op32);
+int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel);
+int x86_pmode_far_fault(X86CPUState *cpu);
+int x86_pmode_priv_fault(X86CPUState *cpu, uint32_t lin_after);
 int x86_pmode_pop_sreg(X86CPUState *cpu, uint32_t seg, uint32_t width,
                        uint32_t lin_after);
 extern volatile uint32_t x86_pmode_gates;      /* gates delivered            */
