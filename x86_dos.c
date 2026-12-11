@@ -194,6 +194,70 @@ static void mcb_shrink_to(uint16_t seg, mcb_t *m, uint16_t paras)
  * passes them, and tracking the largest while it goes, gets the same answers
  * for a third of the reads and no extra state.
  */
+/* INT 21h AH=58h's allocation strategy, low two bits: 0 first fit, 1 best
+   fit, 2 LAST fit. Only AH=48h honours it -- DOS's own allocations (EXEC, the
+   environment) are first fit whatever a program set, and so are ours.
+ *
+ * Last fit is not cosmetic. Borland's RTM (Jazz Jackrabbit's DOS extender)
+ * shrinks its block to the end of its resident part, sets strategy 2 and asks
+ * for the DPMI host's private data -- expecting it from the TOP of memory,
+ * because the paragraphs it just gave up still hold the module headers
+ * (KERNEL, USER) it copies to extended memory moments later. First fit put
+ * DPMI16BI's data right on top of them; the copy came out zeros, RTM patched
+ * none of its far-function prologues, and the first one faulted on a
+ * real-mode paragraph in DS (#GP 135Ch, "Unhandled exception"). */
+static uint16_t dos_strategy;
+
+static uint16_t mcb_alloc_fit(uint16_t paras, uint16_t owner, uint16_t *largest,
+                              unsigned fit)
+{
+    uint16_t seg = ARENA_FIRST_MCB, best = 0, pick = 0, pick_size = 0;
+    mcb_t m, n;
+    while (mcb_read(seg, &m)) {
+        while (m.owner == MCB_FREE && m.type != MCB_LAST &&
+               mcb_read((uint16_t)(seg + m.size + 1u), &n) &&
+               n.owner == MCB_FREE) {
+            m.size = (uint16_t)(m.size + n.size + 1u);
+            m.type = n.type;
+            mcb_write(seg, &m);
+        }
+        if (m.owner == MCB_FREE) {
+            if (m.size > best)
+                best = m.size;
+            if (m.size >= paras && (fit == 2u || !pick || m.size < pick_size)) {
+                pick = seg;
+                pick_size = m.size;
+            }
+        }
+        if (m.type == MCB_LAST)
+            break;
+        seg = (uint16_t)(seg + m.size + 1u);
+    }
+    if (!pick || !mcb_read(pick, &m)) {
+        if (largest)
+            *largest = best;
+        return 0;
+    }
+    if (fit == 2u && m.size > paras + 1u) {
+        /* From the top: the free block keeps the bottom, a new header goes
+           just under the allocated paragraphs and inherits the chain type. */
+        uint16_t top = (uint16_t)(pick + m.size - paras);
+        mcb_t t;
+        t.type = m.type;
+        t.owner = owner;
+        t.size = paras;
+        mcb_write(top, &t);
+        m.type = MCB_MEMBER;
+        m.size = (uint16_t)(m.size - paras - 1u);
+        mcb_write(pick, &m);
+        return (uint16_t)(top + 1u);
+    }
+    mcb_shrink_to(pick, &m, paras);
+    m.owner = owner;
+    mcb_write(pick, &m);
+    return (uint16_t)(pick + 1u);
+}
+
 static uint16_t mcb_alloc(uint16_t paras, uint16_t owner, uint16_t *largest)
 {
     if (owner == MCB_FREE)
@@ -1327,6 +1391,7 @@ int x86_dos_exec(const char *path, const char *cmdline)
      * A failure is not fatal: an environment is optional under DOS and a
      * program with none behaves exactly as it did before this.
      */
+    dos_strategy = 0;               /* a new machine starts at first fit */
     x86_dos_env_seg = dos_env_build(path, MCB_OWNER_DOS);
 
     if (dos_load_mz(path, cmdline, n, psp_guess, (uint16_t)x86_dos_env_seg,
@@ -1541,6 +1606,7 @@ static int dos_terminate(uint16_t code, int keep)
 int x86_dos_exec_next(const char *path, const char *cmdline)
 {
     dos_prog_t p;
+    dos_strategy = 0;
     x86_dos_env_seg = dos_env_build(path, MCB_OWNER_DOS);
     if (dos_load_mz(path, cmdline, (unsigned)strlen(cmdline), 0,
                     (uint16_t)x86_dos_env_seg, NULL, &p) != 0)
@@ -3040,7 +3106,10 @@ static int dos_int21_dispatch(uint8_t func)
     /* ---- memory ---------------------------------------------------- */
     case 0x48: {                                /* allocate */
         uint16_t largest = 0;
-        uint16_t seg = mcb_alloc(bx, psp_seg, &largest);
+        uint16_t seg = (dos_strategy & 3u)
+            ? mcb_alloc_fit(bx, psp_seg ? psp_seg : MCB_OWNER_DOS, &largest,
+                            (dos_strategy & 3u) == 1u ? 1u : 2u)
+            : mcb_alloc(bx, psp_seg, &largest);
         if (seg) {
             x86_set_ax(seg);
             ok_clear_cf();
@@ -3069,16 +3138,15 @@ static int dos_int21_dispatch(uint8_t func)
     case 0x58: {                                /* allocation strategy / UMB link */
         /* Frankie Jones 3D (DJGPP + CWSDPMI) asks this as it starts; the
            invalid-function answer made it quit after 45,000 instructions.
-           There are no upper memory blocks here, so the strategy is only
-           remembered (48h is first fit whatever it says) and the UMB link
-           reads back "not linked" -- exactly a DOS 5 without DOS=UMB.
+           There are no upper memory blocks here; the strategy is honoured
+           by 48h (see dos_strategy) and the UMB link reads back "not linked"
+           -- exactly a DOS 5 without DOS=UMB.
            AL=00 get strategy, 01 set (BX), 02 get UMB link, 03 set (BX). */
-        static uint16_t strategy;
         uint8_t al = (uint8_t)cpu_state_ptr->regs[0];
         if (al == 0u) {
-            x86_set_ax(strategy);
+            x86_set_ax(dos_strategy);
         } else if (al == 1u) {
-            strategy = bx;
+            dos_strategy = bx;
         } else if (al == 2u) {
             x86_set_ax(0);                      /* AL = 0: UMBs not linked */
         } else if (al == 3u) {
