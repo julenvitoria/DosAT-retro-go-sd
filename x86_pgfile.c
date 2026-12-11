@@ -16,17 +16,18 @@ volatile uint32_t x86_pgf_slot_reuses = 0;
 volatile uint32_t x86_pgf_slot_full   = 0;
 volatile uint32_t x86_pgf_unpageable  = 0;
 
-/* Sized for the shipping windows: 160 pages of conventional RAM and the 256
-   of EMS backing. x86_pgf_map_init() may narrow it; it may not widen it.
+/* Sized for the shipping windows: 160 pages of conventional RAM, the 256
+   of EMS backing and the HMA's 16. x86_pgf_map_init() may narrow it; it may not widen it.
    The tier-1 harness builds it small -- its .bss is 176 bytes from overflowing
    RAM_EMU and the ring's logic does not depend on either size. */
 #ifndef X86_PGF_MAP_MAX
-#define X86_PGF_MAP_MAX  416u
+#define X86_PGF_MAP_MAX  432u
 #endif
 #define PGF_MAP_MAX  X86_PGF_MAP_MAX
 
 static uint16_t map_slot[PGF_MAP_MAX];
 static uint32_t own_pages, aux_first, aux_pages, map_entries;
+static uint32_t add_first, add_pages;
 static uint8_t  slot_live[(X86_PGF_RING_SLOTS + 7u) / 8u];
 static uint32_t cursor;
 /* The high-water mark of slots ever handed out, so "is this an append or a
@@ -40,14 +41,24 @@ void x86_pgf_map_init(uint32_t op, uint32_t af, uint32_t ap)
            unpageable, which is loud (x86_pgf_unpageable climbs and every
            writeback fails) instead of corrupting the slot next door. */
         own_pages = aux_pages = map_entries = 0;
-        aux_first = 0;
+        aux_first = add_first = add_pages = 0;
         return;
     }
     own_pages = op;
     aux_first = af;
     aux_pages = ap;
+    add_first = add_pages = 0;
     map_entries = op + ap;
     x86_pgf_map_reset();
+}
+
+void x86_pgf_map_add(uint32_t first, uint32_t count)
+{
+    if (add_pages || map_entries + count > PGF_MAP_MAX)
+        return;
+    add_first = first;
+    add_pages = count;
+    map_entries += count;   /* map_reset() already cleared every entry */
 }
 
 void x86_pgf_map_reset(void)
@@ -68,6 +79,8 @@ static uint32_t map_index(uint32_t page)
         return page;
     if (aux_pages && page >= aux_first && page < aux_first + aux_pages)
         return own_pages + (page - aux_first);
+    if (add_pages && page >= add_first && page < add_first + add_pages)
+        return own_pages + aux_pages + (page - add_first);
     return map_entries ? map_entries : 1u;   /* never a valid index */
 }
 

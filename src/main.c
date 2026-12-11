@@ -3412,6 +3412,7 @@ static void guest_reset(void)
        backing-store callback -- the same two windows, and nothing else. */
     x86_pgf_map_init(GUEST_RAM_SIZE / 4096u,
                      X86_EMS_BACK_PAGE, X86_EMS_BACK_PAGES);
+    x86_pgf_map_add(X86_HMA_FIRST_PAGE, X86_HMA_PAGES);   /* see x86_pgfile.h */
     /*
      * The SECOND window: EMS's logical pages, at linear 4 MB.
      *
