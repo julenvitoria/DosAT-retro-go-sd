@@ -17,6 +17,7 @@
 #include "x86_arena.h"
 #include "x86_cpu.h"
 #include "x86_modules.h"
+#include "x86_ems.h"
 
 #ifndef X86_HMA_NEGCTL
 #define X86_HMA_NEGCTL 0        /* see the Makefile; 0 ships */
@@ -1484,6 +1485,14 @@ uint8_t *x86_pager_slack(uint32_t page)
     if (!x86_io.a20_open && page >= X86_HMA_FIRST_PAGE
         && page < X86_HMA_FIRST_PAGE + X86_HMA_PAGES)
         page -= X86_HMA_FIRST_PAGE;
+    /* An EMS window granule shows a backing page's frame: its slack is that
+       page's (x86_ems.c). EMS is an optional module: without its flag the
+       code is guest memory, and calling it hard-faulted Doom at boot. */
+    if (x86_mod_ems) {
+        uint32_t back = x86_ems_frame_back(page);
+        if (back)
+            page = back;
+    }
     if (!pg_flags || page >= X86_PG_PAGES || !(pg_flags[page] & PG_RESIDENT))
         return NULL;
     uint8_t *host = frame_addr(pg_frame[page]);

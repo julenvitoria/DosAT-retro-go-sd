@@ -236,4 +236,7 @@ extern volatile uint32_t x86_ems_pinned_pages;   /* 4 KB pages pinned NOW    */
 extern volatile uint32_t x86_ems_last_err;       /* last AH returned failing */
 extern volatile uint32_t x86_ems_unhandled;      /* last AH we do not have   */
 
+/* Backing guest page of a mapped page-frame granule, 0 if none (x86_seam). */
+uint32_t x86_ems_frame_back(uint32_t page);
+
 #endif /* X86_EMS_H */

@@ -203,6 +203,26 @@ static int ems_map_window(uint32_t w, uint16_t handle, uint16_t lpage,
     return 0;
 }
 
+/* The backing page behind a page-frame granule, or 0 when the granule is not
+   a mapped window. The seam asks: a window granule is not a pager page of its
+   own, so it has no slack -- but the frame it shows does, and that frame's
+   eight bytes past the top belong to nobody exactly as they do for its
+   backing page. X-Wing's 32-bit accesses straddling the 4 KB pieces of its
+   EMS windows were refused 13,652 times in forty seconds without this, and
+   its cutscenes came out broken. */
+uint32_t x86_ems_frame_back(uint32_t page)
+{
+    uint32_t first = X86_EMS_FRAME_LIN >> 12;
+    if (!frame_taken || page < first
+        || page >= first + X86_EMS_WINDOWS * X86_EMS_SUBPAGES)
+        return 0;
+    uint32_t i = page - first, w = i / X86_EMS_SUBPAGES;
+    if (win_lpage[w] == EMS_NO_PAGE)
+        return 0;
+    return X86_EMS_BACK_PAGE + (uint32_t)win_gpage[w] * X86_EMS_SUBPAGES
+           + i % X86_EMS_SUBPAGES;
+}
+
 /* ---- bring-up ----------------------------------------------------------- */
 
 void x86_ems_reset(void)

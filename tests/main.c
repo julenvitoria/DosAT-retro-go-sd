@@ -6503,7 +6503,7 @@ static void xms_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_ems_flag = 0;
-volatile uint32_t ems_r[40];
+volatile uint32_t ems_r[41];
 
 /* All three regions come out of the arena arm's 160 KB (512-672 KB): the arms
    never run at the same time and test_ram has no spare, which is the same
@@ -6758,6 +6758,27 @@ static void ems_test_run(void)
                  && x86_page_is_pinned(X86_EMS_BACK_PAGE + 2)
                  && x86_page_is_pinned(X86_EMS_BACK_PAGE + 3));
     ems_r[27] = x86_ems_pinned_pages;
+
+    /* A 32-bit access straddling two granules of a MAPPED window. A window
+       granule is not a pager page of its own, so it has no slack -- the seam
+       has to use the backing frame's (x86_ems_frame_back). Refused, X-Wing's
+       straddles came out as 13,652 overflows and broken cutscenes. The four
+       bytes are planted, read through the window's own fold pointer after
+       the pull, and the page's original bytes put back for the verify below. */
+    {
+        uint32_t lin = (EMS_FRAME_IDX << 12) + 0xFFEu;
+        static const uint8_t pat[4] = { 0x11, 0x22, 0x33, 0x44 };
+        uint8_t keep[4];
+        x86_guest_copy_out(keep, lin, 4);
+        x86_guest_copy_in(lin, pat, 4);
+        uint32_t ov0 = x86_seam_overflow;
+        x86_seam_sync(lin);
+        const uint8_t *hp = (const uint8_t *)
+            x86_fold_ptr(lin, guest_page_table[lin >> 12]);
+        ems_r[40] = (x86_seam_overflow == ov0) && memcmp(hp, pat, 4) == 0;
+        x86_seam_flush();
+        x86_guest_copy_in(lin, keep, 4);
+    }
 
     /* ---- squeeze the pool, with window 0 still mapped -------------------- */
     {

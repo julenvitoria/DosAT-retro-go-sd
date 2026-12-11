@@ -75,7 +75,7 @@ def main(args):
                 return False
 
         time.sleep(0.5)
-        r = run_arm(b, syms, "run_ems_flag", "ems_r", 40)
+        r = run_arm(b, syms, "run_ems_flag", "ems_r", 41)
         if r is None:
             print("FAIL: target never ran the EMS test")
             return False
@@ -113,6 +113,8 @@ def main(args):
             # ---- the residency rule, asserted directly
             ("all four granules of a mapped page are pinned", r[26], 1),
             ("  ... and that is 4 pages, not 1",       r[27], 4),
+            ("a straddle across two window granules is SERVED"
+             " (backing frame's slack)",               r[40], 1),
             ("the squeeze really evicted something",   r[29], 1),
             ("x86_pg_exhausted stayed 0",              r[30], 1),
             ("A MAPPED PAGE WAS NEVER A VICTIM",       r[31], 1),
