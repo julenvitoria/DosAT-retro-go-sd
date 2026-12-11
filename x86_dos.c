@@ -816,6 +816,10 @@ static char dos_find_pat[11];
 static uint8_t dos_find_attr;
 static uint8_t dos_find_open;
 static uint8_t dos_find_serial;
+/* 0: a 4Eh/4Fh search. Otherwise an FCB one (AH=11h/12h), and how its DTA
+   record starts: 1 for a normal FCB (drive byte), 8 for an extended one (the
+   7-byte FF header, then the drive byte). */
+static uint8_t dos_find_fcb;
 #define DOS_FIND_MAGIC 0xF1
 
 /* Fill the DTA's result half from a directory entry, and return 1. */
@@ -853,6 +857,29 @@ static uint8_t dos_find_serial;
  */
 static int dos_find_report(const FILINFO *fno)
 {
+    if (dos_find_fcb) {
+        /* FCB search: the DTA gets an unopened FCB for the match -- the
+           drive byte and then the 32-byte directory entry as it sits on
+           disk, behind the extended header if the caller used one. */
+        uint8_t out[8 + 32];
+        unsigned o = 0;
+        if (dos_find_fcb == 8) {
+            out[0] = 0xFF;
+            memset(out + 1, 0, 5);
+            out[6] = fno->fattrib;
+            o = 7;
+        }
+        out[o++] = (uint8_t)(x86_dos_cur_drive + 1u);
+        dos_83_field(DOS_SHORT_NAME(fno), (char *)out + o);
+        out[o + 11] = fno->fattrib;
+        memset(out + o + 12, 0, 10);
+        out[o + 22] = (uint8_t)fno->ftime; out[o + 23] = (uint8_t)(fno->ftime >> 8);
+        out[o + 24] = (uint8_t)fno->fdate; out[o + 25] = (uint8_t)(fno->fdate >> 8);
+        out[o + 26] = out[o + 27] = 0;          /* first cluster: not ours */
+        out[o + 28] = (uint8_t)fno->fsize;       out[o + 29] = (uint8_t)(fno->fsize >> 8);
+        out[o + 30] = (uint8_t)(fno->fsize >> 16); out[o + 31] = (uint8_t)(fno->fsize >> 24);
+        return x86_guest_copy_in(dta_lin, out, o + 32) == o + 32;
+    }
     uint8_t hdr[2] = { DOS_FIND_MAGIC, dos_find_serial };
     uint8_t rec[22];
 
@@ -2818,6 +2845,58 @@ static uint8_t fcb_xfer(FIL *f, uint8_t *fcb, uint32_t rec, uint32_t count,
     return 3;
 }
 
+/*
+ * FCB FindFirst / FindNext (AH=11h/12h). AL=00 and an unopened FCB for the
+ * match in the DTA, or AL=FFh. Unanswered, AX came back as the "invalid
+ * function" error, AL=01, which is neither: MicroProse's loader (Civilization,
+ * Railroad Tycoon) checks its driver files this way, so Civilization took
+ * "found" and ran into garbage, and Railroad Tycoon asked for Disk B.
+ * The pattern is the FCB's own 11-byte field (AH=29h already turned '*' into
+ * '?'), searched in the current directory, as DOS does.
+ */
+static int dos_fcb_find(uint8_t func)
+{
+    uint32_t raw = cpu_state_ptr->segs[3].base + (uint16_t)cpu_state_ptr->regs[2];
+    uint8_t hdr[7] = { 0 };
+    (void)x86_guest_copy_out(hdr, raw, 7);
+    uint8_t ext = hdr[0] == 0xFF;
+
+    if (func == 0x11) {
+        uint8_t fcb[12];
+        if (x86_guest_copy_out(fcb, ext ? raw + 7u : raw, 12) != 12) {
+            fcb_set_al(0xFF);
+            return 1;
+        }
+        if (dos_find_open) { f_closedir(&dos_find_dir); dos_find_open = 0; }
+        if (f_opendir(&dos_find_dir, dos_cwd) != FR_OK) {
+            fcb_set_al(0xFF);
+            return 1;
+        }
+        dos_find_open = 1;
+        dos_find_serial++;
+        dos_find_fcb = ext ? 8 : 1;
+        dos_find_attr = ext ? (uint8_t)(hdr[6] & (AM_HID | AM_SYS | AM_DIR)) : 0;
+        for (unsigned i = 0; i < 11; i++)
+            dos_find_pat[i] = (char)dos_up((char)fcb[1 + i]);
+        {
+            char path[64];
+            fcb_path(fcb, path, sizeof(path));
+            dos_log_path(path);
+        }
+    } else if (!dos_find_open || !dos_find_fcb) {
+        fcb_set_al(0xFF);
+        return 1;
+    }
+    if (!dos_find_step()) {
+        f_closedir(&dos_find_dir);
+        dos_find_open = 0;
+        fcb_set_al(0xFF);
+        return 1;
+    }
+    fcb_set_al(0x00);
+    return 1;
+}
+
 /* The INT 21h side: one place that loads the FCB at DS:DX, runs the call and
    stores the FCB back. Returns 0 for a function this does not handle. */
 static int dos_fcb_call(uint8_t func)
@@ -2943,6 +3022,8 @@ static int dos_int21_dispatch(uint8_t func)
     case 0x0F: case 0x10: case 0x13: case 0x14: case 0x15: case 0x16:
     case 0x21: case 0x22: case 0x23: case 0x24: case 0x27: case 0x28:
         return dos_fcb_call(func);
+    case 0x11: case 0x12:
+        return dos_fcb_find(func);
     case 0x00:
         return x86_dos_terminate_code(0);
     case 0x4C:
@@ -3451,6 +3532,7 @@ static int dos_int21_dispatch(uint8_t func)
         if (f_opendir(&dos_find_dir, dir) != FR_OK) { fail(0x03); return 1; }
         dos_find_open = 1;
         dos_find_serial++;
+        dos_find_fcb = 0;
         dos_find_attr = (uint8_t)(cx & (AM_HID | AM_SYS | AM_DIR));
         dos_83_pattern(stem, dos_find_pat);
         if (!dos_find_step()) {

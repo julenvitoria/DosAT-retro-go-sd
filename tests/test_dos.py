@@ -263,7 +263,7 @@ def file_test(b, syms):
         print("FAIL: the file arm never completed")
         return False
 
-    r = [b.read_uint32(syms["dosfile_r"] + 4 * i) for i in range(38)]
+    r = [b.read_uint32(syms["dosfile_r"] + 4 * i) for i in range(40)]
     mount, exit_reason = r[36], r[37]
     print(f"\nf_mount on the test image  {mount} (0 = FR_OK)")
     print(f"guest exit reason          {exit_reason} (1 = HLT/unimplemented)")
@@ -381,6 +381,12 @@ def file_test(b, syms):
         fail(f"opening 'NUL' returned AX=0x{r[31]:04x} CF={r[32] & CF}; a "
              f"device open hands back its device handle (0x00F2)")
 
+    fcb_al = [r[38] & 0xFF, r[38] >> 8, r[39] & 0xFF, r[39] >> 8]
+    if fcb_al != [0, 0, 0xFF, 0xFF]:
+        fail(f"FCB FindFirst/FindNext returned AL={['%02x' % a for a in fcb_al]}; "
+             f"expected 00 00 ff (two .INI then none) and ff for NOPE.INI. "
+             f"MicroProse's loader checks its files this way")
+
     if not (r[34] & CF) or r[33] != 2:
         fail(f"opening 'COMSPR.INI' (absent) returned AX=0x{r[33]:04x} "
              f"CF={r[34] & CF}; expected CF=1 AX=2. A name that only STARTS "
@@ -426,7 +432,7 @@ def fcb_test(b, syms):
         print("FAIL: the FCB arm never completed")
         return False
 
-    r = [b.read_uint32(syms["dosfile_r"] + 4 * i) for i in range(38)]
+    r = [b.read_uint32(syms["dosfile_r"] + 4 * i) for i in range(40)]
     print(f"\nFCB arm: f_mount {r[36]}, guest exit reason {r[37]}")
     ok = True
 

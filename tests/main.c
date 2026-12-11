@@ -3209,6 +3209,15 @@ static const uint8_t dosfile_guest_code[] = {
        so DOS must answer CF=1 AX=2, not the device handle 0xF2. */
     0xB8, 0x00, 0x3D,  0xBA, 0x60, 0x40,  0xCD, 0x21,
     0xA3, 0x42, 0x41,  0x9C, 0x58, 0xA3, 0x44, 0x41,
+    /* FCB FindFirst/FindNext (AH=11h/12h) on "????????INI": two matches
+       (TEST.INI, DATA.INI) then AL=FFh; then FindFirst "NOPE    INI", FFh.
+       Unanswered, AL came back 01 -- neither "found" nor "none" -- and
+       MicroProse's loader (Civilization, Railroad Tycoon) ran into it. One AL
+       per byte at 0x414C..0x414F. */
+    0xB4, 0x11,  0xBA, 0x70, 0x40,  0xCD, 0x21,  0xA2, 0x4C, 0x41,
+    0xB4, 0x12,  0xBA, 0x70, 0x40,  0xCD, 0x21,  0xA2, 0x4D, 0x41,
+    0xB4, 0x12,  0xBA, 0x70, 0x40,  0xCD, 0x21,  0xA2, 0x4E, 0x41,
+    0xB4, 0x11,  0xBA, 0x90, 0x40,  0xCD, 0x21,  0xA2, 0x4F, 0x41,
     0xF4,                                                       /* HLT */
 };
 
@@ -7692,6 +7701,8 @@ static void dosfile_test_run(void)
     memcpy(&test_ram[DOSF_STR + 0x40], "test.ini", 9);
     memcpy(&test_ram[DOSF_STR + 0x50], "NUL", 4);
     memcpy(&test_ram[DOSF_STR + 0x60], "COMSPR.INI", 11);
+    memcpy(&test_ram[DOSF_STR + 0x71], "????????INI", 11);  /* FCB, drive 0 */
+    memcpy(&test_ram[DOSF_STR + 0x91], "NOPE    INI", 11);
     memcpy(&test_ram[DOSF_CODE], dosfile_guest_code,
            sizeof(dosfile_guest_code));
 
@@ -7699,6 +7710,9 @@ static void dosfile_test_run(void)
     dosfile_r[37] = kbd_test_run_to_halt();
 
     for (int i = 0; i < 35; i++)
+        dosfile_r[i] = (uint16_t)(test_ram[DOSF_RES + i * 2] |
+                                  (test_ram[DOSF_RES + i * 2 + 1] << 8));
+    for (int i = 38; i < 40; i++)               /* 36/37: mount, exit reason */
         dosfile_r[i] = (uint16_t)(test_ram[DOSF_RES + i * 2] |
                                   (test_ram[DOSF_RES + i * 2 + 1] << 8));
 }
