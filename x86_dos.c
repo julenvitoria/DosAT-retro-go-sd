@@ -423,6 +423,7 @@ uint16_t x86_dos_psp(void) { return psp_seg; }
    (x86_cd.c) is module code that only a title with a disc pays for. */
 FIL dos_files[DOS_MAX_FILES];
 uint8_t dos_file_used[DOS_MAX_FILES];
+static uint16_t dos_fcb_slots;          /* bit i: slot i was opened by an FCB call */
 /* A slot is 1 for a FatFs file on the hard disk, 2 for a file on the CD
    (x86_cd.c), whose state then lives in the FIL's storage. */
 #define DOS_SLOT_FAT 1u
@@ -432,7 +433,11 @@ uint8_t dos_file_used[DOS_MAX_FILES];
 static int handle_alloc(void)
 {
     for (int i = 0; i < DOS_MAX_FILES; i++)
-        if (!dos_file_used[i]) { dos_file_used[i] = 1; return i; }
+        if (!dos_file_used[i]) {
+            dos_file_used[i] = 1;
+            dos_fcb_slots &= (uint16_t)~(1u << i);  /* a stale FCB stamp must not reach it */
+            return i;
+        }
     return -1;
 }
 
@@ -2500,6 +2505,291 @@ static void dos_chdir(uint32_t lin)
     ok_clear_cf();
 }
 
+/* --------------------------------------------------------------------------
+ * FCB FILE I/O (AH=0Fh-16h, 21h-24h, 27h-28h).
+ *
+ * The DOS 1 interface: the caller names a file in a 37-byte File Control Block
+ * at DS:DX and moves RECORDS through the DTA. Stunt Driver (1990) opens its
+ * course files this way and, with every call answered "invalid function",
+ * sat on its QUIZ COURSE screen. Layout and return codes follow
+ * references/MS-DOS/v2.0/source/FCB.ASM and DOSBox-X's dos_files.cpp
+ * (DOS_FCBOpen/Read/RandomRead...):
+ *
+ *   +00 drive (0 = default, 1 = A:)   +01 name[8]   +09 ext[3]
+ *   +0C current block   +0E record size   +10 file size   +14 date  +16 time
+ *   +18 8 reserved bytes -- DOS keeps its SFT index there, and so do we
+ *   +20 current record (0-127 in the block)   +21 random record (3 or 4 B)
+ *
+ * An EXTENDED FCB is the same thing behind a 7-byte header that starts 0xFF.
+ *
+ * The handle lives in the reserved bytes as "FC", slot. A program may copy an
+ * FCB or reuse one without closing it, so a stamp is only trusted if its slot
+ * is still one an FCB opened; otherwise the file is reopened by NAME, which is
+ * what the record calls need anyway.
+ */
+
+static uint32_t fcb_base(uint32_t lin)
+{
+    uint8_t b0 = 0;
+    (void)x86_guest_copy_out(&b0, lin, 1);
+    return b0 == 0xFF ? lin + 7u : lin;
+}
+
+static void fcb_set_al(uint8_t al)
+{
+    x86_set_ax((uint16_t)((cpu_state_ptr->regs[0] & 0xFF00u) | al));
+}
+
+/* "NAME.EXT" from the fixed fields, relative to the current directory. */
+static void fcb_path(const uint8_t *fcb, char *out, unsigned max)
+{
+    unsigned i = 0;
+    if (dos_cwd[0]) {
+        for (unsigned j = 0; dos_cwd[j] && i < max - 2; j++)
+            out[i++] = dos_cwd[j];
+        out[i++] = '/';
+    }
+    for (unsigned j = 1; j <= 8 && fcb[j] != ' ' && i < max - 1; j++)
+        out[i++] = (char)fcb[j];
+    if (fcb[9] != ' ' && i < max - 1) {
+        out[i++] = '.';
+        for (unsigned j = 9; j <= 11 && fcb[j] != ' ' && i < max - 1; j++)
+            out[i++] = (char)fcb[j];
+    }
+    out[i] = 0;
+}
+
+static unsigned fcb_recsize(const uint8_t *fcb)
+{
+    unsigned rs = fcb[0x0E] | (fcb[0x0F] << 8);
+    return rs ? rs : 128u;
+}
+
+static uint32_t fcb_random(const uint8_t *fcb)
+{
+    uint32_t r = fcb[0x21] | (fcb[0x22] << 8) | ((uint32_t)fcb[0x23] << 16);
+    if (fcb_recsize(fcb) < 64u)
+        r |= (uint32_t)fcb[0x24] << 24;
+    return r;
+}
+
+static void fcb_set_random(uint8_t *fcb, uint32_t r)
+{
+    fcb[0x21] = (uint8_t)r;
+    fcb[0x22] = (uint8_t)(r >> 8);
+    fcb[0x23] = (uint8_t)(r >> 16);
+    if (fcb_recsize(fcb) < 64u)
+        fcb[0x24] = (uint8_t)(r >> 24);
+}
+
+static uint32_t fcb_current(const uint8_t *fcb)
+{
+    return (uint32_t)(fcb[0x0C] | (fcb[0x0D] << 8)) * 128u + fcb[0x20];
+}
+
+static void fcb_set_current(uint8_t *fcb, uint32_t rec)
+{
+    fcb[0x0C] = (uint8_t)(rec >> 7);
+    fcb[0x0D] = (uint8_t)(rec >> 15);
+    fcb[0x20] = (uint8_t)(rec & 127u);
+}
+
+static void fcb_set_size(uint8_t *fcb, FSIZE_t sz)
+{
+    fcb[0x10] = (uint8_t)sz;         fcb[0x11] = (uint8_t)(sz >> 8);
+    fcb[0x12] = (uint8_t)(sz >> 16); fcb[0x13] = (uint8_t)(sz >> 24);
+}
+
+/* The FIL behind an FCB: its stamped slot if that is still ours, else the
+   file reopened by name into a fresh slot (and the FCB restamped). */
+static FIL *fcb_file(uint8_t *fcb, int create)
+{
+    if (!create && fcb[0x18] == 'F' && fcb[0x19] == 'C' &&
+        fcb[0x1A] < DOS_MAX_FILES &&
+        dos_file_used[fcb[0x1A]] == DOS_SLOT_FAT &&
+        (dos_fcb_slots & (1u << fcb[0x1A])))
+        return &dos_files[fcb[0x1A]];
+    char path[64];
+    fcb_path(fcb, path, sizeof(path));
+    dos_log_path(path);
+    strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
+    int slot = handle_alloc();
+    if (slot < 0)
+        return NULL;
+    BYTE mode = create ? (FA_CREATE_ALWAYS | FA_READ | FA_WRITE)
+                       : (FA_OPEN_EXISTING | FA_READ | FA_WRITE);
+    FRESULT fr = f_open(&dos_files[slot], path, mode);
+    if (fr != FR_OK && !create)
+        fr = f_open(&dos_files[slot], path, FA_READ);   /* read-only medium */
+    if (fr != FR_OK) {
+        dos_file_used[slot] = 0;
+        return NULL;
+    }
+    dos_fcb_slots |= (uint16_t)(1u << slot);
+    fcb[0x18] = 'F'; fcb[0x19] = 'C'; fcb[0x1A] = (uint8_t)slot;
+    return &dos_files[slot];
+}
+
+/* Move `count` records at record `rec` between the file and the DTA.
+   Returns the DOS code -- 0 all moved, 1 nothing (EOF) or disk full, 3 a
+   partial last record, read and zero-padded -- and the records moved. */
+static uint8_t fcb_xfer(FIL *f, uint8_t *fcb, uint32_t rec, uint32_t count,
+                        int write, uint32_t *moved)
+{
+    unsigned rs = fcb_recsize(fcb);
+    uint32_t want = count * rs, done = 0;
+    uint8_t buf[512];
+    *moved = 0;
+    if (f_lseek(f, (FSIZE_t)rec * rs) != FR_OK)
+        return 1;
+    while (done < want) {
+        UINT chunk = (want - done > sizeof(buf)) ? sizeof(buf)
+                                                 : (UINT)(want - done);
+        UINT n = 0;
+        if (write) {
+            if (x86_guest_copy_out(buf, dta_lin + done, chunk) != chunk ||
+                f_write(f, buf, chunk, &n) != FR_OK)
+                n = 0;
+        } else {
+            if (f_read(f, buf, chunk, &n) != FR_OK)
+                n = 0;
+            if (n)
+                (void)x86_guest_copy_in(dta_lin + done, buf, n);
+        }
+        done += n;
+        if (n < chunk)
+            break;
+    }
+    fcb_set_size(fcb, f_size(f));
+    if (write) {
+        *moved = done / rs;
+        return done == want ? 0 : 1;
+    }
+    *moved = (done + rs - 1) / rs;
+    if (done == want)
+        return 0;
+    if (done % rs == 0)
+        return 1;
+    /* The partial record is padded to its full length with zeros. */
+    memset(buf, 0, sizeof(buf));
+    for (uint32_t pad = rs - done % rs; pad; ) {
+        uint32_t k = pad > sizeof(buf) ? sizeof(buf) : pad;
+        (void)x86_guest_copy_in(dta_lin + done, buf, k);
+        done += k;
+        pad -= k;
+    }
+    return 3;
+}
+
+/* The INT 21h side: one place that loads the FCB at DS:DX, runs the call and
+   stores the FCB back. Returns 0 for a function this does not handle. */
+static int dos_fcb_call(uint8_t func)
+{
+    uint32_t lin = fcb_base(cpu_state_ptr->segs[3].base +
+                            (uint16_t)cpu_state_ptr->regs[2]);
+    uint8_t fcb[37];
+    if (x86_guest_copy_out(fcb, lin, sizeof(fcb)) != sizeof(fcb)) {
+        fcb_set_al(0xFF);
+        return 1;
+    }
+    uint8_t al = 0;
+    uint32_t moved = 0;
+    FIL *f;
+    switch (func) {
+    case 0x0F:                                  /* open */
+    case 0x16:                                  /* create / truncate */
+        f = fcb_file(fcb, func == 0x16);
+        if (!f) { al = 0xFF; break; }
+        if (fcb[0] == 0)
+            fcb[0] = (uint8_t)(x86_dos_cur_drive + 1u);
+        fcb[0x0C] = fcb[0x0D] = 0;              /* current block */
+        fcb[0x0E] = 128; fcb[0x0F] = 0;         /* record size   */
+        fcb_set_size(fcb, f_size(f));
+        {
+            char path[64];
+            FILINFO fno;
+            fcb_path(fcb, path, sizeof(path));
+            if (f_stat(path, &fno) == FR_OK) {
+                fcb[0x14] = (uint8_t)fno.fdate; fcb[0x15] = (uint8_t)(fno.fdate >> 8);
+                fcb[0x16] = (uint8_t)fno.ftime; fcb[0x17] = (uint8_t)(fno.ftime >> 8);
+            }
+        }
+        break;
+    case 0x10:                                  /* close */
+        if (fcb[0x18] == 'F' && fcb[0x19] == 'C' && fcb[0x1A] < DOS_MAX_FILES &&
+            (dos_fcb_slots & (1u << fcb[0x1A])) &&
+            dos_file_used[fcb[0x1A]] == DOS_SLOT_FAT) {
+            f_close(&dos_files[fcb[0x1A]]);
+            dos_file_used[fcb[0x1A]] = 0;
+            dos_fcb_slots &= (uint16_t)~(1u << fcb[0x1A]);
+        }
+        fcb[0x18] = fcb[0x19] = 0;
+        break;
+    case 0x13: {                                /* delete */
+        char path[64];
+        fcb_path(fcb, path, sizeof(path));
+        dos_log_path(path);
+        al = f_unlink(path) == FR_OK ? 0 : 0xFF;
+        break;
+    }
+    case 0x14:                                  /* sequential read  */
+    case 0x15: {                                /* sequential write */
+        f = fcb_file(fcb, 0);
+        if (!f) { al = 1; break; }
+        uint32_t rec = fcb_current(fcb);
+        al = fcb_xfer(f, fcb, rec, 1, func == 0x15, &moved);
+        fcb_set_current(fcb, rec + moved);
+        break;
+    }
+    case 0x21:                                  /* random read  */
+    case 0x22: {                                /* random write */
+        f = fcb_file(fcb, 0);
+        if (!f) { al = 1; break; }
+        uint32_t rec = fcb_random(fcb);
+        fcb_set_current(fcb, rec);
+        al = fcb_xfer(f, fcb, rec, 1, func == 0x22, &moved);
+        break;
+    }
+    case 0x23: {                                /* file size in records */
+        char path[64];
+        FILINFO fno;
+        fcb_path(fcb, path, sizeof(path));
+        dos_log_path(path);
+        if (f_stat(path, &fno) != FR_OK) { al = 0xFF; break; }
+        unsigned rs = fcb_recsize(fcb);
+        fcb_set_random(fcb, (uint32_t)((fno.fsize + rs - 1) / rs));
+        break;
+    }
+    case 0x24:                                  /* set random record */
+        fcb_set_random(fcb, fcb_current(fcb));
+        break;
+    case 0x27:                                  /* random block read  */
+    case 0x28: {                                /* random block write */
+        uint16_t cx = (uint16_t)cpu_state_ptr->regs[1];
+        f = fcb_file(fcb, 0);
+        if (!f) { al = 1; x86_set_cx(0); break; }
+        uint32_t rec = fcb_random(fcb);
+        if (func == 0x28 && cx == 0) {          /* set the file's length */
+            if (f_lseek(f, (FSIZE_t)rec * fcb_recsize(fcb)) != FR_OK ||
+                f_truncate(f) != FR_OK)
+                al = 1;
+            fcb_set_size(fcb, f_size(f));
+            break;
+        }
+        al = fcb_xfer(f, fcb, rec, cx, func == 0x28, &moved);
+        x86_set_cx((uint16_t)moved);
+        fcb_set_random(fcb, rec + moved);
+        fcb_set_current(fcb, rec + moved);
+        break;
+    }
+    default:
+        return 0;
+    }
+    (void)x86_guest_copy_in(lin, fcb, sizeof(fcb));
+    fcb_set_al(al);
+    return 1;
+}
+
 static int dos_int21_dispatch(uint8_t func)
 {
     uint32_t *r = cpu_state_ptr->regs;
@@ -2513,6 +2803,9 @@ static int dos_int21_dispatch(uint8_t func)
         return 1;
 
     switch (func) {
+    case 0x0F: case 0x10: case 0x13: case 0x14: case 0x15: case 0x16:
+    case 0x21: case 0x22: case 0x23: case 0x24: case 0x27: case 0x28:
+        return dos_fcb_call(func);
     case 0x00:
         return x86_dos_terminate_code(0);
     case 0x4C:

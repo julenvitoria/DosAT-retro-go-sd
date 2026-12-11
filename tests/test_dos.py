@@ -388,6 +388,73 @@ def file_test(b, syms):
     return ok
 
 
+
+FCB_RES_NAMES = (
+    "open AL", "seq read AL", "random read (partial) AL", "block read AL",
+    "block read CX", "random record after", "file size AL", "size lo",
+    "size hi", "close AL", "open missing AL", "create AL", "seq write AL",
+    "new file size", "read back AL", "delete AL", "open deleted AL",
+)
+FCB_EXPECT = (0, 0, 3, 0, 2, 3, 0, len(TEST_INI) & 0xFFFF, len(TEST_INI) >> 16,
+              0, 0xFF, 0, 0, 128, 0, 0, 0xFF)
+
+
+def fcb_test(b, syms):
+    """FCB file I/O (AH=0Fh/10h/13h-16h/21h/23h/27h) from guest code.
+
+    Stunt Driver reads its data this way; every call used to answer "invalid
+    function". Return codes and record arithmetic follow MS-DOS 2.0 FCB.ASM:
+    AL=0 whole record, 1 EOF, 3 partial record zero-padded, FFh not found."""
+    from scripts.common.fat12 import build_image
+
+    ram = syms["test_ram"]
+    img = build_image([("TEST.INI", TEST_INI),
+                       ("DATA.INI", DATA_INI),
+                       ("OTHER.TXT", OTHER_TXT)])
+    b.write_memory(syms["dosfile_img"], img)
+    b.write_uint32(syms["run_dosfile_flag"], 2)
+    for _ in range(400):
+        if b.read_uint32(syms["run_dosfile_flag"]) == 0:
+            break
+        time.sleep(0.05)
+    else:
+        print("FAIL: the FCB arm never completed")
+        return False
+
+    r = [b.read_uint32(syms["dosfile_r"] + 4 * i) for i in range(38)]
+    print(f"\nFCB arm: f_mount {r[36]}, guest exit reason {r[37]}")
+    ok = True
+
+    def fail(msg):
+        nonlocal ok
+        print("FAIL: " + msg)
+        ok = False
+
+    for i, (name, want) in enumerate(zip(FCB_RES_NAMES, FCB_EXPECT)):
+        print(f"  {name:<26} 0x{r[i]:04x}")
+        if r[i] != want:
+            fail(f"{name}: got 0x{r[i]:x}, expected 0x{want:x}")
+    if r[20] != 128:
+        fail(f"open left record size {r[20]} in the FCB; DOS sets 128")
+    if r[21] != len(TEST_INI):
+        fail(f"open left file size {r[21]} in the FCB, expected {len(TEST_INI)}")
+
+    checks = (
+        (0x5000, TEST_INI[0:128], "sequential read of record 0"),
+        (0x5100, TEST_INI[640:700] + bytes(68),
+         "random read of the partial last record (zero-padded)"),
+        (0x5200, TEST_INI[128:384], "block read of records 1-2"),
+        (0x4A00, TEST_INI[128:256], "NEW.DAT read back after the FCB write"),
+    )
+    for addr, want, what in checks:
+        got = bytes(b.read_memory(ram + addr, len(want)))
+        if got != want:
+            first = next(i for i in range(len(want)) if got[i] != want[i])
+            fail(f"{what}: byte {first} is 0x{got[first]:02x}, "
+                 f"expected 0x{want[first]:02x}")
+    return ok
+
+
 # ---------------------------------------------------------------------------
 # AH=52h (list of lists) and AH=29h (parse filename into FCB).
 #
@@ -1461,6 +1528,9 @@ def main(args):
                       f"(0x{arena_lin:05x}) or in the BIOS page")
 
         if not file_test(b, syms):
+            ok = False
+
+        if not fcb_test(b, syms):
             ok = False
 
         if not sysvars_test(b, syms):

@@ -7594,6 +7594,130 @@ static void dosfile_test_run(void)
                                   (test_ram[DOSF_RES + i * 2 + 1] << 8));
 }
 
+/* --------------------------------------------------------------------------
+ * DOS FCB file I/O (AH=0Fh/10h/13h-16h/21h/23h/27h), from guest code, on the
+ * same host-built floppy as the handle arm (run_dosfile_flag == 2).
+ *
+ * Stunt Driver (1990) reads its data through FCBs; with every one of these
+ * answered "invalid function" it never left its first screen. The results are
+ * AL (and CX / the random record where the call moves them) at DOSB_RES, the
+ * DTA copies at 0x5000+; tests/test_dos.py fcb_test() holds the expectations.
+ */
+#define DOSB_RES    0x4100u
+#define DOSB_FCB1   0x4200u     /* TEST.INI, the reader                    */
+#define DOSB_FCB2   0x4240u     /* TEST.INI, size only (record size 1)     */
+#define DOSB_FCB3   0x4280u     /* NOPE.INI, not on the disk               */
+#define DOSB_FCB4   0x42C0u     /* NEW.DAT, created, written, deleted      */
+
+#define B_LO(a) (uint8_t)(a), (uint8_t)((a) >> 8)
+#define B_CALL(ah, fcb) 0xB4, (ah), 0xBA, B_LO(fcb), 0xCD, 0x21
+#define B_AL(res)       0xA2, B_LO(res)                      /* mov [res],al */
+#define B_W(addr, v)    0xC7, 0x06, B_LO(addr), B_LO(v)      /* mov word     */
+#define B_COPY(src, dst, n) 0xBE, B_LO(src), 0xBF, B_LO(dst), \
+                            0xB9, B_LO(n), 0xFC, 0xF3, 0xA4  /* rep movsb    */
+
+static const uint8_t dosfcb_guest_code[] = {
+    0xB4, 0x1A, 0xBA, B_LO(0x4800), 0xCD, 0x21,              /* DTA 0x4800  */
+    B_CALL(0x0F, DOSB_FCB1), B_AL(DOSB_RES + 0x00),          /* open        */
+    B_CALL(0x14, DOSB_FCB1), B_AL(DOSB_RES + 0x02),          /* seq read r0 */
+    B_COPY(0x4800, 0x5000, 128),
+    B_W(DOSB_FCB1 + 0x21, 5), B_W(DOSB_FCB1 + 0x23, 0),      /* random = 5  */
+    B_CALL(0x21, DOSB_FCB1), B_AL(DOSB_RES + 0x04),          /* partial     */
+    B_COPY(0x4800, 0x5100, 128),
+    B_W(DOSB_FCB1 + 0x21, 1),                                /* random = 1  */
+    0xB9, B_LO(2),                                           /* CX = 2      */
+    B_CALL(0x27, DOSB_FCB1), B_AL(DOSB_RES + 0x06),          /* block read  */
+    0x89, 0x0E, B_LO(DOSB_RES + 0x08),                       /* CX          */
+    0xA1, B_LO(DOSB_FCB1 + 0x21), 0xA3, B_LO(DOSB_RES + 0x0A),
+    B_COPY(0x4800, 0x5200, 256),
+    B_W(DOSB_FCB2 + 0x0E, 1),                                /* recsize 1   */
+    B_CALL(0x23, DOSB_FCB2), B_AL(DOSB_RES + 0x0C),          /* file size   */
+    0xA1, B_LO(DOSB_FCB2 + 0x21), 0xA3, B_LO(DOSB_RES + 0x0E),
+    0xA1, B_LO(DOSB_FCB2 + 0x23), 0xA3, B_LO(DOSB_RES + 0x10),
+    B_CALL(0x10, DOSB_FCB1), B_AL(DOSB_RES + 0x12),          /* close       */
+    B_CALL(0x0F, DOSB_FCB3), B_AL(DOSB_RES + 0x14),          /* missing     */
+    0xB4, 0x1A, 0xBA, B_LO(0x5200), 0xCD, 0x21,              /* DTA = rec 1 */
+    B_CALL(0x16, DOSB_FCB4), B_AL(DOSB_RES + 0x16),          /* create      */
+    B_CALL(0x15, DOSB_FCB4), B_AL(DOSB_RES + 0x18),          /* seq write   */
+    B_CALL(0x10, DOSB_FCB4),
+    B_W(DOSB_FCB4 + 0x0E, 1),
+    B_CALL(0x23, DOSB_FCB4),
+    0xA1, B_LO(DOSB_FCB4 + 0x21), 0xA3, B_LO(DOSB_RES + 0x1A), /* its size  */
+    0xB4, 0x1A, 0xBA, B_LO(0x4A00), 0xCD, 0x21,              /* DTA 0x4A00  */
+    B_CALL(0x0F, DOSB_FCB4),
+    0xC6, 0x06, B_LO(DOSB_FCB4 + 0x20), 0x00,                /* record 0    */
+    B_CALL(0x14, DOSB_FCB4), B_AL(DOSB_RES + 0x1C),          /* read back   */
+    B_CALL(0x10, DOSB_FCB4),
+    B_CALL(0x13, DOSB_FCB4), B_AL(DOSB_RES + 0x1E),          /* delete      */
+    B_CALL(0x0F, DOSB_FCB4), B_AL(DOSB_RES + 0x20),          /* gone        */
+    0xF4,                                                    /* HLT         */
+};
+
+/* The FCB arm WRITES (create, write, delete), and the plain memory backing is
+   read-only, so the same image is served through the reader/writer pair. */
+static int dosfcb_rd(void *ctx, void *dst, uint32_t off, uint32_t n)
+{
+    (void)ctx;
+    memcpy(dst, &dosfile_img[off], n);
+    return 0;
+}
+
+static int dosfcb_wr(void *ctx, const void *src, uint32_t off, uint32_t n)
+{
+    (void)ctx;
+    memcpy(&dosfile_img[off], src, n);
+    return 0;
+}
+
+static void dosfcb_plant(uint32_t at, const char *name11)
+{
+    memset(&test_ram[at], 0, 37);
+    memcpy(&test_ram[at + 1], name11, 11);
+}
+
+static void dosfcb_test_run(void)
+{
+    static const uint8_t hle_vectors[] = {
+        0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21,
+    };
+
+    for (int i = 0; i < 40; i++)
+        dosfile_r[i] = 0;
+    memset(&test_ram[DOSB_RES], 0, 64);
+    memset(&test_ram[0x4800], 0, 0x600);
+    memset(&test_ram[0x5000], 0, 0x300);
+
+    x86_video_init(cga_test_vram, cga_test_palette);
+    x86_video_set_aperture(vga_test_aperture, vga_test_pal);
+    x86_bios_init();
+    x86_hle_install(hle_vectors, sizeof(hle_vectors));
+
+    x86_disk_set_reader(dosfcb_rd, dosfile_img, DOSFILE_IMG_BYTES);
+    x86_disk_set_writer(dosfcb_wr);
+    dosfile_r[36] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+
+    dosfcb_plant(DOSB_FCB1, "TEST    INI");
+    dosfcb_plant(DOSB_FCB2, "TEST    INI");
+    dosfcb_plant(DOSB_FCB3, "NOPE    INI");
+    dosfcb_plant(DOSB_FCB4, "NEW     DAT");
+    memcpy(&test_ram[DOSF_CODE], dosfcb_guest_code, sizeof(dosfcb_guest_code));
+
+    kbd_test_reset_cpu(DOSF_CODE);
+    dosfile_r[37] = kbd_test_run_to_halt();
+    x86_disk_set_writer(NULL);
+
+    for (int i = 0; i < 17; i++)
+        dosfile_r[i] = (uint16_t)(test_ram[DOSB_RES + i * 2] |
+                                  (test_ram[DOSB_RES + i * 2 + 1] << 8));
+    /* What open left in the FCB: record size and file size. */
+    dosfile_r[20] = (uint16_t)(test_ram[DOSB_FCB1 + 0x0E] |
+                               (test_ram[DOSB_FCB1 + 0x0F] << 8));
+    dosfile_r[21] = (uint32_t)(test_ram[DOSB_FCB1 + 0x10] |
+                               (test_ram[DOSB_FCB1 + 0x11] << 8) |
+                               (test_ram[DOSB_FCB1 + 0x12] << 16) |
+                               ((uint32_t)test_ram[DOSB_FCB1 + 0x13] << 24));
+}
+
 /*
  * CD-ROM self-test (tests/test_cd.py): drive D: and MSCDEX from GUEST code.
  *
@@ -8205,6 +8329,10 @@ void Reset_Handler(void) {
 
         if (run_dosfile_flag == 1) {
             dosfile_test_run();
+            run_dosfile_flag = 0;
+        }
+        if (run_dosfile_flag == 2) {
+            dosfcb_test_run();
             run_dosfile_flag = 0;
         }
 
