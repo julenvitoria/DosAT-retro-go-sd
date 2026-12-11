@@ -348,7 +348,8 @@ uint32_t dta_lin;                   /* disk transfer area, default PSP:0080 (x86
  * child whose link is wrong resumes the wrong program and one with a zero link
  * resumes segment 0 -- the interrupt vector table. That is the exact shape of
  * the derail Dark Forces produced when its EXEC went unanswered. The root
- * program is its own parent, which is what real DOS records too.
+ * program's parent is a stand-in shell PSP (dos_root_parent): under real DOS
+ * only COMMAND.COM is its own parent.
  * (MS-DOS 2.11 PSP layout; references/dosbox-x src/dos/dos_execute.cpp,
  * DOS_Execute() -> DOS_PSP::SetParent, and src/dos/dos_programs.cpp.)
  *
@@ -1241,9 +1242,59 @@ static uint16_t dos_env_build(const char *path, uint16_t owner);
      python3 scripts/probe.py --watch x86_dos_env_seg */
 volatile uint32_t x86_dos_env_seg = 0;
 
-/* The FIRST program. Its parent is itself, as it is under real DOS -- there is
-   no process above it to resume, and AH=4Ch at depth zero really does stop the
-   machine. */
+/*
+ * The ROOT program's parent: a COMMAND.COM that is not there.
+ *
+ * Under real DOS only the shell is its own parent; a program typed at the
+ * prompt has PSP:0016 = COMMAND.COM's PSP, whose own PSP:0016 points back at
+ * itself. The root program here used to be its own parent, and that is
+ * observable: Borland's RTM (Jazz Jackrabbit's RTM.000, every BP7/BC 3.1
+ * 16-bit DPMI title) is EXEC'd by the program's stub, reads its parent's parent
+ * and, finding parent == parent's parent, concludes it was typed at the prompt
+ * -- prints "This loader is invoked and required by Borland tools" and exits 0
+ * instead of going resident, so the stub reports "Loader error (0000)".
+ *
+ * So the root program gets a parent: a PSP header at segment 0x0057 (linear
+ * 0x570), in the free bytes between the AH=52h SysVars block (0x500..0x56F)
+ * and the HLE stubs (0x600). Only the header is real -- INT 20h at +0, the
+ * memory top, the self-pointing parent link and the master environment -- and
+ * it ends below the stubs; nobody reads a shell's command tail. Placing it in
+ * the DOS area rather than the arena leaves every program's load address where
+ * it was. Termination does not look at this link: the depth counter decides
+ * whether AH=4Ch resumes a parent or stops the machine (dos_terminate).
+ */
+#define SHELL_PSP_SEG   0x0057u
+#define SHELL_PSP_BYTES 0x0060u      /* the header through the FCB area */
+
+static void psp_w16(uint8_t *p, unsigned off, uint16_t v)
+{
+    p[off] = (uint8_t)v;
+    p[off + 1] = (uint8_t)(v >> 8);
+}
+
+static void dos_root_parent(uint16_t psp)
+{
+    uint8_t *sh = x86_guest_ptr(SEG(SHELL_PSP_SEG), SHELL_PSP_BYTES);
+    if (sh) {
+        memset(sh, 0, SHELL_PSP_BYTES);
+        sh[0x00] = 0xCD; sh[0x01] = 0x20;            /* INT 20h */
+        psp_w16(sh, 0x02, 0xA000u);                  /* memory top */
+        psp_w16(sh, 0x16, SHELL_PSP_SEG);            /* its own parent */
+        psp_w16(sh, 0x2C, (uint16_t)x86_dos_env_seg);/* master environment */
+        memset(sh + 0x18, 0xFF, 20);                 /* no open handles */
+        psp_w16(sh, 0x32, 20);                       /* JFT size ... */
+        psp_w16(sh, 0x34, 0x18);                     /* ... and where it is */
+        psp_w16(sh, 0x36, SHELL_PSP_SEG);
+    }
+    uint8_t *q = x86_guest_ptr(SEG(psp) + 0x16u, 2);
+    if (q) {
+        q[0] = (uint8_t)SHELL_PSP_SEG;
+        q[1] = (uint8_t)(SHELL_PSP_SEG >> 8);
+    }
+}
+
+/* The FIRST program. Its parent is the shell above, and AH=4Ch at depth zero
+   really does stop the machine. */
 int x86_dos_exec(const char *path, const char *cmdline)
 {
     dos_prog_t p;
@@ -1281,10 +1332,7 @@ int x86_dos_exec(const char *path, const char *cmdline)
     if (dos_load_mz(path, cmdline, n, psp_guess, (uint16_t)x86_dos_env_seg,
                     NULL, &p) != 0)
         return -1;
-    {
-        uint8_t *q = x86_guest_ptr(SEG(p.psp) + 0x16u, 2);
-        if (q) { q[0] = (uint8_t)p.psp; q[1] = (uint8_t)(p.psp >> 8); }
-    }
+    dos_root_parent(p.psp);
     dos_prog_enter(&p);
     return 0;
 }
@@ -1497,8 +1545,7 @@ int x86_dos_exec_next(const char *path, const char *cmdline)
     if (dos_load_mz(path, cmdline, (unsigned)strlen(cmdline), 0,
                     (uint16_t)x86_dos_env_seg, NULL, &p) != 0)
         return -1;
-    uint8_t *q = x86_guest_ptr(SEG(p.psp) + 0x16u, 2);
-    if (q) { q[0] = (uint8_t)p.psp; q[1] = (uint8_t)(p.psp >> 8); }
+    dos_root_parent(p.psp);
     uint16_t sp = (uint16_t)(p.sp - 6u);
     uint8_t frame[6] = {
         (uint8_t)p.ip, (uint8_t)(p.ip >> 8),
@@ -2019,6 +2066,11 @@ static int dos_exec_child(void)
    the vector stubs; running into them would make an interrupt execute SysVars. */
 _Static_assert((SYSVARS_SEG << 4) + SYSVARS_BYTES <= (X86_DOS_STUB_SEG << 4),
                "the SysVars block must sit below the HLE stub block");
+/* The root program's shell PSP (dos_root_parent) lives between the two. */
+_Static_assert((SHELL_PSP_SEG << 4) >= (SYSVARS_SEG << 4) + SYSVARS_BYTES,
+               "the shell PSP must sit above the SysVars block");
+_Static_assert((SHELL_PSP_SEG << 4) + SHELL_PSP_BYTES <= (X86_DOS_STUB_SEG << 4),
+               "the shell PSP must sit below the HLE stub block");
 
 volatile uint32_t x86_dos_sysvars_calls;
 volatile uint32_t x86_dos_parse_calls;
