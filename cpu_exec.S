@@ -1420,19 +1420,19 @@ x86_cpu_interp_asm:
     STR R0, [R8, #CPU_HARD_INT_PENDING]
     MOV R4, R1
     /* AT vector -> the vector the guest programmed into the PIC (ICW2):
-       pic_delta, 0 unless a guest moved the bases (x86_io.c). */
-    SUB.W R3, R4, #8
+       pic_delta, 0 unless a guest moved the bases (x86_io.c). 70h-77h is the
+       slave and EVERYTHING else the master: the host raises only IRQ vectors
+       (08h-0Fh, 70h-77h), so that is exact, and it is ten bytes shorter than
+       two range checks -- ITCM is full. Not a bigger table in X86CPUState
+       either: DTCM had 8 bytes left, and growing the struct pushed the VGA
+       aperture out of DTCM (Populous then never left text mode). */
+    SUB.W R3, R4, #0x70
     CMP R3, #8
-    BHS 1f
-    LDRB.W R12, [R8, #CPU_PIC_DELTA]
-    B 2f
-1:  SUB.W R3, R4, #0x70
-    CMP R3, #8
-    BHS 3f
-    LDRB.W R12, [R8, #CPU_PIC_DELTA + 1]
-2:  ADD R4, R4, R12
+    ITE LO
+    LDRBLO.W R12, [R8, #CPU_PIC_DELTA + 1]
+    LDRBHS.W R12, [R8, #CPU_PIC_DELTA]
+    ADD R4, R4, R12
     UXTB R4, R4
-3:
     MOV.W R0, #0x100               @ "an IRQ" to x86_v86_int: no opcode
     B.W HANDLE_INTERRUPT_16
 
