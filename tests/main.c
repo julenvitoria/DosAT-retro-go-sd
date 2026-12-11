@@ -3203,6 +3203,12 @@ static const uint8_t dosfile_guest_code[] = {
        so the guest got its own AX=3D00h back as a "handle". */
     0xB8, 0x00, 0x3D,  0xBA, 0x50, 0x40,  0xCD, 0x21,
     0xA3, 0x3E, 0x41,  0x9C, 0x58, 0xA3, 0x40, 0x41,
+    /* Open "COMSPR.INI": a FILE whose stem merely STARTS like a device. The
+       device test read four characters, saw "COMS", matched COMx and handed
+       Pool of Radiance the NUL device for its sprite file. Not on the disk,
+       so DOS must answer CF=1 AX=2, not the device handle 0xF2. */
+    0xB8, 0x00, 0x3D,  0xBA, 0x60, 0x40,  0xCD, 0x21,
+    0xA3, 0x42, 0x41,  0x9C, 0x58, 0xA3, 0x44, 0x41,
     0xF4,                                                       /* HLT */
 };
 
@@ -7685,13 +7691,14 @@ static void dosfile_test_run(void)
     memcpy(&test_ram[DOSF_STR + 0x30], "A:TEST.INI", 11);
     memcpy(&test_ram[DOSF_STR + 0x40], "test.ini", 9);
     memcpy(&test_ram[DOSF_STR + 0x50], "NUL", 4);
+    memcpy(&test_ram[DOSF_STR + 0x60], "COMSPR.INI", 11);
     memcpy(&test_ram[DOSF_CODE], dosfile_guest_code,
            sizeof(dosfile_guest_code));
 
     kbd_test_reset_cpu(DOSF_CODE);
     dosfile_r[37] = kbd_test_run_to_halt();
 
-    for (int i = 0; i < 33; i++)
+    for (int i = 0; i < 35; i++)
         dosfile_r[i] = (uint16_t)(test_ram[DOSF_RES + i * 2] |
                                   (test_ram[DOSF_RES + i * 2 + 1] << 8));
 }

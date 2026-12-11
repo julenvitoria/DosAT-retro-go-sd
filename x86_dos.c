@@ -588,10 +588,18 @@ static int dos_name_is_device(const char *p)
             return x86_mod_ems && x86_ems_present() ? DOS_DEV_EMS : DOS_DEV_NONE;
     }
 
+    /* The WHOLE stem must be the device name. n holds at most four
+       characters, so without this "COMSPR.DAX" read as COMS and matched
+       COMx below: Pool of Radiance opened its sprite file as the NUL device,
+       read 0 bytes forever and sat on "LOADING... PLEASE WAIT". COMMAND.COM
+       and LPTEST.* were the same trap. And COMx/LPTx take a digit only. */
+    if (s[i] && s[i] != ':' && s[i] != '.')
+        return DOS_DEV_NONE;
     if (!strcmp(n, "CON"))
         return DOS_DEV_CON;
     if (!strcmp(n, "NUL") || !strcmp(n, "PRN") || !strcmp(n, "AUX") ||
-        (i == 4 && (!strncmp(n, "LPT", 3) || !strncmp(n, "COM", 3))))
+        (i == 4 && n[3] >= '1' && n[3] <= '9' &&
+         (!strncmp(n, "LPT", 3) || !strncmp(n, "COM", 3))))
         return DOS_DEV_NUL;
     return DOS_DEV_NONE;
 }

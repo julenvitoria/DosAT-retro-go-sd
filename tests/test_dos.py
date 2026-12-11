@@ -381,6 +381,11 @@ def file_test(b, syms):
         fail(f"opening 'NUL' returned AX=0x{r[31]:04x} CF={r[32] & CF}; a "
              f"device open hands back its device handle (0x00F2)")
 
+    if not (r[34] & CF) or r[33] != 2:
+        fail(f"opening 'COMSPR.INI' (absent) returned AX=0x{r[33]:04x} "
+             f"CF={r[34] & CF}; expected CF=1 AX=2. A name that only STARTS "
+             f"like COMx is a file, not the device (Pool of Radiance)")
+
     if (r[23] & CF) or r[22] < 5:
         fail(f"opening 'test.ini' in lower case returned AX=0x{r[22]:04x} "
              f"CF={r[23] & CF}; FAT names are case-insensitive")
