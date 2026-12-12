@@ -137,6 +137,20 @@ PROGS = test_core.elf
 
 TEST_OBJS = x86_cpu.o x86_nor.o x86_profile.o x86_probe.o x86_io.o x86_opl.o emu8950.o x86_mem.o x86_arena.o x86_pager.o x86_pgfile.o x86_seam.o x86_pmode.o x86_x87.o x86_video.o x86_video_planar.o x86_osk.o x86_mouse.o x86_hle.o x86_bios.o x86_dos.o x86_ems.o x86_xms.o x86_cd.o cga_blit.o cpu_exec.o tests/main.o hw_accel.o x86_disk.o lib/FatFs/ff.o lib/FatFs/ffunicode.o
 
+# Loadable modules (x86_mod.h): the harness links every module source in and
+# a table whose x86_mod_static_entry() points at them, so the module calls are
+# tested without a card; TESTMOD is a key with no static entry, served from RAM
+# by tests/main.c so the loader itself is tested too.
+MOD_SOURCES := $(sort $(wildcard mods/*.c))
+TEST_OBJS += x86_mod.o $(MOD_SOURCES:.c=.o) build/gen_test/x86_mod_table.o
+mods/%.o: CFLAGS += -I.
+build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
+	mkdir -p $(dir $@)
+	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \
+		--out $@ --mods $(MOD_SOURCES)
+build/gen_test/x86_mod_table.o: build/gen_test/x86_mod_table.c
+	$(CC) $(CFLAGS) -I. -c $< -o $@
+
 all: $(PROGS)
 
 test_core.elf: $(TEST_OBJS) TEST.ld
@@ -224,4 +238,5 @@ sdcard: core
 gwemu_media: qemu_bank1.bin qemu_bank2.bin extflash.bin sdcard.img
 
 clean:
-	rm -f *.o *.d *~ tests/*.o $(PROGS) *.bin *.img
+	rm -f *.o *.d *~ tests/*.o mods/*.o $(PROGS) *.bin *.img
+	rm -rf build/gen_test

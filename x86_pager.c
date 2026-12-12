@@ -196,9 +196,10 @@ static uint32_t evict_hashed;   /* frame + 1 whose hash clean_redirect() matched
 
 /* The extent currently lent to the arena, so it can be taken back exactly. */
 volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
-static uint8_t  *lend_base[2];
-static uint32_t  lend_first[2], lend_count[2];
-static uint8_t   lend_out[2];
+#define LEND_SLOTS 3u
+static uint8_t  *lend_base[LEND_SLOTS];
+static uint32_t  lend_first[LEND_SLOTS], lend_count[LEND_SLOTS];
+static uint8_t   lend_out[LEND_SLOTS];
 static uint8_t *donated_base;
 static uint32_t donated_frames;
 static uint32_t donated_lo;      /* its first frame index, kept for the return */
@@ -249,12 +250,14 @@ void x86_pager_reset(void)
     x86_pager_policy_reset();
 }
 
-int x86_pager_add_frames(void *base, uint32_t bytes)
+/* `align` is the boundary the first frame is rounded up to: a page for the
+   pool, 8 bytes for the module slot (x86_mod.c), whose two frames have to
+   fill its 8,208 bytes exactly or the slot would cost the guest a frame. */
+static int add_frames_aligned(void *base, uint32_t bytes, uint32_t align)
 {
     if (!base || extent_count >= MAX_EXTENTS)
         return -1;
-    uint32_t start = ((uint32_t)(uintptr_t)base + X86_PG_SIZE - 1u)
-                     & ~(X86_PG_SIZE - 1u);
+    uint32_t start = ((uint32_t)(uintptr_t)base + align - 1u) & ~(align - 1u);
     uint32_t end = (uint32_t)(uintptr_t)base + bytes;
     if (end <= start)
         return -1;
@@ -284,6 +287,11 @@ int x86_pager_add_frames(void *base, uint32_t bytes)
     x86_pg_frames_total = frame_count;
     x86_pg_frames_free  = free_count;
     return 0;
+}
+
+int x86_pager_add_frames(void *base, uint32_t bytes)
+{
+    return add_frames_aligned(base, bytes, X86_PG_SIZE);
 }
 
 void x86_pager_set_backing(x86_pg_read_fn rd, x86_pg_write_fn wr)
@@ -1745,13 +1753,22 @@ static uint32_t pager_fault_inner(uint32_t lin, int write)
 }
 
 /* ---- lent frames (x86_pager.h) ------------------------------------------ */
-/* Two slots: 0 the LCD's second framebuffer (src/main.c single_fb), 1 the
-   arena's loan (x86_arena.h). Each lends the SAME memory every time, so after
-   the first lend its frame indices are put back rather than new ones taken. */
+/* Three slots: 0 the LCD's second framebuffer (src/main.c single_fb), 1 the
+   arena's loan (x86_arena.h), 2 the module slot (x86_mod.c). Each lends the
+   SAME memory every time, so after the first lend its frame indices are put
+   back rather than new ones taken. */
+
+static void lent_recount(void)
+{
+    x86_pg_lent = 0;
+    for (unsigned s = 0; s < LEND_SLOTS; s++)
+        if (lend_out[s])
+            x86_pg_lent += lend_count[s];
+}
 
 X86_UC_TEXT(x86_pager_lend_slot) int x86_pager_lend_slot(unsigned s, void *base, uint32_t bytes)
 {
-    if (s > 1u || lend_out[s])
+    if (s >= LEND_SLOTS || lend_out[s])
         return -1;
     if (lend_count[s]) {
         if (extent_count >= MAX_EXTENTS)
@@ -1764,7 +1781,7 @@ X86_UC_TEXT(x86_pager_lend_slot) int x86_pager_lend_slot(unsigned s, void *base,
             frame_page[lend_first[s] + i] = NO_FRAME;
     } else {
         const uint32_t first = frame_count;
-        if (x86_pager_add_frames(base, bytes) != 0)
+        if (add_frames_aligned(base, bytes, s == 2u ? 8u : X86_PG_SIZE) != 0)
             return -1;
         lend_base[s]  = extents[extent_count - 1u].base;
         lend_first[s] = first;
@@ -1772,7 +1789,7 @@ X86_UC_TEXT(x86_pager_lend_slot) int x86_pager_lend_slot(unsigned s, void *base,
     }
     lend_out[s] = 1;
     rebuild_free_list();
-    x86_pg_lent = (lend_out[0] ? lend_count[0] : 0u) + (lend_out[1] ? lend_count[1] : 0u);
+    lent_recount();
     return 0;
 }
 
@@ -1783,7 +1800,7 @@ X86_UC_TEXT(x86_pager_unlend_slot) int x86_pager_unlend_slot(unsigned s)
 {
     uint32_t e;
 
-    if (s > 1u || !lend_out[s])
+    if (s >= LEND_SLOTS || !lend_out[s])
         return 0;
     for (e = 0; e < extent_count; e++)
         if (extents[e].base == lend_base[s] && extents[e].first == lend_first[s])
@@ -1807,6 +1824,6 @@ X86_UC_TEXT(x86_pager_unlend_slot) int x86_pager_unlend_slot(unsigned s)
     victim_hand = 0;
     lend_out[s] = 0;
     rebuild_free_list();
-    x86_pg_lent = lend_out[0] ? lend_count[0] : (lend_out[1] ? lend_count[1] : 0u);
+    lent_recount();
     return 0;
 }

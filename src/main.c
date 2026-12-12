@@ -56,6 +56,7 @@
 #include "x86_ems.h"
 #include "x86_modules.h"
 #include "x86_cd.h"       /* drive D: from a CD image (optional module) */
+#include "x86_mod.h"      /* rare functions loaded from /cores/dosat/   */
 #include "x86_settings.h" /* per-title settings: the format and the policy   */
 #include "x86_cfg.h"      /* per-title settings: the DOSBox-syntax .cfg      */
 #include "x86_pad.h"      /* per-title [gamepad] mapping + typematic repeat  */
@@ -269,6 +270,11 @@ volatile uint32_t guest_ram_bytes = 0;
  * A short pool still runs -- it pages -- but nothing that reads a counter off
  * this build may treat it as equivalent to the shipping one. */
 volatile uint32_t guest_ram_pages = 0;
+/* The module slot (x86_mod.h), NULL when the firmware's allocator did not
+   hand us the address the modules are linked at. */
+extern uint8_t __MOD_SLOT_START__[];
+static uint8_t *mod_slot;
+
 volatile uint32_t guest_ram_pages_short = 0;
 volatile uint32_t guest_ram_free_at_claim = 0;
 volatile uint32_t guest_vram_ok = 0;
@@ -1356,6 +1362,13 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
                 uint32_t freeb = (uint32_t)abi->mem_ctl(GW_MEM_OP_FREE_SIZE,
                                                         GW_MEM_RAM, 0, 0);
                 guest_ram_free_at_claim = freeb;
+                /* The pool stops where the module slot starts (x86_mod.h):
+                   the slot's two frames are lent back to the pager, so the
+                   guest has exactly the frames it had without it. */
+                const uint32_t here = next + pad;
+                const uint32_t slot = (uint32_t)(uintptr_t)__MOD_SLOT_START__;
+                if (freeb && here < slot && here + freeb >= slot + X86_MOD_SLOT_BYTES)
+                    freeb = slot - here;
                 if (freeb && freeb < X86_PG_POOL_BYTES(pages))
                     pages = freeb / X86_PG_STRIDE;
                 if (pages)
@@ -1368,6 +1381,19 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
            when it did not, so it stays. */
         guest_ram = raw ? (uint8_t *)(((uint32_t)(uintptr_t)raw + 4095u)
                                       & ~4095u) : NULL;
+        /* Then the slot itself, from the same allocator, so nothing else can
+           be handed it: the gap below it (under a frame) first. It is ours
+           only if it lands exactly where the modules were linked. */
+        if (raw) {
+            const uint32_t slot = (uint32_t)(uintptr_t)__MOD_SLOT_START__;
+            const uint32_t top  = (uint32_t)(uintptr_t)raw + X86_PG_POOL_BYTES(pages);
+            uint8_t *m = NULL;
+            if (top <= slot && (top == slot
+                                || abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_RAM, 1, slot - top)))
+                m = (uint8_t *)abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_RAM, 1,
+                                            X86_MOD_SLOT_BYTES);
+            mod_slot = (m == (uint8_t *)(uintptr_t)slot) ? m : NULL;
+        }
         guest_ram_pages = guest_ram ? pages : 0;
         guest_ram_pages_short = (GUEST_RAM_SIZE / 4096u) - guest_ram_pages;
     }
@@ -3382,6 +3408,24 @@ int x86_osk_disk_insert(int i)
     return -1;
 }
 
+/* x86_mod.c's reader: /cores/dosat/<NAME>.BIN through the firmware's stdio. */
+static int mod_read_card(const char *name, void *dst, uint32_t off, uint32_t n)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    char path[32] = "/cores/dosat/";
+    size_t len = strlen(path);
+    for (size_t i = 0; name[i] && len < sizeof(path) - 5; i++)
+        path[len++] = name[i];
+    memcpy(path + len, ".BIN", 5);
+    FILE *f = abi->fopen(path, "rb");
+    if (!f)
+        return -1;
+    int ok = abi->fseek(f, (long)off, SEEK_SET) == 0
+             && abi->fread(dst, 1, n, f) == n;
+    abi->fclose(f);
+    return ok ? 0 : -1;
+}
+
 static void guest_reset(void)
 {
     memset(cpu_state_ptr, 0, sizeof(X86CPUState));
@@ -3447,6 +3491,11 @@ static void guest_reset(void)
 #else
         x86_pager_add_frames(guest_ram, X86_PG_POOL_BYTES(guest_ram_pages));
 #endif
+    /* The module slot is two more guest frames until a module needs it. */
+    x86_mod_reset();
+    x86_mod_set_reader(mod_read_card);
+    x86_mod_set_slot(mod_slot, mod_slot ? X86_MOD_SLOT_BYTES : 0,
+                     mod_slot && x86_pager_lend_slot(2, mod_slot, X86_MOD_SLOT_BYTES) == 0);
     /*
      * The FILE tier. Without this call there is no backing store at all: the
      * victim picker may then only ever evict a page it can DROP, donation is

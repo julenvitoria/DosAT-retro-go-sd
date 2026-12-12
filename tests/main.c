@@ -11,6 +11,7 @@
 #include "../x86_xms.h"
 #include "../x86_ems.h"
 #include "../x86_cd.h"
+#include "../x86_mod.h"
 #include "../x86_profile.h"
 #include "../x86_osk.h"
 #include "../x86_opl.h"
@@ -7917,6 +7918,53 @@ static void cdtest_run(void)
     x86_disk_set_writer(NULL);
 }
 
+/* --------------------------------------------------------------------------
+ * THE MODULE LOADER (x86_mod.c), run_modtest_flag == 1. The host writes a
+ * module FILE (header + image) into modtest_img; the reader serves it as
+ * TESTMOD, the slot is a buffer here, and the guest code at CDT_CODE makes the
+ * call the table routes to it (INT 21h AH=EEh) -- twice, so a second load
+ * would show. tests/test_mod.py builds good and bad files and reads modtest_r.
+ */
+#define MODT_IMG_BYTES 9000u
+uint8_t modtest_img[MODT_IMG_BYTES] __attribute__((aligned(8)));
+volatile uint32_t modtest_img_len;
+volatile uint32_t run_modtest_flag = 0;
+volatile uint32_t modtest_r[8];
+static uint8_t modtest_slot[X86_MOD_SLOT_BYTES] __attribute__((aligned(8)));
+
+static int modtest_read(const char *name, void *dst, uint32_t off, uint32_t n)
+{
+    if (strcmp(name, "TESTMOD") != 0 || modtest_img_len > MODT_IMG_BYTES
+        || off > modtest_img_len || n > modtest_img_len - off)
+        return -1;
+    memcpy(dst, modtest_img + off, n);
+    return 0;
+}
+
+static void modtest_run(void)
+{
+    static const uint8_t hle_vectors[] = {
+        0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21,
+    };
+    x86_video_init(cga_test_vram, cga_test_palette);
+    x86_video_set_aperture(vga_test_aperture, vga_test_pal);
+    x86_bios_init();
+    x86_hle_install(hle_vectors, sizeof(hle_vectors));
+    memset(modtest_slot, 0, sizeof(modtest_slot));
+    x86_mod_reset();
+    x86_mod_set_reader(modtest_read);
+    x86_mod_set_slot(modtest_slot, sizeof(modtest_slot), 0);
+    x86_mod_loads = x86_mod_calls = 0;
+    kbd_test_reset_cpu(CDT_CODE);
+    modtest_r[0] = kbd_test_run_to_halt();
+    modtest_r[1] = x86_mod_loads;
+    modtest_r[2] = x86_mod_calls;
+    modtest_r[3] = x86_mod_refused;
+    modtest_r[4] = (uint32_t)(uintptr_t)modtest_slot;
+    modtest_r[5] = x86_mod_build_id;
+    modtest_r[6] = (uint32_t)x86_mod_resident;
+}
+
 /*
  * Load a real MZ .EXE through x86_dos_exec() and report where everything went.
  *
@@ -8507,6 +8555,11 @@ void Reset_Handler(void) {
         if (run_cdtest_flag == 1) {
             cdtest_run();
             run_cdtest_flag = 0;
+        }
+
+        if (run_modtest_flag == 1) {
+            modtest_run();
+            run_modtest_flag = 0;
         }
 
         if (run_dossys_flag == 1) {

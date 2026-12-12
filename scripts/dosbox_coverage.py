@@ -115,6 +115,27 @@ TABLE = [
 # Answered before the switch is reached: dos_int21_dispatch() owns 45h/46h.
 OUTSIDE = {'INT 21h DOS': {0x45, 0x46}}
 
+# Answered by a loadable module (x86_mod.h): the X86_MOD_KEY lines of
+# mods/*.c, by vector -- and for INT 21h AH=44h, by AL.
+MOD_VEC = {'INT 21h DOS': 0x21, 'INT 10h video': 0x10, 'INT 16h teclado': 0x16,
+           'INT 15h sistema': 0x15, 'INT 1Ah reloj': 0x1A, 'INT 67h EMS': 0x67,
+           'INT 33h raton': 0x33}
+
+
+def module_labels(root, name):
+    import glob
+    key = re.compile(r'^X86_MOD_KEY\(\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\)', re.M)
+    out = set()
+    for path in glob.glob(os.path.join(root, 'mods', '*.c')):
+        for v, ah, al in key.findall(open(path).read()):
+            v, ah = int(v, 0), int(ah, 0)
+            if name == 'INT 21h AH=44h IOCTL':
+                if v == 0x21 and ah == 0x44 and al != 'ANY':
+                    out.add(int(al, 0))
+            elif MOD_VEC.get(name) == v and not (v == 0x21 and ah == 0x44):
+                out.add(ah)
+    return out
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--dbx', required=True, help='DOSBox-X source checkout')
@@ -126,7 +147,8 @@ def main():
             r'#define\s+(\w+)\s+(0x[0-9a-fA-F]+)', open(dpath, errors='replace').read())}
         dsw, nth = dsw if isinstance(dsw, tuple) else (dsw, 1)
         d = labels(dpath, dfn, dsw, defs, nth)
-        o = labels(os.path.join(root, of), ofn, osw) | OUTSIDE.get(name, set())
+        o = (labels(os.path.join(root, of), ofn, osw) | OUTSIDE.get(name, set())
+             | module_labels(root, name))
         print('== %s: DOSBox-X %d, nosotros %d' % (name, len(d), len(o)))
         print('   faltan:', ' '.join('%02X' % x for x in sorted(d - o)) or '-')
         if o - d:

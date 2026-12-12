@@ -90,7 +90,7 @@ def main():
 
     from gnwmanager.gnw import GnW
     from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
-    from scripts.common.sdcard import HardwareProbeSDCardManager
+    from scripts.common.sdcard import HardwareProbeSDCardManager, push_modules
 
     if args.preselect or args.restore_config:
         # Config surgery only; do not also reflash unless explicitly asked.
@@ -120,6 +120,9 @@ def main():
     if not args.no_core:
         mgr = HardwareProbeSDCardManager(gnw)
         mgr.push_file(args.core, f"cores/{args.core_name}.bin")
+        # The loadable modules built with this core (x86_mod.h): a core
+        # refuses modules from any other build, so they always go together.
+        push_modules(mgr, args.core, args.core_name)
 
     BACKUP = "build/CONFIG.device-backup"
 

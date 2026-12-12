@@ -1,4 +1,5 @@
 # Build products
+/dosat/
 *.bin
 *.d
 *.elf

@@ -156,6 +156,27 @@ def push_tree(manager, local_dir):
             manager.push_file(os.path.join(root, name), remote)
 
 
+def module_files(core_bin, core_name="dosat"):
+    """The loadable modules built with `core_bin` (x86_mod.h): the <NAME>.BIN
+    files in the folder named like the core, beside it (make pack writes
+    dosat/ next to dosat.bin). Empty if there is none."""
+    d = os.path.join(os.path.dirname(os.path.abspath(core_bin)), core_name)
+    if not os.path.isdir(d):
+        return []
+    return sorted(os.path.join(d, f) for f in os.listdir(d)
+                  if f.upper().endswith(".BIN"))
+
+
+def push_modules(manager, core_bin, core_name="dosat"):
+    """-> /cores/<core_name>/. A module from another build is refused by the
+    core (its build id), so the folder always travels with its core."""
+    files = module_files(core_bin, core_name)
+    if files:
+        manager.mkdir(f"cores/{core_name}")
+    for f in files:
+        manager.push_file(f, f"cores/{core_name}/{os.path.basename(f)}")
+
+
 # Where DosAT looks for a title's .cfg: X86_CFG_DIR in src/main.c.
 CFG_DIR = "data/dos/dosat"
 
@@ -181,6 +202,7 @@ def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
 
     if core_bin:
         manager.push_file(core_bin, f"cores/{core_name}.bin")
+        push_modules(manager, core_bin, core_name)
 
     # `rom` may be one path or many: a card for interactive use wants the whole
     # library, an automated capture wants exactly one title.

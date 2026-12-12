@@ -68,6 +68,8 @@ SECTIONS
     *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .text.__[!u]*)
     *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .text.__u[!c]*)
     *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .rodata*)
+    /* What modules use and the core alone would drop (x86_dos_mod.h). */
+    KEEP(*(.mod_keep))
     /* emu8950's DECIMATED renderers (oplrate, emu8950.c _d1): only a title
        that asks for half-rate FM runs them, and RAM_UC has no room for them
        without costing the video arena a 4 KB step. */
@@ -157,6 +159,12 @@ SECTIONS
 
   ASSERT(__CORE_BSS_END__ <= __RAM_EMU_END__,
          "Error: core code+data+bss overflows RAM_EMU")
+
+  /* The module slot (x86_mod.h): the last two pager frames of RAM_EMU, lent to
+     the guest until a module is loaded. Modules are linked at this address. */
+  __MOD_SLOT_START__ = __RAM_EMU_END__ - 8208;
+  ASSERT(__CORE_BSS_END__ <= __MOD_SLOT_START__,
+         "Error: core overlaps the module slot")
 
   /* ------------------------------------------------------------------ */
   /* Segment 1: the interpreter hot loop, executing from 0-wait ITCM.    */

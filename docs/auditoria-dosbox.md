@@ -147,4 +147,20 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
   núcleo es GPL v2 desde `67f924c`), con su test en `tests/`.
 - Las de prioridad 1 que se llaman a menudo, dentro del núcleo; las raras, en
   módulos fuera del núcleo que se cargan la primera vez que un juego las pide.
+
+## Módulos (hecho, rama `dosbox`)
+
+- Las funciones de INT 21h e IOCTL de la prioridad 1 están ya en el módulo
+  `DOS21` (`mods/dos21.c` → `/cores/dosat/DOS21.BIN`, 2.344 B). Las de vídeo,
+  INT 15h, XMS 3.0 y EMS 4.0 siguen en el núcleo: son pocas y pequeñas, o
+  dependen de datos internos de su fichero.
+- El módulo se carga en un hueco fijo de 8.208 B al final de RAM_EMU. Mientras
+  no hace falta, ese hueco son 2 páginas más para el juego; al primer uso se
+  recuperan (el juego pierde 2 páginas desde ese momento).
+- El núcleo quedó 1.936 B más pequeño que con todo dentro; no llega a un marco
+  entero. Cuantas más funciones raras vayan a módulos, más se nota.
+- Diseño en `x86_mod.h`; herramientas en `TOOLING.md` (`mod_pack.py`).
+- Pruebas: `tests/test_mod.py` (nivel 1, el cargador y cuatro rechazos) y
+  `tests/test_mod_retrogo.py` (nivel 2, el módulo leído de la SD en gwemu, y
+  sin él como control).
 - Volver a pasar `scripts/dosbox_coverage.py` tras cada bloque.

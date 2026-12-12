@@ -1078,6 +1078,32 @@ and we do not. Switches are found by function name, not line number.
 [`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md) is the annotated,
 prioritised reading of its output; re-run it after each batch.
 
+### `mod_pack.py` — the loadable modules (`/cores/dosat/*.BIN`)
+
+```bash
+make -f Makefile.core pack        # builds dosat.bin AND dosat/<NAME>.BIN beside it
+python3 tests/test_mod.py         # tier 1: the loader (good file, 4 refusals)
+python3 tests/test_mod_retrogo.py # tier 2: DOS21.BIN read off the gwemu SD
+```
+
+Rare DOS/BIOS functions live in `mods/*.c`, not in the core, and load from
+the card the first time a guest calls one (design: `x86_mod.h`). Make runs
+this script twice: `table` writes the key table the core links (which module
+answers which vector/AH/AL, from the sources' `X86_MOD_KEY` lines) with the
+**build id**, a CRC of every other core object and the linker script; `pack`
+turns each module ELF -- linked at `__MOD_SLOT_START__` against the core ELF
+with `--just-symbols` -- into the 32-byte header plus image. **A module fits
+only the core it was built with**; the core refuses any other (refusal 4).
+`sdcard.py` and `deploy_device.py` push the `dosat/` folder that sits next
+to the core they are given, so copy the folder with the core when you keep a
+build (`build/run/X/dosat.bin` + `build/run/X/dosat/`).
+
+A module that names a core helper the core itself no longer calls fails to
+link (`--gc-sections` dropped it): export it in `x86_dos_mod.h` and list it
+in `dos_mod_keep` (x86_dos.c). The tier-1 harness links every module in
+statically (`x86_mod_static_entry`), so `test_dosbox_p1.py` still covers the
+calls DOS21 answers.
+
 ### `profile_opcodes.py` — which x86 opcodes burn the cycles
 
 ```bash
@@ -1840,7 +1866,8 @@ Same content, three destinations. Lays down `sd_content` (fonts/lang/bios),
 `/cores/<name>.bin`, `/roms/<dir>/<rom>.dsk` + sidecars (a title's `.cfg` goes
 to `/data/dos/dosat/`, where the core reads it; a `.iso`/`.cue`/`.bin` of the same
 name -- its CD image -- goes beside the `.dsk`), and a `/CONFIG` that
-preselects the ROM and disables idle standby.
+preselects the ROM and disables idle standby. The loadable modules in the `dosat/` folder
+beside `--core` go to `/cores/dosat/` (see `mod_pack.py`).
 
 ### `verify_placement.py` — check the target matches the build
 
@@ -1871,7 +1898,8 @@ python3 scripts/deploy_device.py --no-firmware    # core only (the inner loop)
 ```
 
 Flashes `gw_retro_go_intflash.bin` to internal flash and pushes
-`/cores/dosat.bin` over the probe. **It never touches `/CONFIG`, `/roms` or
+`/cores/dosat.bin` over the probe, and the `dosat/` module folder beside it to
+`/cores/dosat/` (a core refuses modules from another build). **It never touches `/CONFIG`, `/roms` or
 `sd_content`** — which is why this exists instead of `sdcard.py --probe`:
 compose rewrites `/CONFIG`, silently resetting the overclock level and
 preselected title the owner set through the launcher, and it would push the

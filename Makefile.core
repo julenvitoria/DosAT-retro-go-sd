@@ -36,7 +36,7 @@ x86_osk.c \
 x86_hle.c \
 x86_bios.c \
 x86_dos.c \
-x86_ems.c x86_xms.c x86_cd.c \
+x86_ems.c x86_xms.c x86_cd.c x86_mod.c \
 x86_settings.c \
 x86_cfg.c \
 x86_pad.c \
@@ -380,6 +380,60 @@ include $(GNW_CORE_SDK)/Makefile
 # one object file and stop.
 .DEFAULT_GOAL := all
 
+#######################################
+# Loadable modules (x86_mod.h): mods/*.c -> dosat/<NAME>.BIN beside dosat.bin,
+# for /cores/dosat/ on the card (scripts/sdcard.py and deploy_device.py push
+# the folder that sits next to the core they are given). The core links a table generated from the module
+# sources, with a build id hashed from every other core object; each module is
+# linked at the slot against the core's ELF.
+#######################################
+MOD_SOURCES   := $(sort $(wildcard mods/*.c))
+MOD_NAMES     := $(basename $(notdir $(MOD_SOURCES)))
+MOD_OUT       := $(basename $(PACKED_BIN))
+MOD_TABLE_C   := $(BUILD_DIR)/gen/x86_mod_table.c
+MOD_TABLE_O   := $(BUILD_DIR)/x86_mod_table.o
+MOD_ID_FILE   := $(BUILD_DIR)/gen/x86_mod_build_id.txt
+MOD_ID_INPUTS := $(filter-out $(MOD_TABLE_O),$(C_OBJECTS) $(ASM_OBJECTS))
+MOD_STAMPS    := $(addprefix $(BUILD_DIR)/mods/,$(addsuffix .stamp,$(MOD_NAMES)))
+MOD_SLOT_ADDR  = $(shell $(patsubst %objcopy,%nm,$(CP)) $(TARGET_ELF) | sed -n 's/^\([0-9a-f]*\) . __MOD_SLOT_START__$$/0x\1/p')
+
+$(MOD_TABLE_C): $(MOD_ID_INPUTS) $(CORE_LDSCRIPT) $(MOD_SOURCES) scripts/mod_pack.py
+	$(V)mkdir -p $(dir $@)
+	$(V)python3 scripts/mod_pack.py table --out $@ --id-out $(MOD_ID_FILE) \
+		--ld $(CORE_LDSCRIPT) --objs $(MOD_ID_INPUTS) --mods $(MOD_SOURCES)
+
+$(MOD_TABLE_O): $(MOD_TABLE_C) $(REDEFINE_SYMS_FILE)
+	$(V)$(ECHO) [ CC ] $(notdir $<)
+	$(V)$(CC) -c $(CFLAGS) $< -o $@
+	$(V)$(CP) --redefine-syms=$(REDEFINE_SYMS_FILE) $@
+	$(V)$(call CORE_APPLY_EXTRA_REDEFINE,$@)
+
+C_OBJECTS += $(MOD_TABLE_O)
+$(TARGET_ELF): $(MOD_TABLE_O)
+
+$(BUILD_DIR)/mods/%.o: mods/%.c $(REDEFINE_SYMS_FILE)
+	$(V)mkdir -p $(dir $@)
+	$(V)$(ECHO) [ CC ] mods/$(notdir $<)
+	$(V)$(CC) -c $(CFLAGS) $< -o $@
+	$(V)$(CP) --redefine-syms=$(REDEFINE_SYMS_FILE) $@
+	$(V)$(call CORE_APPLY_EXTRA_REDEFINE,$@)
+
+$(BUILD_DIR)/mods/%.elf: $(BUILD_DIR)/mods/%.o $(TARGET_ELF) mods/mod.ld
+	$(V)$(ECHO) [ LD ] mods/$(notdir $@)
+	$(V)$(CC) $(MCU) -nostdlib -nostartfiles -T mods/mod.ld \
+		-Wl,--just-symbols=$(TARGET_ELF) -Wl,--gc-sections -Wl,-e,$*_entry \
+		-Wl,--section-start=.text=$(MOD_SLOT_ADDR) $< -lgcc -o $@
+
+$(BUILD_DIR)/mods/%.stamp: $(BUILD_DIR)/mods/%.elf scripts/mod_pack.py
+	$(V)python3 scripts/mod_pack.py pack --elf $< --core-elf $(TARGET_ELF) \
+		--id-file $(MOD_ID_FILE) --out-dir $(MOD_OUT)
+	$(V)touch $@
+
+.PHONY: mods
+mods: $(MOD_STAMPS)
+# Keep the module ELFs: they are what objdump and probe.py read.
+.SECONDARY: $(MOD_STAMPS:.stamp=.elf) $(MOD_STAMPS:.stamp=.o)
+
 # Generated X86CPUState offsets, shared with the bare-metal build.
 # cpu_exec.S #includes the handler and table sources, and the compiler's
 # generated .d files do not see through that -- so editing a handler left
@@ -399,7 +453,7 @@ x86_offsets.inc: offset.c x86_cpu.h cutils.h
 PACK_CORE := $(GNW_CORE_SDK)/tools/pack_core.py
 
 .PHONY: pack
-pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO)
+pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO) $(MOD_STAMPS)
 	$(V)$(ECHO) [ PACK CORE ] $(PACKED_BIN)
 	$(V)python3 $(PACK_CORE) \
 		--elf $(TARGET_ELF) --bin $(TARGET_BIN) \
