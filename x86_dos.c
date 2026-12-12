@@ -3210,6 +3210,18 @@ static int dos_int21_dispatch(uint8_t func)
 
     case 0x52:                                  /* get list of lists */
         return dos_sysvars();
+    case 0x34: {                                /* InDOS flag address */
+        /* ES:BX -> InDOS, the critical-error flag the byte before it (DOS
+           3.1+): the last two bytes of the SysVars block, past anything
+           AH=52h fills, and always 0 -- a program asking is never inside
+           us. Simon the Sorcerer 2 asks once its timer is running. */
+        uint8_t *f = x86_guest_ptr(SEG(SYSVARS_SEG) + 0x6Eu, 2);
+        if (f) { f[0] = 0; f[1] = 0; }
+        cpu_state_ptr->segs[0].sel  = SYSVARS_SEG;  /* ES */
+        cpu_state_ptr->segs[0].base = SEG(SYSVARS_SEG);
+        x86_set_bx(0x6Fu);
+        return 1;
+    }
     case 0x29:                                  /* parse filename into FCB */
         return dos_parse_filename();
 

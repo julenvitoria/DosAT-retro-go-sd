@@ -1281,8 +1281,34 @@ int x86_v86_int(X86CPUState *cpu, uint32_t vec, uint32_t op)
 /* L(INT_PMODE)'s one call: INT n / INT3 / INTO, an exception the assembly
    raised, or an IRQ -- through the gate as a software interrupt, which is what
    that path has always done in protected mode, or out of V86 mode. */
+/*
+ * ONE TIMER TICK AT A TIME. A protected-mode IRQ 0 handler is not interrupted
+ * by the next IRQ 0 until it has returned to what it interrupted: the arm
+ * (src/main.c) marks the tick, its delivery here records CS:EIP:ESP of the
+ * interrupted code, and the IRET that restores exactly that frame clears it.
+ * On a real machine the handler is a sliver of the period and this never
+ * comes up; here an extender's reflection with INT 33h calls inside runs
+ * thousands of instructions with IF set, and Simon the Sorcerer 2's
+ * calibration loop -- which waits for the counter its hook advances to reach
+ * one exact value -- saw two ticks land inside one handler and waited for
+ * good. The arm side bounds the hold, so a handler that never comes back
+ * that way cannot stop the clock.
+ */
+volatile uint32_t x86_tick_ctx_active;  /* a PM tick handler is still running */
+volatile uint32_t x86_tick_arm_mark;    /* the next IRQ delivered is the tick */
+static uint32_t tick_ctx_cs, tick_ctx_eip, tick_ctx_esp;
+
 int x86_pmode_int_entry(X86CPUState *cpu, uint32_t vec, uint32_t op)
 {
+    if (op == 0x100u && x86_tick_arm_mark) {
+        x86_tick_arm_mark = 0;
+        if (!cpu->v86) {
+            tick_ctx_cs = cpu->segs[X86_CPU_SEG_CS].sel;
+            tick_ctx_eip = cpu->eip;
+            tick_ctx_esp = cpu->regs[4];
+            x86_tick_ctx_active = 1;
+        }
+    }
     if (cpu->v86)
         return x86_v86_int(cpu, vec, op);
     return x86_pmode_int_gate(cpu, vec, X86_INT_SOFTWARE, 0);
@@ -1451,6 +1477,9 @@ int x86_pmode_iret(X86CPUState *cpu, uint32_t op32)
     }
 
     x86_pmode_irets++;
+    if (x86_tick_ctx_active && cpu->segs[X86_CPU_SEG_CS].sel == tick_ctx_cs
+        && cpu->eip == tick_ctx_eip && cpu->regs[4] == tick_ctx_esp)
+        x86_tick_ctx_active = 0;
     EVR('I', cpu->segs[X86_CPU_SEG_CS].sel, cpu->eip | (cpu->eflags & 0x200u ? 0x80000000u : 0));
     return 0;
 }

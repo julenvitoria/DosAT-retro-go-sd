@@ -5864,6 +5864,9 @@ deliver:
  * often that happens is exactly what nobody could see before.
  */
 static uint32_t tick_isr_mark;          /* guest_ticks_dropped+1 when IRQ 0 got stuck */
+extern volatile uint32_t x86_tick_ctx_active, x86_tick_arm_mark;
+static uint32_t tick_ctx_held;
+volatile uint32_t x86_tick_ctx_forced;  /* holds released by the bound          */
 volatile uint32_t x86_tick_isr_forced;  /* in-service IRQ 0 cleared by the bound   */
 static void arm_tick_irq(void)
 {
@@ -5902,7 +5905,18 @@ static void arm_tick_irq(void)
         x86_pic_eoi_level(0);
         x86_tick_isr_forced++;
     }
+    /* ...AND NOT WHILE ITS HANDLER IS STILL RUNNING (x86_pmode.c, "one timer
+       tick at a time"), bounded the same way: 32 refused arms is several
+       frames, not a handler. */
+    if (x86_tick_ctx_active) {
+        if (++tick_ctx_held < 32u)
+            return;
+        x86_tick_ctx_active = 0;
+        x86_tick_ctx_forced++;
+    }
+    tick_ctx_held = 0;
     tick_isr_mark = 0;
+    x86_tick_arm_mark = 1;
     cpu_state_ptr->hard_int_pending = 0x08;
     EVR('A', guest_ticks, cpu_state_ptr->eflags);
     x86_pic_mark_in_service(0);
@@ -7284,6 +7298,11 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                         per = nd * ((x86_pit_kips ? x86_pit_kips : 5500u) >> 4) / 75u;
                         per_next = 0x7FFFFFFFu;
                     }
+                    /* The phase plan's protected-mode floor, here too: this
+                       frame's rate is what a load just left behind, and the
+                       title is calibrating on exactly these first ticks. */
+                    else if (per < TICK_MIN_INSNS && (cpu_state_ptr->cr0 & 1u))
+                        per = per_next = TICK_MIN_INSNS;
                     if (!per)
                         per = 1u;
                     plan_div = nd;

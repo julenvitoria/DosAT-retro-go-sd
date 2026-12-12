@@ -255,6 +255,10 @@ _Static_assert(X86_EMS_HDR_LIN + 0x12u <= X86_EMS_ENTRY_LIN,
 #define MOUSE_VEC       0x74u
 #define MOUSE_PTR_OFF   0x0070u
 #define MOUSE_STUB_OFF  0x0074u
+/* INT 08h's end of interrupt, AFTER the user tick: 0F 0B F6 / IRET at
+   0060:00E0. See hle_user_tick(). */
+#define TICK_EOI_SEL    0xF6u
+#define TICK_EOI_OFF    0x00E0u
 static uint16_t ms_mask, ms_pend;
 
 /*
@@ -428,6 +432,10 @@ X86_UC_TEXT(x86_hle_install) int x86_hle_install(const uint8_t *vectors, unsigne
        the guest executes its own zeroed memory. A stray INT should be a no-op,
        not a wander. */
     stubs[IRET_OFF] = 0xCF;
+    stubs[TICK_EOI_OFF + 0] = 0x0F;
+    stubs[TICK_EOI_OFF + 1] = 0x0B;
+    stubs[TICK_EOI_OFF + 2] = TICK_EOI_SEL;
+    stubs[TICK_EOI_OFF + 3] = 0xCF;
     for (unsigned v = 0; v < 256; v++) {
         ivt[v * 4 + 0] = (uint8_t)IRET_OFF;
         ivt[v * 4 + 1] = (uint8_t)(IRET_OFF >> 8);
@@ -597,12 +605,13 @@ static void hle_retry(void)
  * returned without making the call (console, 2026-12-04).
  *
  * Made the way the BIOS makes it: FLAGS, CS, IP pushed and control passed to
- * the vector, the return address being this stub's own IRET (EIP is already
- * there: the trap is three bytes and the IRET is the fourth). Nothing is done
+ * the vector, the return address being the TICK_EOI_OFF stub, which sends the
+ * BIOS's end of interrupt and IRETs -- the AT BIOS's order, so the user tick
+ * runs with IRQ 0 in service. Returns 1 when the call was made. Nothing is done
  * while the vector is still ours -- the bare IRET -- or in protected mode,
  * where the IVT is not what an interrupt goes through.
  */
-static void hle_user_tick(void)
+static int hle_user_tick(void)
 {
     X86CPUState *c = cpu_state_ptr;
     const uint8_t *iv = (const uint8_t *)x86_guest_ptr(0x1Cu * 4u, 4);
@@ -610,13 +619,13 @@ static void hle_user_tick(void)
     uint16_t w[3], *fl;
 
     if (!iv || (c->cr0 & 1u))
-        return;
+        return 0;
     off = (uint32_t)iv[0] | ((uint32_t)iv[1] << 8);
     seg = (uint32_t)iv[2] | ((uint32_t)iv[3] << 8);
     if (seg == STUB_SEG && off == IRET_OFF)
-        return;
+        return 0;
     fl = guest_flags_on_stack();
-    w[0] = (uint16_t)c->eip;                              /* this stub's IRET */
+    w[0] = (uint16_t)TICK_EOI_OFF;                        /* EOI, then IRET */
     w[1] = (uint16_t)c->segs[X86_CPU_SEG_CS].sel;
     w[2] = (uint16_t)((fl ? *fl : 0x0002u) & ~0x0300u);   /* IF, TF off: as inside INT 08h */
     sp = c->regs[4] & 0xFFFFu;
@@ -625,7 +634,7 @@ static void hle_user_tick(void)
         sp = (sp - 2u) & 0xFFFFu;
         p = (uint8_t *)x86_guest_ptr(c->segs[2].base + sp, 2);
         if (!p)
-            return;                     /* no stack to call on: SP is not moved */
+            return 0;                   /* no stack to call on: SP is not moved */
         p[0] = (uint8_t)w[i]; p[1] = (uint8_t)(w[i] >> 8);
     }
     c->regs[4] = (c->regs[4] & 0xFFFF0000u) | sp;
@@ -633,6 +642,7 @@ static void hle_user_tick(void)
     c->segs[X86_CPU_SEG_CS].base = seg << 4;
     c->segs[X86_CPU_SEG_CS].limit = 0xFFFF;
     c->eip = off;
+    return 1;
 }
 
 int x86_hle_dispatch(uint8_t vector)
@@ -659,11 +669,21 @@ int x86_hle_dispatch(uint8_t vector)
         return x86_bios_time(AH);
     case 0x08:
         EVR('H', cpu_state_ptr->hard_int_pending, 0);
-        x86_pic_eoi_nonspecific();       /* the BIOS handler's OUT 20h,20h */
         /* The BDA tick count is advanced by the frame loop, not here: a guest
            that hooks INT 08h never reaches this stub, and the count has to
-           keep moving anyway. */
-        hle_user_tick();
+           keep moving anyway.
+         *
+         * The EOI comes AFTER INT 1Ch, as in the PC/AT BIOS: a user tick runs
+         * with IRQ 0 still in service, so no tick can land inside it. Sent
+         * first, Simon the Sorcerer 2's long 1Ch hook (reflected to protected
+         * mode by its extender) let the next tick in right after it returned,
+         * its calibration loop never saw the counter value it waits for, and
+         * the game sat on a black screen. */
+        if (!hle_user_tick())
+            x86_pic_eoi_nonspecific();   /* the BIOS handler's OUT 20h,20h */
+        return 1;
+    case TICK_EOI_SEL:                   /* INT 1Ch returned: now the EOI */
+        x86_pic_eoi_nonspecific();
         return 1;
     case 0x09:
         return x86_bios_kbd_irq();
