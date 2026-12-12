@@ -82,7 +82,7 @@ def run_card(args, fw, fw_root, tmp, core, label, syms):
         print(f"\n[{label}] guest AX 0x{eax:04x} BX 0x{ebx:04x}; loads "
               f"{r['x86_mod_loads']}, calls {r['x86_mod_calls']}, refused "
               f"{ERR.get(r['x86_mod_refused'], r['x86_mod_refused'])}, resident "
-              f"{res - (1 << 32) if res >= 1 << 31 else res}; lent frames "
+              f"0x{res:x}; lent frames "
               f"{lent_before} at start -> {r['x86_pg_lent']}; pool "
               f"{r['guest_ram_pages']} frames")
         return eax, ebx, r, lent_before
@@ -148,6 +148,10 @@ def main():
             ok = False
         if r["x86_pg_lent"] != 0:
             print("FAIL [with]: loading did not take the slot's frames back")
+            ok = False
+        if r["x86_mod_resident"] != 1:
+            print(f"FAIL [with]: resident 0x{r['x86_mod_resident']:x}, expected "
+                  f"DOS21 alone (bit 0): the guest calls nothing else")
             ok = False
 
         got = run_card(args, fw, fw_root, tmp, os.path.join(bare, "dosat.bin"),

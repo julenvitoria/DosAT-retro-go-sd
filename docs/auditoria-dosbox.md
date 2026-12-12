@@ -150,17 +150,23 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
 
 ## Módulos (hecho, rama `dosbox`)
 
-- Las funciones de INT 21h e IOCTL de la prioridad 1 están ya en el módulo
-  `DOS21` (`mods/dos21.c` → `/cores/dosat/DOS21.BIN`, 2.344 B). Las de vídeo,
-  INT 15h, XMS 3.0 y EMS 4.0 siguen en el núcleo: son pocas y pequeñas, o
-  dependen de datos internos de su fichero.
-- El módulo se carga en un hueco fijo de 8.208 B al final de RAM_EMU. Mientras
-  no hace falta, ese hueco son 2 páginas más para el juego; al primer uso se
-  recuperan (el juego pierde 2 páginas desde ese momento).
-- El núcleo quedó 1.936 B más pequeño que con todo dentro; no llega a un marco
-  entero. Cuantas más funciones raras vayan a módulos, más se nota.
+- Cuatro módulos en `/cores/dosat/`: `DOS21` (las de INT 21h e IOCTL de la
+  prioridad 1, 2.344 B), `FCB` (las llamadas de fichero tipo CP/M, 0Fh-16h,
+  21h-24h, 27h/28h; 1.416 B), `EMS40` (EMS 4.0 `51h`-`54h`, `58h`, `59h`;
+  768 B) y `VBIOS` (INT 10h `0Dh` y `101Bh`; 232 B). En el núcleo se quedan
+  la búsqueda FCB (11h/12h, la usan los cargadores de MicroProse en cada
+  arranque), los mapas y movimientos de EMS 4.0 (`4Eh`/`4Fh`/`50h`/`57h`, que
+  los juegos llaman sin parar) y XMS 3.0 (comparte el código de la 2.0).
+- Todos caben a la vez en un hueco fijo de 8.208 B al final de RAM_EMU
+  (4.896 B ocupados): cada uno se enlaza en su propia posición, así que un
+  juego que alterne dos módulos los lee de la SD una sola vez. Mientras no
+  hace falta ninguno, el hueco son 2 páginas más para el juego.
+- Resultado: el juego vuelve a tener 153 marcos, los mismos que antes de la
+  prioridad 1. Es decir, la prioridad 1 ya no cuesta memoria.
+- Probado en la consola (2026-12-13) con `DOS21`: sin el fichero el juego
+  recibe «función no válida»; con él, una carga y las dos llamadas bien.
 - Diseño en `x86_mod.h`; herramientas en `TOOLING.md` (`mod_pack.py`).
-- Pruebas: `tests/test_mod.py` (nivel 1, el cargador y cuatro rechazos) y
-  `tests/test_mod_retrogo.py` (nivel 2, el módulo leído de la SD en gwemu, y
-  sin él como control).
-- Volver a pasar `scripts/dosbox_coverage.py` tras cada bloque.
+- Pruebas: `tests/test_mod.py` (nivel 1, el cargador, dos sitios buenos y
+  cinco rechazos), `tests/test_mod_retrogo.py` (nivel 2, el módulo leído de
+  la SD en gwemu, y sin él como control), y las funciones de cada módulo en
+  `test_dosbox_p1.py` (vídeo), `test_ems.py` (fase E) y `test_dos.py` (FCB).

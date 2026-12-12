@@ -48,6 +48,7 @@ RESULTS = [
     "37 dx", "65 upper dx", "65 yes ax", "66 bx", "60 ax", "60 fl",
     "4408 ax", "4408 fl", "54 ax",
     "1130 cx", "1130 es", "1236 ax",
+    "0D ax", "101B dx", "101B cx",
 ]
 
 
@@ -156,6 +157,13 @@ def main(args):
         fail("AH=54h did not return the verify flag AH=2Eh set")
     if (w["1236 ax"] & 0xFF) != 0x12:
         fail("INT 10h AH=12h BL=36h did not answer AL=12h")
+    # The VBIOS module (mods/vbios.c). Red 63 summed to grey is
+    # (30*63 + 50) / 100 = 19 in all three guns.
+    if (w["0D ax"] & 0xFF) != 0x2A:
+        fail(f"INT 10h AH=0Dh read 0x{w['0D ax'] & 0xFF:02x} in mode 13h, expected 0x2a")
+    if (w["101B dx"] >> 8) != 19 or w["101B cx"] != 0x1313:
+        fail(f"AX=101Bh: DAC 1 reads DH={w['101B dx'] >> 8} CX=0x{w['101B cx']:04x},"
+             f" expected 19 and 0x1313")
     if w["57 date"] == 0:
         fail("AH=57h returned a zero date for a file just written")
     print("\nPASS" if ok else "\nFAIL")

@@ -394,8 +394,8 @@ MOD_TABLE_C   := $(BUILD_DIR)/gen/x86_mod_table.c
 MOD_TABLE_O   := $(BUILD_DIR)/x86_mod_table.o
 MOD_ID_FILE   := $(BUILD_DIR)/gen/x86_mod_build_id.txt
 MOD_ID_INPUTS := $(filter-out $(MOD_TABLE_O),$(C_OBJECTS) $(ASM_OBJECTS))
-MOD_STAMPS    := $(addprefix $(BUILD_DIR)/mods/,$(addsuffix .stamp,$(MOD_NAMES)))
-MOD_SLOT_ADDR  = $(shell $(patsubst %objcopy,%nm,$(CP)) $(TARGET_ELF) | sed -n 's/^\([0-9a-f]*\) . __MOD_SLOT_START__$$/0x\1/p')
+MOD_OBJS      := $(addprefix $(BUILD_DIR)/mods/,$(addsuffix .o,$(MOD_NAMES)))
+MOD_STAMP     := $(BUILD_DIR)/mods/all.stamp
 
 $(MOD_TABLE_C): $(MOD_ID_INPUTS) $(CORE_LDSCRIPT) $(MOD_SOURCES) scripts/mod_pack.py
 	$(V)mkdir -p $(dir $@)
@@ -418,21 +418,19 @@ $(BUILD_DIR)/mods/%.o: mods/%.c $(REDEFINE_SYMS_FILE)
 	$(V)$(CP) --redefine-syms=$(REDEFINE_SYMS_FILE) $@
 	$(V)$(call CORE_APPLY_EXTRA_REDEFINE,$@)
 
-$(BUILD_DIR)/mods/%.elf: $(BUILD_DIR)/mods/%.o $(TARGET_ELF) mods/mod.ld
-	$(V)$(ECHO) [ LD ] mods/$(notdir $@)
-	$(V)$(CC) $(MCU) -nostdlib -nostartfiles -T mods/mod.ld \
-		-Wl,--just-symbols=$(TARGET_ELF) -Wl,--gc-sections -Wl,-e,$*_entry \
-		-Wl,--section-start=.text=$(MOD_SLOT_ADDR) $< -lgcc -o $@
-
-$(BUILD_DIR)/mods/%.stamp: $(BUILD_DIR)/mods/%.elf scripts/mod_pack.py
-	$(V)python3 scripts/mod_pack.py pack --elf $< --core-elf $(TARGET_ELF) \
-		--id-file $(MOD_ID_FILE) --out-dir $(MOD_OUT)
+# All modules in one step: they are laid end to end in the slot, so each
+# one's address depends on the sizes of those before it (mod_pack.py link).
+$(MOD_STAMP): $(MOD_OBJS) $(TARGET_ELF) mods/mod.ld scripts/mod_pack.py
+	$(V)$(ECHO) [ LD ] mods
+	$(V)rm -rf $(MOD_OUT)
+	$(V)python3 scripts/mod_pack.py link --cc "$(CC) $(MCU)" --ld mods/mod.ld \
+		--objs $(MOD_OBJS) --core-elf $(TARGET_ELF) --id-file $(MOD_ID_FILE) \
+		--elf-dir $(BUILD_DIR)/mods --out-dir $(MOD_OUT)
 	$(V)touch $@
 
 .PHONY: mods
-mods: $(MOD_STAMPS)
-# Keep the module ELFs: they are what objdump and probe.py read.
-.SECONDARY: $(MOD_STAMPS:.stamp=.elf) $(MOD_STAMPS:.stamp=.o)
+mods: $(MOD_STAMP)
+.SECONDARY: $(MOD_OBJS)
 
 # Generated X86CPUState offsets, shared with the bare-metal build.
 # cpu_exec.S #includes the handler and table sources, and the compiler's
@@ -453,7 +451,7 @@ x86_offsets.inc: offset.c x86_cpu.h cutils.h
 PACK_CORE := $(GNW_CORE_SDK)/tools/pack_core.py
 
 .PHONY: pack
-pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO) $(MOD_STAMPS)
+pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO) $(MOD_STAMP)
 	$(V)$(ECHO) [ PACK CORE ] $(PACKED_BIN)
 	$(V)python3 $(PACK_CORE) \
 		--elf $(TARGET_ELF) --bin $(TARGET_BIN) \

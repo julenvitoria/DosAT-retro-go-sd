@@ -167,6 +167,33 @@ start:
         mov bl, 0x36
         int 0x10
         PUTW ax                         ; AL = 12h
+        ; ---- the VBIOS module: read a pixel, grey-scale the DAC ---------
+        mov ax, 0x0013
+        int 0x10
+        push es
+        mov ax, 0xA000
+        mov es, ax
+        mov byte [es:5*320+7], 0x2A
+        pop es
+        mov ah, 0x0D
+        mov cx, 7
+        mov dx, 5
+        int 0x10
+        PUTW ax                         ; AL = 2Ah
+        mov ax, 0x1010                  ; DAC 1 = pure red
+        mov bx, 1
+        mov dh, 63
+        xor cx, cx
+        int 0x10
+        mov ax, 0x101B                  ; grey-sum DAC 1
+        mov bx, 1
+        mov cx, 1
+        int 0x10
+        mov ax, 0x1015                  ; read DAC 1 back
+        mov bx, 1
+        int 0x10
+        PUTW dx                         ; DH = 19
+        PUTW cx                         ; CH = CL = 19
         hlt
 
 rp      dw RES

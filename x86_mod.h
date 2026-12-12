@@ -14,10 +14,13 @@
  * the pager (x86_pager_lend_slot 2), so it is two ordinary guest frames and a
  * title that never calls a module function pays nothing. The first load takes
  * it back (unlend evicts whatever the guest had there, like any eviction) and
- * it stays a module slot until the next guest reset. One module is resident
- * at a time; asking for another replaces it.
+ * it stays a module slot until the next guest reset. Every module is linked
+ * at its own offset in the slot (scripts/mod_pack.py lays them end to end),
+ * so they are all resident together once loaded: a title that alternates
+ * between two modules reads each file once, not on every switch. The build
+ * fails if they stop fitting.
  *
- * THE LINK. A module is linked AT the slot address against the core's ELF
+ * THE LINK. A module is linked AT its place in the slot against the core's ELF
  * (ld --just-symbols), so it calls core functions and reads core variables
  * directly -- no table of pointers, no relocation at load. The price is that a
  * module fits exactly one core build, so every module file carries the core's
@@ -48,7 +51,7 @@ typedef struct {
     uint32_t magic;
     uint32_t abi;
     uint32_t build_id;      /* must equal x86_mod_build_id                */
-    uint32_t load_addr;     /* must equal the slot                        */
+    uint32_t load_addr;     /* inside the slot: this module's own place   */
     uint32_t image_bytes;   /* code + data, read from the file            */
     uint32_t bss_bytes;     /* zeroed after the image                     */
     uint32_t entry;         /* x86_mod_entry_fn, Thumb bit set            */
@@ -102,7 +105,7 @@ int x86_mod_call(unsigned vec, unsigned ah, unsigned al);
 extern volatile uint32_t x86_mod_loads;       /* files read into the slot   */
 extern volatile uint32_t x86_mod_calls;       /* calls answered by a module */
 extern volatile uint32_t x86_mod_refused;     /* last refusal, X86_MOD_ERR_* */
-extern volatile int32_t  x86_mod_resident;    /* module index, -1 none      */
+extern volatile uint32_t x86_mod_resident;    /* bit i: module i is loaded  */
 #define X86_MOD_ERR_NONE     0u
 #define X86_MOD_ERR_NOSLOT   1u
 #define X86_MOD_ERR_READ     2u

@@ -16,6 +16,8 @@
 #include "x86_arena.h"
 #include "x86_pager.h"
 #include "x86_ems.h"
+#include "x86_ems_mod.h"
+#include "x86_mod.h"
 
 volatile uint32_t x86_ems_present_v;
 volatile uint32_t x86_ems_frame_refused;
@@ -28,18 +30,6 @@ volatile uint32_t x86_ems_map_fails;
 volatile uint32_t x86_ems_pinned_pages;
 volatile uint32_t x86_ems_last_err;
 volatile uint32_t x86_ems_unhandled;
-
-#define EMS_NO_PAGE  0xFFFFu
-
-typedef struct {
-    uint8_t  used;
-    uint8_t  saved;                 /* AH=47h has stored a map for it       */
-    uint16_t first;                 /* first GLOBAL logical page it owns    */
-    uint16_t count;
-    uint16_t save_h[X86_EMS_WINDOWS];
-    uint16_t save_l[X86_EMS_WINDOWS];
-    char     name[8];               /* AH=53h; all zero = no name           */
-} ems_handle_t;
 
 /* What AH=46h answers: 3.2 unless the title's .cfg says `ems_version = 40`
    (x86_ems_set_version). */
@@ -345,7 +335,6 @@ int x86_ems_set_backing(uint32_t pages)
  * size and that a buffer produced by 4Eh/00h is accepted by 4Eh/01h. Four
  * windows, each a handle word and a logical-page word: sixteen bytes.
  */
-#define EMS_MAP_BYTES  (4u * X86_EMS_WINDOWS)
 
 static int ems_map_save_to(uint32_t lin)
 {
@@ -649,108 +638,6 @@ int x86_ems_int67(void)
         return ems_err(X86_EMM_BAD_SUBFUNC);
     }
 
-    /* ---- EMS 4.0 calls from the DOSBox-X audit ------------------------ */
-    case 0x51: {                                /* reallocate pages: BX = new count */
-        ems_handle_t *h = ems_get(dx);
-        if (!h)
-            return ems_err(X86_EMM_BAD_HANDLE);
-        if (bx > ems_pages)
-            return ems_err(X86_EMM_TOO_MANY);
-        if (bx > h->count) {
-            /* Grow IN PLACE only: the pages after the block must be free.
-               Moving a block would copy its pages through the pagefile. */
-            uint32_t s0 = h->first, e0 = (uint32_t)h->first + bx;
-            if (e0 > ems_pages)
-                return ems_err(X86_EMM_NO_PAGES);
-            for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
-                if (!ems_h[i].used || &ems_h[i] == h)
-                    continue;
-                uint32_t s = ems_h[i].first, e = s + ems_h[i].count;
-                if (s < e0 && s0 < e && e > s)
-                    return ems_err(X86_EMM_NO_PAGES);
-            }
-        } else {
-            /* A window showing a page that no longer exists lets go of it. */
-            for (uint32_t w = 0; w < X86_EMS_WINDOWS; w++)
-                if (win_lpage[w] != EMS_NO_PAGE && win_handle[w] == dx
-                    && win_lpage[w] >= bx)
-                    ems_unmap_window(w);
-        }
-        h->count = bx;
-        ems_account();
-        x86_set_bx(bx);
-        return ems_ok();
-    }
-    case 0x52:                                  /* handle attribute */
-        if (al == 0 || al == 2) {               /* get: volatile / capability: none */
-            x86_set_al(0);
-            return ems_ok();
-        }
-        if (al == 1)                            /* set: only "volatile" exists */
-            return (bx & 0xFFu) ? ems_err(0x91u) : ems_ok();
-        return ems_err(X86_EMM_BAD_SUBFUNC);
-    case 0x54:                                  /* handle directory */
-        if (al == 0) {                          /* ES:DI <- {handle, name[8]} each */
-            uint32_t lin = cpu_state_ptr->segs[0].base + (uint16_t)cpu_state_ptr->regs[7];
-            uint8_t n = 0;
-            for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
-                if (!ems_h[i].used)
-                    continue;
-                uint8_t e[10];
-                e[0] = (uint8_t)(i + 1); e[1] = 0;
-                memcpy(e + 2, ems_h[i].name, 8);
-                x86_guest_copy_in(lin + 10u * n++, e, sizeof e);
-            }
-            x86_set_al(n);
-            return ems_ok();
-        }
-        if (al == 1) {                          /* find the handle named DS:SI */
-            uint8_t want[8];
-            if (x86_guest_copy_out(want, cpu_state_ptr->segs[3].base +
-                                   (uint16_t)cpu_state_ptr->regs[6], 8) != 8)
-                return ems_err(X86_EMM_SOFT_ERR);
-            for (unsigned i = 0; i < X86_EMS_HANDLES; i++)
-                if (ems_h[i].used && !memcmp(ems_h[i].name, want, 8)) {
-                    x86_set_dx((uint16_t)(i + 1));
-                    return ems_ok();
-                }
-            return ems_err(0xA0u);              /* not found */
-        }
-        if (al == 2) {                          /* total handles */
-            x86_set_bx(X86_EMS_HANDLES);
-            return ems_ok();
-        }
-        return ems_err(X86_EMM_BAD_SUBFUNC);
-    case 0x58:                                  /* mappable physical address array */
-        if (al > 1)
-            return ems_err(X86_EMM_BAD_SUBFUNC);
-        if (al == 0) {                          /* ES:DI <- {segment, page} each */
-            uint32_t lin = cpu_state_ptr->segs[0].base + (uint16_t)cpu_state_ptr->regs[7];
-            for (unsigned w = 0; w < X86_EMS_WINDOWS; w++) {
-                uint16_t seg = (uint16_t)(X86_EMS_FRAME_SEG + w * (X86_EMS_PAGE_SIZE >> 4));
-                uint8_t e[4] = { (uint8_t)seg, (uint8_t)(seg >> 8), (uint8_t)w, 0 };
-                x86_guest_copy_in(lin + 4u * w, e, sizeof e);
-            }
-        }
-        x86_set_cx(X86_EMS_WINDOWS);
-        return ems_ok();
-    case 0x59:                                  /* hardware information */
-        if (al == 0) {                          /* ES:DI <- five words */
-            uint8_t e[10] = { 0x00, 0x04,       /* raw page: 400h paragraphs */
-                              0, 0,             /* alternate register sets */
-                              EMS_MAP_BYTES, 0, /* context save area */
-                              0, 0, 0, 0 };     /* DMA sets, DMA mode */
-            x86_guest_copy_in(cpu_state_ptr->segs[0].base +
-                              (uint16_t)cpu_state_ptr->regs[7], e, sizeof e);
-            return ems_ok();
-        }
-        if (al == 1) {                          /* raw pages: free / total */
-            x86_set_bx((uint16_t)ems_free_pages());
-            x86_set_dx((uint16_t)ems_pages);
-            return ems_ok();
-        }
-        return ems_err(X86_EMM_BAD_SUBFUNC);
-
     case 0x57: {                                /* move / exchange a region */
         /*
          * EMS 4.0; Kyrandia 2 moves its scenes in and out of EMS with it, and
@@ -834,38 +721,6 @@ int x86_ems_int67(void)
         return ems_ok();
     }
 
-    case 0x53: {                                /* get / set handle name */
-        /* EMS 4.0. Master of Orion names every handle it allocates
-           (AX=5301h straight after AH=43h) and reads the names back. Eight
-           bytes, not a string: zero padding is part of the name. */
-        ems_handle_t *h = ems_get(dx);
-        if (!h)
-            return ems_err(X86_EMM_BAD_HANDLE);
-        if (al == 0) {
-            uint32_t dst = cpu_state_ptr->segs[0].base
-                           + (cpu_state_ptr->regs[7] & 0xFFFFu);
-            if (x86_guest_copy_in(dst, h->name, 8) != 8)
-                return ems_err(X86_EMM_SOFT_ERR);
-            return ems_ok();
-        }
-        if (al == 1) {
-            uint32_t src = cpu_state_ptr->segs[3].base
-                           + (cpu_state_ptr->regs[6] & 0xFFFFu);
-            char nm[8];
-            if (x86_guest_copy_out(nm, src, 8) != 8)
-                return ems_err(X86_EMM_SOFT_ERR);
-            for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
-                const char z[8] = {0};
-                if (ems_h[i].used && &ems_h[i] != h && memcmp(nm, z, 8)
-                    && !memcmp(ems_h[i].name, nm, 8))
-                    return ems_err(0xA1u);      /* name already in use */
-            }
-            memcpy(h->name, nm, 8);
-            return ems_ok();
-        }
-        return ems_err(X86_EMM_BAD_SUBFUNC);
-    }
-
     case 0x50: {                                /* map/unmap MULTIPLE pages */
         /*
          * EMS 4.0, and called whatever AH=46h says: Kyrandia 2 (The Hand of
@@ -919,10 +774,26 @@ int x86_ems_int67(void)
         return ems_ok();
     }
 
-    default:
+    default: {
+        /* The rare EMS 4.0 calls are the EMS40 module (mods/ems40.c). */
+        int mr = x86_mod_call(0x67, func, al);
+        if (mr >= 0)
+            return mr;
         /* Loud, like every other unimplemented service in this tree. A 4.0
            call landing here is the signal that AH=46h's 3.2 was ignored. */
         x86_ems_unhandled = func;
         return ems_err(X86_EMM_BAD_FUNC);
     }
+    }
 }
+
+/* EXPORTS FOR THE EMS40 MODULE (x86_ems_mod.h): aliases, so the core's own
+   calls are unchanged. */
+ems_handle_t *x86_ems_get(uint16_t handle) __attribute__((alias("ems_get")));
+void x86_ems_account(void) __attribute__((alias("ems_account")));
+uint32_t x86_ems_free_pages(void) __attribute__((alias("ems_free_pages")));
+void x86_ems_unmap_window(uint32_t w) __attribute__((alias("ems_unmap_window")));
+extern ems_handle_t x86_ems_h[X86_EMS_HANDLES] __attribute__((alias("ems_h")));
+extern uint16_t x86_ems_win_handle[X86_EMS_WINDOWS] __attribute__((alias("win_handle")));
+extern uint16_t x86_ems_win_lpage[X86_EMS_WINDOWS] __attribute__((alias("win_lpage")));
+extern uint32_t x86_ems_pages __attribute__((alias("ems_pages")));

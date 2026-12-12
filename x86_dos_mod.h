@@ -33,6 +33,9 @@ int      x86_dos_name_is_device(const char *p);
 void     x86_dos_path_from_guest(uint32_t lin, char *out, unsigned max);
 void     x86_dos_guest_str(uint32_t lin, char *out, unsigned max);
 void     x86_dos_log_path(const char *p);
+void     x86_dos_fcb_path(const uint8_t *fcb, char *out, unsigned max);  /* NAME.EXT in the cwd */
+extern char     x86_dos_cwd[48];               /* "" = root, no trailing '/'  */
+extern uint16_t x86_dos_fcb_slots;             /* bit i: slot i opened by FCB */
 int      x86_dos_con_getc(uint8_t *ch);        /* 1 = a byte, 0 = none yet    */
 extern uint8_t  x86_dos_con_pending;           /* second byte of an extended key */
 extern uint16_t x86_dos_ext_err;               /* last error code (AH=59h)    */

@@ -11,9 +11,16 @@ Build-time half of the loadable modules (x86_mod.h).
           `--static` writes the tier-1 harness's variant: same table, plus
           x86_mod_static_entry() returning the statically linked entries.
 
-  pack    Turns a module ELF (linked at the slot against the core ELF) into
-          /cores/dosat/<NAME>.BIN: the 32-byte header x86_mod.c checks, then
-          the image. Refuses an image that does not fit the slot.
+  link    Links every module against the core ELF and lays them END TO END
+          in the slot, so all of them can be resident at once (a title that
+          alternates between two modules must not reread them on each
+          switch). Two passes: each module is linked at the slot to learn its
+          size, then relinked at its own offset (8-byte aligned, in name
+          order), and packed. Fails if together they no longer fit.
+
+  pack    Turns a module ELF (linked inside the slot against the core ELF)
+          into /cores/dosat/<NAME>.BIN: the 32-byte header x86_mod.c checks,
+          then the image. Refuses an image that does not fit the slot.
 
 The keys come from the module sources' X86_MOD_KEY(vec, ah, al) lines, al
 being a number or ANY. A module's name is its file name upper-cased
@@ -22,7 +29,9 @@ being a number or ANY. A module's name is its file name upper-cased
 import argparse
 import os
 import re
+import shlex
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -139,6 +148,49 @@ def elf_symbols(data):
     return out
 
 
+def mod_extent(elf):
+    with open(elf, "rb") as f:
+        named, _ = elf_sections(f.read())
+    text, bss = named.get(".text"), named.get(".bss")
+    return (text[5] if text else 0) + (bss[5] if bss else 0)
+
+
+def cmd_link(a):
+    with open(a.core_elf, "rb") as f:
+        slot = elf_symbols(f.read()).get("__MOD_SLOT_START__")
+    if slot is None:
+        sys.exit("mod_pack: the core has no __MOD_SLOT_START__")
+    cc = shlex.split(a.cc)
+
+    def link(obj, addr):
+        name = mod_name(obj)
+        out = os.path.join(a.elf_dir, name + ".elf")
+        cmd = cc + ["-nostdlib", "-nostartfiles", "-T", a.ld,
+                    f"-Wl,--just-symbols={a.core_elf}", "-Wl,--gc-sections", "-Wl,--no-warn-rwx-segments",
+                    f"-Wl,-e,{name}_entry", f"-Wl,--section-start=.text=0x{addr:08X}",
+                    obj, "-lgcc", "-o", out]
+        if subprocess.run(cmd).returncode != 0:
+            sys.exit(f"mod_pack: linking {name} failed")
+        return out
+
+    os.makedirs(a.elf_dir, exist_ok=True)
+    off = 0
+    placed = []
+    for obj in sorted(a.objs, key=mod_name):
+        size = mod_extent(link(obj, slot))
+        placed.append((obj, off))
+        off = (off + size + 7) & ~7
+    if off > SLOT_BYTES:
+        sys.exit(f"mod_pack: the modules need {off} B together, the slot holds "
+                 f"{SLOT_BYTES}: grow X86_MOD_SLOT_BYTES (and the slot in "
+                 f"dos_core.ld) by whole pager frames")
+    for obj, o in placed:
+        pa = argparse.Namespace(elf=link(obj, slot + o), core_elf=a.core_elf,
+                                id_file=a.id_file, out_dir=a.out_dir, slot=slot)
+        cmd_pack(pa)
+    print(f"[ MOD ] {len(placed)} module(s), {off} of {SLOT_BYTES} B of the slot")
+
+
 def cmd_pack(a):
     with open(a.elf, "rb") as f:
         mod = f.read()
@@ -161,12 +213,12 @@ def cmd_pack(a):
     entry = syms[entry_name]
     csyms = elf_symbols(core)
     slot = csyms.get("__MOD_SLOT_START__")
-    if slot is None or slot != addr:
-        sys.exit(f"mod_pack: linked at 0x{addr:08X}, the core's slot is "
-                 f"{'missing' if slot is None else hex(slot)}")
-    if size + bss_bytes > SLOT_BYTES:
-        sys.exit(f"mod_pack: {mod_name(a.elf)} is {size} + {bss_bytes} B, "
-                 f"the slot holds {SLOT_BYTES}")
+    if slot is None or not slot <= addr < slot + SLOT_BYTES:
+        sys.exit(f"mod_pack: linked at 0x{addr:08X}, outside the core's slot "
+                 f"({'missing' if slot is None else hex(slot)})")
+    if addr + size + bss_bytes > slot + SLOT_BYTES:
+        sys.exit(f"mod_pack: {mod_name(a.elf)} is {size} + {bss_bytes} B at "
+                 f"slot+{addr - slot}, past the end of the slot ({SLOT_BYTES} B)")
     with open(a.id_file) as f:
         bid = int(f.read().strip(), 0)
     hdr = struct.pack("<8I", MAGIC, ABI, bid, addr, size, bss_bytes, entry, 0)
@@ -175,7 +227,7 @@ def cmd_pack(a):
     with open(out, "wb") as f:
         f.write(hdr + image)
     print(f"[ MOD ] {os.path.basename(out)}: {size} B code+data, "
-          f"{bss_bytes} B bss, {SLOT_BYTES - size - bss_bytes} B of the slot free")
+          f"{bss_bytes} B bss, at slot+{addr - slot}")
 
 
 def main():
@@ -191,13 +243,21 @@ def main():
     t.add_argument("--static", action="store_true")
     t.add_argument("--extra", action="append", default=[],
                    help="NAME:vec:ah:al, a module with no source (tier-1 loader test)")
+    l = sub.add_parser("link")
+    l.add_argument("--cc", required=True, help="compiler driver and its -mcpu flags")
+    l.add_argument("--ld", required=True, help="mods/mod.ld")
+    l.add_argument("--objs", nargs="+", required=True)
+    l.add_argument("--core-elf", required=True)
+    l.add_argument("--id-file", required=True)
+    l.add_argument("--elf-dir", required=True)
+    l.add_argument("--out-dir", required=True)
     k = sub.add_parser("pack")
     k.add_argument("--elf", required=True)
     k.add_argument("--core-elf", required=True)
     k.add_argument("--id-file", required=True)
     k.add_argument("--out-dir", required=True)
     a = p.parse_args()
-    (cmd_table if a.cmd == "table" else cmd_pack)(a)
+    {"table": cmd_table, "link": cmd_link, "pack": cmd_pack}[a.cmd](a)
 
 
 if __name__ == "__main__":

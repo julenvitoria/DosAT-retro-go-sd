@@ -1087,12 +1087,17 @@ python3 tests/test_mod_retrogo.py # tier 2: DOS21.BIN read off the gwemu SD
 ```
 
 Rare DOS/BIOS functions live in `mods/*.c`, not in the core, and load from
-the card the first time a guest calls one (design: `x86_mod.h`). Make runs
-this script twice: `table` writes the key table the core links (which module
+the card the first time a guest calls one (design: `x86_mod.h`). Today:
+DOS21 (INT 21h/IOCTL, DOSBox-X audit), FCB (the CP/M file calls), EMS40
+(EMS 4.0 51h-54h, 58h, 59h), VBIOS (INT 10h 0Dh, 101Bh). They are laid END
+TO END in the slot, each linked at its own offset, so all can be resident
+together; the build fails when they stop fitting. Make runs this script
+twice: `table` writes the key table the core links (which module
 answers which vector/AH/AL, from the sources' `X86_MOD_KEY` lines) with the
 **build id**, a CRC of every other core object and the linker script; `pack`
-turns each module ELF -- linked at `__MOD_SLOT_START__` against the core ELF
-with `--just-symbols` -- into the 32-byte header plus image. **A module fits
+`link` links every module against the core ELF (`--just-symbols`), first
+at the slot to learn its size, then at its own offset, and writes the
+32-byte header plus image. **A module fits
 only the core it was built with**; the core refuses any other (refusal 4).
 `sdcard.py` and `deploy_device.py` push the `dosat/` folder that sits next
 to the core they are given, so copy the folder with the core when you keep a

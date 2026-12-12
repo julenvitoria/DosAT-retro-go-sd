@@ -12,6 +12,7 @@
 
 #include "cutils.h"
 #include "x86_cpu.h"
+#include "x86_mod.h"
 #include "x86_video_planar.h"
 
 #define BDA          0x400u
@@ -451,17 +452,6 @@ int x86_bios_video(uint8_t func)
                            (uint16_t)(cpu_state_ptr->regs[2] & 0xFFFF),
                            (uint8_t)(cpu_state_ptr->regs[0] & 0xFF));
         return 1;
-    case 0x0D: {                    /* read graphics pixel: CX, DX -> AL */
-        uint16_t x = (uint16_t)cpu_state_ptr->regs[1], y = (uint16_t)cpu_state_ptr->regs[2];
-        unsigned mode = bda_r8(BDA_MODE) & 0x7Fu;
-        uint8_t v = 0;
-        if (mode == 0x13 && x < 320u && y < 200u)
-            v = bda_r8(0xA0000u + y * 320u + x);
-        else if (mode == 0x04 || mode == 0x05)
-            v = x86_video_getpixel(x, y);
-        x86_set_al(v);
-        return 1;
-    }
     case 0x0B:                      /* set palette / background */
         x86_video_set_palette_bios(
             (uint8_t)((cpu_state_ptr->regs[3] >> 8) & 0xFF),
@@ -557,17 +547,8 @@ int x86_bios_video(uint8_t func)
             cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & ~0xFFu) | x86_vga_dac_get_mask();
             return 1;
         }
-        if (al == 0x1B) {           /* grey-scale sum BX..BX+CX-1 */
-            unsigned first = cpu_state_ptr->regs[3] & 0xFFFF;
-            unsigned count = cpu_state_ptr->regs[1] & 0xFFFF;
-            for (unsigned i = first; i < first + count && i < 256u; i++) {
-                uint8_t c[3];
-                x86_vga_dac_set_read_index((uint8_t)i);
-                c[0] = x86_vga_dac_read(); c[1] = x86_vga_dac_read(); c[2] = x86_vga_dac_read();
-                unsigned g = (30u * c[0] + 59u * c[1] + 11u * c[2] + 50u) / 100u;
-                c[0] = c[1] = c[2] = (uint8_t)(g > 63u ? 63u : g);
-                x86_vga_dac_set_block(i, 1, c);
-            }
+        if (al == 0x1B) {           /* grey-scale sum: module VBIOS */
+            (void)x86_mod_call(0x10, 0x10, al);
             return 1;
         }
         if (al == 0x10) {           /* set one DAC register: BX=index, DH/CH/CL */
@@ -819,12 +800,21 @@ int x86_bios_video(uint8_t func)
         x86_set_al(0x1B);
         return 1;
     }
-    default:
+    default: {
+        /* The rare ones are the VBIOS module (mods/vbios.c). */
+        int mr = x86_mod_call(0x10, func, cpu_state_ptr->regs[0] & 0xFFu);
+        if (mr >= 0)
+            return mr;
         x86_hle_unhandled_vector = 0x10;
         x86_hle_unhandled_func = func;
         return 0;
     }
+    }
 }
+
+/* Kept for the modules: only mods/vbios.c (AH=0Dh) calls it now. */
+__attribute__((used, section(".mod_keep")))
+static const void *const bios_mod_keep[] = { (const void *)x86_video_getpixel };
 
 /* --------------------------------------------------------------------------
  * INT 16h. Reads the same ring our INT 09h handler fills, so a game that

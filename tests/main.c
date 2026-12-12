@@ -6622,7 +6622,7 @@ static void xms_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_ems_flag = 0;
-volatile uint32_t ems_r[41];
+volatile uint32_t ems_r[54];
 
 /* All three regions come out of the arena arm's 160 KB (512-672 KB): the arms
    never run at the same time and test_ram has no spare, which is the same
@@ -6658,6 +6658,7 @@ static int emsb_write(uint32_t slot, const void *src)
 #define EMS_CODE_B  0x4400u
 #define EMS_CODE_C  0x4600u
 #define EMS_CODE_D  0x4800u
+#define EMS_CODE_E  0x4A00u
 
 /* ---- phase A: detect, allocate, map, WRITE THROUGH THE WINDOW, remap ----
  * Results are words at EMS_RES + 2*n; the index in each comment is that n.
@@ -6787,6 +6788,33 @@ static const uint8_t ems_code_d[] = {
     0xF4,
 };
 
+/* Phase E: the EMS 4.0 calls that live in the EMS40 module (mods/ems40.c;
+   linked in statically here) -- allocate 2, name the handle, find it by name,
+   count handles, count windows, raw page counts, shrink it to 1, read its
+   attribute, free it. Words at EMS_RES+0x60.., ems_r[41..53]. */
+static const uint8_t ems_code_e[] = {
+    0xB4, 0x43, 0xBB, 0x02, 0x00, 0xCD, 0x67,   /* AH=43h BX=2              */
+    0x89, 0x16, 0x60, 0x50, 0xA3, 0x62, 0x50,   /* 41: handle, 42: AX       */
+    0x89, 0xD5,                                 /* BP = handle              */
+    0xB8, 0x01, 0x53, 0xBE, 0x40, 0x4F, 0xCD, 0x67,  /* AX=5301h DS:SI name */
+    0xA3, 0x64, 0x50,                           /* 43: AX                   */
+    0xB8, 0x01, 0x54, 0xBE, 0x40, 0x4F, 0xCD, 0x67,  /* AX=5401h: find it   */
+    0x89, 0x16, 0x66, 0x50, 0xA3, 0x68, 0x50,   /* 44: DX, 45: AX           */
+    0xB8, 0x02, 0x54, 0xCD, 0x67,               /* AX=5402h total handles   */
+    0x89, 0x1E, 0x6A, 0x50,                     /* 46: BX                   */
+    0xB8, 0x01, 0x58, 0xCD, 0x67,               /* AX=5801h mappable count  */
+    0x89, 0x0E, 0x6C, 0x50,                     /* 47: CX                   */
+    0xB8, 0x01, 0x59, 0xCD, 0x67,               /* AX=5901h raw pages       */
+    0x89, 0x1E, 0x6E, 0x50, 0x89, 0x16, 0x70, 0x50,  /* 48: BX free, 49: DX */
+    0x89, 0xEA, 0xB8, 0x00, 0x51, 0xBB, 0x01, 0x00, 0xCD, 0x67,  /* 5100h BX=1 */
+    0xA3, 0x72, 0x50, 0x89, 0x1E, 0x74, 0x50,   /* 50: AX, 51: BX           */
+    0x89, 0xEA, 0xB8, 0x00, 0x52, 0xCD, 0x67,   /* AX=5200h attribute       */
+    0xA3, 0x76, 0x50,                           /* 52: AX                   */
+    0x89, 0xEA, 0xB4, 0x45, 0xCD, 0x67,         /* AH=45h free it           */
+    0xA3, 0x78, 0x50,                           /* 53: AX                   */
+    0xF4,
+};
+
 /* Squeeze the pool. Logical pages 2..5 only: 0 is the one under test and 1 is
    the unpinned control, and touching either would rewrite the very bytes the
    arm is about to check. */
@@ -6860,6 +6888,8 @@ static void ems_test_run(void)
     memcpy(&test_ram[EMS_CODE_B], ems_code_b, sizeof(ems_code_b));
     memcpy(&test_ram[EMS_CODE_C], ems_code_c, sizeof(ems_code_c));
     memcpy(&test_ram[EMS_CODE_D], ems_code_d, sizeof(ems_code_d));
+    memcpy(&test_ram[EMS_CODE_E], ems_code_e, sizeof(ems_code_e));
+    memcpy(&test_ram[EMS_NAME + 0x40], "TESTNAME", 8);
 
     /* ---- phase A -------------------------------------------------------- */
     kbd_test_reset_cpu(EMS_CODE_A);
@@ -6962,6 +6992,13 @@ static void ems_test_run(void)
     ems_r[37] = x86_ems_maps;
     kbd_test_reset_cpu(EMS_CODE_D);
     (void)kbd_test_run_to_halt();
+
+    /* ---- phase E: the EMS 4.0 module's calls ------------------------------ */
+    kbd_test_reset_cpu(EMS_CODE_E);
+    (void)kbd_test_run_to_halt();
+    for (uint32_t i = 0; i < 13; i++)
+        ems_r[41 + i] = (uint32_t)(test_ram[EMS_RES + 0x60 + i * 2]
+                                   | (test_ram[EMS_RES + 0x61 + i * 2] << 8));
 
     for (uint32_t i = 0; i < 26; i++)
         ems_r[i] = (uint32_t)(test_ram[EMS_RES + i * 2]

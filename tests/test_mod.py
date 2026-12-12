@@ -11,9 +11,11 @@ instructions that call the core's x86_set_ax(0x1234) and return 1 ("handled")
 
 The guest calls AH=EEh twice. Expected:
   * a good file: AX=1234h both times, ONE load, two module calls;
-  * four bad files, each refused for its own reason and never run -- another
-    build's id, another load address, an image larger than the slot, a wrong
-    magic. A refused call is answered as before modules existed: CF set,
+  * the same at another place inside the slot (modules are laid end to end
+    there, x86_mod.h), loaded and run;
+  * five bad files, each refused for its own reason and never run -- another
+    build's id, an address below the slot, an image larger than the slot, one
+    that runs past its end, a wrong magic. A refused call is answered as before modules existed: CF set,
     AX=0001h (invalid function).
 The refusals are the negative controls: if the loader skipped a check, the
 corresponding run would come back with AX=1234h.
@@ -95,9 +97,14 @@ def main(args):
         img = image(syms["x86_set_ax"])
         cases = [
             ("good", module_file(bid, slot, img), None),
+            # Modules are laid end to end in the slot: any place inside it is
+            # good, one below it is not, and one that runs past its end is
+            # too big for where it sits.
+            ("inside slot", module_file(bid, slot + 4096, img), None),
             ("other build", module_file(bid ^ 1, slot, img), 4),
-            ("other address", module_file(bid, slot + 16, img), 5),
+            ("other address", module_file(bid, slot - 16, img), 5),
             ("too big", module_file(bid, slot, img, size=SLOT_BYTES + 1), 6),
+            ("past the end", module_file(bid, slot + SLOT_BYTES - 16, img), 6),
             ("bad magic", module_file(bid, slot, img, magic=0x12345678), 3),
         ]
         ok = True
@@ -110,7 +117,7 @@ def main(args):
             r, w = got
             print(f"[{label:13}] AX {w[0]:04x}/{w[2]:04x} flags {w[1]:04x}/{w[3]:04x}"
                   f"  loads {r[1]} calls {r[2]} refused {ERR.get(r[3], r[3])}"
-                  f" resident {r[6] - (1 << 32) if r[6] >= 1 << 31 else r[6]}")
+                  f" resident 0x{r[6]:x}")
             if err is None:
                 if (w[0], w[2]) != (0x1234, 0x1234):
                     print(f"FAIL [{label}]: the loaded module did not answer")
