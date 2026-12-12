@@ -7358,6 +7358,20 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 X86_ZONE_ENTER(X86_ZONE_HLE);       /* ZONES */
                 x86_hle_service();
                 X86_ZONE_EXIT();                    /* ZONES */
+                /* The ROOT program ended (INT 21h AH=4Ch with no parent and
+                   no [autoexec] line left). There is no shell to return to,
+                   so the guest stops here, like a fault: the last picture
+                   stays up and PAUSE still works. The reason used to be
+                   cleared above and never looked at again, so the guest
+                   carried on into whatever followed its exit call --
+                   California Games ran into its own data and filled memory
+                   with FFh; Master of Orion kept polling ports after printing
+                   its error (2026-12-12). */
+                if (cpu_state_ptr->exit_reason == X86_EXIT_TERMINATE) {
+                    guest_exit_reason = X86_EXIT_TERMINATE;
+                    guest_halted = 1;
+                    break;
+                }
                 continue;
             }
             /*
