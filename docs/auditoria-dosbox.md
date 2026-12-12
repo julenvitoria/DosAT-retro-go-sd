@@ -1,0 +1,128 @@
+# Auditoría: lo que DOSBox-X atiende y nosotros no
+
+2026-12-12. Comparación de las funciones de DOS y BIOS que atiende DOSBox-X
+(commit `05b0cfa`, 2026-12-08) con las de nuestro núcleo (rama `dosbox`, sobre
+`eip-host` 6525ca5). La saca `scripts/dosbox_coverage.py`, que lee el código
+de los dos lados y compara las etiquetas `case` de cada servicio; aquí está
+leída y ordenada. La prioridad y la frecuencia de uso son una estimación, no
+una medición.
+
+## Resumen
+
+| Servicio | DOSBox-X | Nosotros | Faltan |
+|---|---|---|---|
+| INT 21h DOS | 116 | 67 | 49 |
+| INT 21h AH=44h IOCTL | 13 | 4 | 9 |
+| INT 10h vídeo (nivel superior) | 43 | 20 | 23 |
+| INT 10h AH=10h / 11h / 12h | 19 / 15 / 9 | 11 / 1 / 3 | 8 / 14 / 7 |
+| INT 16h teclado | 19 | 8 | 11 |
+| INT 15h sistema | 20 | 7 | 13 |
+| INT 1Ah reloj | 13 | 6 | 7 |
+| INT 67h EMS | 25 | 17 | 8 |
+| XMS | 22 | 18 | 4 |
+| INT 33h ratón | 57 | 14 | 43 |
+| INT 2Fh multiplex | 39 | 2 (43xx, 15xx) | 37 |
+
+**Muchas de las que faltan no hacen falta en un juego.** Son de japonés
+(DOS/V, JEGA, PC-98), de red, de impresora, de nombres largos de Windows 95, de
+la BIOS del PCjr/Tandy, de PCI, o extensiones privadas de DOSBox-X. Están
+apartadas al final.
+
+**Qué pasa hoy con una que falta.** INT 21h: el juego recibe «función no
+válida» (CF=1, AX=1); muchos lo toleran y otros no. Ratón: la función se
+acepta y no hace nada. BIOS: el juego recibe sus propios registros de vuelta.
+
+## Prioridad 1: frecuentes en juegos y baratas (C pequeño, tests sintéticos)
+
+**INT 21h**
+- `39h` crear directorio y `3Ah` borrar directorio: instaladores y juegos que
+  crean una carpeta para las partidas guardadas.
+- `57h` leer y fijar la fecha y hora de un fichero: instaladores, compresores,
+  algunos juegos al guardar.
+- `5Ah` crear fichero temporal, `5Bh` crear fichero nuevo (falla si existe).
+- `0Ah` entrada de teclado con búfer: aventuras de texto y juegos que piden un
+  nombre con DOS.
+- `59h` información extendida del último error: la usan las librerías de C al
+  fallar algo.
+- `67h` fijar el número de handles: la llaman al arrancar muchos programas
+  hechos con C de Borland y Watcom.
+- `68h` y `6Ah` volcar un fichero a disco (en nuestro caso, `f_sync`).
+- `6Ch` abrir o crear extendido: programas de DOS 4 en adelante y de 32 bits.
+- `1Bh`/`1Ch` información de unidad, `1Fh`/`32h` bloque de parámetros de
+  unidad: juegos que miran el espacio libre o el tipo de disco.
+- `2Bh`/`2Dh` fijar fecha y hora (aceptar sin más), `2Eh`/`54h` indicador de
+  verificación, `37h` carácter de opción (`/`), `60h` nombre completo de una
+  ruta, `65h`/`66h` tablas de país y página de códigos (librerías de C).
+- `5Ch` bloquear una zona de un fichero: contestar «bien», no hay otro
+  programa que compita.
+
+**INT 21h AH=44h IOCTL**: `08h` ¿unidad extraíble?, `09h` ¿unidad remota?,
+`0Ah` ¿handle remoto?, `0Eh` mapa de unidades lógicas. Respuestas fijas.
+
+**INT 10h**
+- `AH=11h` fuentes de texto: cargar una fuente propia (`00h`/`10h`), las de
+  ROM (`01h`-`04h`, `12h`, `14h`, `22h`-`24h`) e información de fuente
+  (`30h`, muy usada para saber la altura del carácter). Juegos en modo texto
+  con caracteres dibujados por ellos, y modos de 43/50 líneas.
+- `AH=12h` funciones alternativas: `BL=30h` líneas de resolución, `31h`, `33h`,
+  `34h`, `36h` (apagar o encender la pantalla).
+- `AH=10h`: `13h`/`1Ah` páginas de la paleta DAC, `1Bh` paso a grises, `18h`
+  máscara de píxel.
+- `0Dh` leer un píxel en modo gráfico.
+
+**XMS 3.0**: `88h`, `89h`, `8Eh`, `8Fh`, las versiones de 32 bits de consultar,
+reservar, información y redimensionar. Las usan algunos extensores de DOS.
+
+**EMS**: `51h` redimensionar un bloque, `58h` lista de páginas físicas, `59h`
+información de hardware, `5Ah` reservar páginas en bruto, `52h`/`54h`.
+
+**INT 15h**: `84h` joystick por la BIOS, `90h`/`91h` avisos de dispositivo
+ocupado (contestar sin más), `C3h`, `4Fh`.
+
+## Prioridad 2: frecuentes pero con más trabajo
+
+- **Ratón `0Ch`/`14h`/`18h`, rutina del juego.** El juego registra una rutina
+  propia para que el driver la llame en cada clic o movimiento. La aceptamos
+  pero nunca la llamamos (`x86_mouse.h` explica por qué), así que un juego
+  que dependa de ella no ve clics. Necesita que el núcleo llame código del
+  juego desde una interrupción, como ya hacemos con el temporizador.
+- **Ratón, resto**: forma del cursor (`09h`/`0Ah`, los juegos que dejan dibujar
+  el cursor al driver), sensibilidad (`0Fh`, `13h`, `1Ah`), guardar y
+  restaurar estado (`16h`/`17h`), páginas (`1Dh`/`1Eh`), información
+  (`25h`-`27h`, `2Ah`, `31h`), activar y desactivar el driver (`1Fh`/`20h`).
+- **INT 15h `E801h`/`8Ah`** tamaño de memoria extendida: extensores de DOS.
+- **INT 2Fh**: `1680h` (el programa avisa de que está ocioso: contestar),
+  `4A01h`/`4A02h` (memoria alta, DOS 5), `1600h` (¿hay Windows?), `1000h`
+  SHARE. Varias ya funcionan sin tocarlas, porque «registros sin cambiar»
+  significa «no instalado».
+
+## Prioridad 3: proyectos aparte
+
+- **VESA (INT 10h `AH=4Fh`)**: juegos SVGA de 640×480 y más. No es solo la
+  BIOS: hace falta otra tarjeta de vídeo emulada y otro modo de pintar.
+- **VCPI (EMS `DEh`)**: el protocolo de los extensores de DOS que conviven con
+  EMS. Va ligado al modo protegido y a la paginación 386, que está aparcada
+  para el final.
+- **Guardar y restaurar el estado de vídeo (INT 10h `1Ch`)**.
+
+## Apartadas: no hacen falta en juegos
+
+- Japonés y PC-98: INT 10h `50h`-`52h`, `82h`-`88h`, `DBh`; INT 16h `50h`,
+  `51h`, `55h`, `DBh`; EMS `70h`; INT 21h `63h`.
+- Extensiones privadas de DOSBox-X: INT 10h `F0h`-`FFh`; INT 16h `F0h`-`F6h`.
+- Red e impresora: INT 21h `03h`-`05h`, `5Dh`-`5Fh`, `61h`, `64h`; INT 2Fh
+  `B8xxh`.
+- Windows 95 y nombres largos: INT 21h `71h`, `73h`; INT 2Fh `16xxh`, `17xxh`.
+- CP/M y FCB obsoletas: INT 21h `17h` (renombrar con FCB, quizá alguna
+  antigua), `18h`, `1Dh`, `1Eh`, `20h`, `6Bh`, `6Dh`-`6Fh`.
+- PCjr/Tandy y PCI: INT 1Ah `80h`-`85h`, `B1h`.
+- APM, ratón PS/2 por la BIOS, lápiz óptico: INT 15h `53h`, `C2h`; INT 10h
+  `04h`; ratón `0Dh`/`0Eh`.
+
+## Cómo implementarlas
+
+- Cada función, traducida del código de DOSBox-X a nuestras estructuras (el
+  núcleo es GPL v2 desde `67f924c`), con su test en `tests/`.
+- Las de prioridad 1 que se llaman a menudo, dentro del núcleo; las raras, en
+  módulos fuera del núcleo que se cargan la primera vez que un juego las pide.
+- Volver a pasar `scripts/dosbox_coverage.py` tras cada bloque.

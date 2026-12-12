@@ -1065,6 +1065,19 @@ render, a defect one pixel outside a mask, and a golden with no attestation. It
 needs no target and runs in under a second, and it also re-checks the shipped
 goldens' hashes.
 
+### `dosbox_coverage.py` — which DOS/BIOS functions DOSBox-X has and we do not
+
+```bash
+python3 scripts/dosbox_coverage.py --dbx build/run/dosbox-x-src/dbx
+```
+
+Reads source only, ours and a DOSBox-X checkout (a sparse clone of
+`src/dos` and `src/ints` is enough), and prints per service (INT 21h and its
+IOCTL, INT 10h/15h/16h/1Ah/33h/67h, XMS) the subfunctions DOSBox-X answers
+and we do not. Switches are found by function name, not line number.
+[`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md) is the annotated,
+prioritised reading of its output; re-run it after each batch.
+
 ### `profile_opcodes.py` — which x86 opcodes burn the cycles
 
 ```bash
