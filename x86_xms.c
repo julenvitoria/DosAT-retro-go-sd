@@ -91,6 +91,10 @@ void x86_xms_set_backing(x86_xms_open_fn op, x86_xms_close_fn cl,
     x86_xms_reset();
 }
 
+/* Paragraphs of the upper memory block handed out so far: blocks are cut from
+   its bottom in order and only the LAST one can be given back. */
+static uint16_t xms_umb_used;
+
 void x86_xms_reset(void)
 {
     for (unsigned i = 0; i < X86_XMS_HANDLES; i++)
@@ -104,6 +108,7 @@ void x86_xms_reset(void)
         xms_h[i].kb = 0;
     }
     xms_a20_local = 0;
+    xms_umb_used = 0;
     x86_xms_total_kb = xms_kb;
     x86_xms_used_kb = 0;
     x86_xms_handles_used = 0;
@@ -632,6 +637,39 @@ int x86_xms_control(void)
         xms_account();
         return xms_ok();
     }
+
+    case 0x10: {                                /* request an upper memory block */
+        uint16_t left = (uint16_t)(X86_UMB_PARAS - xms_umb_used);
+        if (!left) {
+            x86_set_dx(0);
+            return xms_err(0xB1);               /* no UMBs available */
+        }
+        if (dx > left || dx == 0) {
+            x86_set_dx(left);
+            return xms_err(0xB0);               /* only a smaller one */
+        }
+        if (!xms_umb_used) {
+            /* First block: the sixteen pages become the pager's, and their
+               fold entries go from the filler to a demand fault. */
+            x86_pager_own_aux(X86_UMB_FIRST_PAGE, X86_UMB_PAGES);
+            for (uint32_t i = 0; i < X86_UMB_PAGES; i++)
+                x86_pager_refold(X86_UMB_FIRST_PAGE + i);
+        }
+        x86_set_bx((uint16_t)(X86_UMB_SEG + xms_umb_used));
+        x86_set_dx(dx);
+        xms_umb_used = (uint16_t)(xms_umb_used + dx);
+        x86_set_ax(1);
+        return 1;
+    }
+    case 0x11:                                  /* release an upper memory block */
+        if (xms_umb_used && dx >= X86_UMB_SEG &&
+            dx < X86_UMB_SEG + xms_umb_used) {
+            if (dx == X86_UMB_SEG)
+                xms_umb_used = 0;               /* the memory stays mapped */
+            x86_set_ax(1);
+            return 1;
+        }
+        return xms_err(0xB2);                   /* not a UMB segment */
 
     default:
         /* Loud, like every other unimplemented service in this tree. */

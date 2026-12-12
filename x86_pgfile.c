@@ -21,13 +21,13 @@ volatile uint32_t x86_pgf_unpageable  = 0;
    The tier-1 harness builds it small -- its .bss is 176 bytes from overflowing
    RAM_EMU and the ring's logic does not depend on either size. */
 #ifndef X86_PGF_MAP_MAX
-#define X86_PGF_MAP_MAX  432u
+#define X86_PGF_MAP_MAX  448u
 #endif
 #define PGF_MAP_MAX  X86_PGF_MAP_MAX
 
 static uint16_t map_slot[PGF_MAP_MAX];
 static uint32_t own_pages, aux_first, aux_pages, map_entries;
-static uint32_t add_first, add_pages;
+static uint32_t add_first, add_pages, add2_first, add2_pages;
 static uint8_t  slot_live[(X86_PGF_RING_SLOTS + 7u) / 8u];
 static uint32_t cursor;
 /* The high-water mark of slots ever handed out, so "is this an append or a
@@ -41,23 +41,32 @@ void x86_pgf_map_init(uint32_t op, uint32_t af, uint32_t ap)
            unpageable, which is loud (x86_pgf_unpageable climbs and every
            writeback fails) instead of corrupting the slot next door. */
         own_pages = aux_pages = map_entries = 0;
-        aux_first = add_first = add_pages = 0;
+        aux_first = add_first = add_pages = add2_first = add2_pages = 0;
         return;
     }
     own_pages = op;
     aux_first = af;
     aux_pages = ap;
-    add_first = add_pages = 0;
+    add_first = add_pages = add2_first = add2_pages = 0;
     map_entries = op + ap;
     x86_pgf_map_reset();
 }
 
+/* Two extra windows after own and aux: the HMA, then the XMS upper memory
+   block at D000h (x86_xms.c, AH=10h). They are registered in that order. */
 void x86_pgf_map_add(uint32_t first, uint32_t count)
 {
-    if (add_pages || map_entries + count > PGF_MAP_MAX)
+    if (map_entries + count > PGF_MAP_MAX)
         return;
-    add_first = first;
-    add_pages = count;
+    if (!add_pages) {
+        add_first = first;
+        add_pages = count;
+    } else if (!add2_pages) {
+        add2_first = first;
+        add2_pages = count;
+    } else {
+        return;
+    }
     map_entries += count;   /* map_reset() already cleared every entry */
 }
 
@@ -81,6 +90,8 @@ static uint32_t map_index(uint32_t page)
         return own_pages + (page - aux_first);
     if (add_pages && page >= add_first && page < add_first + add_pages)
         return own_pages + aux_pages + (page - add_first);
+    if (add2_pages && page >= add2_first && page < add2_first + add2_pages)
+        return own_pages + aux_pages + add_pages + (page - add2_first);
     return map_entries ? map_entries : 1u;   /* never a valid index */
 }
 

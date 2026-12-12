@@ -3421,6 +3421,7 @@ static void guest_reset(void)
     x86_pgf_map_init(GUEST_RAM_SIZE / 4096u,
                      X86_EMS_BACK_PAGE, X86_EMS_BACK_PAGES);
     x86_pgf_map_add(X86_HMA_FIRST_PAGE, X86_HMA_PAGES);   /* see x86_pgfile.h */
+    x86_pgf_map_add(X86_UMB_FIRST_PAGE, X86_UMB_PAGES);   /* XMS AH=10h, x86_xms.c */
     /*
      * The SECOND window: EMS's logical pages, at linear 4 MB.
      *

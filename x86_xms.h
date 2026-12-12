@@ -143,4 +143,14 @@ extern volatile uint32_t x86_xms_guest_errors;/* a guest range we could not
 extern volatile uint32_t x86_xms_last_err;    /* last BL returned, if failing */
 extern volatile uint32_t x86_xms_unhandled;   /* last AH we do not implement */
 
+/* The one upper memory block XMS AH=10h hands out: D000h-DFFFh, 64 KB of
+   ordinary demand-paged guest memory over what is otherwise open-bus filler.
+   The EMS page frame is at E000h, so the two never meet. Terminator 2 asks for
+   0C3Ch paragraphs there -- what EMM386 gives it on a real PC -- and prints
+   "NOT ENOUGH MEMORY" without it. */
+#define X86_UMB_SEG         0xD000u
+#define X86_UMB_PARAS       0x1000u
+#define X86_UMB_FIRST_PAGE  (X86_UMB_SEG >> 8)
+#define X86_UMB_PAGES       (X86_UMB_PARAS >> 8)
+
 #endif /* X86_XMS_H */

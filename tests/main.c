@@ -6220,7 +6220,7 @@ static void hma_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_xms_flag = 0;
-volatile uint32_t xms_r[56];
+volatile uint32_t xms_r[64];
 
 /* Reuses the pagefile buffer's 32 KB -- the arms never run at the same time,
    and test_ram has no spare region (it is 752 KB and fully spoken for). */
@@ -6418,7 +6418,7 @@ static void xms_test_run(void)
     /* The bare-metal harness's identity RAM ends below 1 MB. The XMS linear
        alias lives at 8 MB, so direct it into the same RAM-backed store used by
        the XMS callbacks for this test arm. */
-    for (uint32_t i = 0; i < 56; i++)
+    for (uint32_t i = 0; i < 64; i++)
         xms_r[i] = 0;
 
     /* ---- the store, and the guest pages the moves run against ---------- */
@@ -6572,6 +6572,28 @@ static void xms_test_run(void)
     xms_r[47] = x86_xms_handles_used;
     xms_r[45] = x86_xms_detects;
     xms_r[46] = x86_xms_entry_reqs;
+
+    /* AH=10h, the upper memory block: Terminator 2's request, then one that
+       no longer fits (BL=B0h and the size that does), then AH=11h. */
+    {
+        uint32_t save[4];
+        for (int i = 0; i < 4; i++) save[i] = cpu_state_dtcm.regs[i];
+        cpu_state_dtcm.regs[0] = 0x1000; cpu_state_dtcm.regs[2] = 0x0C3C;
+        x86_xms_control();
+        xms_r[56] = cpu_state_dtcm.regs[0] & 0xFFFF;
+        xms_r[57] = cpu_state_dtcm.regs[3] & 0xFFFF;
+        xms_r[58] = cpu_state_dtcm.regs[2] & 0xFFFF;
+        cpu_state_dtcm.regs[0] = 0x1000; cpu_state_dtcm.regs[2] = 0x1000;
+        x86_xms_control();
+        xms_r[59] = cpu_state_dtcm.regs[0] & 0xFFFF;
+        xms_r[60] = cpu_state_dtcm.regs[3] & 0xFF;
+        xms_r[61] = cpu_state_dtcm.regs[2] & 0xFFFF;
+        cpu_state_dtcm.regs[0] = 0x1100; cpu_state_dtcm.regs[2] = 0xD000;
+        x86_xms_control();
+        xms_r[62] = cpu_state_dtcm.regs[0] & 0xFFFF;
+        x86_pager_own_aux(X86_UMB_FIRST_PAGE, 0);
+        for (int i = 0; i < 4; i++) cpu_state_dtcm.regs[i] = save[i];
+    }
 
     x86_xms_set_backing(NULL, NULL, NULL, NULL, 0);
     x86_xms_set_yield(NULL);

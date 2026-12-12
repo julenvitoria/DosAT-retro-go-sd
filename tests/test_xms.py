@@ -82,13 +82,22 @@ def main(args):
                 return False
 
         time.sleep(0.5)
-        r = run_arm(b, syms, "run_xms_flag", "xms_r", 56)
+        r = run_arm(b, syms, "run_xms_flag", "xms_r", 64)
         yields = b.read_uint32(syms["xmsb_yields"]) if "xmsb_yields" in syms else -1
         if r is None:
             print("FAIL: target never ran the XMS test")
             return False
 
         checks = [
+            # ---- AH=10h/11h: the upper memory block at D000h (Terminator 2)
+            ("AH=10h 0C3Ch paras: AX=1",                r[56], 1),
+            ("  ... at segment D000h",                  r[57], 0xD000),
+            ("  ... of the size asked for",             r[58], 0x0C3C),
+            ("AH=10h 1000h more: AX=0",                 r[59], 0),
+            ("  ... BL=B0h, a smaller one exists",      r[60], 0xB0),
+            ("  ... DX = what is left",                 r[61], 0x1000 - 0x0C3C),
+            ("AH=11h D000h: AX=1",                      r[62], 1),
+
             # ---- the premise: a fold in which the seam actually exists
             ("the frames really are shuffled",          r[32], 1),
 
