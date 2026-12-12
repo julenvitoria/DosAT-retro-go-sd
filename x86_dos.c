@@ -3600,6 +3600,24 @@ static int dos_int21_raw(uint8_t func)
         case 0x01:                              /* set device information */
             ok_clear_cf();
             return 1;
+        case 0x06:                              /* input status */
+        case 0x07: {                            /* output status */
+            /* AL=FFh ready, 00h not. A device is always ready here (the
+               console's input queue is not consulted: a program polls
+               AH=0Bh for that); a file is ready for input until its end.
+               Master of Orion's EMS probe opens EMMXXXX0 and requires 4407h
+               to answer FFh -- refused, it decided there was no EMS. */
+            uint8_t st = 0xFF;
+            if (!dos_handle_device(bx)) {
+                FIL *f = handle_get(bx);
+                if (!f) { fail(0x06); return 1; }
+                if ((r[0] & 0xFF) == 0x06 && f_eof(f))
+                    st = 0x00;
+            }
+            x86_set_al(st);
+            ok_clear_cf();
+            return 1;
+        }
         default:
             fail(0x01);                         /* invalid function */
             return 1;

@@ -3581,6 +3581,7 @@ static void guest_reset(void)
 
     x86_dos_arena_init();
     x86_dos_arena_limit((unsigned)x86_settings_get(X86_SET_CONV_KB));
+    x86_ems_set_version(x86_settings_get(X86_SET_EMS_VERSION) == 40 ? 0x40u : 0x32u);
 
     /* Load the real program if the disk mounted; fall back to the built-in
        demo so a missing or unreadable .dsk shows a picture rather than a black

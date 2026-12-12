@@ -270,6 +270,14 @@ typedef enum {
      */
     X86_SET_CONV_KB = 15,
 
+    /*
+     * `[dos] ems_version`: what EMS AH=46h reports, 32 (default) or 40. Our
+     * EMM has the 3.2 set plus the 4.0 calls titles were found to make, and
+     * claiming 4.0 for everyone would invite calls it lacks; Master of Orion
+     * refuses to run on anything below 4.0, so it asks for it here.
+     */
+    X86_SET_EMS_VERSION = 16,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 

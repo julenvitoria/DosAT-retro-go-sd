@@ -131,6 +131,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "mscdex",       0, 0, 1 },
     /* X86_SET_CONV_KB: top of the DOS arena (x86_dos_arena_limit) */
     { "conv_kb",      640, 64, 640 },
+    /* X86_SET_EMS_VERSION: 32 or 40, as BCD digits (x86_ems_set_version) */
+    { "ems_version",  32, 32, 40 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

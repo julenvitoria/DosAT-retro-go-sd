@@ -131,6 +131,8 @@
 #ifndef X86_EMS_H
 #define X86_EMS_H
 
+void x86_ems_set_version(unsigned bcd);
+
 #include <stdint.h>
 
 /* ---- geometry ----------------------------------------------------------- */

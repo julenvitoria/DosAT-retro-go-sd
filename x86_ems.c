@@ -38,7 +38,13 @@ typedef struct {
     uint16_t count;
     uint16_t save_h[X86_EMS_WINDOWS];
     uint16_t save_l[X86_EMS_WINDOWS];
+    char     name[8];               /* AH=53h; all zero = no name           */
 } ems_handle_t;
+
+/* What AH=46h answers: 3.2 unless the title's .cfg says `ems_version = 40`
+   (x86_ems_set_version). */
+static uint8_t ems_version = 0x32;
+void x86_ems_set_version(unsigned bcd) { ems_version = (bcd == 0x40) ? 0x40 : 0x32; }
 
 static ems_handle_t ems_h[X86_EMS_HANDLES];
 
@@ -234,6 +240,7 @@ void x86_ems_reset(void)
         ems_h[i].saved = 0;
         ems_h[i].first = 0;
         ems_h[i].count = 0;
+        memset(ems_h[i].name, 0, sizeof ems_h[i].name);
     }
     x86_ems_pinned_pages = 0;
     ems_account();
@@ -436,6 +443,7 @@ int x86_ems_int67(void)
         ems_h[i].saved = 0;
         ems_h[i].first = (uint16_t)off;
         ems_h[i].count = bx;
+        memset(ems_h[i].name, 0, sizeof ems_h[i].name);
         ems_account();
         x86_set_dx((uint16_t)(i + 1));
         return ems_ok();
@@ -478,9 +486,11 @@ int x86_ems_int67(void)
     }
 
     case 0x46:                                  /* get version */
-        /* 3.2 in BCD, and the function set below IS the 3.2 set. See
-           x86_ems.h for why claiming 4.0 would be worse than useless. */
-        x86_set_al(0x32);
+        /* 3.2 in BCD, and the function set below is the 3.2 set plus the 4.0
+           calls titles were found making (50h, 53h, 57h). See x86_ems.h for
+           why claiming 4.0 for everyone would be worse than useless; a title
+           that refuses 3.2 (Master of Orion) gets 4.0 from its .cfg. */
+        x86_set_al(ems_version);
         return ems_ok();
 
     case 0x47: {                                /* save page map */
@@ -714,6 +724,38 @@ int x86_ems_int67(void)
         if (overlap)
             return ems_err(0x92u);              /* done, but it overlapped */
         return ems_ok();
+    }
+
+    case 0x53: {                                /* get / set handle name */
+        /* EMS 4.0. Master of Orion names every handle it allocates
+           (AX=5301h straight after AH=43h) and reads the names back. Eight
+           bytes, not a string: zero padding is part of the name. */
+        ems_handle_t *h = ems_get(dx);
+        if (!h)
+            return ems_err(X86_EMM_BAD_HANDLE);
+        if (al == 0) {
+            uint32_t dst = cpu_state_ptr->segs[0].base
+                           + (cpu_state_ptr->regs[7] & 0xFFFFu);
+            if (x86_guest_copy_in(dst, h->name, 8) != 8)
+                return ems_err(X86_EMM_SOFT_ERR);
+            return ems_ok();
+        }
+        if (al == 1) {
+            uint32_t src = cpu_state_ptr->segs[3].base
+                           + (cpu_state_ptr->regs[6] & 0xFFFFu);
+            char nm[8];
+            if (x86_guest_copy_out(nm, src, 8) != 8)
+                return ems_err(X86_EMM_SOFT_ERR);
+            for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
+                const char z[8] = {0};
+                if (ems_h[i].used && &ems_h[i] != h && memcmp(nm, z, 8)
+                    && !memcmp(ems_h[i].name, nm, 8))
+                    return ems_err(0xA1u);      /* name already in use */
+            }
+            memcpy(h->name, nm, 8);
+            return ems_ok();
+        }
+        return ems_err(X86_EMM_BAD_SUBFUNC);
     }
 
     case 0x50: {                                /* map/unmap MULTIPLE pages */
