@@ -489,8 +489,28 @@ int x86_bios_video(uint8_t func)
         return 1;
     }
     case 0x01:                      /* set cursor shape: nothing to model */
-    case 0x05:                      /* set active page: single page only */
         return 1;
+    case 0x05: {                    /* set active page */
+        /* The PLANAR graphics modes only: there the page is nothing but the
+           CRTC display start, which the renderer already follows, and a game
+           that draws into page 1 and flips with this call shows nothing at
+           all when it is ignored -- California Games' EGA option draws at
+           A000:2000 (2026-12-12). Text keeps one page: the cursor, the
+           teletype and the text renderer all model page 0 only. */
+        unsigned page = cpu_state_ptr->regs[0] & 0xFFu;
+        unsigned mode = bda_r8(BDA_MODE) & 0x7Fu;
+        unsigned size = mode == 0x0D ? 0x2000u : mode == 0x0E ? 0x4000u
+                      : mode == 0x10 ? 0x8000u : 0u;
+        if (!size || page >= 0x10000u / size)
+            return 1;
+        bda_w8(BDA + 0x62, (uint8_t)page);
+        bda_w16(BDA + 0x4E, (uint16_t)(page * size));
+        x86_port_write(0x3D4, 0x0C, 1);
+        x86_port_write(0x3D5, (page * size) >> 8, 1);
+        x86_port_write(0x3D4, 0x0D, 1);
+        x86_port_write(0x3D5, (page * size) & 0xFFu, 1);
+        return 1;
+    }
     /*
      * AH=10h -- VGA palette / DAC. Implemented as calls into the SAME DAC the
      * 0x3C8/0x3C9 ports drive, so there is one palette model and not two that
