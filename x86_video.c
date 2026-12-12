@@ -974,9 +974,17 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
        every row of one the guest has double-scanned down to 640x240 (Pinball
        Fantasies' menu). */
     const unsigned step = x86_vga_scan_per_row() >= 2u ? pitch : 2u * pitch;
+    /* Fewer than 480 shown (The Incredible Machine blanks from line 400):
+       those rows spread over the 240, not 480 of which the bottom 80 are a
+       page the guest never meant to show. */
+    const unsigned grows = x86_vga_guest_rows();
+    const uint32_t start = addr;
 
     for (unsigned y = 0; y < 240u; y++, dst += stride, addr += step) {
         unsigned x = 0;
+
+        if (step != pitch && grows < 480u)
+            addr = start + (y * grows / 240u) * pitch;
 
         if (y == split)
             for (unsigned i = 0; i < 16u; i++)

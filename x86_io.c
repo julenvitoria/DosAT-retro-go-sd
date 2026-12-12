@@ -841,7 +841,16 @@ unsigned x86_vga_guest_rows(void)
     unsigned ov = vga_regs.crtc[0x07];
     unsigned vde = vga_regs.crtc[0x12] | ((ov >> 1) & 1u) << 8
                  | ((ov >> 6) & 1u) << 9;
-    return (vde + 1u) / vga_scan_per_row();
+    /* Vertical Blank Start (0x15, bit 8 in 0x07 bit 3, bit 9 in 0x09 bit 5)
+       ahead of the display end blanks the rest: The Incredible Machine keeps
+       mode 12h's 480 lines and sets it to 399, a 640x400 picture with its
+       second page at 0x8200 -- painted under the first one until this. */
+    unsigned vbs = vga_regs.crtc[0x15] | ((ov >> 3) & 1u) << 8
+                 | ((vga_regs.crtc[0x09] >> 5) & 1u) << 9;
+    unsigned lines = vde + 1u;
+    if (vbs && vbs < lines)
+        lines = vbs;
+    return lines / vga_scan_per_row();
 }
 
 /* Rows the PANEL gives the picture: all 240 for a picture of 240 rows or
@@ -969,10 +978,12 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
     vga_regs.crtc[0x09] = (mode == 0x13) ? 0x41 : 0xC0;
     vga_regs.crtc[0x12] = 0x8F;
     vga_regs.crtc[0x18] = 0xFF;
+    vga_regs.crtc[0x15] = 0x96;          /* Vertical Blank Start 0x196 */
     if (mode == 0x10) {
         /* 350 scanlines, one per row (Vertical Display End 0x15D). */
         vga_regs.crtc[0x09] = 0x40;
         vga_regs.crtc[0x12] = 0x5D;
+        vga_regs.crtc[0x15] = 0x63;      /* 0x163 */
     }
     if (mode == 0x12) {
         /* 480 scanlines, one per row, as the VGA BIOS sets them. blit_vga12
@@ -980,6 +991,7 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
         vga_regs.crtc[0x07] = 0x3E;
         vga_regs.crtc[0x09] = 0x40;
         vga_regs.crtc[0x12] = 0xDF;
+        vga_regs.crtc[0x15] = 0xE7;      /* 0x1E7 */
     }
     /* Identity attribute palette. Pixel value n -> DAC entry n, which in a VGA
        DAC IS the sixteen EGA colours -- IBM's 00 01 02 03 04 05 14 07 38.. are
