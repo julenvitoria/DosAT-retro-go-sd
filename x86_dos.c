@@ -1592,8 +1592,10 @@ static uint16_t dos_file_mask(void)
 }
 #endif
 
+static void alias_reset(void);
 static void dos_close_all(void)
 {
+    alias_reset();
     for (int i = 0; i < DOS_MAX_FILES; i++)
         if (dos_file_used[i]) {
             if (dos_file_used[i] == DOS_SLOT_FAT)
@@ -3068,7 +3070,142 @@ static int dos_fcb_call(uint8_t func)
     return 1;
 }
 
+/*
+ * DUPLICATE HANDLES (AH=45h, AH=46h). A duplicate is another number for the
+ * SAME open file -- one file pointer, as DOS shares one SFT entry -- so it is
+ * an alias, resolved before the call reaches the handle code: `dos_alias[n]`
+ * holds the handle it stands for, plus one. The file is closed for real only
+ * when the last number for it goes: a close of the original while duplicates
+ * live just retires that number (`dos_slot_dups` counts them, `dos_slot_gone`
+ * remembers the original was closed). New numbers come from 21 up, past the
+ * real slots (5..20) and below the device handles (0xF0+). Master of Orion
+ * duplicates the handles it reads its LBX archives through; without these its
+ * reads failed as invalid handles and it reported VORTEX.LBX corrupted.
+ */
+#define DOS_ALIAS_FIRST 21u
+#define DOS_ALIAS_N     64u
+static uint8_t dos_alias[DOS_ALIAS_N];
+static uint8_t dos_slot_dups[DOS_MAX_FILES], dos_slot_gone[DOS_MAX_FILES];
+
+static int dos_int21_raw(uint8_t func);
+
+static void alias_reset(void)
+{
+    memset(dos_alias, 0, sizeof dos_alias);
+    memset(dos_slot_dups, 0, sizeof dos_slot_dups);
+    memset(dos_slot_gone, 0, sizeof dos_slot_gone);
+}
+
+static int handle_is_slot(uint16_t h)
+{
+    return h >= 5u && h - 5u < DOS_MAX_FILES && dos_file_used[h - 5u];
+}
+
+static int handle_valid(uint16_t h)
+{
+    return dos_handle_device(h) != DOS_DEV_NONE || handle_is_slot(h);
+}
+
+/* The real close of `t`, with BX pointing at it for the duration. */
+static void close_real(uint16_t t)
+{
+    uint32_t save = cpu_state_ptr->regs[3], ax = cpu_state_ptr->regs[0];
+    cpu_state_ptr->regs[3] = (save & ~0xFFFFu) | t;
+    cpu_state_ptr->regs[0] = (ax & ~0xFF00u) | 0x3E00u;
+    (void)dos_int21_raw(0x3E);
+    cpu_state_ptr->regs[3] = save;
+    cpu_state_ptr->regs[0] = ax;
+}
+
+/* Retire handle number `h`: an alias, or an original that still has some. */
+static int alias_close(uint16_t h)
+{
+    if (h < DOS_ALIAS_N && dos_alias[h]) {
+        uint16_t t = (uint16_t)(dos_alias[h] - 1u);
+        dos_alias[h] = 0;
+        if (handle_is_slot(t) && dos_slot_dups[t - 5u] && !--dos_slot_dups[t - 5u]
+            && dos_slot_gone[t - 5u]) {
+            dos_slot_gone[t - 5u] = 0;
+            close_real(t);
+        }
+        return 1;
+    }
+    if (handle_is_slot(h) && dos_slot_dups[h - 5u]) {
+        dos_slot_gone[h - 5u] = 1;      /* the duplicates keep it open */
+        return 1;
+    }
+    return 0;
+}
+
+static int alias_add(uint16_t n, uint16_t t)
+{
+    if (n >= DOS_ALIAS_N)
+        return 0;
+    dos_alias[n] = (uint8_t)(t + 1u);
+    if (handle_is_slot(t))
+        dos_slot_dups[t - 5u]++;
+    return 1;
+}
+
+static int dos_func_takes_handle(uint8_t f)
+{
+    return f == 0x3E || f == 0x3F || f == 0x40 || f == 0x42 || f == 0x44
+        || f == 0x45 || f == 0x46 || f == 0x57 || f == 0x5C || f == 0x68;
+}
+
 static int dos_int21_dispatch(uint8_t func)
+{
+    uint32_t *r = cpu_state_ptr->regs;
+    if (!dos_func_takes_handle(func))
+        return dos_int21_raw(func);
+    if (func == 0x44 && ((uint8_t)r[0] > 0x07u || (uint8_t)r[0] == 0x04u
+                         || (uint8_t)r[0] == 0x05u))
+        return dos_int21_raw(func);     /* the drive-number IOCTLs */
+
+    const uint16_t h = (uint16_t)r[3];
+    uint16_t t = (h < DOS_ALIAS_N && dos_alias[h]) ? (uint16_t)(dos_alias[h] - 1u) : h;
+    /* A duplicate of 0-4 is a duplicate of the DEVICE, not of the number: a
+       program saves stderr with 45h, points 2 at a log file with 46h and puts
+       the saved one back with 46h -- which must reach the console, not
+       whatever 2 has become meanwhile. */
+    if (t < 5u)
+        t = DOS_DEV_HANDLE(dos_handle_device(t));
+
+    if (func == 0x3E) {
+        if (alias_close(h)) { ok_clear_cf(); return 1; }
+        return dos_int21_raw(func);
+    }
+    if (func == 0x45 || func == 0x46) {
+        if (!handle_valid(t) || (h == t && handle_is_slot(h) && dos_slot_gone[h - 5u])) {
+            fail(0x06);
+            return 1;
+        }
+        uint16_t n = (uint16_t)r[1];
+        if (func == 0x45) {
+            for (n = DOS_ALIAS_FIRST; n < DOS_ALIAS_N && dos_alias[n]; n++)
+                ;
+            if (n >= DOS_ALIAS_N) { fail(0x04); return 1; }   /* too many open */
+        } else {
+            if (n == t || n == h) { ok_clear_cf(); return 1; }
+            if (n >= DOS_ALIAS_N) { fail(0x06); return 1; }
+            if (!alias_close(n) && handle_is_slot(n))
+                close_real(n);          /* CX was open: DOS closes it first */
+        }
+        alias_add(n, t);
+        if (func == 0x45)
+            x86_set_ax(n);
+        ok_clear_cf();
+        return 1;
+    }
+    if (!(h < DOS_ALIAS_N && dos_alias[h]))
+        return dos_int21_raw(func);     /* not a duplicate: untouched */
+    r[3] = (r[3] & ~0xFFFFu) | t;
+    int rc = dos_int21_raw(func);
+    r[3] = (r[3] & ~0xFFFFu) | h;
+    return rc;
+}
+
+static int dos_int21_raw(uint8_t func)
 {
     uint32_t *r = cpu_state_ptr->regs;
     uint16_t dx = (uint16_t)r[2];
