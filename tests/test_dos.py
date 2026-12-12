@@ -799,8 +799,10 @@ def exec_test(b, syms):
     if mem_top <= load_seg:
         print(f"FAIL: PSP mem_top 0x{mem_top:04x} is not above the image")
         ok = False
-    if tail != EXEC_CMDTAIL:
-        print(f"FAIL: command tail is {tail!r}, expected {EXEC_CMDTAIL!r}")
+    # COMMAND.COM keeps the separator: "PROG -x" leaves " -x" at PSP:81h.
+    # F1 Grand Prix's PLAYSCR.EXE copies its argument from PSP:82h blind.
+    if tail != b" " + EXEC_CMDTAIL:
+        print(f"FAIL: command tail is {tail!r}, expected {b' ' + EXEC_CMDTAIL!r}")
         ok = False
     # An environment segment, if one is handed out, must not overlap the
     # program. This is the exact shape of the reverted change's failure.

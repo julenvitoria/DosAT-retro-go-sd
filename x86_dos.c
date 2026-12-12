@@ -1427,12 +1427,35 @@ static void dos_root_parent(uint16_t psp)
     }
 }
 
+/* A ROOT program's tail, as COMMAND.COM would have built it. The arguments
+   arrive here bare ("test.scr xintro.bin 0+"), but on DOS the tail at PSP:81h
+   is everything after the program name INCLUDING the separator, so it starts
+   with a space. Programs that skip that byte unread exist: F1 Grand Prix's
+   PLAYSCR.EXE copies its first argument from PSP:82h, so with no leading space
+   it opened "est.scr", failed, and took an error path that returns through
+   0000:0000. An EXEC'd child is not touched -- its caller built its own tail. */
+static unsigned root_tail(char *buf, unsigned max, const char *cmdline)
+{
+    unsigned n = cmdline ? (unsigned)strlen(cmdline) : 0;
+    if (!n) {
+        buf[0] = 0;
+        return 0;
+    }
+    if (n > max - 2u)
+        n = max - 2u;
+    buf[0] = ' ';
+    memcpy(buf + 1, cmdline, n);
+    buf[n + 1] = 0;
+    return n + 1u;
+}
+
 /* The FIRST program. Its parent is the shell above, and AH=4Ch at depth zero
    really does stop the machine. */
 int x86_dos_exec(const char *path, const char *cmdline)
 {
     dos_prog_t p;
-    unsigned n = cmdline ? (unsigned)strlen(cmdline) : 0;
+    char tail[128];
+    unsigned n = root_tail(tail, sizeof(tail), cmdline);
     uint16_t psp_guess = 0;
 
     /* The parent link has to name the block the loader is about to hand out,
@@ -1464,7 +1487,7 @@ int x86_dos_exec(const char *path, const char *cmdline)
     dos_strategy = 0;               /* a new machine starts at first fit */
     x86_dos_env_seg = dos_env_build(path, MCB_OWNER_DOS);
 
-    if (dos_load_mz(path, cmdline, n, psp_guess, (uint16_t)x86_dos_env_seg,
+    if (dos_load_mz(path, tail, n, psp_guess, (uint16_t)x86_dos_env_seg,
                     NULL, &p) != 0)
         return -1;
     dos_root_parent(p.psp);
@@ -1708,9 +1731,11 @@ static int dos_terminate(uint16_t code, int keep)
 int x86_dos_exec_next(const char *path, const char *cmdline)
 {
     dos_prog_t p;
+    char tail[128];
+    unsigned n = root_tail(tail, sizeof(tail), cmdline);
     dos_strategy = 0;
     x86_dos_env_seg = dos_env_build(path, MCB_OWNER_DOS);
-    if (dos_load_mz(path, cmdline, (unsigned)strlen(cmdline), 0,
+    if (dos_load_mz(path, tail, n, 0,
                     (uint16_t)x86_dos_env_seg, NULL, &p) != 0)
         return -1;
     dos_root_parent(p.psp);
