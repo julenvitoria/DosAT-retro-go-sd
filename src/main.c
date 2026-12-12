@@ -1393,6 +1393,12 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
                 m = (uint8_t *)abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_RAM, 1,
                                             X86_MOD_SLOT_BYTES);
             mod_slot = (m == (uint8_t *)(uintptr_t)slot) ? m : NULL;
+            /* The module folder. gnwmanager's on-device helper can write a
+               file but not create a directory, so a card that never held
+               modules could not be given any over the probe: the core
+               makes the folder itself (EEXIST is success). */
+            if (mod_slot && abi->rg_storage_mkdir)
+                abi->rg_storage_mkdir("/cores/dosat");
         }
         guest_ram_pages = guest_ram ? pages : 0;
         guest_ram_pages_short = (GUEST_RAM_SIZE / 4096u) - guest_ram_pages;

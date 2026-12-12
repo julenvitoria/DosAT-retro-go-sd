@@ -108,7 +108,11 @@ class HardwareProbeSDCardManager(SDCardManager):
             self.gnw.sd_write_file(remote, f.read())
 
     def mkdir(self, remote_path):
-        # gnwmanager creates parents on write; nothing to do.
+        # Nothing to do, and nothing we CAN do: the on-device helper writes,
+        # reads, lists and deletes files but cannot create a directory, and a
+        # write into a missing one fails with BAD_SD_OPEN. /roms/<sys> and
+        # /data/... exist on any card retro-go has run on; /cores/dosat/ is
+        # made by the core itself at its first launch (src/main.c).
         pass
 
     def remove(self, remote_path):

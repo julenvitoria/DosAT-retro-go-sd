@@ -1097,6 +1097,11 @@ only the core it was built with**; the core refuses any other (refusal 4).
 `sdcard.py` and `deploy_device.py` push the `dosat/` folder that sits next
 to the core they are given, so copy the folder with the core when you keep a
 build (`build/run/X/dosat.bin` + `build/run/X/dosat/`).
+**Over the probe the folder must already exist** (gnwmanager cannot create
+a directory: BAD_SD_OPEN). The core creates `/cores/dosat` when it starts, so
+on a card that never had modules: deploy, launch any title once, deploy again.
+Checked on the console 2026-12-13: without the folder the guest gets "invalid
+function" (refusal 2, read); with it, one load answers both calls.
 
 A module that names a core helper the core itself no longer calls fails to
 link (`--gc-sections` dropped it): export it in `x86_dos_mod.h` and list it
