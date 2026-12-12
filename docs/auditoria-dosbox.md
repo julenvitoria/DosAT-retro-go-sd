@@ -163,8 +163,11 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
   hace falta ninguno, el hueco son 2 páginas más para el juego.
 - Resultado: el juego vuelve a tener 153 marcos, los mismos que antes de la
   prioridad 1. Es decir, la prioridad 1 ya no cuesta memoria.
-- Probado en la consola (2026-12-13) con `DOS21`: sin el fichero el juego
-  recibe «función no válida»; con él, una carga y las dos llamadas bien.
+- Probado en la consola (2026-12-13): sin los ficheros el juego recibe
+  «función no válida»; con ellos, `MODCALL` carga DOS21, FCB y VBIOS (tres
+  lecturas, cinco llamadas, los tres residentes a la vez) y el juego tiene
+  150 marcos libres en la consola, uno más que antes de estos módulos.
+  Wolfenstein 3D arranca igual y no carga ninguno.
 - Diseño en `x86_mod.h`; herramientas en `TOOLING.md` (`mod_pack.py`).
 - Pruebas: `tests/test_mod.py` (nivel 1, el cargador, dos sitios buenos y
   cinco rechazos), `tests/test_mod_retrogo.py` (nivel 2, el módulo leído de

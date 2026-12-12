@@ -5,13 +5,15 @@ retro-go, the module file read off the SD card through the firmware's stdio,
 into the slot at the top of RAM_EMU that the firmware's allocator handed over
 -- everything tests/test_mod.py stubs out.
 
-The guest is tests/guest/modcall.asm: INT 21h AH=67h and AH=37h, which only
-the module DOS21 answers. It parks with AX=C0DEh and BX='/', or AX=BADxh.
+The guest is tests/guest/modcall.asm: INT 21h AH=67h and AH=37h (module
+DOS21), an FCB open (FCB), an INT 10h pixel read (VBIOS), then AH=37h again.
+It parks with AX=C0DEh and BX='/', or AX=BADxh naming the failed call.
 
 Two cards, both built in build/run/ (deleted unless --keep-temp):
-  with     dosat.bin and its dosat/ folder -> /cores/dosat/DOS21.BIN. The calls
-           must be answered by ONE load of the module, which takes the slot
-           back from the pager (x86_pg_lent 0 afterwards);
+  with     dosat.bin and its dosat/ folder -> /cores/dosat/*.BIN. The calls
+           must be answered by THREE loads, one per module, all resident
+           together (the last DOS21 call reloads nothing); the first takes the
+           slot back from the pager (x86_pg_lent 0 afterwards);
   without  the same core with no module folder -- the negative control. The
            load must be refused (x86_mod_refused = 2, read), the guest must
            stop at BAD1 exactly as before modules existed, and the slot must
@@ -143,15 +145,20 @@ def main():
         if (eax, ebx) != (0xC0DE, ord("/")):
             print(f"FAIL [with]: the guest stopped at 0x{eax:04x}")
             ok = False
-        if r["x86_mod_loads"] != 1 or r["x86_mod_calls"] != 2:
-            print("FAIL [with]: expected one load and two module calls")
+        if r["x86_mod_loads"] != 3 or r["x86_mod_calls"] != 5:
+            print("FAIL [with]: expected three loads (DOS21, FCB, VBIOS) and five "
+                  "module calls -- the last DOS21 call must not reload it")
             ok = False
         if r["x86_pg_lent"] != 0:
             print("FAIL [with]: loading did not take the slot's frames back")
             ok = False
-        if r["x86_mod_resident"] != 1:
+        # Module i is bit i, in the table's order: mods/*.c sorted by name.
+        order = sorted(os.path.splitext(f)[0].upper() for f in os.listdir("mods")
+                       if f.endswith(".c"))
+        want = sum(1 << order.index(n) for n in ("DOS21", "FCB", "VBIOS"))
+        if r["x86_mod_resident"] != want:
             print(f"FAIL [with]: resident 0x{r['x86_mod_resident']:x}, expected "
-                  f"DOS21 alone (bit 0): the guest calls nothing else")
+                  f"0x{want:x}: DOS21, FCB and VBIOS loaded side by side")
             ok = False
 
         got = run_card(args, fw, fw_root, tmp, os.path.join(bare, "dosat.bin"),
