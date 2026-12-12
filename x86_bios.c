@@ -406,18 +406,30 @@ int x86_bios_video(uint8_t func)
            and a program that reads through it walked into memory it does not
            own. We do have an 8x8 font and it is mapped at F000:F000. */
         if ((cpu_state_ptr->regs[0] & 0xFF) == 0x30) {
-            cpu_state_ptr->segs[0].sel  = 0xF000;
-            cpu_state_ptr->segs[0].base = 0xF0000u;
+            /* BH=0/1 ask for the INT 1Fh / 43h vectors themselves; every
+               other BH is a ROM font, and the 8x8 one is the one we have. */
+            unsigned bh = (cpu_state_ptr->regs[3] >> 8) & 0xFF;
+            uint16_t seg = 0xF000, off = 0xF000;
+            if (bh <= 1u) {
+                uint32_t v = bda_r32(bh ? 0x43u * 4u : 0x1Fu * 4u);
+                off = (uint16_t)v;
+                seg = (uint16_t)(v >> 16);
+            }
+            cpu_state_ptr->segs[0].sel  = seg;
+            cpu_state_ptr->segs[0].base = (uint32_t)seg << 4;
             cpu_state_ptr->segs[0].limit = 0xFFFF;
-            cpu_state_ptr->regs[5] = 0xF000;        /* BP: F000:F000 */
+            cpu_state_ptr->regs[5] = off;           /* ES:BP */
             x86_set_cx(8);                          /* bytes per character */
             cpu_state_ptr->regs[2] =
                 (cpu_state_ptr->regs[2] & 0xFFFFFF00u) | 24;   /* DL = rows-1 */
             return 1;
         }
-        x86_hle_unhandled_vector = 0x10;
-        x86_hle_unhandled_func = func;
-        return 0;
+        /* The font LOADS (AL=00h-04h, 10h-14h, 20h-24h). The text renderer
+           draws with its own cell (x86_video.c), so a font handed to it would
+           not be shown; the call is accepted rather than left with the
+           caller's registers, which is what DOSBox-X's answer amounts to
+           for a program that only wants it to succeed. */
+        return 1;
     case 0x08:                      /* read char + attribute at cursor */
         /* Unimplemented, this returned nothing and left AX holding whatever
            the caller had -- and a program that probes the display this way
@@ -439,6 +451,17 @@ int x86_bios_video(uint8_t func)
                            (uint16_t)(cpu_state_ptr->regs[2] & 0xFFFF),
                            (uint8_t)(cpu_state_ptr->regs[0] & 0xFF));
         return 1;
+    case 0x0D: {                    /* read graphics pixel: CX, DX -> AL */
+        uint16_t x = (uint16_t)cpu_state_ptr->regs[1], y = (uint16_t)cpu_state_ptr->regs[2];
+        unsigned mode = bda_r8(BDA_MODE) & 0x7Fu;
+        uint8_t v = 0;
+        if (mode == 0x13 && x < 320u && y < 200u)
+            v = bda_r8(0xA0000u + y * 320u + x);
+        else if (mode == 0x04 || mode == 0x05)
+            v = x86_video_getpixel(x, y);
+        x86_set_al(v);
+        return 1;
+    }
     case 0x0B:                      /* set palette / background */
         x86_video_set_palette_bios(
             (uint8_t)((cpu_state_ptr->regs[3] >> 8) & 0xFF),
@@ -520,6 +543,33 @@ int x86_bios_video(uint8_t func)
      */
     case 0x10: {
         unsigned al = cpu_state_ptr->regs[0] & 0xFF;
+        if (al == 0x13)             /* select DAC page: one page here */
+            return 1;
+        if (al == 0x1A) {           /* get DAC page: paging off, page 0 */
+            x86_set_bx(0);
+            return 1;
+        }
+        if (al == 0x18) {           /* set PEL mask */
+            x86_vga_dac_set_mask((uint8_t)cpu_state_ptr->regs[3]);
+            return 1;
+        }
+        if (al == 0x19) {           /* read PEL mask into BL */
+            cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & ~0xFFu) | x86_vga_dac_get_mask();
+            return 1;
+        }
+        if (al == 0x1B) {           /* grey-scale sum BX..BX+CX-1 */
+            unsigned first = cpu_state_ptr->regs[3] & 0xFFFF;
+            unsigned count = cpu_state_ptr->regs[1] & 0xFFFF;
+            for (unsigned i = first; i < first + count && i < 256u; i++) {
+                uint8_t c[3];
+                x86_vga_dac_set_read_index((uint8_t)i);
+                c[0] = x86_vga_dac_read(); c[1] = x86_vga_dac_read(); c[2] = x86_vga_dac_read();
+                unsigned g = (30u * c[0] + 59u * c[1] + 11u * c[2] + 50u) / 100u;
+                c[0] = c[1] = c[2] = (uint8_t)(g > 63u ? 63u : g);
+                x86_vga_dac_set_block(i, 1, c);
+            }
+            return 1;
+        }
         if (al == 0x10) {           /* set one DAC register: BX=index, DH/CH/CL */
             uint8_t rgb[3];
             rgb[0] = (uint8_t)((cpu_state_ptr->regs[2] >> 8) & 0xFF);   /* DH R */
@@ -660,7 +710,14 @@ int x86_bios_video(uint8_t func)
         if (bl == 0x10) {
             cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFF0000u) | 0x0003u;
             cpu_state_ptr->regs[1] = (cpu_state_ptr->regs[1] & 0xFFFF0000u) | 0x0009u;
+            return 1;
         }
+        /* The VGA switches (scan lines 30h, palette loading 31h, grey
+           summing 33h, cursor emulation 34h, display switch 35h, screen
+           on/off 36h): AL=12h is "function supported". None changes what we
+           draw. */
+        if (bl >= 0x30 && bl <= 0x36)
+            x86_set_al(0x12);
         return 1;
     }
     case 0x1A:
@@ -962,6 +1019,23 @@ int x86_bios_system(uint8_t func)
         return 1;
     case 0x89:                      /* switch to protected mode */
         return bios_pm_switch();
+    case 0x90:                      /* OS hook: device busy */
+    case 0x91:                      /* OS hook: device post */
+        x86_set_ah(0);
+        x86_hle_set_cf(0);
+        return 1;
+    case 0xE8:                      /* AX=E801h: memory size, two counts */
+        if ((cpu_state_ptr->regs[0] & 0xFF) == 0x01) {
+            /* AX/CX = KB between 1 and 16 MB, BX/DX = 64 KB blocks above:
+               the same memory AH=88h reports, in the other format. */
+            x86_set_ax(EXT_MEM_KB); x86_set_cx(EXT_MEM_KB);
+            x86_set_bx(0); x86_set_dx(0);
+            x86_hle_set_cf(0);
+            return 1;
+        }
+        x86_set_ah(0x86);
+        x86_hle_set_cf(1);
+        return 1;
     case 0xC0:                      /* get system configuration table */
     case 0x87:                      /* move block to extended memory */
     case 0x24:                      /* A20 gate control */

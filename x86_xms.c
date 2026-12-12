@@ -467,10 +467,11 @@ int x86_xms_control(void)
     x86_xms_calls++;
     switch (func) {
     case 0x00:                                  /* get version */
-        /* 2.00, and the function set below IS the 2.0 set. Claiming 3.0 would
-           advertise the super-extended calls (88h/89h/8Eh/8Fh) we do not have,
-           and a guest picks its path from this number. */
-        x86_set_ax(0x0200);
+        /* 3.00, and the function set below IS the 3.0 set: the super-extended
+           calls (88h/89h/8Eh/8Fh) are here since the DOSBox-X audit. A guest
+           picks its path from this number, so it must never run ahead of
+           them. */
+        x86_set_ax(0x0300);                     /* 3.00: 88h/89h/8Eh/8Fh are here */
         x86_set_bx(0x0001);                     /* internal revision */
         x86_set_dx(0x0000);                     /* no HMA -- see x86_xms.h */
         return 1;
@@ -505,6 +506,16 @@ int x86_xms_control(void)
         xms_bl_set(0);
         return 1;
 
+    case 0x88: {                                /* query free, 32-bit (XMS 3.0) */
+        uint32_t largest = xms_largest_free(), total = xms_free_kb();
+        cpu_state_ptr->regs[0] = largest;       /* EAX */
+        cpu_state_ptr->regs[2] = total;         /* EDX */
+        cpu_state_ptr->regs[1] = XMS_LINEAR_BASE + (x86_xms_total_kb << 10) - 1u; /* ECX */
+        xms_bl_set(largest ? 0 : XMSE_NOMEM);
+        if (!largest)
+            x86_xms_last_err = XMSE_NOMEM;
+        return 1;
+    }
     case 0x08: {                                /* query free extended memory */
         uint32_t largest = xms_largest_free(), total = xms_free_kb();
         x86_set_ax((uint16_t)(largest > 0xFFFFu ? 0xFFFFu : largest));
@@ -518,7 +529,12 @@ int x86_xms_control(void)
         return 1;
     }
 
+    case 0x89:                                  /* allocate, EDX KB (XMS 3.0) */
     case 0x09: {                                /* allocate */
+        uint32_t want = func == 0x89 ? cpu_state_ptr->regs[2] : dx;
+        if (want > 0xFFFFu)                     /* more than the store can hold */
+            return xms_err(XMSE_NOMEM);
+        dx = (uint16_t)want;
         unsigned i;
         for (i = 0; i < X86_XMS_HANDLES; i++)
             if (!xms_h[i].used)
@@ -588,6 +604,7 @@ int x86_xms_control(void)
         return xms_ok();
         }
 
+    case 0x8E:                                  /* handle information, 32-bit */
     case 0x0E: {                                /* get handle information */
         xms_handle_t *h = xms_get(dx);
         if (!h)
@@ -599,12 +616,23 @@ int x86_xms_control(void)
         uint32_t kb = h->kb;
         x86_set_ax(1);
         xms_bh_set(h->locks);
+        if (func == 0x8E) {                     /* CX free handles, EDX size */
+            x86_set_cx((uint16_t)free_h);
+            cpu_state_ptr->regs[2] = kb;
+            return 1;
+        }
         xms_bl_set((uint8_t)free_h);
         x86_set_dx((uint16_t)kb);
         return 1;
     }
 
+    case 0x8F:                                  /* reallocate, EBX KB (XMS 3.0) */
     case 0x0F: {                                /* reallocate */
+        if (func == 0x8F) {
+            if (cpu_state_ptr->regs[3] > 0xFFFFu)
+                return xms_err(XMSE_NOMEM);
+            bx = (uint16_t)cpu_state_ptr->regs[3];
+        }
         xms_handle_t *h = xms_get(dx);
         if (!h)
             return xms_err(XMSE_BADHANDLE);

@@ -109,7 +109,7 @@ def main(args):
             ("the entry point was asked for once",      r[46], 1),
 
             # ---- the far call works at all, which is the RETF stub
-            ("AH=00h version is 2.00",                  r[3], 0x0200),
+            ("AH=00h version is 3.00",                  r[3], 0x0300),
             ("  ... and it does NOT claim an HMA",      r[4], 0),
 
             ("AH=08h largest free, before",             r[5], STORE_KB),

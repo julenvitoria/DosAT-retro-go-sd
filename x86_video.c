@@ -2502,6 +2502,16 @@ void x86_video_putpixel(uint16_t x, uint16_t y, uint8_t colour)
                               | ((colour & 3u) << shift));
 }
 
+/* INT 10h AH=0Dh in mode 4/5: the 2-bit pixel at x, y. */
+uint8_t x86_video_getpixel(uint16_t x, uint16_t y)
+{
+    if (x >= CGA_WIDTH || y >= CGA_HEIGHT || !cga_storage_ok())
+        return 0;
+    uint32_t off = ((y & 1) ? CGA_PLANE_ODD : 0) + (y >> 1) * CGA_ROW_BYTES
+                 + (x >> 2);
+    return (uint8_t)((cga_vram[off] >> (6 - 2 * (x & 3))) & 3u);
+}
+
 /* INT 10h AH=0Bh: BH=0 sets the background/border, BH=1 the palette. Both land
    in the same colour-select register the ports write. */
 void x86_video_set_palette_bios(uint8_t which, uint8_t value)

@@ -7879,6 +7879,9 @@ static void dosfcb_test_run(void)
 volatile uint32_t cdtest_img_len;
 volatile uint32_t run_cdtest_flag = 0;
 volatile uint32_t cdtest_r[4];
+/* Nonzero: the floppy takes writes (the FCB arm's RAM writer), for guests that
+   create files -- tests/test_dosbox_p1.py. test_cd leaves it 0. */
+volatile uint32_t cdtest_writable;
 #define CDT_CODE 0x3000u
 
 static int cdtest_read(uint32_t off, void *dst, uint32_t n)
@@ -7899,13 +7902,19 @@ static void cdtest_run(void)
     x86_bios_init();
     x86_hle_install(hle_vectors, sizeof(hle_vectors));
     x86_bios_rom_install();
-    x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
+    if (cdtest_writable) {
+        x86_disk_set_reader(dosfcb_rd, dosfile_img, DOSFILE_IMG_BYTES);
+        x86_disk_set_writer(dosfcb_wr);
+    } else {
+        x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
+    }
     cdtest_r[0] = (uint32_t)f_mount(&dosfile_fs, "", 1);
     cdtest_r[1] = (uint32_t)x86_cd_mount(cdtest_read, 3);
     kbd_test_reset_cpu(CDT_CODE);
     cdtest_r[2] = kbd_test_run_to_halt();
     cdtest_r[3] = x86_cd_reads;
     x86_cd_unmount();
+    x86_disk_set_writer(NULL);
 }
 
 /*

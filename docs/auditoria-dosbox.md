@@ -32,6 +32,28 @@ apartadas al final.
 válida» (CF=1, AX=1); muchos lo toleran y otros no. Ratón: la función se
 acepta y no hace nada. BIOS: el juego recibe sus propios registros de vuelta.
 
+## Estado tras la prioridad 1 (rama `dosbox`)
+
+Hecha casi entera. Después de este bloque el script da: INT 21h 91 de 116,
+IOCTL 9 de 13, INT 10h 21 de 43, INT 15h 10 de 20, EMS 23 de 25, XMS 22 de 22.
+
+- **Hecho**: todas las de INT 21h de la lista; IOCTL `08h`, `09h`, `0Ah`,
+  `0Bh`, `0Eh`; INT 10h `0Dh`, `10h` (`13h`, `18h`, `19h`, `1Ah`, `1Bh`),
+  `11h` (`30h` con todas sus fuentes; las cargas se aceptan pero no cambian
+  lo que pintamos, porque el modo texto usa su propia fuente de 4×8), `12h`
+  (`30h`-`36h`); XMS 3.0 entera (la versión que anunciamos pasa a 3.00); EMS
+  `51h` (solo crece si hay hueco justo detrás), `52h`, `54h`, `58h`, `59h`,
+  `5Ah`; INT 15h `90h`, `91h` y `E801h` (esta era de prioridad 2).
+- **Sin hacer**: INT 15h `84h` (joystick por la BIOS, va con el mando), `C3h`
+  y `4Fh`.
+- **Coste**: unos 4,3 KB de código, es decir, un marco de página menos para el
+  juego (153 → 152). Lo que se mueva a módulos lo recupera.
+- **Pruebas**: `tests/test_dosbox_p1.py` (programa x86 en
+  `tests/guest/dosbox1.asm`) prueba las de DOS y vídeo, con los fallos que un
+  juego mira (crear un fichero que ya existe da 50h; borrar dos veces el mismo
+  directorio da 03h, y `59h` lo repite). La `0Ah` no tiene prueba, porque
+  espera teclas.
+
 ## Prioridad 1: frecuentes en juegos y baratas (C pequeño, tests sintéticos)
 
 **INT 21h**

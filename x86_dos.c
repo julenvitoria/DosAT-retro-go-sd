@@ -24,6 +24,7 @@
 #include "x86_cd.h"           /* drive D: when a title has a CD image */
 #include "x86_xms.h"          /* X86_XMS_ENTRY_OFF -- its RETF is the case map */
 #include "lib/FatFs/ff.h"
+#include "lib/FatFs/diskio.h"  /* 57h reads a directory entry's date */
 
 /*
  * Perform INT 21h AH=4Bh, or refuse it as an unimplemented function.
@@ -1612,9 +1613,16 @@ static uint16_t dos_file_mask(void)
 #endif
 
 static void alias_reset(void);
+/* AH=0Ah buffered input. The call blocks until Enter, which here means it is
+   retried (return 2) slice after slice; the line typed so far lives between
+   the retries, and a program that ends mid-line takes it with it. */
+static uint8_t dos_line[128];
+static uint8_t dos_line_len, dos_line_on;
+
 static void dos_close_all(void)
 {
     alias_reset();
+    dos_line_on = 0;
     for (int i = 0; i < DOS_MAX_FILES; i++)
         if (dos_file_used[i]) {
             if (dos_file_used[i] == DOS_SLOT_FAT)
@@ -2578,7 +2586,10 @@ static int dos_parse_filename(void)
  */
 
 static void ok_clear_cf(void)   { x86_hle_set_cf(0); }
-static void fail(uint16_t code) { x86_set_ax(code); x86_hle_set_cf(1); }
+/* The last error code, for AH=59h (extended error information). DOS keeps it
+   until the next failure; so does this. */
+static uint16_t dos_ext_err;
+static void fail(uint16_t code) { dos_ext_err = code; x86_set_ax(code); x86_hle_set_cf(1); }
 
 /*
  * The file-call trace.
@@ -3224,6 +3235,125 @@ static int dos_int21_dispatch(uint8_t func)
     return rc;
 }
 
+/* The United States, DOS 3+ country-information layout: AH=38h returns it
+   and AH=65h AL=01h returns it after a 7-byte header. The case-map routine
+   (uppercase for characters >= 80h) is the bare RETF at the end of the XMS
+   entry stub: it leaves AL as it is. */
+static const uint8_t dos_country_us[34] = {
+    0, 0,  '$', 0, 0, 0, 0,  ',', 0,  '.', 0,  '-', 0,  ':', 0,
+    0, 2, 0,
+    X86_XMS_ENTRY_OFF + 3u, 0, (uint8_t)X86_DOS_STUB_SEG, 0,
+    ',', 0,
+};
+
+/* The drive parameter block AH=1Fh/32h return and whose media byte AH=1Bh/1Ch
+   point at, in the 48 bytes between the shell PSP and the HLE stubs. One
+   block answers for every letter, as the rest of this DOS does. */
+#define DOS_DPB_SEG   0x005Du
+#define DOS_DPB_BYTES 0x21u
+_Static_assert((SHELL_PSP_SEG << 4) + SHELL_PSP_BYTES <= (DOS_DPB_SEG << 4),
+               "the DPB must sit above the shell PSP");
+_Static_assert((DOS_DPB_SEG << 4) + DOS_DPB_BYTES <= (X86_DOS_STUB_SEG << 4),
+               "the DPB must sit below the HLE stub block");
+
+/* Build the DPB (DOS 4+ layout) from the mounted volume; 0 if unmounted. The
+   16-bit cluster counts are scaled as AH=36h scales them, so the bytes stay
+   right. Also returns sectors per cluster and the cluster count for 1Bh. */
+static int dos_dpb_build(uint32_t *spc_out, uint32_t *total_out)
+{
+    FATFS *fs;
+    DWORD nfree = 0;
+    uint8_t *p = x86_guest_ptr((uint32_t)DOS_DPB_SEG << 4, DOS_DPB_BYTES);
+    if (!p || f_getfree("", &nfree, &fs) != FR_OK)
+        return 0;
+    uint32_t spc = fs->csize, total = fs->n_fatent - 2u, freec = nfree;
+    while ((total > 0xFFFEu || freec > 0xFFFFu) && spc < 0x80u) {
+        spc <<= 1; total >>= 1; freec >>= 1;
+    }
+    if (total > 0xFFFEu) total = 0xFFFEu;
+    unsigned shift = 0;
+    while ((1u << shift) < spc) shift++;
+    memset(p, 0, DOS_DPB_BYTES);
+    p[0x00] = x86_dos_cur_drive;
+    p[0x02] = 0x00; p[0x03] = 0x02;             /* 512 bytes a sector */
+    p[0x04] = (uint8_t)(spc - 1u);
+    p[0x05] = (uint8_t)shift;
+    p[0x06] = (uint8_t)fs->fsize; p[0x07] = 0;  /* not exact; nothing reads it */
+    p[0x08] = fs->n_fats;
+    p[0x09] = (uint8_t)fs->n_rootdir; p[0x0A] = (uint8_t)(fs->n_rootdir >> 8);
+    p[0x0D] = (uint8_t)(total + 1u); p[0x0E] = (uint8_t)((total + 1u) >> 8);
+    p[0x0F] = (uint8_t)fs->fsize; p[0x10] = (uint8_t)(fs->fsize >> 8);
+    p[0x17] = x86_dos_cur_drive < 2u ? 0xF0 : 0xF8;   /* media: floppy / fixed */
+    p[0x18] = 0xFF;                             /* not accessed yet */
+    p[0x19] = p[0x1A] = p[0x1B] = p[0x1C] = 0xFF;      /* no next DPB */
+    p[0x1F] = (uint8_t)freec; p[0x20] = (uint8_t)(freec >> 8);
+    *spc_out = spc;
+    *total_out = total;
+    return 1;
+}
+
+static uint8_t dos_verify;                  /* AH=2Eh / 54h */
+
+/* --------------------------------------------------------------------------
+ * Functions brought in from the DOSBox-X coverage audit (docs/auditoria-dosbox.md,
+ * priority 1). Each answers what DOSBox-X answers, translated to FatFs.
+ */
+
+/* A FatFs result as a DOS error code. */
+static uint16_t dos_fr_err(FRESULT fr)
+{
+    switch (fr) {
+    case FR_NO_FILE:  return 0x02;
+    case FR_NO_PATH:
+    case FR_INVALID_NAME: return 0x03;
+    case FR_EXIST:    return 0x50;
+    case FR_DENIED:
+    case FR_WRITE_PROTECTED: return 0x05;
+    default:          return 0x05;
+    }
+}
+
+/* Open PATH into a fresh handle with MODE; on failure the DOS error is set
+   (FR_EXIST becomes 50h only when EXIST_ERR says so) and -1 returned. */
+static int dos_open_new(const char *path, BYTE mode, uint16_t exist_err)
+{
+    int slot = handle_alloc();
+    if (slot < 0) { fail(0x04); return -1; }
+    FRESULT fr = f_open(&dos_files[slot], path, mode);
+    if (fr != FR_OK) {
+        dos_file_used[slot] = 0;
+        fail(fr == FR_EXIST ? exist_err : dos_fr_err(fr));
+        return -1;
+    }
+    return slot + 5;
+}
+
+/* The date and time in an open file's directory entry. FatFs keeps where the
+   entry is (dir_sect, and dir_ptr's offset in the window), not the entry: the
+   window has moved on since the open, so the sector is read again unless it
+   is still the one in the window. */
+static int dos_file_stamp(FIL *f, uint16_t *t, uint16_t *d)
+{
+    FATFS *fs = f->obj.fs;
+    uint8_t sec[FF_MAX_SS];
+    const uint8_t *e;
+    if (!fs || !f->dir_ptr)
+        return 0;
+    uint32_t off = (uint32_t)(f->dir_ptr - fs->win);
+    if (off > FF_MAX_SS - 32u)
+        return 0;
+    if (fs->winsect == f->dir_sect) {
+        e = fs->win + off;
+    } else {
+        if (disk_read(fs->pdrv, sec, f->dir_sect, 1) != RES_OK)
+            return 0;
+        e = sec + off;
+    }
+    *t = (uint16_t)(e[22] | (e[23] << 8));
+    *d = (uint16_t)(e[24] | (e[25] << 8));
+    return 1;
+}
+
 static int dos_int21_raw(uint8_t func)
 {
     uint32_t *r = cpu_state_ptr->regs;
@@ -3618,6 +3748,27 @@ static int dos_int21_raw(uint8_t func)
             ok_clear_cf();
             return 1;
         }
+        case 0x08:                              /* block device removable? */
+            /* AX=0 removable, 1 fixed: the floppy letters are removable. */
+            x86_set_ax(((uint8_t)bx == 1 || (uint8_t)bx == 2
+                        || ((uint8_t)bx == 0 && x86_dos_cur_drive < 2u)) ? 0 : 1);
+            ok_clear_cf();
+            return 1;
+        case 0x09:                              /* block device remote? */
+            x86_set_dx(0x0000);                 /* local */
+            ok_clear_cf();
+            return 1;
+        case 0x0A:                              /* handle remote? */
+            x86_set_dx(0x0000);
+            ok_clear_cf();
+            return 1;
+        case 0x0B:                              /* sharing retry count */
+            ok_clear_cf();
+            return 1;
+        case 0x0E:                              /* logical drive map */
+            x86_set_al(0);                      /* one letter per drive */
+            ok_clear_cf();
+            return 1;
         default:
             fail(0x01);                         /* invalid function */
             return 1;
@@ -3874,15 +4025,9 @@ static int dos_int21_raw(uint8_t func)
            and with CF=1 it went on with a case map it had never been given.
            The case-map routine (uppercase for characters >= 80h) is the bare
            RETF at the end of the XMS entry stub: it leaves AL as it is. */
-        if (dx != 0xFFFFu) {
-            static const uint8_t us[34] = {
-                0, 0,  '$', 0, 0, 0, 0,  ',', 0,  '.', 0,  '-', 0,  ':', 0,
-                0, 2, 0,
-                X86_XMS_ENTRY_OFF + 3u, 0, (uint8_t)X86_DOS_STUB_SEG, 0,
-                ',', 0,
-            };
-            x86_guest_copy_in(cpu_state_ptr->segs[3].base + dx, us, sizeof(us));
-        }
+        if (dx != 0xFFFFu)
+            x86_guest_copy_in(cpu_state_ptr->segs[3].base + dx, dos_country_us,
+                              sizeof(dos_country_us));
         x86_set_bx(1);
         x86_set_ax(1);
         ok_clear_cf();
@@ -3949,6 +4094,286 @@ static int dos_int21_raw(uint8_t func)
         ok_clear_cf();
         return 1;
     }
+
+    /* ---- from the DOSBox-X audit: directories and files ---------------- */
+    case 0x39:                                  /* make directory */
+    case 0x3A: {                                /* remove directory */
+        char path[64];
+        dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path, sizeof(path));
+        dos_log_path(path);
+        FRESULT fr;
+        if (func == 0x39) {
+            fr = f_mkdir(path);
+        } else {
+            FILINFO fno;
+            fr = f_stat(path, &fno);
+            if (fr == FR_OK && !(fno.fattrib & AM_DIR)) { fail(0x03); return 1; }
+            if (fr == FR_OK)
+                fr = f_unlink(path);            /* refused unless empty */
+        }
+        if (fr != FR_OK) {
+            fail(fr == FR_EXIST ? 0x05 : fr == FR_NO_FILE ? 0x03 : dos_fr_err(fr));
+            return 1;
+        }
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x5B: {                                /* create NEW file */
+        char path[64];
+        dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path, sizeof(path));
+        dos_log_path(path);
+        int dev = dos_name_is_device(path);
+        int h = dev ? DOS_DEV_HANDLE(dev)
+                    : dos_open_new(path, FA_CREATE_NEW | FA_READ | FA_WRITE, 0x50);
+        if (h < 0) return 1;
+        x86_set_ax((uint16_t)h);
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x5A: {                                /* create temporary file */
+        /* DS:DX is a directory path ending in '\' (or empty) with 13 bytes
+           free after it; DOS appends a unique name and returns it opened. */
+        uint32_t lin = cpu_state_ptr->segs[3].base + dx;
+        char dir[64], name[9];
+        guest_str(lin, dir, sizeof(dir) - 13);
+        unsigned dl = (unsigned)strlen(dir);
+        const uint8_t *t = (const uint8_t *)x86_guest_ptr(0x46C, 4);
+        uint32_t seed = t ? (uint32_t)(t[0] | (t[1] << 8) | (t[2] << 16)) : 0;
+        for (unsigned n = 0; n < 16u; n++) {
+            uint32_t v = seed * 2654435761u + n * 40503u;
+            for (unsigned i = 0; i < 8u; i++)
+                name[i] = "0123456789ABCDEF"[(v >> (28 - 4 * i)) & 15u];
+            name[8] = 0;
+            char fat[64];
+            x86_guest_copy_in(lin + dl, name, 9);  /* the name goes back to the caller too */
+            dos_path_from_guest(lin, fat, sizeof(fat));
+            int slot = handle_alloc();
+            if (slot < 0) { fail(0x04); return 1; }
+            FRESULT fr = f_open(&dos_files[slot], fat, FA_CREATE_NEW | FA_READ | FA_WRITE);
+            if (fr == FR_OK) {
+                x86_set_ax((uint16_t)(slot + 5));
+                ok_clear_cf();
+                return 1;
+            }
+            dos_file_used[slot] = 0;
+            if (fr != FR_EXIST) { fail(dos_fr_err(fr)); return 1; }
+        }
+        fail(0x05);
+        return 1;
+    }
+    case 0x6C: {                                /* extended open / create */
+        /* BL access (low 2 bits), DX action: low nibble if it EXISTS (0 fail,
+           1 open, 2 replace), high nibble if it does NOT (0 fail, 1 create).
+           CX comes back 1 opened, 2 created, 3 replaced. */
+        char path[64];
+        dos_path_from_guest(cpu_state_ptr->segs[3].base +
+                            (uint16_t)cpu_state_ptr->regs[6], path, sizeof(path));
+        dos_log_path(path);
+        strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
+        int dev = dos_name_is_device(path);
+        if (dev) {
+            x86_set_ax(DOS_DEV_HANDLE(dev));
+            x86_set_cx(1);
+            ok_clear_cf();
+            return 1;
+        }
+        FILINFO fno;
+        int exists = f_stat(path, &fno) == FR_OK;
+        unsigned act = exists ? (dx & 0x0Fu) : ((dx >> 4) & 0x0Fu);
+        if (exists && (fno.fattrib & AM_DIR)) { fail(0x05); return 1; }
+        if (act == 0 || act > (exists ? 2u : 1u)) {
+            fail(exists ? 0x50 : 0x02);
+            return 1;
+        }
+        BYTE mode = !exists ? (FA_CREATE_NEW | FA_READ | FA_WRITE)
+                  : act == 2 ? (FA_CREATE_ALWAYS | FA_READ | FA_WRITE)
+                  : ((bx & 3u) == 0 ? FA_READ : (FA_READ | FA_WRITE));
+        int h = dos_open_new(path, mode, 0x50);
+        if (h < 0) return 1;
+        x86_set_ax((uint16_t)h);
+        x86_set_cx(!exists ? 2 : act == 2 ? 3 : 1);
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x57: {                                /* file date and time */
+        uint8_t al = (uint8_t)r[0];
+        if (al > 1) { fail(0x01); return 1; }
+        if (dos_handle_device(bx)) {
+            if (!al) { x86_set_cx(0); x86_set_dx(0x21); }   /* 1-1-1980 */
+            ok_clear_cf();
+            return 1;
+        }
+        FIL *f = handle_get(bx);
+        if (!f) { fail(0x06); return 1; }
+        if (!al) {
+            uint16_t t = 0, d = 0x21;
+            (void)dos_file_stamp(f, &t, &d);
+            x86_set_cx(t);
+            x86_set_dx(d);
+        }
+        /* AL=1 (set): accepted. FatFs stamps the entry itself when the file
+           is written, and nothing on this machine reads the date back. */
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x68:                                  /* commit file */
+    case 0x6A: {
+        if (dos_handle_device(bx)) { ok_clear_cf(); return 1; }
+        FIL *f = handle_get(bx);
+        if (!f) { fail(0x06); return 1; }
+        (void)f_sync(f);
+        ok_clear_cf();
+        return 1;
+    }
+
+    /* ---- from the DOSBox-X audit: console, drive and system ----------- */
+    case 0x0A: {                                /* buffered keyboard input */
+        uint32_t lin = cpu_state_ptr->segs[3].base + dx;
+        uint8_t *mx = x86_guest_ptr(lin, 1);
+        if (!mx || !*mx) return 1;
+        unsigned max = *mx > sizeof(dos_line) ? sizeof(dos_line) : *mx;
+        if (!dos_line_on) { dos_line_on = 1; dos_line_len = 0; }
+        uint8_t ch;
+        while (con_getc(&ch)) {
+            if (ch == 0) { con_pending = 0; continue; }     /* extended key */
+            if (ch == 0x0D) {
+                dos_line[dos_line_len] = 0x0D;
+                x86_guest_copy_in(lin + 2, dos_line, dos_line_len + 1u);
+                uint8_t n = dos_line_len;
+                x86_guest_copy_in(lin + 1, &n, 1);
+                x86_video_teletype(0x0D);
+                dos_line_on = 0;
+                return 1;
+            }
+            if (ch == 0x08) {
+                if (dos_line_len) {
+                    dos_line_len--;
+                    x86_video_teletype(8); x86_video_teletype(' ');
+                    x86_video_teletype(8);
+                }
+                continue;
+            }
+            if (dos_line_len + 1u < max) {      /* room is kept for the CR */
+                dos_line[dos_line_len++] = ch;
+                x86_video_teletype(ch);
+            }
+        }
+        return 2;                               /* no Enter yet: retry */
+    }
+    case 0x59:                                  /* extended error information */
+        x86_set_ax(dos_ext_err);
+        x86_set_bx((dos_ext_err == 0x02 || dos_ext_err == 0x03) ? 0x0801 : 0x0001);
+        cpu_state_ptr->regs[1] &= ~0xFF00u;     /* CH: locus unknown */
+        ok_clear_cf();
+        return 1;
+    case 0x67:                                  /* set handle count */
+        ok_clear_cf();                          /* the table is fixed; any count fits */
+        return 1;
+    case 0x5C:                                  /* lock / unlock a region */
+        if (!dos_handle_device(bx) && !handle_get(bx)) { fail(0x06); return 1; }
+        ok_clear_cf();                          /* no other program to lock out */
+        return 1;
+    case 0x1B:                                  /* allocation info, default drive */
+    case 0x1C: {                                /* allocation info, drive DL */
+        uint32_t spc, total;
+        if ((func == 0x1C && (dx & 0xFFu) > 26u) || !dos_dpb_build(&spc, &total)) {
+            x86_set_al(0xFF);
+            return 1;
+        }
+        x86_set_al((uint8_t)spc);
+        x86_set_cx(512);
+        x86_set_dx((uint16_t)total);
+        cpu_state_ptr->segs[3].sel  = DOS_DPB_SEG;          /* DS:BX -> media byte */
+        cpu_state_ptr->segs[3].base = (uint32_t)DOS_DPB_SEG << 4;
+        x86_set_bx(0x17);
+        return 1;
+    }
+    case 0x1F:                                  /* DPB, default drive */
+    case 0x32: {                                /* DPB, drive DL */
+        uint32_t spc, total;
+        if ((func == 0x32 && (dx & 0xFFu) > 26u) || !dos_dpb_build(&spc, &total)) {
+            x86_set_al(0xFF);
+            return 1;
+        }
+        x86_set_al(0);
+        cpu_state_ptr->segs[3].sel  = DOS_DPB_SEG;
+        cpu_state_ptr->segs[3].base = (uint32_t)DOS_DPB_SEG << 4;
+        x86_set_bx(0);
+        return 1;
+    }
+    case 0x2B:                                  /* set date */
+    case 0x2D:                                  /* set time */
+        x86_set_al(0);                          /* accepted; the clock is the game's */
+        return 1;
+    case 0x2E:                                  /* set verify flag */
+        dos_verify = (uint8_t)(r[0] & 1u);
+        return 1;
+    case 0x54:                                  /* get verify flag */
+        x86_set_al(dos_verify);
+        return 1;
+    case 0x37: {                                /* switch character */
+        uint8_t al = (uint8_t)r[0];
+        if (al == 0) { x86_set_dx((uint16_t)((dx & 0xFF00u) | '/')); x86_set_al(0); }
+        else if (al == 1) x86_set_al(0);
+        else x86_set_al(0xFF);
+        return 1;
+    }
+    case 0x60: {                                /* canonicalize a path */
+        /* DS:SI in, ES:DI out: "X:\DIR\FILE.EXT", upper case. */
+        char path[64], out[67];
+        dos_path_from_guest(cpu_state_ptr->segs[3].base +
+                            (uint16_t)cpu_state_ptr->regs[6], path, sizeof(path));
+        out[0] = (char)('A' + x86_dos_cur_drive);
+        out[1] = ':';
+        out[2] = '\\';
+        unsigned i = 0;
+        for (; path[i] && i < sizeof(out) - 4u; i++)
+            out[3 + i] = path[i] == '/' ? '\\' : dos_up(path[i]);
+        out[3 + i] = 0;
+        x86_guest_copy_in(cpu_state_ptr->segs[0].base +
+                          (uint16_t)cpu_state_ptr->regs[7], out, 4u + i);
+        x86_set_ax(0);
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x65: {                                /* extended country information */
+        uint8_t al = (uint8_t)r[0];
+        if (al == 0x01) {                       /* ES:DI buffer of CX bytes */
+            uint8_t b[41];
+            b[0] = 1; b[1] = 38; b[2] = 0;      /* info id, size that follows */
+            b[3] = 1; b[4] = 0;                 /* country 1 */
+            b[5] = 0xB5; b[6] = 0x01;           /* code page 437 */
+            memcpy(b + 7, dos_country_us, sizeof(dos_country_us));
+            unsigned n = cx < sizeof(b) ? cx : (unsigned)sizeof(b);
+            if (n < 5) { fail(0x01); return 1; }
+            x86_guest_copy_in(cpu_state_ptr->segs[0].base +
+                              (uint16_t)cpu_state_ptr->regs[7], b, n);
+            x86_set_cx((uint16_t)n);
+        } else if (al == 0x20) {                /* uppercase DL */
+            x86_set_dx((uint16_t)((dx & 0xFF00u) | (uint8_t)dos_up((char)dx)));
+        } else if (al == 0x21 || al == 0x22) {  /* uppercase DS:DX, CX bytes / ASCIIZ */
+            uint32_t lin = cpu_state_ptr->segs[3].base + dx;
+            for (unsigned i = 0; i < 0xFFFFu; i++) {
+                if (al == 0x21 && i >= cx) break;
+                uint8_t *c = x86_guest_ptr(lin + i, 1);
+                if (!c || (al == 0x22 && !*c)) break;
+                *c = (uint8_t)dos_up((char)*c);
+            }
+        } else if (al == 0x23) {                /* yes / no character in DL */
+            char c = dos_up((char)dx);
+            x86_set_ax(c == 'Y' ? 1 : c == 'N' ? 0 : 2);
+        } else {
+            fail(0x01);                         /* the table pointers: not modelled */
+            return 1;
+        }
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x66:                                  /* global code page */
+        if ((uint8_t)r[0] == 1) { x86_set_bx(437); x86_set_dx(437); }
+        else if ((uint8_t)r[0] != 2) { fail(0x01); return 1; }
+        ok_clear_cf();
+        return 1;
 
     default:
         x86_hle_unhandled_vector = 0x21;

@@ -425,8 +425,14 @@ int x86_ems_int67(void)
         x86_set_dx((uint16_t)ems_pages);
         return ems_ok();
 
+    case 0x5A:                                  /* allocate standard / raw pages */
+        /* EMS 4.0: as 43h, except that zero pages is a legal request (a
+           handle to grow later with 51h). Raw pages are standard pages here. */
+        if (al > 1)
+            return ems_err(X86_EMM_BAD_SUBFUNC);
+        /* fall through */
     case 0x43: {                                /* allocate pages */
-        if (bx == 0)
+        if (bx == 0 && func == 0x43)
             return ems_err(X86_EMM_ZERO_PAGES);
         if (bx > ems_pages)
             return ems_err(X86_EMM_TOO_MANY);
@@ -642,6 +648,108 @@ int x86_ems_int67(void)
         x86_ems_unhandled = 0x4F00u | al;
         return ems_err(X86_EMM_BAD_SUBFUNC);
     }
+
+    /* ---- EMS 4.0 calls from the DOSBox-X audit ------------------------ */
+    case 0x51: {                                /* reallocate pages: BX = new count */
+        ems_handle_t *h = ems_get(dx);
+        if (!h)
+            return ems_err(X86_EMM_BAD_HANDLE);
+        if (bx > ems_pages)
+            return ems_err(X86_EMM_TOO_MANY);
+        if (bx > h->count) {
+            /* Grow IN PLACE only: the pages after the block must be free.
+               Moving a block would copy its pages through the pagefile. */
+            uint32_t s0 = h->first, e0 = (uint32_t)h->first + bx;
+            if (e0 > ems_pages)
+                return ems_err(X86_EMM_NO_PAGES);
+            for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
+                if (!ems_h[i].used || &ems_h[i] == h)
+                    continue;
+                uint32_t s = ems_h[i].first, e = s + ems_h[i].count;
+                if (s < e0 && s0 < e && e > s)
+                    return ems_err(X86_EMM_NO_PAGES);
+            }
+        } else {
+            /* A window showing a page that no longer exists lets go of it. */
+            for (uint32_t w = 0; w < X86_EMS_WINDOWS; w++)
+                if (win_lpage[w] != EMS_NO_PAGE && win_handle[w] == dx
+                    && win_lpage[w] >= bx)
+                    ems_unmap_window(w);
+        }
+        h->count = bx;
+        ems_account();
+        x86_set_bx(bx);
+        return ems_ok();
+    }
+    case 0x52:                                  /* handle attribute */
+        if (al == 0 || al == 2) {               /* get: volatile / capability: none */
+            x86_set_al(0);
+            return ems_ok();
+        }
+        if (al == 1)                            /* set: only "volatile" exists */
+            return (bx & 0xFFu) ? ems_err(0x91u) : ems_ok();
+        return ems_err(X86_EMM_BAD_SUBFUNC);
+    case 0x54:                                  /* handle directory */
+        if (al == 0) {                          /* ES:DI <- {handle, name[8]} each */
+            uint32_t lin = cpu_state_ptr->segs[0].base + (uint16_t)cpu_state_ptr->regs[7];
+            uint8_t n = 0;
+            for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
+                if (!ems_h[i].used)
+                    continue;
+                uint8_t e[10];
+                e[0] = (uint8_t)(i + 1); e[1] = 0;
+                memcpy(e + 2, ems_h[i].name, 8);
+                x86_guest_copy_in(lin + 10u * n++, e, sizeof e);
+            }
+            x86_set_al(n);
+            return ems_ok();
+        }
+        if (al == 1) {                          /* find the handle named DS:SI */
+            uint8_t want[8];
+            if (x86_guest_copy_out(want, cpu_state_ptr->segs[3].base +
+                                   (uint16_t)cpu_state_ptr->regs[6], 8) != 8)
+                return ems_err(X86_EMM_SOFT_ERR);
+            for (unsigned i = 0; i < X86_EMS_HANDLES; i++)
+                if (ems_h[i].used && !memcmp(ems_h[i].name, want, 8)) {
+                    x86_set_dx((uint16_t)(i + 1));
+                    return ems_ok();
+                }
+            return ems_err(0xA0u);              /* not found */
+        }
+        if (al == 2) {                          /* total handles */
+            x86_set_bx(X86_EMS_HANDLES);
+            return ems_ok();
+        }
+        return ems_err(X86_EMM_BAD_SUBFUNC);
+    case 0x58:                                  /* mappable physical address array */
+        if (al > 1)
+            return ems_err(X86_EMM_BAD_SUBFUNC);
+        if (al == 0) {                          /* ES:DI <- {segment, page} each */
+            uint32_t lin = cpu_state_ptr->segs[0].base + (uint16_t)cpu_state_ptr->regs[7];
+            for (unsigned w = 0; w < X86_EMS_WINDOWS; w++) {
+                uint16_t seg = (uint16_t)(X86_EMS_FRAME_SEG + w * (X86_EMS_PAGE_SIZE >> 4));
+                uint8_t e[4] = { (uint8_t)seg, (uint8_t)(seg >> 8), (uint8_t)w, 0 };
+                x86_guest_copy_in(lin + 4u * w, e, sizeof e);
+            }
+        }
+        x86_set_cx(X86_EMS_WINDOWS);
+        return ems_ok();
+    case 0x59:                                  /* hardware information */
+        if (al == 0) {                          /* ES:DI <- five words */
+            uint8_t e[10] = { 0x00, 0x04,       /* raw page: 400h paragraphs */
+                              0, 0,             /* alternate register sets */
+                              EMS_MAP_BYTES, 0, /* context save area */
+                              0, 0, 0, 0 };     /* DMA sets, DMA mode */
+            x86_guest_copy_in(cpu_state_ptr->segs[0].base +
+                              (uint16_t)cpu_state_ptr->regs[7], e, sizeof e);
+            return ems_ok();
+        }
+        if (al == 1) {                          /* raw pages: free / total */
+            x86_set_bx((uint16_t)ems_free_pages());
+            x86_set_dx((uint16_t)ems_pages);
+            return ems_ok();
+        }
+        return ems_err(X86_EMM_BAD_SUBFUNC);
 
     case 0x57: {                                /* move / exchange a region */
         /*

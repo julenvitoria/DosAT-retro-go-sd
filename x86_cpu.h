@@ -517,6 +517,7 @@ int x86_video_int10_scroll(uint8_t func);
 void x86_video_putc_attr(uint8_t ch, uint8_t attr, uint16_t count);
 void x86_video_teletype(uint8_t ch);
 void x86_video_putpixel(uint16_t x, uint16_t y, uint8_t colour);
+uint8_t x86_video_getpixel(uint16_t x, uint16_t y);
 void x86_video_set_palette_bios(uint8_t which, uint8_t value);
 void x86_bios_init(void);
 void x86_bios_tick(void);
