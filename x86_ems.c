@@ -573,6 +573,202 @@ int x86_ems_int67(void)
             return ems_err(X86_EMM_BAD_SUBFUNC);
         }
 
+    case 0x4F: {                                /* partial page map */
+        /*
+         * EMS 4.0, Kyrandia 2's next call once AH=50h worked. The format is
+         * driver defined like 4Eh's: a word holding the mask of the windows
+         * saved, then the full 4Eh map. A restore changes ONLY the windows in
+         * the mask -- the rest are re-applied as they stand now, which is
+         * what "partial" promises.
+         */
+        if (al == 0x02) {
+            x86_set_al((uint8_t)(2u + EMS_MAP_BYTES));
+            return ems_ok();
+        }
+        uint32_t src = cpu_state_ptr->segs[3].base
+                       + (cpu_state_ptr->regs[6] & 0xFFFFu);
+        if (al == 0x00) {
+            uint16_t list[1 + X86_EMS_WINDOWS];
+            if (x86_guest_copy_out(list, src, 2) != 2)
+                return ems_err(X86_EMM_SOFT_ERR);
+            if (list[0] > X86_EMS_WINDOWS)
+                return ems_err(X86_EMM_BAD_PHYSICAL);
+            if (list[0] && x86_guest_copy_out(list + 1, src + 2, list[0] * 2u)
+                               != list[0] * 2u)
+                return ems_err(X86_EMM_SOFT_ERR);
+            uint16_t mask = 0;
+            for (uint32_t i = 1; i <= list[0]; i++) {
+                uint16_t d = (uint16_t)(list[i] - X86_EMS_FRAME_SEG);
+                if (list[i] < X86_EMS_FRAME_SEG || (d % (X86_EMS_PAGE_SIZE >> 4))
+                    || d / (X86_EMS_PAGE_SIZE >> 4) >= X86_EMS_WINDOWS)
+                    return ems_err(X86_EMM_BAD_PHYSICAL);
+                mask |= (uint16_t)(1u << (d / (X86_EMS_PAGE_SIZE >> 4)));
+            }
+            uint32_t dst = cpu_state_ptr->segs[0].base
+                           + (cpu_state_ptr->regs[7] & 0xFFFFu);
+            if (x86_guest_copy_in(dst, &mask, 2) != 2 || ems_map_save_to(dst + 2))
+                return ems_err(X86_EMM_SOFT_ERR);
+            return ems_ok();
+        }
+        if (al == 0x01) {
+            uint8_t buf[2 + EMS_MAP_BYTES];
+            uint16_t hnd[X86_EMS_WINDOWS], lpg[X86_EMS_WINDOWS];
+            if (x86_guest_copy_out(buf, src, sizeof(buf)) != sizeof(buf))
+                return ems_err(X86_EMM_SOFT_ERR);
+            uint16_t mask = (uint16_t)(buf[0] | (buf[1] << 8));
+            for (uint32_t w = 0; w < X86_EMS_WINDOWS; w++) {
+                const uint8_t *e = buf + 2 + w * 4;
+                if (mask & (1u << w)) {
+                    hnd[w] = (uint16_t)(e[0] | (e[1] << 8));
+                    lpg[w] = (uint16_t)(e[2] | (e[3] << 8));
+                } else {
+                    hnd[w] = win_handle[w];
+                    lpg[w] = win_lpage[w];
+                }
+            }
+            uint8_t rc = (uint8_t)ems_map_apply(hnd, lpg);
+            return rc == X86_EMM_OK ? ems_ok() : ems_err(rc);
+        }
+        x86_ems_unhandled = 0x4F00u | al;
+        return ems_err(X86_EMM_BAD_SUBFUNC);
+    }
+
+    case 0x57: {                                /* move / exchange a region */
+        /*
+         * EMS 4.0; Kyrandia 2 moves its scenes in and out of EMS with it, and
+         * refused with 84h it quit to text mode at "Start a new game". A
+         * handle's pages are contiguous in the backing store (ems_find_gap),
+         * so an expanded address is ONE linear address and the copy needs no
+         * page walk. Conventional memory includes the frame, which the fold
+         * resolves to the same backing -- a move through a mapped window and
+         * one through the handle agree.
+         *
+         * DS:SI: dd length; then source and destination, each db type
+         * (0 conventional, 1 expanded), dw handle, dw offset, dw seg/page.
+         */
+        if (al > 1)
+            return ems_err(X86_EMM_BAD_SUBFUNC);
+        uint8_t d[18];
+        uint32_t src = cpu_state_ptr->segs[3].base
+                       + (cpu_state_ptr->regs[6] & 0xFFFFu);
+        if (x86_guest_copy_out(d, src, sizeof(d)) != sizeof(d))
+            return ems_err(X86_EMM_SOFT_ERR);
+        uint32_t len = (uint32_t)d[0] | ((uint32_t)d[1] << 8)
+                       | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
+        if (len > 0x100000u)
+            return ems_err(0x96u);
+        uint32_t lin[2];
+        for (uint32_t s = 0; s < 2; s++) {
+            const uint8_t *e = d + 4 + s * 7;
+            uint16_t hnd = (uint16_t)(e[1] | (e[2] << 8));
+            uint16_t off = (uint16_t)(e[3] | (e[4] << 8));
+            uint16_t sp  = (uint16_t)(e[5] | (e[6] << 8));
+            if (e[0] == 0) {
+                lin[s] = ((uint32_t)sp << 4) + off;
+                if (lin[s] + len > 0x100000u)
+                    return ems_err(0xA2u);
+            } else if (e[0] == 1) {
+                ems_handle_t *h = ems_get(hnd);
+                if (!h)
+                    return ems_err(X86_EMM_BAD_HANDLE);
+                if (off >= X86_EMS_PAGE_SIZE)
+                    return ems_err(0x95u);
+                if (sp >= h->count)
+                    return ems_err(X86_EMM_BAD_LOGICAL);
+                if ((uint32_t)sp * X86_EMS_PAGE_SIZE + off + len
+                        > (uint32_t)h->count * X86_EMS_PAGE_SIZE)
+                    return ems_err(0x93u);
+                lin[s] = (X86_EMS_BACK_PAGE << 12)
+                         + ((uint32_t)h->first + sp) * X86_EMS_PAGE_SIZE + off;
+            } else {
+                return ems_err(0x98u);
+            }
+        }
+        int overlap = lin[0] < lin[1] + len && lin[1] < lin[0] + len && len;
+        if (al == 1 && overlap)
+            return ems_err(0x97u);
+        uint8_t a[128], b[128];
+        if (al == 0) {
+            /* memmove: walk backwards when the destination is above an
+               overlapping source, or the copy reads its own output. */
+            int back = overlap && lin[1] > lin[0];
+            for (uint32_t done = 0; done < len; ) {
+                uint32_t n = len - done > sizeof(a) ? sizeof(a) : len - done;
+                uint32_t o = back ? len - done - n : done;
+                if (x86_guest_copy_out(a, lin[0] + o, n) != n
+                    || x86_guest_copy_in(lin[1] + o, a, n) != n)
+                    return ems_err(X86_EMM_SOFT_ERR);
+                done += n;
+            }
+        } else {
+            for (uint32_t o = 0; o < len; ) {
+                uint32_t n = len - o > sizeof(a) ? sizeof(a) : len - o;
+                if (x86_guest_copy_out(a, lin[0] + o, n) != n
+                    || x86_guest_copy_out(b, lin[1] + o, n) != n
+                    || x86_guest_copy_in(lin[0] + o, b, n) != n
+                    || x86_guest_copy_in(lin[1] + o, a, n) != n)
+                    return ems_err(X86_EMM_SOFT_ERR);
+                o += n;
+            }
+        }
+        if (overlap)
+            return ems_err(0x92u);              /* done, but it overlapped */
+        return ems_ok();
+    }
+
+    case 0x50: {                                /* map/unmap MULTIPLE pages */
+        /*
+         * EMS 4.0, and called whatever AH=46h says: Kyrandia 2 (The Hand of
+         * Fate) maps its buffers only through this. Refused with 84h it went
+         * on drawing into an UNMAPPED frame -- the title logo vanished and
+         * "Start a new game" stayed black (console, 2026-12-12), with
+         * x86_seam_overflow counting its 32-bit stores across the filler.
+         *
+         * DS:SI holds CX pairs {logical page, physical page} (AL=0) or
+         * {logical page, segment} (AL=1); logical FFFFh unmaps. Every pair is
+         * checked BEFORE any window changes, so a bad entry leaves the map as
+         * the guest had it rather than half applied.
+         */
+        if (al > 1)
+            return ems_err(X86_EMM_BAD_SUBFUNC);
+        ems_handle_t *h = ems_get(dx);
+        if (!h)
+            return ems_err(X86_EMM_BAD_HANDLE);
+        uint16_t cx = (uint16_t)cpu_state_ptr->regs[1];
+        uint32_t src = cpu_state_ptr->segs[3].base
+                       + (cpu_state_ptr->regs[6] & 0xFFFFu);
+        uint16_t pr[2 * X86_EMS_WINDOWS];
+        if (cx > X86_EMS_WINDOWS)
+            return ems_err(X86_EMM_BAD_PHYSICAL);
+        if (cx && x86_guest_copy_out(pr, src, cx * 4u) != cx * 4u)
+            return ems_err(X86_EMM_SOFT_ERR);
+        for (uint32_t i = 0; i < cx; i++) {
+            uint16_t lp = pr[2 * i], ph = pr[2 * i + 1];
+            if (al == 1) {
+                uint16_t d = (uint16_t)(ph - X86_EMS_FRAME_SEG);
+                if (ph < X86_EMS_FRAME_SEG || (d % (X86_EMS_PAGE_SIZE >> 4)))
+                    return ems_err(X86_EMM_BAD_PHYSICAL);
+                ph = (uint16_t)(d / (X86_EMS_PAGE_SIZE >> 4));
+                pr[2 * i + 1] = ph;
+            }
+            if (ph >= X86_EMS_WINDOWS)
+                return ems_err(X86_EMM_BAD_PHYSICAL);
+            if (lp != EMS_NO_PAGE && lp >= h->count)
+                return ems_err(X86_EMM_BAD_LOGICAL);
+        }
+        for (uint32_t i = 0; i < cx; i++) {
+            uint16_t lp = pr[2 * i], ph = pr[2 * i + 1];
+            if (lp == EMS_NO_PAGE) {
+                ems_unmap_window(ph);
+                continue;
+            }
+            if (ems_map_window(ph, dx, lp, (uint16_t)(h->first + lp)) != 0)
+                return ems_err(X86_EMM_SOFT_ERR);
+            x86_ems_maps++;
+        }
+        return ems_ok();
+    }
+
     default:
         /* Loud, like every other unimplemented service in this tree. A 4.0
            call landing here is the signal that AH=46h's 3.2 was ignored. */
