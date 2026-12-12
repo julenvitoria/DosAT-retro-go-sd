@@ -130,4 +130,4 @@ de nuevo.
 
 - [docs/desarrollo.md](docs/desarrollo.md): compilar el núcleo, ramas del
   repositorio y documentación técnica.
-- Licencia MIT, como el TinyEMU original ([MIT-LICENSE.txt](MIT-LICENSE.txt)).
+- Licencia GPL v2 ([COPYING](COPYING)), la misma que retro-go, para poder usar código de DOSBox. Las partes heredadas del TinyEMU original conservan su licencia MIT ([MIT-LICENSE.txt](MIT-LICENSE.txt)), compatible con la GPL.

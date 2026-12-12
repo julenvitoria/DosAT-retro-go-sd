@@ -130,4 +130,4 @@ saves, retro-go lets you choose between **Resume** and starting over.
 
 - [docs/desarrollo.en.md](docs/desarrollo.en.md): building the core, the
   repository's branches and the technical documentation.
-- MIT licence, like the original TinyEMU ([MIT-LICENSE.txt](MIT-LICENSE.txt)).
+- GPL v2 licence ([COPYING](COPYING)), the same as retro-go, so that DOSBox code can be used. The parts inherited from the original TinyEMU keep their MIT licence ([MIT-LICENSE.txt](MIT-LICENSE.txt)), which is GPL-compatible.
