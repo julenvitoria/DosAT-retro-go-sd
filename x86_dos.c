@@ -135,6 +135,25 @@ void x86_dos_arena_init(void)
     mcb_write(ARENA_FIRST_MCB, &m);
 }
 
+/* Cut the arena at `kb` KB: the free block ends there and a block DOS owns
+   covers the rest, as a resident driver at the top of memory would. Called
+   right after x86_dos_arena_init(), before anything is allocated. */
+void x86_dos_arena_limit(unsigned kb)
+{
+    unsigned top = kb * 64u;                    /* the cut, as a segment */
+    if (top >= ARENA_END_SEG || top <= ARENA_FIRST_MCB + 0x100u)
+        return;
+    mcb_t m;
+    m.type = MCB_MEMBER;
+    m.owner = MCB_FREE;
+    m.size = (uint16_t)(top - ARENA_FIRST_MCB - 1u);
+    mcb_write(ARENA_FIRST_MCB, &m);
+    m.type = MCB_LAST;
+    m.owner = MCB_OWNER_DOS;
+    m.size = (uint16_t)(ARENA_END_SEG - top - 1u);
+    mcb_write((uint16_t)top, &m);
+}
+
 /* Merge each run of adjacent free blocks into one. Done before every
    allocation so a program that frees in pieces can still allocate the whole
    again -- without it the arena fragments permanently. */

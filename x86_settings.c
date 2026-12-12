@@ -129,6 +129,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "vga_stride",   0, 0, 20480 },
     /* X86_SET_MSCDEX: a CD-less MSCDEX answer (x86_hle.c) */
     { "mscdex",       0, 0, 1 },
+    /* X86_SET_CONV_KB: top of the DOS arena (x86_dos_arena_limit) */
+    { "conv_kb",      640, 64, 640 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

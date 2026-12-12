@@ -63,6 +63,7 @@ profile for those.
 | `ems` | `true` / `false` | EMS memory (1 MB with `true`). |
 | `xms_kb` | KB | XMS of a specific size. |
 | `ems_kb` | KB, multiple of 16 | EMS of a specific size. |
+| `conv_kb` | `64` to `640` | Conventional memory, in KB (640 unset). Our DOS leaves more free memory than a real PC; a few games test that the wrong way round. **California Games**: `conv_kb = 600`, or it says "YOU NEED MORE MEMORY". |
 
 ### `[sblaster]`
 

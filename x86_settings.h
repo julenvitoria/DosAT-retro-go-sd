@@ -259,6 +259,17 @@ typedef enum {
      */
     X86_SET_MSCDEX = 14,
 
+    /*
+     * `[dos] conv_kb`: the top of conventional memory, in KB (default 640).
+     * Our DOS loads programs at segment 0x78, far lower than any real one, so
+     * a title can see more free memory than a PC ever gave it -- and a few
+     * test for that the wrong way round. California Games asks AH=48h for
+     * 0x7FFF paragraphs EXPECTING it to fail and report the largest block;
+     * ours succeeded, it read the block's segment as the free size and quit
+     * with "YOU NEED MORE MEMORY". `conv_kb = 600` gives it a real PC's view.
+     */
+    X86_SET_CONV_KB = 15,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 

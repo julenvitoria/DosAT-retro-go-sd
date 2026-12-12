@@ -66,6 +66,7 @@ para esos, un perfil lento.
 | `mscdex` | `true` / `false` | Con `true`, el juego encuentra el programa del CD (MSCDEX) con una unidad D: vacía, sin poner `[cd]` y sin gastar memoria. Para los juegos que solo comprueban que esté y tienen sus datos en C:, como **Pinball Mania** (F2 en Pinball Fantasies Deluxe). Con `[cd]` a las mesas les faltaba memoria y no arrancaban. |
 | `xms_kb` | KB | XMS con un tamaño concreto. |
 | `ems_kb` | KB, múltiplo de 16 | EMS con un tamaño concreto. |
+| `conv_kb` | `64` a `640` | Memoria convencional, en KB (640 si no se pone). Nuestro DOS deja más memoria libre que un PC de verdad y algún juego lo comprueba al revés. **California Games**: `conv_kb = 600`, o dice "YOU NEED MORE MEMORY". |
 
 ### `[sblaster]`
 

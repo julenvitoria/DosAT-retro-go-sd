@@ -692,6 +692,7 @@ extern volatile uint32_t x86_dos_overlay_reloc;
 extern volatile uint32_t x86_dos_sysvars_calls;
 extern volatile uint32_t x86_dos_parse_calls;
 void x86_dos_arena_init(void);
+void x86_dos_arena_limit(unsigned kb);
 void x86_disk_set_memory(const void *base, uint32_t bytes);
 void x86_disk_set_reader(int (*rd)(void *, void *, uint32_t, uint32_t),
                          void *ctx, uint32_t bytes);
