@@ -29,7 +29,7 @@
  *
  * WHICH MODULE HAS WHICH FUNCTION is a table compiled into the core
  * (x86_mod_keys, generated from the module sources by scripts/mod_pack.py):
- * a key is (vector, AH, AL), AL = X86_MOD_ANY_AL for "every subfunction".
+ * a key is (vector, AH, AL) or (vector, AH, any AL), X86_MOD_KEY_ANY.
  * The core calls x86_mod_call() where it would otherwise answer "invalid
  * function"; a key no module claims costs a table walk and nothing else.
  *
@@ -42,7 +42,6 @@
 
 #define X86_MOD_MAGIC       0x444F4D44u   /* "DMOD" */
 #define X86_MOD_ABI         1u
-#define X86_MOD_ANY_AL      0x100u
 /* Two frames of stride 4,104: lent to the pager they are exactly two frames. */
 #define X86_MOD_SLOT_BYTES  8208u
 
@@ -63,11 +62,12 @@ typedef struct {
    vector would return (for INT 21h: 1 handled, 2 retry the call). */
 typedef int (*x86_mod_entry_fn)(unsigned vec, unsigned ah, unsigned al);
 
+/* Four bytes a key: the table is core rodata, i.e. guest frames. */
 typedef struct {
-    uint8_t  vec, ah;
-    uint16_t al;            /* 0-255, or X86_MOD_ANY_AL                   */
-    uint8_t  mod;           /* index into x86_mod_names                   */
+    uint8_t vec, ah, al;    /* al is meaningless with X86_MOD_KEY_ANY      */
+    uint8_t mod;            /* index into x86_mod_names | X86_MOD_KEY_ANY  */
 } x86_mod_key_t;
+#define X86_MOD_KEY_ANY     0x80u   /* in .mod: "every AL"                 */
 
 /* In a module source: the calls it answers (one line each, read by
    scripts/mod_pack.py; they compile to nothing), and its entry function,

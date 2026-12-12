@@ -194,6 +194,85 @@ start:
         int 0x10
         PUTW dx                         ; DH = 19
         PUTW cx                         ; CH = CL = 19
+        ; ---- mouse: the MOUSE2 module, and AX=0014h in the core ---------
+        xor ax, ax
+        int 0x33
+        PUTW ax                         ; FFFFh, driver present
+        mov ax, 7
+        mov cx, 10
+        mov dx, 300
+        int 0x33
+        mov ax, 8
+        mov cx, 20
+        mov dx, 150
+        int 0x33
+        mov ax, 0x31                    ; current limits
+        int 0x33
+        PUTW ax                         ; 10
+        PUTW bx                         ; 20
+        PUTW cx                         ; 300
+        PUTW dx                         ; 150
+        mov ax, 0x26                    ; maximum: BX=0 (enabled), CX=300
+        int 0x33
+        PUTW bx
+        PUTW cx
+        mov ax, 0x1D
+        mov bx, 3
+        int 0x33
+        mov ax, 0x1E
+        xor bx, bx
+        int 0x33
+        PUTW bx                         ; 3
+        mov ax, 0x16                    ; save state to 0:BUF+20h
+        mov dx, BUF+0x20
+        int 0x33
+        mov ax, 4                       ; move the pointer
+        mov cx, 50
+        mov dx, 60
+        int 0x33
+        mov ax, 0x17                    ; restore: the old position again
+        mov dx, BUF+0x20
+        int 0x33
+        mov ax, 3
+        int 0x33
+        PUTW cx                         ; 300 (320 clamped by AX=0007h)
+        PUTW dx                         ; 100
+        mov ax, 0x2A
+        int 0x33
+        PUTW ax                         ; AL = 1, hidden once
+        mov ax, 0x1234                  ; a handler at 1234:5678, mask 1Fh
+        mov es, ax
+        mov dx, 0x5678
+        mov cx, 0x1F
+        mov ax, 0x0C
+        int 0x33
+        xor ax, ax                      ; exchange it for none
+        mov es, ax
+        xor dx, dx
+        xor cx, cx
+        mov ax, 0x14
+        int 0x33
+        PUTW cx                         ; 1Fh
+        PUTW dx                         ; 5678h
+        mov ax, es
+        PUTW ax                         ; 1234h
+        xor ax, ax
+        mov es, ax
+        ; ---- INT 2Fh: the MUX module ----------------------------------
+        mov ax, 0x4A01
+        mov bx, 0x1234
+        xor di, di
+        int 0x2F
+        PUTW bx                         ; 0: no HMA kept by DOS
+        mov ax, di
+        PUTW ax                         ; FFFFh
+        mov ax, es
+        PUTW ax                         ; FFFFh
+        xor ax, ax
+        mov es, ax
+        mov ax, 0x1680
+        int 0x2F
+        PUTW ax                         ; AL = 0
         hlt
 
 rp      dw RES

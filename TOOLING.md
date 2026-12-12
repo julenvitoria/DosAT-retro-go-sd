@@ -1089,7 +1089,9 @@ python3 tests/test_mod_retrogo.py # tier 2: DOS21.BIN read off the gwemu SD
 Rare DOS/BIOS functions live in `mods/*.c`, not in the core, and load from
 the card the first time a guest calls one (design: `x86_mod.h`). Today:
 DOS21 (INT 21h/IOCTL, DOSBox-X audit), FCB (the CP/M file calls), EMS40
-(EMS 4.0 51h-54h, 58h, 59h), VBIOS (INT 10h 0Dh, 101Bh). They are laid END
+(EMS 4.0 51h-54h, 58h, 59h), VBIOS (INT 10h 0Dh, 101Bh), MOUSE2 (INT 33h
+16h/17h, 1Dh-20h, 25h-27h, 2Ah, 31h), MUX (INT 2Fh 1680h, 4A01h/4A02h). The
+key table is core rodata, 4 bytes a key: every key costs the guest that. They are laid END
 TO END in the slot, each linked at its own offset, so all can be resident
 together; the build fails when they stop fitting. Make runs this script
 twice: `table` writes the key table the core links (which module

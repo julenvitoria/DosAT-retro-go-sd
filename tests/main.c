@@ -12,6 +12,7 @@
 #include "../x86_ems.h"
 #include "../x86_cd.h"
 #include "../x86_mod.h"
+#include "../x86_mouse.h"
 #include "../x86_profile.h"
 #include "../x86_osk.h"
 #include "../x86_opl.h"
@@ -7933,8 +7934,12 @@ static int cdtest_read(uint32_t off, void *dst, uint32_t n)
 static void cdtest_run(void)
 {
     static const uint8_t hle_vectors[] = {
-        0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21, 0x2F,
+        0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21, 0x2F, 0x33,
     };
+    /* The driver is on for this arm (test_dosbox_p1's mouse calls); nothing
+       moves it, so no event is ever raised. */
+    x86_mouse_enabled = 1;
+    x86_mouse_reset_state();
     x86_video_init(cga_test_vram, cga_test_palette);
     x86_video_set_aperture(vga_test_aperture, vga_test_pal);
     x86_bios_init();
@@ -7953,6 +7958,7 @@ static void cdtest_run(void)
     cdtest_r[3] = x86_cd_reads;
     x86_cd_unmount();
     x86_disk_set_writer(NULL);
+    x86_mouse_enabled = 0;
 }
 
 /* --------------------------------------------------------------------------

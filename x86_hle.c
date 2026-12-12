@@ -18,6 +18,7 @@
 
 #include "cutils.h"
 #include "x86_cpu.h"
+#include "x86_mod.h"
 #include "x86_probe.h"
 #include "x86_xms.h"
 #include "x86_modules.h"
@@ -296,6 +297,23 @@ _Static_assert(MOUSE_STUB_OFF + 18u <= X86_XMS_ENTRY_OFF,
 
 X86_UC_TEXT(mouse_handler_call) static void mouse_handler_call(uint16_t ax)
 {
+    if (ax == 0x0014u && !(cpu_state_ptr->regs[2] > 0xFFFFu && x86_pmode_gates)) {
+        /* EXCHANGE handlers (real mode): install CX, ES:DX as AX=000Ch does,
+           and hand back the old ones in the same registers -- a program
+           restores them on exit, so a garbage answer would install garbage. */
+        uint8_t *op = (uint8_t *)x86_guest_ptr(((uint32_t)STUB_SEG << 4) + MOUSE_PTR_OFF, 4);
+        uint16_t o_mask = ms_pm ? 0u : ms_mask, o_off = 0, o_seg = 0;
+        if (o_mask && op) {
+            o_off = (uint16_t)(op[0] | (op[1] << 8));
+            o_seg = (uint16_t)(op[2] | (op[3] << 8));
+        }
+        mouse_handler_call(0x000Cu);
+        x86_set_cx(o_mask);
+        x86_set_dx(o_off);
+        cpu_state_ptr->segs[0].sel  = o_seg;
+        cpu_state_ptr->segs[0].base = (uint32_t)o_seg << 4;
+        return;
+    }
     if (ax == 0x0000u || ax == 0x0021u) {       /* a reset drops the handler */
         ms_mask = 0;
         ms_busy = 0;
@@ -690,7 +708,8 @@ int x86_hle_dispatch(uint8_t vector)
     case 0x21:
         return x86_dos_int21(AH);
     case 0x2F:
-        /* The multiplex interrupt. Only AX=43xx is answered; every other
+        /* The multiplex interrupt. AX=43xx is XMS; the few others that need
+           an answer are the MUX module; every other
            subfunction comes back with the guest's registers untouched, which is
            exactly what the bare IRET this replaces did. Do not widen this arm
            without deciding what "absent" means for the subfunction you add.
@@ -699,7 +718,12 @@ int x86_hle_dispatch(uint8_t vector)
         if ((uint8_t)(cpu_state_ptr->regs[0] >> 8) == 0x15u)
             return x86_cd_letter ? x86_cd_int2f()
                  : x86_mscdex_stub_on ? mscdex_stub() : 1;
-        return x86_mod_xms ? x86_xms_int2f() : 1;
+        if ((uint8_t)(cpu_state_ptr->regs[0] >> 8) == 0x43u)
+            return x86_mod_xms ? x86_xms_int2f() : 1;
+        /* A few others need an answer: the MUX module (mods/mux.c). */
+        (void)x86_mod_call(0x2F, (uint8_t)(cpu_state_ptr->regs[0] >> 8),
+                           (uint8_t)cpu_state_ptr->regs[0]);
+        return 1;
     case 0x33:
         /* The mouse driver (x86_mouse.h). Opt-in per title: with the .cfg not
            asking, it returns without touching a register -- the bare IRET this

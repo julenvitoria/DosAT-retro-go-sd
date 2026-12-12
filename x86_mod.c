@@ -119,9 +119,13 @@ X86_UC_TEXT(x86_mod_call) int x86_mod_call(unsigned vec, unsigned ah, unsigned a
         const x86_mod_key_t *k = &x86_mod_keys[i];
         if (k->vec != vec || k->ah != ah)
             continue;
-        if (k->al == al) { m = k->mod; break; }
-        if (k->al == X86_MOD_ANY_AL && m < 0)
+        if (k->mod & X86_MOD_KEY_ANY) {
+            if (m < 0)
+                m = k->mod & ~X86_MOD_KEY_ANY;
+        } else if (k->al == al) {
             m = k->mod;
+            break;
+        }
     }
     if (m < 0 || (unsigned)m >= x86_mod_count || m >= 32 || (mod_bad & (1u << m)))
         return -1;

@@ -113,7 +113,9 @@ TABLE = [
 ]
 
 # Answered before the switch is reached: dos_int21_dispatch() owns 45h/46h.
-OUTSIDE = {'INT 21h DOS': {0x45, 0x46}}
+OUTSIDE = {'INT 21h DOS': {0x45, 0x46},
+           # x86_hle.c's mouse_handler_call() owns the handlers.
+           'INT 33h raton': {0x0C, 0x14}}
 
 # Answered by a loadable module (x86_mod.h): the X86_MOD_KEY lines of
 # mods/*.c, by vector -- and for INT 21h AH=44h, by AL.

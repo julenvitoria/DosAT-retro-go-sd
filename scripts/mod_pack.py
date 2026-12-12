@@ -78,6 +78,8 @@ def build_id(objs, ld, keys):
 def cmd_table(a):
     keys = read_keys(a.mods)
     names = [mod_name(m).upper() for m in a.mods]
+    if len(a.mods) + len(a.extra) > 32:
+        sys.exit("mod_pack: at most 32 modules (x86_mod_resident is a 32-bit mask)")
     for ex in a.extra:                   # NAME:vec:ah:al, tier-1 only
         n, v, ah, al = ex.split(":")
         keys.append(((int(v, 0), int(ah, 0),
@@ -89,8 +91,10 @@ def cmd_table(a):
     out.append(f"const uint32_t x86_mod_build_id = 0x{bid:08X}u;")
     out.append("const x86_mod_key_t x86_mod_keys[] = {")
     for (v, ah, al), idx in keys:
-        als = "X86_MOD_ANY_AL" if al == ANY_AL else f"0x{al:02X}"
-        out.append(f"    {{ 0x{v:02X}, 0x{ah:02X}, {als}, {idx} }},")
+        if al == ANY_AL:
+            out.append(f"    {{ 0x{v:02X}, 0x{ah:02X}, 0x00, {idx} | X86_MOD_KEY_ANY }},")
+        else:
+            out.append(f"    {{ 0x{v:02X}, 0x{ah:02X}, 0x{al:02X}, {idx} }},")
     out.append("};")
     out.append(f"const unsigned x86_mod_key_count = {len(keys)}u;")
     out.append("const char *const x86_mod_names[] = { "

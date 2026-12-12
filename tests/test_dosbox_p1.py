@@ -49,6 +49,9 @@ RESULTS = [
     "4408 ax", "4408 fl", "54 ax",
     "1130 cx", "1130 es", "1236 ax",
     "0D ax", "101B dx", "101B cx",
+    "33 reset", "31 ax", "31 bx", "31 cx", "31 dx", "26 bx", "26 cx", "1E bx",
+    "17 cx", "17 dx", "2A ax", "14 cx", "14 dx", "14 es",
+    "4A01 bx", "4A01 di", "4A01 es", "1680 ax",
 ]
 
 
@@ -164,6 +167,18 @@ def main(args):
     if (w["101B dx"] >> 8) != 19 or w["101B cx"] != 0x1313:
         fail(f"AX=101Bh: DAC 1 reads DH={w['101B dx'] >> 8} CX=0x{w['101B cx']:04x},"
              f" expected 19 and 0x1313")
+    # The mouse: MOUSE2 (mods/mouse2.c) and AX=0014h (x86_hle.c).
+    for k, v in (("33 reset", 0xFFFF), ("31 ax", 10), ("31 bx", 20), ("31 cx", 300),
+                 ("31 dx", 150), ("26 bx", 0), ("26 cx", 300), ("1E bx", 3),
+                 ("17 cx", 300), ("17 dx", 100), ("14 cx", 0x1F), ("14 dx", 0x5678),
+                 ("14 es", 0x1234), ("4A01 bx", 0), ("4A01 di", 0xFFFF),
+                 ("4A01 es", 0xFFFF)):
+        if w[k] != v:
+            fail(f"{k} = 0x{w[k]:04x}, expected 0x{v:04x}")
+    if (w["2A ax"] & 0xFF) != 1:
+        fail(f"INT 33h AX=002Ah hide count {w['2A ax'] & 0xFF}, expected 1")
+    if w["1680 ax"] & 0xFF:
+        fail("INT 2Fh AX=1680h must answer AL=00h")
     if w["57 date"] == 0:
         fail("AH=57h returned a zero date for a file just written")
     print("\nPASS" if ok else "\nFAIL")

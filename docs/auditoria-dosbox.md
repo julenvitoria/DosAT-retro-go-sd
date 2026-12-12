@@ -103,7 +103,8 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
 
 ## Prioridad 2: frecuentes pero con más trabajo
 
-- **Ratón `0Ch`/`14h`/`18h`, rutina del juego.** El juego registra una rutina
+- **Ratón `0Ch`/`14h`/`18h`, rutina del juego.** (Hecho: `0Ch` y `14h`;
+  ver «Módulos».) El juego registra una rutina
   propia para que el driver la llame en cada clic o movimiento. La aceptamos
   pero nunca la llamamos (`x86_mouse.h` explica por qué), así que un juego
   que dependa de ella no ve clics. Necesita que el núcleo llame código del
@@ -157,6 +158,18 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
   la búsqueda FCB (11h/12h, la usan los cargadores de MicroProse en cada
   arranque), los mapas y movimientos de EMS 4.0 (`4Eh`/`4Fh`/`50h`/`57h`, que
   los juegos llaman sin parar) y XMS 3.0 (comparte el código de la 2.0).
+- Prioridad 2 (2026-12-13): `MOUSE2` (ratón: guardar y restaurar estado
+  `16h`/`17h`, página `1Dh`/`1Eh`, desactivar y activar `1Fh`/`20h`,
+  información `25h`, límites `26h`/`31h`, máscaras `27h`, punto activo `2Ah`;
+  472 B) y `MUX` (INT 2Fh `1680h`, y `4A01h`/`4A02h` con «HMA ocupada»,
+  BX=0; 72 B). La `14h` del ratón (cambiar la rutina del juego) va en el
+  núcleo, junto a la `0Ch`, en RAM_UC: no cuesta marcos. La `0Ch` ya
+  funcionaba (desde el arreglo del ratón de Dark Forces); la auditoría la
+  daba por pendiente porque se atiende fuera del `switch`. Siguen sin hacer
+  la `18h` (rutinas alternativas) y las formas del cursor, que no cambian
+  nada porque el driver no dibuja cursor. Ahora hay 6 módulos y 5.448 B
+  ocupados; la tabla de claves bajó a 4 B por clave para no perder el
+  marco 153.
 - Todos caben a la vez en un hueco fijo de 8.208 B al final de RAM_EMU
   (4.896 B ocupados): cada uno se enlaza en su propia posición, así que un
   juego que alterne dos módulos los lee de la SD una sola vez. Mientras no
