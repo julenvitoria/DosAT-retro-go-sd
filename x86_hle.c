@@ -539,6 +539,14 @@ int x86_bios_rom_install(void)
             rom[BIOS_CGA_FONT_OFF + i] = b;
     }
 
+    /* INT 10h AH=1Bh's static functionality table, at F000:FF00 (free: the
+       fonts end at FE6E, the PM mouse stub is F820). Modes 00-07, 0D-0F,
+       10-13; 200/350/400 lines; 8 char blocks, 2 active. */
+    static const uint8_t vga_static[16] = {
+        0xFF, 0xE0, 0x0F, 0, 0, 0, 0, 0x07, 0x08, 0x02, 0xFF, 0x0E, 0, 0, 0, 0
+    };
+    memcpy(rom + 0xF00, vga_static, sizeof(vga_static));
+
     memcpy(rom + BIOS_DATE_OFF, "01/01/90", 8);
     rom[BIOS_MODEL_OFF] = 0xFC;      /* AT-class machine */
     rom[0xFFF] = 0x00;
@@ -711,6 +719,9 @@ int x86_hle_dispatch(uint8_t vector)
         return x86_dos_terminate();
     case 0x27:
         return x86_dos_int27();
+    case 0x29:                      /* fast console output: AL, like AH=02h */
+        x86_video_teletype(AL);
+        return 1;
     default:
         /* Loud, not silent. A service we never implemented that returns as
            though it worked is indistinguishable from one that does, and the

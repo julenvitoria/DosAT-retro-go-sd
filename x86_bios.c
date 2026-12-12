@@ -220,6 +220,15 @@ void x86_bios_init(void)
     bda_w16(BDA + 0x4C, 0x1000);        /* bytes per page */
     bda_w16(BDA + 0x4E, 0);             /* current page start */
     bda_w8(BDA + 0x62, 0);              /* active page */
+    /* The EGA/VGA block, what a VGA BIOS leaves after POST: rows-1, character
+       height, EGA info (256 KB, adapter active), switches, VGA flags. All zero
+       read as "no EGA" to QuickBASIC, whose SCREEN 9 checks 0x487 and died
+       with "Illegal function call" in Sokoban 94. */
+    bda_w8(BDA + 0x84, 24);
+    bda_w16(BDA + 0x85, 16);
+    bda_w8(BDA + 0x87, 0x60);
+    bda_w8(BDA + 0x88, 0x09);
+    bda_w8(BDA + 0x89, 0x11);
     /* Keep the renderer and the BDA agreeing. They did not: the BDA said mode
        3 (text, what a PC boots into) while the renderer stayed on mode 4, so a
        guest that never calls INT 10h AH=00 had its text cells drawn as 2bpp
@@ -618,18 +627,20 @@ int x86_bios_video(uint8_t func)
             x86_set_al(0x12);
             return 1;
         }
-        /* AH=12h/BL=10h asks for EGA configuration; a machine without EGA
-           returns BL UNCHANGED, which is precisely "do nothing".
+        /* AH=12h/BL=10h asks for EGA configuration: BH=0 colour, BL=3
+           (256 KB), CH=0 feature bits, CL=9 switches (EGA, enhanced colour).
          *
-         * DO NOT "fix" this by claiming EGA. It was measured under gwemu with
-         * Commander Keen 4, which is EGA-only: answering BX=0003/CX=0009 ("EGA
-         * present, 256 KB") gets the title PAST its video gate -- it reads 200
-         * more sectors of EGAGRAPH.CK4 and then asks for mode 0Dh, which
-         * x86_video REFUSES (mode log tag 5, value 0x0D), after which it runs
-         * forever against a black screen with no way to tell it has failed.
-         * The honest answer stops it at the gate instead. The planar video
-         * this needs is a subsystem, not a BIOS return value -- see STATUS.md.
+         * This used to return BL UNCHANGED -- "no EGA" -- because 0Dh did not
+         * render then and Keen 4, told EGA, ran on against a black screen.
+         * The planar modes render now, and the silence became the wall
+         * instead: QuickBASIC's SCREEN 9 asks only this, and Sokoban 94 died
+         * with "Illegal function call". Titles that ask AX=1A00 first are told
+         * VGA there and never get here.
          */
+        if (bl == 0x10) {
+            cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFF0000u) | 0x0003u;
+            cpu_state_ptr->regs[1] = (cpu_state_ptr->regs[1] & 0xFFFF0000u) | 0x0009u;
+        }
         return 1;
     }
     case 0x1A:
@@ -688,6 +699,49 @@ int x86_bios_video(uint8_t func)
            with it. */
         cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFF0000u) | 0x0008u;
         return 1;
+    case 0x1B: {
+        /*
+         * VGA functionality/state: a 64-byte table at ES:DI, AL=1Bh back.
+         * QuickBASIC's SCREEN 12 asks this and nothing else about VGA; with no
+         * answer it said "Illegal function call" (Sokoban 94). The first dword
+         * points at the static table x86_bios_rom_install planted at
+         * F000:FF00, whose mode bitmap is what a caller actually checks.
+         */
+        if ((cpu_state_ptr->regs[3] & 0xFFFFu) != 0)
+            return 1;                       /* BX=0 is the only defined form */
+        uint32_t t = cpu_state_ptr->segs[0].base + (cpu_state_ptr->regs[7] & 0xFFFFu);
+        uint8_t m = x86_video_mode();
+        uint16_t colors; uint8_t scan, rows = 25;
+        if (m == 0x13)                       { colors = 256; scan = 0; }
+        else if (m == 0x04 || m == 0x05)     { colors = 4;   scan = 0; }
+        else if (m == 0x06 || m == 0x11)     { colors = 2;   scan = m == 0x11 ? 3 : 0; }
+        else if (m == 0x0D || m == 0x0E)     { colors = 16;  scan = 0; }
+        else if (m == 0x0F)                  { colors = 2;   scan = 1; }
+        else if (m == 0x10)                  { colors = 16;  scan = 1; }
+        else if (m == 0x12)                  { colors = 16;  scan = 3; rows = 30; }
+        else                                 { colors = 16;  scan = 2; }
+        for (unsigned i = 0; i < 64; i++)
+            bda_w8(t + i, 0);
+        bda_w16(t + 0x00, 0xFF00);           /* static table: F000:FF00 */
+        bda_w16(t + 0x02, 0xF000);
+        bda_w8(t + 0x04, m);
+        bda_w16(t + 0x05, (uint16_t)x86_video_text_cols());
+        bda_w16(t + 0x07, bda_r16(BDA + 0x4C));
+        bda_w16(t + 0x09, bda_r16(BDA + 0x4E));
+        bda_w16(t + 0x0B, x86_video_get_cursor());
+        bda_w16(t + 0x1B, 0x0607);           /* cursor shape */
+        bda_w8(t + 0x1D, bda_r8(BDA + 0x62));
+        bda_w16(t + 0x1E, 0x3D4);
+        bda_w8(t + 0x22, rows);
+        bda_w16(t + 0x23, scan == 1 ? 14 : 16);
+        bda_w8(t + 0x25, 0x08);              /* VGA, colour analogue */
+        bda_w16(t + 0x27, colors);
+        bda_w8(t + 0x29, m <= 3 ? 8 : 1);    /* pages */
+        bda_w8(t + 0x2A, scan);
+        bda_w8(t + 0x31, 3);                 /* 256 KB */
+        x86_set_al(0x1B);
+        return 1;
+    }
     default:
         x86_hle_unhandled_vector = 0x10;
         x86_hle_unhandled_func = func;

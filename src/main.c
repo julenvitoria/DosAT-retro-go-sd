@@ -3509,6 +3509,8 @@ static void guest_reset(void)
         0x33,   /* answers only under `mouse = on` -- x86_mouse.h */
         0x27,   /* .COM TSR exit (Rick 2's SOUND.COM): a bare IRET ran on
                    into the bytes after it */
+        0x29,   /* DOS fast console output: a 1 KB Sokoban draws its whole
+                   board through it, and the bare IRET drew nothing */
     };
     x86_hle_install(hle_vectors, sizeof(hle_vectors));
 
