@@ -16,6 +16,7 @@ address, which a `if (!ptr) fail` check reported as success.
 Works against any Target, so gwemu and silicon are the same call.
 """
 
+import os
 import time
 
 from .elf import get_symbols, nearest_symbol
@@ -480,6 +481,67 @@ def dump_guest(target, syms, specs, out=print):
             hexs = " ".join(f"{b:02x}" for b in row)
             txt = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
             out(f"    {lin + i:06x}  {hexs:<47}  |{txt}|")
+
+
+EXIT_NAMES = {0: "none", 1: "TERMINATE (INT 21h 4Ch)", 2: "HLE_INT",
+              3: "TIMER (normal)", 4: "UNIMPLEMENTED (opcode in info)",
+              5: "MEM_FAULT", 6: "HALT (HLT, idle)", 13: "GPF"}
+
+
+def cpu_offsets(path=None):
+    """X86CPUState offsets from the generated x86_offsets.inc (offset.c),
+    so the dump follows the struct instead of a copy of it. It must be the
+    tree the ELF was built from."""
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "..", "x86_offsets.inc")
+    offs = {}
+    with open(path) as f:
+        for line in f:
+            parts = line.replace(",", " ").split()
+            if len(parts) == 3 and parts[0] == ".equ":
+                offs[parts[1]] = int(parts[2], 0)
+    return offs
+
+
+def dump_cpu(target, syms, out=print):
+    """The guest CPU at this instant: why it last left the interpreter
+    (exit_reason, exit_info -- the OPCODE for an unimplemented one), CS:EIP,
+    the registers, and the code bytes around EIP. What a latched
+    guest_halted needs before anyone guesses."""
+    b = target.backend
+    ptr = syms.get("cpu_state_ptr")
+    if ptr is None:
+        out("  cpu: cpu_state_ptr not in this ELF")
+        return
+    o = cpu_offsets()
+    st = b.read_uint32(ptr)
+    if not (0x20000000 <= st < 0x20020000 or 0x24000000 <= st < 0x24200000):
+        # Before the core runs, its RAM still holds whatever was there.
+        out(f"  cpu: cpu_state_ptr = {st:#x}, not RAM: the core is not running")
+        return
+    rd = lambda k: b.read_uint32(st + o[k])
+    reason, info = rd("CPU_EXIT_REASON"), rd("CPU_EXIT_INFO")
+    eip = rd("CPU_EIP")
+    cs = rd("SEG_CS_SEL") & 0xFFFF
+    csb = rd("SEG_CS_BASE")
+    out(f"  cpu: exit_reason {reason} ({EXIT_NAMES.get(reason, '?')}), "
+        f"exit_info {info:#x}")
+    out(f"  cpu: CS:EIP {cs:04x}:{eip:08x}  (linear {csb + eip:#x}), "
+        f"EFLAGS {rd('CPU_EFLAGS'):#x}")
+    regs = " ".join(f"{r[4:]}={rd(r):08x}" for r in
+                    ("REG_EAX", "REG_EBX", "REG_ECX", "REG_EDX",
+                     "REG_ESI", "REG_EDI", "REG_EBP", "REG_ESP"))
+    out(f"  cpu: {regs}")
+    segs = " ".join(f"{n}={rd('SEG_' + n + '_SEL') & 0xFFFF:04x}"
+                    for n in ("DS", "ES", "SS", "FS", "GS"))
+    out(f"  cpu: {segs}")
+    lin = (csb + eip - 8) & 0xFFFFFFFF
+    try:
+        code = guest_read(b, syms, lin, 24)
+        out("  cpu: code at EIP-8: " + " ".join(f"{x:02x}" for x in code[:8])
+            + " | " + " ".join(f"{x:02x}" for x in code[8:]))
+    except KeyError as e:
+        out(f"  cpu: code: {e}")
 
 
 def sample(target, syms, watches=(), derefs=(), count=10, interval=1.0,

@@ -60,6 +60,9 @@
 #ifndef X86_FOLDER
 #define X86_FOLDER 0                 /* 1: dosatc.bin, C: is a folder (Makefile.core) */
 #endif
+#ifndef X86_DATA_DIR
+#define X86_DATA_DIR "/data/dos/dosat"  /* folder build: side files (Makefile.core) */
+#endif
 #ifndef X86_MOD_DIR
 #define X86_MOD_DIR "/cores/dosat"   /* dosatc for the folder build (Makefile.core) */
 #endif
@@ -149,9 +152,9 @@ static char dsk_path[128];   /* /roms/dos/<name>: 256 -> 128 (2026-11-03, RAM_EM
 /* Where this title's SIDE files go -- the .ftd, the .dosset, x86page.swp,
    x86xms.swp, the NOR snapshot placeholder -- named as if the image sat
    there. The .dsk core keeps them beside the image (/roms/dos); the folder
-   core puts them in /dos/ beside the title folders (/dos/DOOM.ftd), so
-   /roms/dos holds only the .dos launchers and nothing collides with the
-   .dsk core's DOOM.ftd. Set at the mount. */
+   core puts them in X86_DATA_DIR (/data/dos/dosatc/DOOM.ftd), so /roms/dos
+   holds only the .dos launchers, /dos only the games' folders, and nothing
+   collides with the .dsk core's DOOM.ftd. Set at the mount. */
 #if X86_FOLDER
 static char side_path[64];
 #define SIDE_PATH side_path
@@ -3348,8 +3351,12 @@ static int mount_guest_disk(void)
         if (hostio_stat(root, NULL) != 2)
             hostio_mkdir(root);
         x86_hostfs_set_root(root);
-        /* Side files beside the folder: /dos/DOOM.dos -> /dos/DOOM.ftd. */
-        snprintf(side_path, sizeof(side_path), "/dos/%s", b0);
+        /* What the core writes goes to its own data folder, out of /dos
+           (the games' folders only): /roms/dos/DOOM.dos ->
+           /data/dos/dosatc/DOOM.ftd. Named after the core, so the day this
+           build is dosat.bin it is /data/dos/dosat with no other change. */
+        hostio_mkdir(X86_DATA_DIR);
+        snprintf(side_path, sizeof(side_path), X86_DATA_DIR "/%s", b0);
     }
 #else
     x86_disk_set_reader(sd_sector_read, dsk_path, ACTIVE_FILE->size);

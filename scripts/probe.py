@@ -27,7 +27,7 @@ import time
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from scripts.common.probe import (                       # noqa: E402
-    dump_arrays, dump_bytes, dump_dos_log, dump_guest, dump_io_log,
+    dump_arrays, dump_bytes, dump_cpu, dump_dos_log, dump_guest, dump_io_log,
     dump_symbol_name,
     save_bytes, save_guest,
     load_symbol_maps,
@@ -192,6 +192,11 @@ def main():
                    metavar="LINADDR:BYTES:FILE",
                    help="write a guest LINEAR range to a file, for byte-"
                         "comparing our image against a reference emulator's")
+    p.add_argument("--cpu", action="store_true",
+                   help="dump the guest CPU: last exit_reason and exit_info "
+                        "(the opcode, for an unimplemented one), CS:EIP, the "
+                        "registers and the code bytes around EIP -- what a "
+                        "latched guest_halted needs first")
     p.add_argument("--dos-log", action="store_true",
                    help="decode the INT 21h file-call trace "
                         "(x86_dos_file_log) into one line per call")
@@ -398,6 +403,11 @@ def main():
         if guests:
             target.backend.halt()
             dump_guest(target, syms, guests)
+            target.backend.resume()
+        if args.cpu:
+            print("guest CPU:")
+            target.backend.halt()
+            dump_cpu(target, syms)
             target.backend.resume()
         if args.dos_log:
             print("INT 21h file trace:")

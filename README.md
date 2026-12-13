@@ -27,12 +27,14 @@ en ensamblador para la consola.
 Un segundo núcleo que usa el juego tal cual, como una carpeta de archivos, sin
 imagen `.dsk`. Sale en retro-go como **DosAT carpetas** y convive con
 `dosat.bin` en la misma tarjeta. Jugando va igual de rápido que con `.dsk`.
+El nombre es provisional: si todo va bien, este será el núcleo principal.
 
 ```
 /cores/dosatc.bin      <- el núcleo de carpetas
 /cores/dosatc/         <- sus módulos (*.BIN): van siempre con ese dosatc.bin
 /roms/dos/MONKEY.dos   <- lo que sale en la lista: ES la configuración del juego
 /dos/MONKEY/           <- los archivos del juego: es su disco C:
+/data/dos/dosatc/      <- lo que escribe el núcleo (no hace falta tocarlo)
 ```
 
 - **El `.dos` es el `.cfg`**: el mismo texto de la sección
@@ -45,9 +47,10 @@ imagen `.dsk`. Sale en retro-go como **DosAT carpetas** y convive con
   ser de DOS (8.3: `MONKEY.EXE`, `000.LFL`), como en un `.dsk`.
 - **Lo que escribe el juego** (sus partidas, su configuración) queda en
   `/dos/MONKEY/`, y se puede copiar al PC o editar.
-- **Lo que escribe el núcleo** va a `/dos/`, junto a las carpetas: `MONKEY.ftd`
-  y `MONKEY.dosset` (ajustes del menú), y `x86page.swp` y `x86xms.swp`
-  (memoria que no cabe en la consola). En `/roms/dos` solo quedan los `.dos`.
+- **Lo que escribe el núcleo** va a `/data/dos/dosatc/`: `MONKEY.ftd`,
+  `MONKEY.dosset` (ajustes del menú), y `x86page.swp` y `x86xms.swp`
+  (memoria que no cabe en la consola). En `/roms/dos` solo quedan los `.dos`
+  y en `/dos` solo las carpetas de los juegos.
 - **El mismo juego en `.dsk` y en carpeta** son dos juegos aparte: cada uno con
   su configuración (`/data/dos/dosat/MONKEY.cfg` y `/roms/dos/MONKEY.dos`).
 - **Pasar un `.dsk` a carpeta**, en el PC:

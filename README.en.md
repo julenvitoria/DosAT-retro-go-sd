@@ -27,12 +27,14 @@ rewritten in assembly for the console.
 A second core that uses the game as it is, a folder of files, with no `.dsk`
 image. It shows up in retro-go as **DosAT carpetas** and lives beside
 `dosat.bin` on the same card. In play it is as fast as the `.dsk` core.
+The name is provisional: if all goes well, this becomes the main core.
 
 ```
 /cores/dosatc.bin      <- the folder core
 /cores/dosatc/         <- its modules (*.BIN): they always go with that dosatc.bin
 /roms/dos/MONKEY.dos   <- what the list shows: it IS the game's configuration
 /dos/MONKEY/           <- the game's files: its C: drive
+/data/dos/dosatc/      <- what the core writes (nothing to touch there)
 ```
 
 - **The `.dos` is the `.cfg`**: the same text as in
@@ -45,10 +47,10 @@ image. It shows up in retro-go as **DosAT carpetas** and lives beside
   DOS names (8.3: `MONKEY.EXE`, `000.LFL`), as in a `.dsk`.
 - **What the game writes** (its saves, its setup) stays in `/dos/MONKEY/`, and
   can be copied to the PC or edited.
-- **What the core writes** goes to `/dos/`, beside the folders: `MONKEY.ftd`
-  and `MONKEY.dosset` (menu settings), and `x86page.swp` and `x86xms.swp`
+- **What the core writes** goes to `/data/dos/dosatc/`: `MONKEY.ftd`,
+  `MONKEY.dosset` (menu settings), and `x86page.swp` and `x86xms.swp`
   (memory that does not fit in the console). `/roms/dos` holds only `.dos`
-  files.
+  files and `/dos` only the games' folders.
 - **The same game as `.dsk` and as a folder** are two separate games, each
   with its own configuration (`/data/dos/dosat/MONKEY.cfg` and
   `/roms/dos/MONKEY.dos`).

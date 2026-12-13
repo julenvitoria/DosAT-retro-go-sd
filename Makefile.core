@@ -350,7 +350,7 @@ $(if $(X86_PG_DONATE_RESERVE),-DX86_PG_DONATE_RESERVE=$(X86_PG_DONATE_RESERVE)u)
 
 # Backward seeks on a contiguous read-only guest file land in O(1) instead of
 # re-walking its FAT chain (lib/FatFs/ff.c f_lseek; talkie speech streaming).
-CORE_C_DEFS += -DX86_FF_CONTIG=1 -DX86_FOLDER=$(X86_FOLDER) -DX86_MOD_DIR=\"/cores/$(CORE_FILE)\"
+CORE_C_DEFS += -DX86_FF_CONTIG=1 -DX86_FOLDER=$(X86_FOLDER) -DX86_MOD_DIR=\"/cores/$(CORE_FILE)\" -DX86_DATA_DIR=\"/data/dos/$(CORE_FILE)\"
 
 # Our FatFs interprets the guest .dsk; the firmware's FatFs (reached through
 # the SDK bridge, which maps f_* to core_f_*) reads the SD card underneath it.
