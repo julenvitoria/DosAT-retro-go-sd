@@ -52,6 +52,13 @@ RESULTS = [
     "33 reset", "31 ax", "31 bx", "31 cx", "31 dx", "26 bx", "26 cx", "1E bx",
     "17 cx", "17 dx", "2A ax", "14 cx", "14 dx", "14 es",
     "4A01 bx", "4A01 di", "4A01 es", "1680 ax",
+    "11 ax", "11 cx", "1B def", "1B bx", "1B cx", "1B dx", "23 bx",
+    "1584 ax", "1584 fl", "1584 dx", "158A ax", "158A fl", "158A dx",
+    "154F ax", "154F fl",
+    "1D ax", "1D fl", "69 ax", "69 fl", "69 serial", "69 label", "69 fat",
+    "440D ax", "440D fl", "440D type", "440D bps",
+    "4411y ax", "4411y fl", "4411n ax", "4411n fl", "440DA ax", "440DA fl",
+    "4402 ax", "4402 fl",
 ]
 
 
@@ -181,6 +188,20 @@ def main(args):
         fail("INT 2Fh AX=1680h must answer AL=00h")
     if w["57 date"] == 0:
         fail("AH=57h returned a zero date for a file just written")
+    # ---- priority 2b (docs/auditoria-dosbox.md): MOUSE2, SYS15, DOS21 ----
+    for k, v in (("11 ax", 0x574D), ("11 cx", 1), ("1B def", 50), ("1B bx", 30),
+                 ("1B cx", 40), ("1B dx", 60), ("23 bx", 6),
+                 ("1584 ax", 0x00F0), ("1584 dx", 0x0201), ("158A ax", 64),
+                 ("158A dx", 0), ("154F ax", 0x4F1E), ("1D ax", 0x1D00),
+                 ("69 serial", 0x1234), ("69 label", 0x4F4E), ("69 fat", 0x3231),
+                 ("440D type", 0x0105), ("440D bps", 512), ("4411n ax", 1),
+                 ("440DA ax", 5), ("4402 ax", 1)):
+        if w[k] != v:
+            fail(f"{k} = 0x{w[k]:04x}, expected 0x{v:04x}")
+    for k, cf in (("1584", 1), ("158A", 0), ("154F", 1), ("1D", 0), ("69", 0),
+                  ("440D", 0), ("4411y", 0), ("4411n", 1), ("440DA", 1), ("4402", 1)):
+        if (w[k + " fl"] & CF) != cf:
+            fail(f"{k}: CF={w[k + ' fl'] & CF}, expected {cf}")
     print("\nPASS" if ok else "\nFAIL")
     return ok
 

@@ -76,7 +76,7 @@ def main(args):
                 return False
 
         time.sleep(0.5)
-        r = run_arm(b, syms, "run_ems_flag", "ems_r", 54)
+        r = run_arm(b, syms, "run_ems_flag", "ems_r", 56)
         if r is None:
             print("FAIL: target never ran the EMS test")
             return False
@@ -157,6 +157,8 @@ def main(args):
             ("  ... to BX=1 page",                     r[51], 1),
             ("4.0: AX=5200h attribute: volatile",      r[52], 0x0000),
             ("4.0: AH=45h freed it",                   r[53] >> 8, 0x00),
+            ("IOCTL 4402h EMMXXXX0: 6 bytes read",     r[54], 6),
+            ("  ... the EMM's ID word 0023h",          r[55], 0x0023),
         ]
 
         bad = 0

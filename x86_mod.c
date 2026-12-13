@@ -114,15 +114,15 @@ X86_UC_TEXT(x86_mod_call) int x86_mod_call(unsigned vec, unsigned ah, unsigned a
 {
     int m = -1;
 
-    /* An exact AL beats "any AL", wherever it sits in the table. */
+    /* An exact AL beats a range, wherever it sits in the table. */
     for (unsigned i = 0; i < x86_mod_key_count; i++) {
         const x86_mod_key_t *k = &x86_mod_keys[i];
-        if (k->vec != vec || k->ah != ah)
+        if (k->vec != vec)
             continue;
         if (k->mod & X86_MOD_KEY_ANY) {
-            if (m < 0)
-                m = k->mod & ~X86_MOD_KEY_ANY;
-        } else if (k->al == al) {
+            if (m < 0 && ah >= k->ah && ah <= k->al)
+                m = k->mod & X86_MOD_KEY_IDX;
+        } else if (k->ah == ah && k->al == al) {
             m = k->mod;
             break;
         }

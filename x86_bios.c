@@ -1040,6 +1040,9 @@ int x86_bios_system(uint8_t func)
         x86_hle_set_cf(1);
         return 1;
     default:
+        /* The rarer ones (joystick 84h, 8Ah, 4Fh) are the SYS15 module. */
+        if (x86_mod_call(0x15, func, cpu_state_ptr->regs[0] & 0xFFu) >= 0)
+            return 1;
         /* Same answer, but counted, so an unknown INT 15h function is visible
            in x86_hle_log rather than silently absorbed. */
         x86_hle_unhandled_vector = 0x15;

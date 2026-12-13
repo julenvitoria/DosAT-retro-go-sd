@@ -21,37 +21,23 @@
 #include "lib/FatFs/ff.h"
 #include "lib/FatFs/diskio.h"
 
-/* The calls this module answers; scripts/mod_pack.py builds the core's table
-   from these lines. */
+/* The calls this module answers, as runs of AH (one 4-byte key a run);
+   scripts/mod_pack.py builds the core's table from these lines. A run names
+   only what is here: a wider one would load the module for nothing. */
 X86_MOD_KEY(0x21, 0x0A, ANY)
-X86_MOD_KEY(0x21, 0x1B, ANY)
-X86_MOD_KEY(0x21, 0x1C, ANY)
-X86_MOD_KEY(0x21, 0x1F, ANY)
+X86_MOD_KEY(0x21, 0x18, ANY)
+X86_MOD_KEY_RANGE(0x21, 0x1B, 0x20)
 X86_MOD_KEY(0x21, 0x2B, ANY)
-X86_MOD_KEY(0x21, 0x2D, ANY)
-X86_MOD_KEY(0x21, 0x2E, ANY)
+X86_MOD_KEY_RANGE(0x21, 0x2D, 0x2E)
 X86_MOD_KEY(0x21, 0x32, ANY)
 X86_MOD_KEY(0x21, 0x37, ANY)
-X86_MOD_KEY(0x21, 0x39, ANY)
-X86_MOD_KEY(0x21, 0x3A, ANY)
-X86_MOD_KEY(0x21, 0x44, 0x08)
-X86_MOD_KEY(0x21, 0x44, 0x09)
-X86_MOD_KEY(0x21, 0x44, 0x0A)
-X86_MOD_KEY(0x21, 0x44, 0x0B)
-X86_MOD_KEY(0x21, 0x44, 0x0E)
+X86_MOD_KEY_RANGE(0x21, 0x39, 0x3A)
+X86_MOD_KEY(0x21, 0x44, ANY)
 X86_MOD_KEY(0x21, 0x54, ANY)
 X86_MOD_KEY(0x21, 0x57, ANY)
-X86_MOD_KEY(0x21, 0x59, ANY)
-X86_MOD_KEY(0x21, 0x5A, ANY)
-X86_MOD_KEY(0x21, 0x5B, ANY)
-X86_MOD_KEY(0x21, 0x5C, ANY)
-X86_MOD_KEY(0x21, 0x60, ANY)
-X86_MOD_KEY(0x21, 0x65, ANY)
-X86_MOD_KEY(0x21, 0x66, ANY)
-X86_MOD_KEY(0x21, 0x67, ANY)
-X86_MOD_KEY(0x21, 0x68, ANY)
-X86_MOD_KEY(0x21, 0x6A, ANY)
-X86_MOD_KEY(0x21, 0x6C, ANY)
+X86_MOD_KEY_RANGE(0x21, 0x59, 0x5C)
+X86_MOD_KEY_RANGE(0x21, 0x60, 0x61)
+X86_MOD_KEY_RANGE(0x21, 0x65, 0x6C)
 
 static char dos_up(char c) { return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
 
@@ -95,6 +81,58 @@ static int dos_dpb_build(uint32_t *spc_out, uint32_t *total_out)
     *spc_out = spc;
     *total_out = total;
     return 1;
+}
+
+/* The drive an IOCTL 440Dh / AH=69h call names in BL (0 = default), checked
+   as DOSBox-X checks it: there are no floppies (05h, access denied) and C: is
+   the only block drive; anything else is an invalid drive (0Fh). */
+static int dos_blk_drive(void)
+{
+    unsigned bl = cpu_state_ptr->regs[3] & 0xFFu;
+    unsigned d = bl ? bl - 1u : x86_dos_cur_drive;
+    if (d < 2u) { x86_dos_fail(0x05); return -1; }
+    if (d != 2u) { x86_dos_fail(0x0F); return -1; }
+    return (int)d;
+}
+
+/* IOCTL 440Dh CH=08h CL=60h (get device parameters) and 66h (get media ID)
+   into DS:DX, from the mounted volume, in DOSBox-X's layout. 0 if unmounted. */
+static int dos_blk_fill(unsigned cl)
+{
+    FATFS *fs;
+    DWORD nfree;
+    uint32_t lin = cpu_state_ptr->segs[3].base + (cpu_state_ptr->regs[2] & 0xFFFFu);
+    uint8_t b[0x22];
+    if (f_getfree("", &nfree, &fs) != FR_OK)
+        return 0;
+    if (cl == 0x66) {                           /* media ID: level, serial, label, type */
+        memset(b, 0, 0x19);
+        b[2] = 0x34; b[3] = 0x12;               /* DOSBox-X's serial for a drive without one */
+        memcpy(b + 6, "NO NAME    ", 11);
+        memcpy(b + 0x11, fs->fs_type == FS_FAT12 ? "FAT12   "
+                        : fs->fs_type == FS_FAT32 ? "FAT32   " : "FAT16   ", 8);
+        return x86_guest_copy_in(lin + 2u, b + 2, 0x17) == 0x17;
+    }
+    uint32_t total = (uint32_t)(fs->database - fs->volbase)
+                   + (fs->n_fatent - 2u) * fs->csize;
+    uint32_t rsvd = (uint32_t)(fs->fatbase - fs->volbase), cyl = total / (63u * 16u);
+    memset(b, 0, sizeof b);
+    b[0x01] = 0x05;                             /* hard disk */
+    b[0x02] = 0x01;                             /* not removable */
+    b[0x04] = (uint8_t)cyl; b[0x05] = (uint8_t)(cyl >> 8);
+    b[0x07] = 0x00; b[0x08] = 0x02;             /* 512 bytes a sector */
+    b[0x09] = (uint8_t)fs->csize;
+    b[0x0A] = (uint8_t)rsvd; b[0x0B] = (uint8_t)(rsvd >> 8);
+    b[0x0C] = fs->n_fats;
+    b[0x0D] = (uint8_t)fs->n_rootdir; b[0x0E] = (uint8_t)(fs->n_rootdir >> 8);
+    if (total < 0x10000u) { b[0x0F] = (uint8_t)total; b[0x10] = (uint8_t)(total >> 8); }
+    else memcpy(b + 0x1C, &total, 4);           /* little-endian, as the guest */
+    b[0x11] = 0xF8;
+    b[0x12] = (uint8_t)fs->fsize; b[0x13] = (uint8_t)(fs->fsize >> 8);
+    b[0x14] = 63; b[0x16] = 16;                 /* sectors a track, heads */
+    uint32_t hid = (uint32_t)fs->volbase;
+    memcpy(b + 0x18, &hid, 4);
+    return x86_guest_copy_in(lin + 1u, b + 1, 0x21) == 0x21;
 }
 
 static uint8_t dos_verify;                  /* AH=2Eh / 54h */
@@ -166,6 +204,41 @@ static int dos21_ioctl(unsigned al)
     uint16_t bx = (uint16_t)r[3];
     (void)bx;
     switch (al) {
+        case 0x02:                              /* read device control channel */
+        case 0x03: {                            /* write it */
+            /* Only EMMXXXX0 has one: subfunction 00h with CX=6 answers the
+               EMM's ID word 0023h and a null private entry point, as
+               DOSBox-X's EMM does; a write is accepted. */
+            uint32_t lin = cpu_state_ptr->segs[3].base + (r[2] & 0xFFFFu);
+            uint8_t b[6] = { 0x23, 0x00, 0, 0, 0, 0 };
+            if (x86_dos_handle_device(bx) != DOS_DEV_EMS) { x86_dos_fail(0x01); return 1; }
+            if (al == 0x03) { x86_set_ax(0); x86_dos_ok(); return 1; }
+            uint8_t *sub = x86_guest_ptr(lin, 1);
+            if (!sub || *sub != 0 || (uint16_t)r[1] != 6u
+                || x86_guest_copy_in(lin, b, 6) != 6) { x86_dos_fail(0x01); return 1; }
+            x86_set_ax(6);
+            x86_dos_ok();
+            return 1;
+        }
+        case 0x0D:                              /* generic block device request */
+        case 0x11: {                            /* is that request supported? */
+            unsigned ch = (r[1] >> 8) & 0xFFu, cl = r[1] & 0xFFu;
+            if (dos_blk_drive() < 0)
+                return 1;
+            if ((ch != 0x08 && ch != 0x48)
+                || (cl != 0x40 && cl != 0x46 && cl != 0x60 && cl != 0x66)) {
+                x86_dos_fail(0x01);
+                return 1;
+            }
+            /* 40h/46h (set parameters / media ID) are accepted and change
+               nothing, which is what a game installer needs of them. */
+            if (al == 0x0D && (cl == 0x60 || cl == 0x66) && !dos_blk_fill(cl)) {
+                x86_dos_fail(0x05);
+                return 1;
+            }
+            x86_dos_ok();
+            return 1;
+        }
         case 0x08:                              /* block device removable? */
             /* AX=0 removable, 1 fixed: the floppy letters are removable. */
             x86_set_ax(((uint8_t)bx == 1 || (uint8_t)bx == 2
@@ -409,6 +482,19 @@ X86_MOD_ENTRY int dos21_entry(unsigned vec, unsigned func, unsigned al)
         cpu_state_ptr->segs[3].sel  = DOS_DPB_SEG;
         cpu_state_ptr->segs[3].base = (uint32_t)DOS_DPB_SEG << 4;
         x86_set_bx(0);
+        return 1;
+    }
+    case 0x18: case 0x1D: case 0x1E: case 0x20: /* CP/M null functions */
+    case 0x61: case 0x6B:                       /* reserved / null */
+        x86_set_al(0);                          /* DOSBox-X: AL=0, nothing else */
+        return 1;
+    case 0x69: {                                /* get / set disk serial number */
+        /* DOSBox-X turns this into 440Dh CH=08h, CL=66h (get) or 46h (set). */
+        if (al > 1u) { x86_dos_fail(0x01); return 1; }
+        if (dos_blk_drive() < 0)
+            return 1;
+        if (al == 0 && !dos_blk_fill(0x66)) { x86_dos_fail(0x05); return 1; }
+        x86_dos_ok();
         return 1;
     }
     case 0x2B:                                  /* set date */

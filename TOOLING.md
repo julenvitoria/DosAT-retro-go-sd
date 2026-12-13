@@ -1074,7 +1074,9 @@ python3 scripts/dosbox_coverage.py --dbx build/run/dosbox-x-src/dbx
 Reads source only, ours and a DOSBox-X checkout (a sparse clone of
 `src/dos` and `src/ints` is enough), and prints per service (INT 21h and its
 IOCTL, INT 10h/15h/16h/1Ah/33h/67h, XMS) the subfunctions DOSBox-X answers
-and we do not. Switches are found by function name, not line number.
+and we do not. Switches are found by function name, not line number; the
+modules' share is read from their own dispatch (`MOD_TABLE`), since a key
+now names a run of functions.
 [`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md) is the annotated,
 prioritised reading of its output; re-run it after each batch.
 
@@ -1090,8 +1092,14 @@ Rare DOS/BIOS functions live in `mods/*.c`, not in the core, and load from
 the card the first time a guest calls one (design: `x86_mod.h`). Today:
 DOS21 (INT 21h/IOCTL, DOSBox-X audit), FCB (the CP/M file calls), EMS40
 (EMS 4.0 51h-54h, 58h, 59h), VBIOS (INT 10h 0Dh, 101Bh), MOUSE2 (INT 33h
-16h/17h, 1Dh-20h, 25h-27h, 2Ah, 31h), MUX (INT 2Fh 1680h, 4A01h/4A02h). The
-key table is core rodata, 4 bytes a key: every key costs the guest that. They are laid END
+11h, 16h/17h, 1Ah-20h, 22h/23h, 25h-27h, 2Ah, 31h), MUX (INT 2Fh 1680h,
+4A01h/4A02h), SYS15 (INT 15h 84h, 8Ah, 4Fh). The key table is core rodata,
+4 bytes a key: every key costs the guest that, so a run of functions is ONE
+key, `X86_MOD_KEY_RANGE(v, ah_lo, ah_hi)` (every AL of those AH). A range
+names only what the module answers: one that caught a probe the module
+refuses (DOS4GW's VCPI check INT 67h DEh, a VESA check) would load it and
+take the slot's two frames from the game for nothing. An exact key wins
+over another module's range; two ranges may not overlap (the build fails). They are laid END
 TO END in the slot, each linked at its own offset, so all can be resident
 together; the build fails when they stop fitting. Make runs this script
 twice: `table` writes the key table the core links (which module

@@ -6623,7 +6623,7 @@ static void xms_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_ems_flag = 0;
-volatile uint32_t ems_r[54];
+volatile uint32_t ems_r[56];
 
 /* All three regions come out of the arena arm's 160 KB (512-672 KB): the arms
    never run at the same time and test_ram has no spare, which is the same
@@ -6792,7 +6792,8 @@ static const uint8_t ems_code_d[] = {
 /* Phase E: the EMS 4.0 calls that live in the EMS40 module (mods/ems40.c;
    linked in statically here) -- allocate 2, name the handle, find it by name,
    count handles, count windows, raw page counts, shrink it to 1, read its
-   attribute, free it. Words at EMS_RES+0x60.., ems_r[41..53]. */
+   attribute, free it. Then IOCTL 4402h on EMMXXXX0 (the DOS21 module): the
+   EMM's control channel. Words at EMS_RES+0x60.., ems_r[41..55]. */
 static const uint8_t ems_code_e[] = {
     0xB4, 0x43, 0xBB, 0x02, 0x00, 0xCD, 0x67,   /* AH=43h BX=2              */
     0x89, 0x16, 0x60, 0x50, 0xA3, 0x62, 0x50,   /* 41: handle, 42: AX       */
@@ -6813,6 +6814,14 @@ static const uint8_t ems_code_e[] = {
     0xA3, 0x76, 0x50,                           /* 52: AX                   */
     0x89, 0xEA, 0xB4, 0x45, 0xCD, 0x67,         /* AH=45h free it           */
     0xA3, 0x78, 0x50,                           /* 53: AX                   */
+    0xB8, 0x00, 0x3D, 0xBA, 0x00, 0x4F, 0xCD, 0x21,  /* open EMMXXXX0       */
+    0x89, 0xC3,                                 /* BX = its handle          */
+    0xBF, 0x80, 0x4F, 0xC6, 0x05, 0x00,         /* DI = buffer, [DI] = 00h  */
+    0x89, 0xFA, 0xB9, 0x06, 0x00,               /* DX = DI, CX = 6          */
+    0xB8, 0x02, 0x44, 0xCD, 0x21,               /* AX=4402h read channel    */
+    0xA3, 0x7A, 0x50,                           /* 54: AX, 6 bytes          */
+    0xA1, 0x80, 0x4F, 0xA3, 0x7C, 0x50,         /* 55: the ID word          */
+    0xB4, 0x3E, 0xCD, 0x21,                     /* close it                 */
     0xF4,
 };
 
@@ -6997,7 +7006,7 @@ static void ems_test_run(void)
     /* ---- phase E: the EMS 4.0 module's calls ------------------------------ */
     kbd_test_reset_cpu(EMS_CODE_E);
     (void)kbd_test_run_to_halt();
-    for (uint32_t i = 0; i < 13; i++)
+    for (uint32_t i = 0; i < 15; i++)
         ems_r[41 + i] = (uint32_t)(test_ram[EMS_RES + 0x60 + i * 2]
                                    | (test_ram[EMS_RES + 0x61 + i * 2] << 8));
 
@@ -7934,7 +7943,7 @@ static int cdtest_read(uint32_t off, void *dst, uint32_t n)
 static void cdtest_run(void)
 {
     static const uint8_t hle_vectors[] = {
-        0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21, 0x2F, 0x33,
+        0x08, 0x09, 0x10, 0x15, 0x16, 0x1A, 0x20, 0x21, 0x2F, 0x33,
     };
     /* The driver is on for this arm (test_dosbox_p1's mouse calls); nothing
        moves it, so no event is ever raised. */

@@ -273,6 +273,103 @@ start:
         mov ax, 0x1680
         int 0x2F
         PUTW ax                         ; AL = 0
+        ; ---- priority 2b: MOUSE2 11h, 1Ah/1Bh, 22h/23h ---------------
+        mov ax, 0x11
+        int 0x33
+        PUTW ax                         ; 574Dh, "WM"
+        PUTW cx                         ; 1, a wheel
+        mov ax, 0x1B
+        int 0x33
+        PUTW bx                         ; 50, the default
+        mov ax, 0x1A
+        mov bx, 30
+        mov cx, 40
+        mov dx, 60
+        int 0x33
+        xor bx, bx
+        xor cx, cx
+        xor dx, dx
+        mov ax, 0x1B
+        int 0x33
+        PUTW bx                         ; 30
+        PUTW cx                         ; 40
+        PUTW dx                         ; 60
+        mov ax, 0x22
+        mov bx, 6
+        int 0x33
+        xor bx, bx
+        mov ax, 0x23
+        int 0x33
+        PUTW bx                         ; 6
+        ; ---- the SYS15 module -----------------------------------------
+        mov ax, 0x8412
+        xor dx, dx
+        clc
+        int 0x15
+        CALLR                           ; AX=00F0h, CF=1
+        PUTW dx                         ; 0201h
+        mov ah, 0x8A
+        mov dx, 0x5555
+        stc
+        int 0x15
+        CALLR                           ; AX=64, CF=0
+        PUTW dx                         ; 0
+        mov ax, 0x4F1E
+        clc
+        int 0x15
+        CALLR                           ; AX=4F1Eh, CF=1
+        ; ---- INT 21h: a null function, 69h, IOCTL 0Dh/11h --------------
+        mov ax, 0x1DFF
+        clc
+        int 0x21
+        CALLR                           ; AL=0, CF=0
+        mov ax, 0x6900
+        mov bx, 3
+        mov dx, BUF+0x40
+        int 0x21
+        CALLR                           ; CF=0
+        mov ax, [BUF+0x42]
+        PUTW ax                 ; serial 1234h
+        mov ax, [BUF+0x46]
+        PUTW ax                 ; "NO"
+        mov ax, [BUF+0x54]
+        PUTW ax                 ; "12" of "FAT12"
+        mov ax, 0x440D
+        mov bx, 3
+        mov cx, 0x0860
+        mov dx, BUF+0x80
+        int 0x21
+        CALLR                           ; CF=0
+        mov ax, [BUF+0x81]
+        PUTW ax                 ; 05h hard disk, 01h fixed
+        mov ax, [BUF+0x87]
+        PUTW ax                 ; 512
+        mov ax, 0x4411
+        mov bx, 3
+        mov cx, 0x0866
+        int 0x21
+        CALLR                           ; supported: CF=0
+        mov ax, 0x4411
+        mov bx, 3
+        mov cx, 0x0867
+        int 0x21
+        CALLR                           ; not: CF=1, AX=1
+        mov ax, 0x440D
+        mov bx, 1
+        mov cx, 0x0860
+        int 0x21
+        CALLR                           ; A: CF=1, AX=5
+        mov dx, s_canon                 ; IOCTL 4402h on a FILE: refused
+        mov ax, 0x3D00
+        int 0x21
+        mov bx, ax
+        mov ax, 0x4402
+        mov cx, 6
+        mov dx, BUF+0xC0
+        int 0x21
+        CALLR                           ; CF=1, AX=1
+        mov ah, 0x3E
+        int 0x21
         hlt
 
 rp      dw RES

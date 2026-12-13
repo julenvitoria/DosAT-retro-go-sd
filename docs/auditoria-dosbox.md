@@ -34,7 +34,7 @@ acepta y no hace nada. BIOS: el juego recibe sus propios registros de vuelta.
 
 ## Estado tras la prioridad 1 (rama `dosbox`)
 
-Hecha casi entera. Después de este bloque el script da: INT 21h 91 de 116,
+Hecha casi entera. Después de este bloque el script daba: INT 21h 91 de 116,
 IOCTL 9 de 13, INT 10h 21 de 43, INT 15h 10 de 20, EMS 23 de 25, XMS 22 de 22.
 
 - **Hecho**: todas las de INT 21h de la lista; IOCTL `08h`, `09h`, `0Ah`,
@@ -44,8 +44,10 @@ IOCTL 9 de 13, INT 10h 21 de 43, INT 15h 10 de 20, EMS 23 de 25, XMS 22 de 22.
   (`30h`-`36h`); XMS 3.0 entera (la versión que anunciamos pasa a 3.00); EMS
   `51h` (solo crece si hay hueco justo detrás), `52h`, `54h`, `58h`, `59h`,
   `5Ah`; INT 15h `90h`, `91h` y `E801h` (esta era de prioridad 2).
-- **Sin hacer**: INT 15h `84h` (joystick por la BIOS, va con el mando), `C3h`
-  y `4Fh`.
+- **Sin hacer** entonces: INT 15h `84h`, `C3h` y `4Fh`. Después (2b): `84h`
+  y `4Fh` hechas en `SYS15`; `C3h` ya contestaba como DOSBox-X (CF=1,
+  AH=86h). Tras la 2b el script da INT 21h 98, IOCTL 13 de 13, INT 15h 13,
+  ratón 31.
 - **Coste**: unos 4,3 KB de código, es decir, un marco de página menos para el
   juego (153 → 152). Lo que se mueva a módulos lo recupera.
 - **Pruebas**: `tests/test_dosbox_p1.py` (programa x86 en
@@ -170,6 +172,26 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
   nada porque el driver no dibuja cursor. Ahora hay 6 módulos y 5.448 B
   ocupados; la tabla de claves bajó a 4 B por clave para no perder el
   marco 153.
+- Prioridad 2b (2026-12-13), todo como lo contesta DOSBox-X:
+  - INT 21h: las funciones nulas `18h`, `1Dh`, `1Eh`, `20h`, `61h` y `6Bh`
+    (AL=0); `69h`, número de serie del disco; e IOCTL `02h`/`03h` (canal de
+    control de EMMXXXX0, la forma de detectar EMS de algunos programas),
+    `0Dh`/`11h` (parámetros del disco y media ID, sacados del volumen
+    montado). Con esto la IOCTL queda completa (13 de 13).
+  - Ratón: `11h` (comprobar la rueda), `1Ah`/`1Bh` (sensibilidad: la `1Bh`
+    sale del núcleo y ahora devuelve lo que se guardó) y `22h`/`23h`
+    (idioma). Las que siguen «faltando» (`0Fh`, `10h`, `12h`, `13h`, `18h`,
+    `19h`, `1Ch`, `28h`-`35h`, `4Dh`, `6Dh`) DOSBox-X tampoco las hace o no
+    cambian nada sin un cursor dibujado por el driver; ya se aceptan igual.
+  - Módulo nuevo `SYS15`: INT 15h `84h` (joystick por la BIOS: «no hay»,
+    con AL=F0h, botones sin pulsar; antes el juego leía basura en AL),
+    `8Ah` (memoria extendida en 32 bits) y `4Fh` (interceptar teclado).
+  - Claves por rangos de AH (`X86_MOD_KEY_RANGE`): una clave de 4 B por
+    tramo seguido de funciones, en vez de una por función. Se probó antes
+    una sola clave por vector, pero cargaba el módulo con cualquier sondeo
+    que no atiende (el de VCPI de DOS4GW, INT 67h DEh; el de VESA), y la
+    primera carga quita al juego los 2 marcos del hueco. Los rangos nombran
+    solo lo que el módulo contesta. La tabla bajó de 63 claves a 35.
 - Todos caben a la vez en un hueco fijo de 8.208 B al final de RAM_EMU
   (4.896 B ocupados): cada uno se enlaza en su propia posición, así que un
   juego que alterne dos módulos los lee de la SD una sola vez. Mientras no

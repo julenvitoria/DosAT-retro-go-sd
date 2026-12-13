@@ -117,25 +117,40 @@ OUTSIDE = {'INT 21h DOS': {0x45, 0x46},
            # x86_hle.c's mouse_handler_call() owns the handlers.
            'INT 33h raton': {0x0C, 0x14}}
 
-# Answered by a loadable module (x86_mod.h): the X86_MOD_KEY lines of
-# mods/*.c, by vector -- and for INT 21h AH=44h, by AL.
-MOD_VEC = {'INT 21h DOS': 0x21, 'INT 10h video': 0x10, 'INT 16h teclado': 0x16,
-           'INT 15h sistema': 0x15, 'INT 1Ah reloj': 0x1A, 'INT 67h EMS': 0x67,
-           'INT 33h raton': 0x33}
+# Answered by a loadable module (x86_mod.h). A module's key names a whole
+# vector (X86_MOD_KEY(v, ANY, ANY)), so what it answers is read from its own
+# dispatch, as the core's is: (file, function, switch expr) per service, or
+# for an if-chain the `<var> == 0xNN` tests in the function.
+MOD_TABLE = {
+    'INT 21h DOS': [('mods/dos21.c', r'int dos21_entry\s*\(', r'func'),
+                    ('mods/fcb.c', r'int fcb_entry\s*\(', r'func')],
+    'INT 21h AH=44h IOCTL': [('mods/dos21.c', r'static int dos21_ioctl\s*\(', r'al')],
+    'INT 10h video': [('mods/vbios.c', r'int vbios_entry\s*\(', None)],
+    'INT 15h sistema': [('mods/sys15.c', r'int sys15_entry\s*\(', r'ah')],
+    'INT 67h EMS': [('mods/ems40.c', r'int ems40_entry\s*\(', r'func')],
+    'INT 33h raton': [('mods/mouse2.c', r'int mouse2_entry\s*\(', r'func')],
+}
 
+def if_labels(path, func):
+    """`ah == 0xNN` tests from `func` to the end of its body."""
+    text = strip(first_branch(open(path, errors='replace').read()))
+    m = re.search(func, text)
+    if not m:
+        sys.exit('%s: function %r not found' % (path, func))
+    i = text.index('{', m.end()); depth = 0; j = i
+    while j < len(text):
+        depth += {'{': 1, '}': -1}.get(text[j], 0)
+        if depth == 0: break
+        j += 1
+    return {int(v, 0) for v in re.findall(r'\bah\s*==\s*(0x[0-9A-Fa-f]+)', text[i:j])}
 
 def module_labels(root, name):
-    import glob
-    key = re.compile(r'^X86_MOD_KEY\(\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\)', re.M)
     out = set()
-    for path in glob.glob(os.path.join(root, 'mods', '*.c')):
-        for v, ah, al in key.findall(open(path).read()):
-            v, ah = int(v, 0), int(ah, 0)
-            if name == 'INT 21h AH=44h IOCTL':
-                if v == 0x21 and ah == 0x44 and al != 'ANY':
-                    out.add(int(al, 0))
-            elif MOD_VEC.get(name) == v and not (v == 0x21 and ah == 0x44):
-                out.add(ah)
+    for path, func, sw in MOD_TABLE.get(name, []):
+        path = os.path.join(root, path)
+        out |= labels(path, func, sw) if sw else if_labels(path, func)
+    if name == 'INT 21h DOS':
+        out.discard(0x44)       # IOCTL is counted on its own row
     return out
 
 def main():

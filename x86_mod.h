@@ -29,7 +29,12 @@
  *
  * WHICH MODULE HAS WHICH FUNCTION is a table compiled into the core
  * (x86_mod_keys, generated from the module sources by scripts/mod_pack.py):
- * a key is (vector, AH, AL) or (vector, AH, any AL), X86_MOD_KEY_ANY.
+ * a key is (vector, AH, AL), or (vector, AH from .ah to .al, any AL) --
+ * X86_MOD_KEY_ANY -- so a run of functions costs one key. An exact key wins
+ * over a range, wherever it sits in the table. A range names only what the
+ * module answers: a key that also caught calls the module refuses would load
+ * it, and take the slot's two frames from the guest, for nothing -- a DOS
+ * extender's VCPI probe (INT 67h DEh), a VESA probe (INT 10h 4Fh).
  * The core calls x86_mod_call() where it would otherwise answer "invalid
  * function"; a key no module claims costs a table walk and nothing else.
  *
@@ -64,15 +69,17 @@ typedef int (*x86_mod_entry_fn)(unsigned vec, unsigned ah, unsigned al);
 
 /* Four bytes a key: the table is core rodata, i.e. guest frames. */
 typedef struct {
-    uint8_t vec, ah, al;    /* al is meaningless with X86_MOD_KEY_ANY      */
+    uint8_t vec, ah, al;    /* with X86_MOD_KEY_ANY: AH from .ah to .al     */
     uint8_t mod;            /* index into x86_mod_names | X86_MOD_KEY_ANY  */
 } x86_mod_key_t;
-#define X86_MOD_KEY_ANY     0x80u   /* in .mod: "every AL"                 */
+#define X86_MOD_KEY_ANY     0x80u   /* in .mod: "every AL" of an AH range  */
+#define X86_MOD_KEY_IDX     0x3Fu   /* in .mod: the module's index         */
 
 /* In a module source: the calls it answers (one line each, read by
    scripts/mod_pack.py; they compile to nothing), and its entry function,
    named <module>_entry. */
 #define X86_MOD_KEY(vec, ah, al)
+#define X86_MOD_KEY_RANGE(vec, ah_lo, ah_hi)
 #define X86_MOD_ENTRY __attribute__((used, noinline))
 
 /* The tier-1 harness links module sources in and overrides this (weak) to

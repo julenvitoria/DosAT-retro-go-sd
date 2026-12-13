@@ -15,6 +15,7 @@
 
 #define DOS_MAX_FILES 16
 #define DOS_SLOT_FAT  1u
+enum { DOS_DEV_NONE = 0, DOS_DEV_CON, DOS_DEV_NUL, DOS_DEV_EMS };
 #define DOS_DEV_HANDLE(d)  ((uint16_t)(0x00F0 + (d)))   /* a device's handle */
 extern FIL     dos_files[DOS_MAX_FILES];
 extern uint8_t dos_file_used[DOS_MAX_FILES];

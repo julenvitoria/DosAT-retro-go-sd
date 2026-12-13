@@ -2,12 +2,13 @@
  * MODULE MOUSE2: the INT 33h calls only some programs make -- save and
  * restore the driver state (16h/17h), display page (1Dh/1Eh), disable and
  * enable the driver (1Fh/20h), general information (25h), coordinate limits
- * (26h/31h), screen masks and mickeys (27h), cursor hot spot (2Ah). Answered
+ * (26h/31h), screen masks and mickeys (27h), cursor hot spot (2Ah), the
+ * CuteMouse wheel check (11h), sensitivity (1Ah/1Bh), language (22h/23h). Answered
  * as DOSBox-X does (src/ints/mouse.cpp); they live on the card as
  * /cores/dosat/MOUSE2.BIN and load on the first such call (x86_mod.h).
  * Unanswered they left the caller's registers in place, and a program that
- * reads a limit or a page from them gets garbage. Keys: (33h, AX, ANY) for
- * AX < 100h, the driver's own numbering.
+ * reads a limit or a page from them gets garbage. Keys: (33h, AX) for
+ * AX < 100h, the driver's own numbering, in runs.
  */
 #include <stdint.h>
 #include <string.h>
@@ -16,15 +17,11 @@
 #include "x86_cpu.h"
 #include "x86_mod.h"
 
-X86_MOD_KEY(0x33, 0x16, ANY)
-X86_MOD_KEY(0x33, 0x17, ANY)
-X86_MOD_KEY(0x33, 0x1D, ANY)
-X86_MOD_KEY(0x33, 0x1E, ANY)
-X86_MOD_KEY(0x33, 0x1F, ANY)
-X86_MOD_KEY(0x33, 0x20, ANY)
-X86_MOD_KEY(0x33, 0x25, ANY)
-X86_MOD_KEY(0x33, 0x26, ANY)
-X86_MOD_KEY(0x33, 0x27, ANY)
+X86_MOD_KEY(0x33, 0x11, ANY)
+X86_MOD_KEY_RANGE(0x33, 0x16, 0x17)
+X86_MOD_KEY_RANGE(0x33, 0x1A, 0x20)
+X86_MOD_KEY_RANGE(0x33, 0x22, 0x23)
+X86_MOD_KEY_RANGE(0x33, 0x25, 0x27)
 X86_MOD_KEY(0x33, 0x2A, ANY)
 X86_MOD_KEY(0x33, 0x31, ANY)
 
@@ -34,6 +31,8 @@ extern int16_t x86_mouse_mick_x, x86_mouse_mick_y;
 extern uint8_t x86_mouse_btns, x86_mouse_inuse;
 
 static uint8_t page, disabled;
+static uint16_t sens[3] = { 50, 50, 50 };       /* 1Ah/1Bh: x, y, double speed */
+static uint16_t lang;                           /* 22h/23h: 0 = English */
 static int16_t shown_before;
 
 /* The 16 bytes AH=15h announces, in the order 17h reads them back. */
@@ -104,6 +103,24 @@ X86_MOD_ENTRY int mouse2_entry(unsigned vec, unsigned func, unsigned al)
         x86_set_al((uint8_t)(-x86_mouse_shown));
         x86_set_bx(0); x86_set_cx(0);
         x86_set_dx(4);                          /* PS/2 */
+        return 1;
+    case 0x11:                                  /* CuteMouse: wheel API present */
+        x86_set_ax(0x574D);                     /* "WM", as DOSBox-X answers */
+        x86_set_bx(0); x86_set_cx(1);
+        return 1;
+    case 0x1A:                                  /* set sensitivity */
+        sens[0] = (uint16_t)cpu_state_ptr->regs[3];
+        sens[1] = (uint16_t)cpu_state_ptr->regs[1];
+        sens[2] = (uint16_t)cpu_state_ptr->regs[2];
+        return 1;
+    case 0x1B:                                  /* and read it back */
+        x86_set_bx(sens[0]); x86_set_cx(sens[1]); x86_set_dx(sens[2]);
+        return 1;
+    case 0x22:                                  /* message language */
+        lang = (uint16_t)cpu_state_ptr->regs[3];
+        return 1;
+    case 0x23:
+        x86_set_bx(lang);
         return 1;
     case 0x31:                                  /* current limits */
         x86_set_ax((uint16_t)x86_mouse_xmin);

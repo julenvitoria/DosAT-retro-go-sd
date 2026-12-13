@@ -566,8 +566,6 @@ static FIL *handle_get(uint16_t h)
  * program printing through the handle API got an "invalid handle" error for
  * every line it wrote.
  */
-enum { DOS_DEV_NONE = 0, DOS_DEV_CON, DOS_DEV_NUL, DOS_DEV_EMS };
-#define DOS_DEV_HANDLE(d)  ((uint16_t)(0x00F0 + (d)))
 
 /* The name of the last file the guest asked us to create or open, for
    diagnosis: an unhandled request is far easier to place with the path in

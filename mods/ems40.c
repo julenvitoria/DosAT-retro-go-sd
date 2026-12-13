@@ -14,12 +14,8 @@
 #include "x86_mod.h"
 #include "x86_ems_mod.h"
 
-X86_MOD_KEY(0x67, 0x51, ANY)
-X86_MOD_KEY(0x67, 0x52, ANY)
-X86_MOD_KEY(0x67, 0x53, ANY)
-X86_MOD_KEY(0x67, 0x54, ANY)
-X86_MOD_KEY(0x67, 0x58, ANY)
-X86_MOD_KEY(0x67, 0x59, ANY)
+X86_MOD_KEY_RANGE(0x67, 0x51, 0x54)
+X86_MOD_KEY_RANGE(0x67, 0x58, 0x59)
 
 /* x86_ems.c's own two are inlined into every caller there: these are copies,
    cheaper than keeping an out-of-line pair in the core for the module. */
