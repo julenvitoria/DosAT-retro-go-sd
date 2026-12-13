@@ -1881,10 +1881,12 @@ python3 scripts/dsk2dir.py OUT A.dsk --console            # and push it to the c
 
 `make -f Makefile.core pack X86_FOLDER=1` builds `dosatc.bin` (tab "DosAT
 carpetas", modules in `/cores/dosatc/`): it launches `/roms/dos/<T>.dos` with
-C: = `/dos/<T>/` (`x86_hostfs.c`), beside the `.dsk` core. The .cfg is still
-`/data/dos/dosat/<T>.cfg`. What it writes per title -- `<T>.ftd`,
+C: = `/dos/<T>/` (`x86_hostfs.c`), beside the `.dsk` core. The launcher IS
+the .cfg: the core reads `/roms/dos/<T>.dos` as the title's settings and
+nothing else (`/data/dos/dosat/` is the `.dsk` core's); `--cfg-dir DIR`
+writes `DIR/<T>.cfg` into it. What it writes per title -- `<T>.ftd`,
 `<T>.dosset`, `x86page.swp`, `x86xms.swp` -- goes to `/dos/`, so
-`/roms/dos` holds only the launchers (whose content it never reads). The
+`/roms/dos` holds only the launchers. The
 probe cannot create directories, so for
 `--console` launch the `.dos` once first: the core creates a missing
 `/dos/<T>/` (empty C:). A title with subdirectories then gets an

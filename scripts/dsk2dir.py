@@ -7,9 +7,10 @@ root and can be copied onto it as it is.
 
     python3 scripts/dsk2dir.py OUT A.dsk [B.dsk ...] [--cfg-dir DIR]
 
-The launcher's text is the title's .cfg when --cfg-dir has <NAME>.cfg, and a
-comment line otherwise (the core reads cfgs from /data/dos/dosat/ as before;
-the .dos only has to exist for the launcher to list the title).
+The launcher IS the title's .cfg: the folder core reads its settings from
+/roms/dos/<NAME>.dos and from nowhere else (/data/dos/dosat/ is the .dsk
+core's). With --cfg-dir holding <NAME>.cfg that text is written into the
+.dos; otherwise the .dos is one comment line, a title with no settings.
 
 --console pushes each converted title onto the REAL console's card over the
 probe (launcher, then the files). The probe's helper cannot create a

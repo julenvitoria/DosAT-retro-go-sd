@@ -4116,7 +4116,17 @@ X86_ONCE_TEXT static int cfg_read_once(void)
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
         return 0;
     strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
+#if X86_FOLDER
+    /* The folder core's launcher IS the .cfg: /roms/dos/<T>.dos holds the
+       same DOSBox-syntax text, and nothing else is looked at -- the folder
+       core is meant to stand alone, so /data/dos/dosat stays the .dsk
+       core's. An empty .dos is a title with no settings. */
+    strncpy(path, dsk_path, sizeof(path) - 1);
+    path[sizeof(path) - 1] = 0;
+    {
+#else
     if (settings_path(path, sizeof(path), ".cfg", X86_CFG_DIR) == 0) {
+#endif
         /* ONE BYTE MORE than the cap: a file exactly one byte too long is
            reported TOOBIG rather than silently read as the largest legal one. */
         size_t n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
