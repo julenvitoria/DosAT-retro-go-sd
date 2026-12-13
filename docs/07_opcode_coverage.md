@@ -94,9 +94,9 @@ only). That leaves roughly **185 one-byte opcodes believed correct**.
 |---|---|
 | One-byte slots with a handler | **255 / 256** |
 | One-byte slots dispatching to `.exit_loop` | **1 / 256** |
-| Two-byte (0F) slots with a handler | **64 / 256** |
-| Two-byte slots dispatching to `.exit_loop` | **192 / 256** |
-| Implemented slots carrying at least one mechanical warning | **177** |
+| Two-byte (0F) slots with a handler | **66 / 256** |
+| Two-byte slots dispatching to `.exit_loop` | **190 / 256** |
+| Implemented slots carrying at least one mechanical warning | **179** |
 
 Every row below is DERIVED. `status` is `reached` or `.exit_loop`, taken from
 the dispatch table. `mode` is `OP` (dual-emitted) or `OP_AGNOSTIC`, taken from the
@@ -224,7 +224,7 @@ Warning legend:
 | 64 | reached | `.op_seg_fs_64` | AGN | - | no flag macro reachable |
 | 65 | reached | `.op_seg_gs_65` | AGN | - | no flag macro reachable |
 | 66 | reached | `.op_pfx_66` | AGN | - | no flag macro reachable |
-| 67 | reached | `.op_pfx_67` | AGN | - | REVIEW: AGN body mixes width primitives with 34 bare word op(s), no flag macro reachable |
+| 67 | reached | `.op_pfx_67` | AGN | - | REVIEW: AGN body mixes width primitives with 50 bare word op(s), no flag macro reachable |
 | 68 | reached | `.op_push_imm32_68` | dual | - | no flag macro reachable |
 | 69 | reached | `.op_imul_imm32_69` | dual | - | - |
 | 6A | reached | `.op_push_imm8_6A` | dual | - | no flag macro reachable |
@@ -261,9 +261,9 @@ Warning legend:
 | 89 | reached | `.op_mov_ev_gv_89` | dual | ARITH, LOGIC | - |
 | 8A | reached | `.op_mov_gb_eb_8A` | AGN | ARITH, LOGIC | REVIEW: AGN body mixes width primitives with 10 bare word op(s) |
 | 8B | reached | `.op_mov_gv_ev_8B` | dual | ARITH, LOGIC | - |
-| 8C | reached | `.op_mov_Ew_seg_8C` | AGN | - | REVIEW: AGN body mixes width primitives with 18 bare word op(s), no flag macro reachable |
+| 8C | reached | `.op_mov_Ew_seg_8C` | AGN | - | REVIEW: AGN body mixes width primitives with 31 bare word op(s), no flag macro reachable |
 | 8D | reached | `.op_lea_8D` | dual | - | no flag macro reachable |
-| 8E | reached | `.op_mov_seg_Ew_8E` | AGN | - | REVIEW: AGN body mixes width primitives with 17 bare word op(s), no flag macro reachable |
+| 8E | reached | `.op_mov_seg_Ew_8E` | AGN | - | REVIEW: AGN body mixes width primitives with 46 bare word op(s), no flag macro reachable |
 | 8F | reached | `.op_pop_ev_8F` | dual | ARITH, LOGIC | - |
 | 90 | reached | `.op_nop` | AGN | - | no flag macro reachable |
 | 91 | reached | `.op_xchg_eax_r32` | dual | - | no flag macro reachable |
@@ -364,17 +364,17 @@ Warning legend:
 | F0 | reached | `.op_lock_F0` | AGN | - | no flag macro reachable |
 | F1 | reached | `.op_int1_F1` | dual | - | - |
 | F2 | reached | `.op_repne_F2` | AGN | - | REVIEW: no width primitive, 1 bare word op(s), no flag macro reachable |
-| F3 | reached | `.op_rep_F3` | AGN | - | REVIEW: no width primitive, 9 bare word op(s), no flag macro reachable |
-| F4 | reached | `.op_hlt_F4` | AGN | - | REVIEW: no width primitive, 8 bare word op(s), no flag macro reachable |
+| F3 | reached | `.op_rep_F3` | AGN | - | REVIEW: no width primitive, 10 bare word op(s), no flag macro reachable |
+| F4 | reached | `.op_hlt_F4` | AGN | - | REVIEW: no width primitive, 10 bare word op(s), no flag macro reachable |
 | F5 | reached | `.op_cmc_F5` | AGN | - | no flag macro reachable |
-| F6 | reached | `.op_grp3_eb_F6` | AGN | ARITH, LOGIC | REVIEW: AGN body mixes width primitives with 77 bare word op(s) |
+| F6 | reached | `.op_grp3_eb_F6` | AGN | ARITH, LOGIC | REVIEW: AGN body mixes width primitives with 83 bare word op(s) |
 | F7 | reached | `.op_grp3_ev_F7` | dual | ARITH, LOGIC | - |
 | F8 | reached | `.op_clc_F8` | AGN | - | no flag macro reachable |
 | F9 | reached | `.op_stc_F9` | AGN | - | no flag macro reachable |
-| FA | reached | `.op_cli_FA` | AGN | - | REVIEW: AGN body mixes width primitives with 5 bare word op(s), no flag macro reachable |
-| FB | reached | `.op_sti_FB` | AGN | - | REVIEW: AGN body mixes width primitives with 6 bare word op(s), no flag macro reachable |
+| FA | reached | `.op_cli_FA` | AGN | - | REVIEW: AGN body mixes width primitives with 7 bare word op(s), no flag macro reachable |
+| FB | reached | `.op_sti_FB` | AGN | - | REVIEW: AGN body mixes width primitives with 9 bare word op(s), no flag macro reachable |
 | FC | reached | `.op_cld_FC` | AGN | - | no flag macro reachable |
-| FD | reached | `.op_std_FD` | AGN | ARITH, INCDEC, LOGIC | REVIEW: AGN body mixes width primitives with 19 bare word op(s) |
+| FD | reached | `.op_std_FD` | AGN | ARITH, INCDEC, LOGIC | REVIEW: AGN body mixes width primitives with 21 bare word op(s), REVIEW: ModRM decoder called by symbol (ignores 0x67) |
 | FE | reached | `.op_grp4_FE` | AGN | INCDEC | - |
 | FF | reached | `.op_grp5_FF` | dual | INCDEC | - |
 
@@ -393,7 +393,7 @@ Warning legend:
 | 0F 08 | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 0F 09 | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 0F 0A | **`.exit_loop`** | `.exit_loop` | - | - | - |
-| 0F 0B | reached | `.op_hypercall_0F0B` | AGN | - | REVIEW: AGN body mixes width primitives with 63 bare word op(s) |
+| 0F 0B | reached | `.op_hypercall_0F0B` | AGN | - | REVIEW: AGN body mixes width primitives with 75 bare word op(s) |
 | 0F 0C | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 0F 0D | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 0F 0E | **`.exit_loop`** | `.exit_loop` | - | - | - |
@@ -415,9 +415,9 @@ Warning legend:
 | 0F 1E | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 0F 1F | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 0F 20 | reached | `.op_0f_mov_r32_cr_20` | AGN | - | REVIEW: AGN body mixes width primitives with 2 bare word op(s), no flag macro reachable |
-| 0F 21 | **`.exit_loop`** | `.exit_loop` | - | - | - |
+| 0F 21 | reached | `.op_0f_mov_r32_dr_21` | AGN | - | no flag macro reachable |
 | 0F 22 | reached | `.op_0f_mov_cr_r32_22` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
-| 0F 23 | **`.exit_loop`** | `.exit_loop` | - | - | - |
+| 0F 23 | reached | `.op_0f_mov_dr_r32_23` | AGN | - | no flag macro reachable |
 | 0F 24 | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 0F 25 | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 0F 26 | **`.exit_loop`** | `.exit_loop` | - | - | - |

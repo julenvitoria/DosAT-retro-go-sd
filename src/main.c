@@ -1404,6 +1404,12 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
                     freeb = slot - here;
                 if (freeb && freeb < X86_PG_POOL_BYTES(pages))
                     pages = freeb / X86_PG_STRIDE;
+#ifdef X86_POOL_CAP
+                /* MEASUREMENT ONLY: a smaller pool on purpose, to read what a
+                   frame is worth to a title (EXTRA_CFLAGS=-DX86_POOL_CAP=144). */
+                if (pages > X86_POOL_CAP)
+                    pages = X86_POOL_CAP;
+#endif
                 if (pages)
                     raw = (uint8_t *)abi->mem_ctl(
                         GW_MEM_OP_ALLOC, GW_MEM_RAM, 1,
@@ -1612,10 +1618,18 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
     if (!guest_ram)
         printf("DOS: *** RAM_EMU STARVED: guest RAM claim = NULL. The black "
                "screen IS this. Shrink RAM_EMU (nm __CORE_BSS_END__).\n");
+#if X86_NOR_SNAP
     else if (guest_ram_pages_short)
         printf("DOS: *** RAM_EMU SHORT %u frame(s); NOR snapshot disabled. "
                "Shrink RAM_EMU (nm __CORE_BSS_END__).\n",
                (unsigned)guest_ram_pages_short);
+#endif
+    /* Without X86_NOR_SNAP a short pool is only fewer frames for the pager,
+       and that is the line above. It cost nothing measurable: Pinball
+       Illusions in play read 47.8-48.2 fps at 151 frames and 48.4-48.7 with
+       the pool held at 144 (X86_POOL_CAP, console 2026-12-13); WOLF3D read
+       the same at 156 and 157. The "*** SHORT" alarm sent a session after
+       it for nothing. */
     if (!core_dtcm_ok)
         printf("DOS: *** DTCM claim FAILED (core_dtcm_ok=0).\n");
     if (!guest_vram)

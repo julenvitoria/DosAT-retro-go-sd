@@ -706,6 +706,10 @@ free at that claim with the accumulator in, and a 160-frame pool wants **656,640
   unchanged: 160 pages, `guest_ram_pages_short=0`, 659,456 B free.
   **`guest_ram_pages_short` is the counter to read after adding ANY RAM_EMU
   storage** — one frame per 4,104 B comes straight out of the guest.
+  What a frame is WORTH is measured, not assumed: `EXTRA_CFLAGS=-DX86_POOL_CAP=144`
+  holds the pool at 144 frames on purpose. Pinball Illusions in play: 47.8-48.2 fps
+  at 151 frames, 48.4-48.7 at 144 (console, 2026-12-13) -- the shipping trees
+  (151-152 frames since December) are not paging-bound there.
 * **`X86_PROBE_ENTS`** (`Makefile.core`, default 128) is the other lever: 64
   saves exactly the 1,280 B and buys the frame back, at 64 keys against the 60 a
   real title used.
