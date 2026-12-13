@@ -3102,6 +3102,19 @@ static int parse_batch(const char *batpath, char *out, unsigned max,
                 x86_dos_set_cwd(d);
             continue;
         }
+        /* `MD`/`MKDIR` is carried out, not skipped: a title folder copied
+           over the probe (scripts/dsk2dir.py) cannot be given directories
+           any other way -- the probe's helper only writes files. */
+        if ((!strncasecmp(q, "MD", 2) && (q[2] == ' ' || q[2] == '\t')) ||
+            (!strncasecmp(q, "MKDIR", 5) && (q[5] == ' ' || q[5] == '\t'))) {
+            char *d = q + (q[1] == 'D' || q[1] == 'd' ? 2 : 5);
+            while (*d == ' ' || *d == '\t') d++;
+            for (char *c = d; *c; c++)
+                if (*c == '\\') *c = '/';
+            if (*d)
+                (void)f_mkdir(d);
+            continue;
+        }
         /* Skip the rest of the scaffolding; the first real command is it. */
         if (!strncasecmp(q, "REM", 3) || !strncasecmp(q, "ECHO", 4) ||
             !strncasecmp(q, "PROMPT", 6) || !strncasecmp(q, "SET", 3) ||
@@ -3699,6 +3712,16 @@ static void guest_reset(void)
         const char *a = x86_settings_str(X86_STR_ARGS);
         const char *d = x86_settings_str(X86_STR_CWD);
 
+#if X86_FOLDER
+        /* The .cfg names the program, so AUTOEXEC.BAT is not followed -- but
+           its MD lines still are: they are how scripts/dsk2dir.py gives a
+           title folder its directories over the probe. Its CD is undone by
+           the set_cwd below. */
+        {
+            char bp[16], bt[4];
+            (void)parse_batch("AUTOEXEC.BAT", bp, sizeof(bp), bt, sizeof(bt), 0);
+        }
+#endif
         /* find_startup_program() would otherwise set the CWD itself, so the
            .cfg's has to be installed instead of it, not before it. */
         x86_dos_set_cwd(d);

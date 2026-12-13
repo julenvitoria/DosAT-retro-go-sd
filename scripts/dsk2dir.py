@@ -14,8 +14,9 @@ the .dos only has to exist for the launcher to list the title).
 --console pushes each converted title onto the REAL console's card over the
 probe (launcher, then the files). The probe's helper cannot create a
 directory, so /dos/<NAME>/ must already exist: launch the title's .dos once
-with the folder core (dosatc.bin), which creates it. Titles with
-subdirectories are refused there for the same reason.
+with the folder core (dosatc.bin), which creates it. A title with
+subdirectories gets an AUTOEXEC.BAT of MD lines first (the core carries MD
+out); launch it once more and run --console again to push the files.
 
 A partitioned image (a hard disk, C:) is read from its first partition; a
 floppy image from sector 0. Needs mtools (mcopy). Names are kept as they are
@@ -79,24 +80,58 @@ def convert(dsk, out, cfg_dir=None):
     return name
 
 
+def remote_dirs_exist(g, name, dirs):
+    for d in dirs:
+        parent, leaf = os.path.split(d)
+        rp = f"/dos/{name}" + (f"/{parent.replace(os.sep, '/')}" if parent else "")
+        try:
+            listing = g.sd_list_dir(rp).split()
+        except Exception:
+            return False
+        if leaf + "/" not in listing:
+            return False
+    return True
+
+
 def push_console(out, names):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from console_play import sd
     b, g = sd()
     try:
+        try:
+            present = g.sd_list_dir("/dos").split()
+        except Exception:
+            present = []
         for name in names:
             src = os.path.join(out, "dos", name)
-            if any(os.path.isdir(os.path.join(src, x)) for x in os.listdir(src)):
-                print(f"{name}: has subdirectories, not pushed (copy it by hand)")
-                continue
             launcher = os.path.join(out, "roms", "dos", name + ".dos")
             with open(launcher, "rb") as f:
                 g.sd_write_file(f"/roms/dos/{name}.dos", f.read())
-            for x in sorted(os.listdir(src)):
-                with open(os.path.join(src, x), "rb") as f:
-                    data = f.read()
-                print(f"  /dos/{name}/{x} ({len(data) // 1024} KB)", flush=True)
-                g.sd_write_file(f"/dos/{name}/{x}", data)
+            if name + "/" not in present:
+                print(f"{name}: /dos/{name}/ does not exist yet: launch {name}.dos once")
+                continue
+            dirs = sorted(os.path.relpath(d, src) for d, _, _ in os.walk(src)
+                          if d != src)
+            if dirs and not remote_dirs_exist(g, name, dirs):
+                # The core carries out MD in AUTOEXEC.BAT (src/main.c,
+                # parse_batch): one launch of this makes the directories.
+                bat = "".join(f"MD {d.replace(os.sep, chr(92))}\r\n" for d in dirs)
+                try:
+                    g.sd_write_file(f"/dos/{name}/AUTOEXEC.BAT", bat.encode())
+                except Exception:
+                    print(f"{name}: /dos/{name}/ does not exist: launch {name}.dos once")
+                    continue
+                print(f"{name}: needs {len(dirs)} directories: launch {name}.dos "
+                      f"once more, then run this again")
+                continue
+            for d, _, fs in os.walk(src):
+                rel = os.path.relpath(d, src).replace(os.sep, "/")
+                rdir = f"/dos/{name}" + ("" if rel == "." else "/" + rel)
+                for x in sorted(fs):
+                    with open(os.path.join(d, x), "rb") as f:
+                        data = f.read()
+                    print(f"  {rdir}/{x} ({len(data) // 1024} KB)", flush=True)
+                    g.sd_write_file(f"{rdir}/{x}", data)
             print(f"{name}: pushed")
     finally:
         b.reset_and_halt()

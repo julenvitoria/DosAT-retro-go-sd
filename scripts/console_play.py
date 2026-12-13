@@ -18,6 +18,7 @@ masked tiles black; Dark Forces "loading for three minutes" was sitting at
     console_play.py sweep ELF A.dsk B.dsk  # launch each, rate it, capture it
     console_play.py panel ELF out.png      # what the panel scans, game OR menu
     console_play.py status                 # /CONFIG vs the saved original, off.sav
+    console_play.py boot ROM ELF [--follow N]  # time the launch, then the guest's start
     console_play.py offsav                 # copy /data/off.sav here, then remove it
     console_play.py restore-config         # LAST: put the owner's /CONFIG back
 
@@ -166,9 +167,80 @@ def cmd_launch(a):
                   f"it as {os.path.basename(keep)} (run save-config at the "
                   f"start of a session so the original is the owner's)")
     shutil.copy(ORIG, BACKUP)       # --restore-config must give back the owner's
+    if getattr(a, "boot_elf", None):
+        return
     reset()
     import time
     time.sleep(a.wait)
+
+
+def cmd_boot(a):
+    """Launch like `launch`, but time the boot from the reset: when the core
+    says core_ready and when the guest runs its first instruction. Polls
+    memory with the target RUNNING (no halts), except with --pc, which halts
+    once per sample to name where the time goes."""
+    import time
+    a.boot_elf = a.elf
+    if not os.path.exists(a.elf):
+        sys.exit(f"{a.elf}: no such ELF")
+    cmd_launch(a)
+    nm = subprocess.run(["arm-none-eabi-nm", a.elf], capture_output=True,
+                        text=True).stdout.split()
+    addr = {nm[i + 2]: int(nm[i], 16) for i in range(0, len(nm) - 2)
+            if nm[i + 2] in ("core_ready", "guest_insns_total",
+                             "x86_dos_file_calls", "frames_rendered",
+                             *[w for w in a.show.split(",") if w])}
+    if "core_ready" not in addr or "guest_insns_total" not in addr:
+        sys.exit(f"{a.elf}: no core_ready/guest_insns_total symbols")
+    from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
+    b = OpenOCDBackend()
+    b.open()
+    try:
+        b.reset_and_halt()
+        for v in addr.values():      # RAM survives a reset: last run's values
+            b.write_uint32(v, 0)
+        b.resume()
+        t0 = time.monotonic()
+        ready = None
+        last_pc = 0.0
+        while time.monotonic() - t0 < a.timeout:
+            t = time.monotonic() - t0
+            r = b.read_uint32(addr["core_ready"])
+            n = b.read_uint32(addr["guest_insns_total"])
+            if r and ready is None:
+                ready = t
+                print(f"core_ready    at {t:5.2f} s")
+            if n:
+                print(f"first guest insns at {t:5.2f} s ({n})")
+                break
+            if a.pc and t - last_pc >= a.pc:
+                last_pc = t
+                b.halt()
+                pc = b.read_register("pc")
+                lr = b.read_register("lr")
+                b.resume()
+                print(f"  t {t:5.2f} s  pc {pc:#010x}  lr {lr:#010x}")
+            time.sleep(0.05)
+        else:
+            print(f"no guest instruction in {a.timeout} s (core_ready {ready})")
+        # --follow: the guest's own start (its file loading), sampled with
+        # the target running: millions of instructions and INT 21h file calls.
+        t_end = time.monotonic() + a.follow
+        while time.monotonic() < t_end:
+            time.sleep(0.5)
+            t = time.monotonic() - t0
+            v = {k: b.read_uint32(addr[k]) for k in addr if k != "core_ready"}
+            where = ""
+            if a.pc:
+                b.halt()
+                where = f"  pc {b.read_register('pc'):#010x} lr {b.read_register('lr'):#010x}"
+                b.resume()
+            print(f"  t {t:5.1f} s  insns {v['guest_insns_total'] / 1e6:7.1f}M"
+                  f"  file calls {v.get('x86_dos_file_calls', 0):6d}"
+                  f"  frames {v.get('frames_rendered', 0):5d}{where}"
+                  + "".join(f"  {w} {v[w]}" for w in a.show.split(",") if w in v))
+    finally:
+        b.close()
 
 
 def shot(elf, out):
@@ -504,6 +576,20 @@ def main():
                         "dimmest -- same reason as --volume; captures read "
                         "the core's frame, not the panel)")
     p.set_defaults(fn=cmd_launch)
+    p = sub.add_parser("boot")
+    p.add_argument("rom")
+    p.add_argument("elf", help="the core's ELF, for core_ready/guest_insns_total")
+    p.add_argument("--timeout", type=float, default=60)
+    p.add_argument("--follow", type=float, default=0,
+                   help="keep sampling the guest N s after it starts")
+    p.add_argument("--show", default="",
+                   help="more core counters to print while following, a,b,c")
+    p.add_argument("--pc", type=float, default=0,
+                   help="also halt every N s and print PC/LR (perturbs a little)")
+    p.add_argument("--oc", type=int, default=0)
+    p.add_argument("--volume", type=int, default=0)
+    p.add_argument("--backlight", type=int, default=0)
+    p.set_defaults(fn=cmd_boot)
     p = sub.add_parser("shot")
     p.add_argument("elf")
     p.add_argument("out")

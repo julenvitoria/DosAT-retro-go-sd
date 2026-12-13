@@ -1884,7 +1884,10 @@ carpetas", modules in `/cores/dosatc/`): it launches `/roms/dos/<T>.dos` with
 C: = `/dos/<T>/` (`x86_hostfs.c`), beside the `.dsk` core. The .cfg is still
 `/data/dos/dosat/<T>.cfg`. The probe cannot create directories, so for
 `--console` launch the `.dos` once first: the core creates a missing
-`/dos/<T>/` (empty C:). Titles with subdirectories go by hand.
+`/dos/<T>/` (empty C:). A title with subdirectories then gets an
+AUTOEXEC.BAT of `MD` lines (the core carries `MD` out, also when the .cfg's
+`[autoexec]` names the program): launch it once more and run `--console`
+again. Anything already in `/dos/<T>/` is overwritten file by file.
 
 ### `sdcard.py` — compose the SD card
 
@@ -3098,6 +3101,9 @@ python3 scripts/console_play.py panel build/core/dos_core.elf build/artifacts/p.
         # what L1CFBAR really points at: L8 through the core's palette, or
         # RGB565 (the launcher). No reset, no wait for the core to draw
 python3 scripts/console_play.py status      # /CONFIG vs the saved original, preselect, off.sav
+python3 scripts/console_play.py boot DOOM.dos ELF [--follow 20] [--pc 1] [--show a,b]
+                                            # time reset -> core_ready -> first guest insn,
+                                            # then follow the guest's own start (no halts)
 python3 scripts/console_play.py offsav      # copy /data/off.sav to build/run/console_play/
                                             # off.sav.<timestamp>, then remove it
 python3 scripts/console_play.py restore-config       # LAST: verified byte for byte
