@@ -146,6 +146,18 @@ X86_UC_BSS(ss_dtcm_lo) static uint32_t ss_dtcm_lo;
 static void ss_init(uint8_t load_state, int8_t save_slot);
 static void ss_frame(void);
 static char dsk_path[128];   /* /roms/dos/<name>: 256 -> 128 (2026-11-03, RAM_EMU) */
+/* Where this title's SIDE files go -- the .ftd, the .dosset, x86page.swp,
+   x86xms.swp, the NOR snapshot placeholder -- named as if the image sat
+   there. The .dsk core keeps them beside the image (/roms/dos); the folder
+   core puts them in /dos/ beside the title folders (/dos/DOOM.ftd), so
+   /roms/dos holds only the .dos launchers and nothing collides with the
+   .dsk core's DOOM.ftd. Set at the mount. */
+#if X86_FOLDER
+static char side_path[64];
+#define SIDE_PATH side_path
+#else
+#define SIDE_PATH dsk_path
+#endif
 volatile uint32_t dsk_mounted = 0;
 volatile uint32_t dsk_exec_rc = 0xFFFFFFFF;
 volatile uint32_t dsk_startup_ok = 0;
@@ -2310,12 +2322,12 @@ static int pgf_open_file(void)
     pgf_ready = 0;
     /* The shared handle must go before this truncates the file under it. */
     pgf_close_file();
-    if (!dsk_path[0]) { pgf_result = PGF_NO_PATH; return -1; }
-    for (size_t i = 0; dsk_path[i]; i++)
-        if (dsk_path[i] == '/')
+    if (!SIDE_PATH[0]) { pgf_result = PGF_NO_PATH; return -1; }
+    for (size_t i = 0; SIDE_PATH[i]; i++)
+        if (SIDE_PATH[i] == '/')
             dir = i + 1;
     if (dir + 13 >= sizeof(pgf_path)) { pgf_result = PGF_NO_PATH; return -1; }
-    memcpy(pgf_path, dsk_path, dir);
+    memcpy(pgf_path, SIDE_PATH, dir);
     strcpy(pgf_path + dir, "x86page.swp");
 
     /* "wb" creates it and truncates whatever was there. Zero length is the
@@ -2324,7 +2336,7 @@ static int pgf_open_file(void)
     FILE *f = abi->fopen(pgf_path, "wb");
     if (!f) { pgf_result = PGF_NO_CREATE; return -1; }
     abi->fclose(f);
-    memcpy(xms_path, dsk_path, dir);
+    memcpy(xms_path, SIDE_PATH, dir);
     strcpy(xms_path + dir, "x86xms.swp");
     f = abi->fopen(xms_path, "wb");
     if (!f) { pgf_result = PGF_NO_CREATE; return -1; }
@@ -2675,14 +2687,12 @@ X86_UC_TEXT(ft_key) static void ft_key(char *k, unsigned cap, uint32_t id)
 X86_UC_TEXT(ft_dir_path) static void ft_dir_path(char *p)
 {
     unsigned i, dot = 0;
-    for (i = 0; dsk_path[i]; i++) {
-        p[i] = dsk_path[i];
-        if (dsk_path[i] == '.') dot = i;
-        else if (dsk_path[i] == '/') dot = 0;
+    for (i = 0; SIDE_PATH[i]; i++) {
+        p[i] = SIDE_PATH[i];
+        if (SIDE_PATH[i] == '.') dot = i;
+        else if (SIDE_PATH[i] == '/') dot = 0;
     }
-    /* The folder core keeps the extension (DOOM.dos.ftd): DOOM.dsk's list
-       sits beside it under the same stem and belongs to the other core. */
-    if (!dot || X86_FOLDER) dot = i;
+    if (!dot) dot = i;
     memcpy(p + dot, ".ftd", 5);
 }
 
@@ -3306,6 +3316,7 @@ static int mount_guest_disk(void)
         char root[48] = "/dos/";
         const char *b = strrchr(dsk_path, '/');
         b = b ? b + 1 : dsk_path;
+        const char *b0 = b;
         unsigned n = 5;
         while (*b && *b != '.' && n < sizeof(root) - 1)
             root[n++] = *b++;
@@ -3316,6 +3327,8 @@ static int mount_guest_disk(void)
         if (hostio_stat(root, NULL) != 2)
             hostio_mkdir(root);
         x86_hostfs_set_root(root);
+        /* Side files beside the folder: /dos/DOOM.dos -> /dos/DOOM.ftd. */
+        snprintf(side_path, sizeof(side_path), "/dos/%s", b0);
     }
 #else
     x86_disk_set_reader(sd_sector_read, dsk_path, ACTIVE_FILE->size);
@@ -3988,15 +4001,16 @@ X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const
                                                     const char *cfg_dir)
 {
     size_t n = 0, cut, dir = 0;
+    const char *src = cfg_dir ? dsk_path : SIDE_PATH;
 
-    if (!dsk_path[0])
+    if (!src[0])
         return -1;
-    while (dsk_path[n])
+    while (src[n])
         n++;
     cut = n;
     for (size_t i = n; i > 0; i--) {
-        if (dsk_path[i - 1] == '/') { dir = i; break; }
-        if (dsk_path[i - 1] == '.' && cut == n) cut = i - 1;
+        if (src[i - 1] == '/') { dir = i; break; }
+        if (src[i - 1] == '.' && cut == n) cut = i - 1;
     }
     {
         /* The .cfg lives in `cfg_dir` (X86_CFG_DIR, /data/dos/dosat/), out of
@@ -4004,7 +4018,7 @@ X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const
            XTulator core's /data/dos/dosxt/ so each core keeps its own .cfg
            for the same image.
            The .dosset the menu writes stays beside the image (cfg_dir NULL). */
-        const char *pre = cfg_dir ? cfg_dir : dsk_path;
+        const char *pre = cfg_dir ? cfg_dir : src;
         size_t pl = cfg_dir ? strlen(cfg_dir) : dir;
         size_t sl = 0;
         while (suffix[sl])
@@ -4014,7 +4028,7 @@ X86_UC_TEXT(settings_path) static int settings_path(char *out, size_t cap, const
         memcpy(out, pre, pl);
         if (cfg_dir)
             out[pl++] = '/';
-        memcpy(out + pl, dsk_path + dir, cut - dir);
+        memcpy(out + pl, src + dir, cut - dir);
         memcpy(out + pl + (cut - dir), suffix, sl + 1);
     }
     return 0;
@@ -4795,18 +4809,18 @@ static void nor_snapshot_run(void)
 
     if (x86_nor_attached)  { nor_snap_result = NOR_SNAP_ALREADY;  return; }
     if (!guest_ram)        { nor_snap_result = NOR_SNAP_NO_RAM;   return; }
-    if (!dsk_path[0])      { nor_snap_result = NOR_SNAP_NO_PATH;  return; }
+    if (!SIDE_PATH[0])     { nor_snap_result = NOR_SNAP_NO_PATH;  return; }
 
     /* Next to the .dsk: that directory demonstrably exists and is writable
        (the disk write-back path opens the image there "r+b"). The name carries
        the millisecond tick so no two snapshots in a session can collide, which
        is what keeps the ROM cache from serving a hit. */
     size_t dir = 0;
-    for (size_t i = 0; dsk_path[i]; i++)
-        if (dsk_path[i] == '/')
+    for (size_t i = 0; SIDE_PATH[i]; i++)
+        if (SIDE_PATH[i] == '/')
             dir = i + 1;
     if (dir + 24 >= sizeof(nor_snap_path)) { nor_snap_result = NOR_SNAP_NO_PATH; return; }
-    memcpy(nor_snap_path, dsk_path, dir);
+    memcpy(nor_snap_path, SIDE_PATH, dir);
     {
         static const char hex[] = "0123456789ABCDEF";
         uint32_t tag = abi->HAL_GetTick();
