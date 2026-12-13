@@ -24,9 +24,11 @@
 /* The calls this module answers, as runs of AH (one 4-byte key a run);
    scripts/mod_pack.py builds the core's table from these lines. A run names
    only what is here: a wider one would load the module for nothing. */
+X86_MOD_KEY_RANGE(0x21, 0x03, 0x05)
 X86_MOD_KEY(0x21, 0x0A, ANY)
 X86_MOD_KEY(0x21, 0x18, ANY)
 X86_MOD_KEY_RANGE(0x21, 0x1B, 0x20)
+X86_MOD_KEY(0x21, 0x26, ANY)
 X86_MOD_KEY(0x21, 0x2B, ANY)
 X86_MOD_KEY_RANGE(0x21, 0x2D, 0x2E)
 X86_MOD_KEY(0x21, 0x32, ANY)
@@ -265,6 +267,34 @@ static int dos21_ioctl(unsigned al)
     }
 }
 
+/* AH=26h: a new PSP at DX, as DOSBox-X builds one (DOS_NewPSP): a fresh
+   header sized like the caller's, the caller's 20 handles and command tail.
+   The current PSP does not change. */
+static void dos_new_psp(uint16_t seg)
+{
+    uint16_t cur = x86_dos_psp_seg;
+    uint8_t q[256], p[256];
+    uint8_t ivt[12];
+    (void)x86_guest_copy_out(q, (uint32_t)cur << 4, 256);
+    (void)x86_guest_copy_out(ivt, 0x22u * 4u, 12);  /* INT 22h, 23h, 24h */
+    uint16_t top = (uint16_t)(seg + (uint16_t)((q[2] | (q[3] << 8)) - cur));
+    memset(p, 0, sizeof p);
+    p[0x00] = 0xCD; p[0x01] = 0x20;             /* INT 20h */
+    p[0x02] = (uint8_t)top; p[0x03] = (uint8_t)(top >> 8);
+    p[0x05] = 0x9A;                             /* CP/M far call */
+    memcpy(p + 0x06, q + 0x06, 4);
+    memcpy(p + 0x0A, ivt, 12);
+    p[0x16] = (uint8_t)cur; p[0x17] = (uint8_t)(cur >> 8);
+    memcpy(p + 0x18, q + 0x18, 20);             /* the caller's handles */
+    p[0x32] = 20;
+    p[0x34] = 0x18; p[0x36] = (uint8_t)seg; p[0x37] = (uint8_t)(seg >> 8);
+    memset(p + 0x38, 0xFF, 4);                  /* no previous PSP */
+    p[0x40] = 0x05;                             /* DOS 5.0 */
+    p[0x50] = 0xCD; p[0x51] = 0x21; p[0x52] = 0xCB;
+    memcpy(p + 0x80, q + 0x80, 128);            /* and its command tail */
+    (void)x86_guest_copy_in((uint32_t)seg << 4, p, 256);
+}
+
 X86_MOD_ENTRY int dos21_entry(unsigned vec, unsigned func, unsigned al)
 {
     uint32_t *r = cpu_state_ptr->regs;
@@ -484,6 +514,14 @@ X86_MOD_ENTRY int dos21_entry(unsigned vec, unsigned func, unsigned al)
         x86_set_bx(0);
         return 1;
     }
+    case 0x03:                                  /* AUX in, AUX out, printer out */
+    case 0x04:
+    case 0x05:
+        return 1;                               /* no port: DOSBox-X does nothing */
+    case 0x26:                                  /* create a new PSP at DX */
+        dos_new_psp(dx);
+        x86_set_al(0xF0);                       /* "AL destroyed" */
+        return 1;
     case 0x18: case 0x1D: case 0x1E: case 0x20: /* CP/M null functions */
     case 0x61: case 0x6B:                       /* reserved / null */
         x86_set_al(0);                          /* DOSBox-X: AL=0, nothing else */

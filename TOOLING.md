@@ -1090,10 +1090,13 @@ python3 tests/test_mod_retrogo.py # tier 2: DOS21.BIN read off the gwemu SD
 
 Rare DOS/BIOS functions live in `mods/*.c`, not in the core, and load from
 the card the first time a guest calls one (design: `x86_mod.h`). Today:
-DOS21 (INT 21h/IOCTL, DOSBox-X audit), FCB (the CP/M file calls), EMS40
-(EMS 4.0 51h-54h, 58h, 59h), VBIOS (INT 10h 0Dh, 101Bh), MOUSE2 (INT 33h
+DOS21 (INT 21h/IOCTL, DOSBox-X audit, incl. 03h-05h and 26h), FCB (the
+CP/M file calls, incl. the 17h rename), EMS40 (EMS 4.0 51h-54h, 58h, 59h),
+VBIOS (INT 10h 0Dh, 101Bh, 1Ch video state), MOUSE2 (INT 33h
 11h, 16h/17h, 1Ah-20h, 22h/23h, 25h-27h, 2Ah, 31h), MUX (INT 2Fh 1680h,
-4A01h/4A02h), SYS15 (INT 15h 84h, 8Ah, 4Fh). The key table is core rodata,
+4A01h/4A02h), SYS15 (INT 15h 84h, 8Ah, 4Fh). All of them share the 8,208 B
+slot at once and fill 8,200 B of it (2026-12-13): the next module growth
+needs a bigger slot, i.e. a pager frame less once a module loads. The key table is core rodata,
 4 bytes a key: every key costs the guest that, so a run of functions is ONE
 key, `X86_MOD_KEY_RANGE(v, ah_lo, ah_hi)` (every AL of those AH). A range
 names only what the module answers: one that caught a probe the module

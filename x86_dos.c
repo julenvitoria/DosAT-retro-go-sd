@@ -3766,6 +3766,7 @@ void x86_dos_fcb_path(const uint8_t *fcb, char *out, unsigned max)
     __attribute__((alias("fcb_path")));
 extern char     x86_dos_cwd[48] __attribute__((alias("dos_cwd")));
 extern uint16_t x86_dos_fcb_slots __attribute__((alias("dos_fcb_slots")));
+extern uint16_t x86_dos_psp_seg __attribute__((alias("psp_seg")));
 int  x86_dos_con_getc(uint8_t *ch) __attribute__((alias("con_getc")));
 extern uint8_t  x86_dos_con_pending __attribute__((alias("con_pending")));
 extern uint16_t x86_dos_ext_err __attribute__((alias("dos_ext_err")));

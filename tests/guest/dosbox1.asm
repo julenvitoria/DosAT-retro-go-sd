@@ -370,6 +370,78 @@ start:
         CALLR                           ; CF=1, AX=1
         mov ah, 0x3E
         int 0x21
+        ; ---- the small batch: 05h, 26h, FCB rename 17h, INT 10h 1Ch -----
+        mov ax, 0x0577
+        mov dl, 'x'
+        int 0x21
+        CALLR                           ; printer out: nothing, AX kept
+        mov dx, 0x0500
+        mov ah, 0x26
+        int 0x21
+        CALLR                           ; AL=F0h
+        mov ax, [0x5000]
+        PUTW ax                         ; INT 20h
+        mov ax, [0x5050]
+        PUTW ax                         ; INT 21h
+        mov ax, [0x5032]
+        PUTW ax                         ; 20 handles
+        mov ax, [0x5016]
+        PUTW ax                         ; parent = the current PSP
+        mov ah, 0x62
+        int 0x21
+        PUTW bx                         ; which AH=62h still reports
+        mov dx, fcb_ren
+        DOS 0x17
+        CALLR                           ; TES?.INI -> REN.*: AL=0
+        mov dx, s_ren
+        mov ax, 0x3D00
+        int 0x21
+        CALLR                           ; REN.INI opens
+        mov bx, ax
+        mov ah, 0x3E
+        int 0x21
+        mov dx, fcb_ren
+        DOS 0x17
+        CALLR                           ; nothing left to match: AL=FFh
+        mov ax, 0x1C00
+        mov cx, 7
+        int 0x10
+        CALLR                           ; AL=1Ch
+        PUTW bx                         ; 15 blocks of 64
+        mov ax, 0x1C01
+        mov cx, 6
+        mov bx, BUF+0x200
+        int 0x10
+        CALLR                           ; AL=1Ch
+        mov dx, 0x3C8                   ; overwrite DAC entry 1
+        mov al, 1
+        out dx, al
+        inc dx
+        mov al, 0x11
+        out dx, al
+        mov al, 0x22
+        out dx, al
+        mov al, 0x33
+        out dx, al
+        mov ax, 0x1C02
+        mov cx, 6
+        mov bx, BUF+0x200
+        int 0x10
+        CALLR                           ; AL=1Ch
+        mov al, [BUF+0x221]
+        mov ah, [0x449]
+        PUTW ax                         ; saved video mode, live video mode
+        mov ax, [BUF+0x260]
+        PUTW ax                         ; saved DAC 1, red and green
+        mov dx, 0x3C7
+        mov al, 1
+        out dx, al
+        mov dx, 0x3C9
+        in al, dx
+        mov ah, al
+        in al, dx
+        xchg al, ah
+        PUTW ax                         ; DAC 1 after the restore
         hlt
 
 rp      dw RES
@@ -379,4 +451,8 @@ s_made  db "MADE.DAT", 0
 s_none  db "NONE.DAT", 0
 s_canon db "test.ini", 0
 s_tmp   db "\", 0
-        times 16 db 0
+        times 16 db 0           ; AH=5Ah appends the name here
+s_ren   db "REN.INI", 0
+fcb_ren db 0, "TES?    INI", 0, 0, 0, 0, 0
+        db "REN     *  "
+        times 24 db 0

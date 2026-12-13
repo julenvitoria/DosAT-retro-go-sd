@@ -128,21 +128,21 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
 - **VCPI (EMS `DEh`)**: el protocolo de los extensores de DOS que conviven con
   EMS. Va ligado al modo protegido y a la paginación 386, que está aparcada
   para el final.
-- **Guardar y restaurar el estado de vídeo (INT 10h `1Ch`)**.
 
 ## Apartadas: no hacen falta en juegos
 
 - Japonés y PC-98: INT 10h `50h`-`52h`, `82h`-`88h`, `DBh`; INT 16h `50h`,
   `51h`, `55h`, `DBh`; EMS `70h`; INT 21h `63h`.
 - Extensiones privadas de DOSBox-X: INT 10h `F0h`-`FFh`; INT 16h `F0h`-`F6h`.
-- Red e impresora: INT 21h `03h`-`05h`, `5Dh`-`5Fh`, `61h`, `64h`; INT 2Fh
+- Red e impresora: INT 21h `5Dh`-`5Fh`, `61h`, `64h`; INT 2Fh
   `B8xxh`.
 - Windows 95 y nombres largos: INT 21h `71h`, `73h`; INT 2Fh `16xxh`, `17xxh`.
-- CP/M y FCB obsoletas: INT 21h `17h` (renombrar con FCB, quizá alguna
-  antigua), `18h`, `1Dh`, `1Eh`, `20h`, `6Bh`, `6Dh`-`6Fh`.
+- CP/M y FCB obsoletas: INT 21h `6Dh`-`6Fh`.
 - PCjr/Tandy y PCI: INT 1Ah `80h`-`85h`, `B1h`.
-- APM, ratón PS/2 por la BIOS, lápiz óptico: INT 15h `53h`, `C2h`; INT 10h
-  `04h`; ratón `0Dh`/`0Eh`.
+- APM, ratón PS/2 por la BIOS, lápiz óptico: INT 15h `53h`, `C2h`, `C4h`;
+  INT 10h `04h`; ratón `0Dh`/`0Eh`. La `C2h` y la `C4h` ya reciben la
+  respuesta por defecto del núcleo, «no soportada» (CF=1, AH=86h), que es
+  lo que da DOSBox-X sin ratón PS/2.
 
 ## Cómo implementarlas
 
@@ -192,8 +192,20 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
     que no atiende (el de VCPI de DOS4GW, INT 67h DEh; el de VESA), y la
     primera carga quita al juego los 2 marcos del hueco. Los rangos nombran
     solo lo que el módulo contesta. La tabla bajó de 63 claves a 35.
+- Lote pequeño (2026-12-13), traducido de DOSBox-X:
+  - `DOS21`: INT 21h `03h`-`05h` (puerto serie e impresora: no hay, no se
+    hace nada) y `26h` (crear PSP en DX con el tamaño, los handles y la
+    línea de órdenes del actual; el PSP actual no cambia).
+  - `FCB`: `17h`, renombrar con FCB, con comodines en el nombre viejo y en
+    el nuevo (`TES?.INI` a `REN.*`), todos los ficheros que casen.
+  - `VBIOS`: INT 10h `1Ch`, tamaño, guardar y restaurar el estado de vídeo
+    (registros VGA, datos de la BIOS y DAC, con el formato de DOSBox-X). Los
+    cuatro latches de planos no se guardan: el núcleo guarda un puntero, no
+    sus bytes.
+  - Con esto INT 21h queda en 103 de 116.
 - Todos caben a la vez en un hueco fijo de 8.208 B al final de RAM_EMU
-  (4.896 B ocupados): cada uno se enlaza en su propia posición, así que un
+  (8.200 B ocupados tras el lote pequeño; el siguiente módulo que crezca
+  obligará a ampliar el hueco): cada uno se enlaza en su propia posición, así que un
   juego que alterne dos módulos los lee de la SD una sola vez. Mientras no
   hace falta ninguno, el hueco son 2 páginas más para el juego.
 - Resultado: el juego vuelve a tener 153 marcos, los mismos que antes de la

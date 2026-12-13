@@ -1,5 +1,5 @@
 /*
- * MODULE FCB: the CP/M-style file calls (INT 21h 0Fh/10h, 13h-16h, 21h-24h,
+ * MODULE FCB: the CP/M-style file calls (INT 21h 0Fh/10h, 13h-17h, 21h-24h,
  * 27h/28h). Only titles from the early 1980s and some loaders use them, so they
  * live on the card as /cores/dosat/FCB.BIN and load on the first such call
  * (x86_mod.h). FindFirst/FindNext by FCB (11h/12h) stay in the core: they
@@ -17,7 +17,7 @@
 #include "lib/FatFs/ff.h"
 
 X86_MOD_KEY_RANGE(0x21, 0x0F, 0x10)
-X86_MOD_KEY_RANGE(0x21, 0x13, 0x16)
+X86_MOD_KEY_RANGE(0x21, 0x13, 0x17)
 X86_MOD_KEY_RANGE(0x21, 0x21, 0x24)
 X86_MOD_KEY_RANGE(0x21, 0x27, 0x28)
 
@@ -159,6 +159,39 @@ static uint8_t fcb_xfer(FIL *f, uint8_t *fcb, uint32_t rec, uint32_t count,
 
 /* The INT 21h side: one place that loads the FCB at DS:DX, runs the call and
    stores the FCB back. Returns -1 for a function this does not handle. */
+/* "NAME.EXT" (FatFs, no LFN: already the 8.3 name) -> the 11-byte FCB field. */
+static void fcb_name11(const char *fn, uint8_t *out)
+{
+    unsigned i = 0;
+    memset(out, ' ', 11);
+    while (*fn && *fn != '.' && i < 8) out[i++] = (uint8_t)*fn++;
+    while (*fn && *fn != '.') fn++;
+    if (*fn == '.') fn++;
+    for (i = 8; *fn && i < 11; i++) out[i] = (uint8_t)*fn++;
+}
+
+/* One FCB name field against a pattern: '?' any one byte, '*' the rest of the
+   field (name or extension), as DOSBox-X expands them. With `fill`, the
+   pattern is a TARGET: write into `pat` what each wildcard stands for. */
+static int fcb_wild(uint8_t *pat, const uint8_t *name, int fill)
+{
+    for (unsigned i = 0; i < 11; i++) {
+        uint8_t c = pat[i];
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (c == '*') {
+            unsigned end = i < 8 ? 8 : 11;
+            for (; i < end; i++)
+                if (fill) pat[i] = name[i];
+            i--;
+            continue;
+        }
+        if (c == '?') { if (fill) pat[i] = name[i]; continue; }
+        if (fill) pat[i] = c;
+        else if (c != name[i]) return 0;
+    }
+    return 1;
+}
+
 X86_MOD_ENTRY int fcb_entry(unsigned vec, unsigned ah, unsigned al_in)
 {
     const uint8_t func = (uint8_t)ah;
@@ -217,6 +250,39 @@ X86_MOD_ENTRY int fcb_entry(unsigned vec, unsigned ah, unsigned al_in)
         uint32_t rec = fcb_current(fcb);
         al = fcb_xfer(f, fcb, rec, 1, func == 0x15, &moved);
         fcb_set_current(fcb, rec + moved);
+        break;
+    }
+    case 0x17: {                                /* rename: old at 01h, new at 11h */
+        /* Every file in the directory the old name (wildcards and all)
+           matches, renamed to the new one with its wildcards filled from the
+           match -- DOSBox-X's DOS_FCBRenameFile. AL=FFh if none or a rename
+           fails. Capped, since a new name can match the pattern again. */
+        DIR d;
+        FILINFO fno;
+        uint8_t tmp[37], m[11];
+        char from[64], to[64];
+        unsigned done = 0;
+        al = 0xFF;
+        if (f_opendir(&d, x86_dos_cwd) != FR_OK)
+            break;
+        memcpy(tmp, fcb, sizeof tmp);
+        while (done < 64u && f_readdir(&d, &fno) == FR_OK && fno.fname[0]) {
+            if (fno.fattrib & AM_DIR)
+                continue;
+            fcb_name11(fno.fname, m);
+            if (!fcb_wild(fcb + 1, m, 0))
+                continue;
+            memcpy(tmp + 1, m, 11);
+            x86_dos_fcb_path(tmp, from, sizeof from);
+            memcpy(tmp + 1, fcb + 0x11, 11);
+            fcb_wild(tmp + 1, m, 1);
+            x86_dos_fcb_path(tmp, to, sizeof to);
+            x86_dos_log_path(from);
+            if (f_rename(from, to) != FR_OK) { al = 0xFF; break; }
+            al = 0;
+            done++;
+        }
+        f_closedir(&d);
         break;
     }
     case 0x21:                                  /* random read  */

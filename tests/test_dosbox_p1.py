@@ -59,6 +59,11 @@ RESULTS = [
     "440D ax", "440D fl", "440D type", "440D bps",
     "4411y ax", "4411y fl", "4411n ax", "4411n fl", "440DA ax", "440DA fl",
     "4402 ax", "4402 fl",
+    "21h05 ax", "21h05 fl", "psp ax", "psp fl", "psp int20", "psp int21",
+    "psp files", "psp parent", "62 bx", "fcbren ax", "fcbren fl",
+    "fcbren open ax", "fcbren open fl", "fcbren2 ax", "fcbren2 fl",
+    "vs size ax", "vs size fl", "vs size bx", "vs save ax", "vs save fl",
+    "vs rest ax", "vs rest fl", "vs bda", "vs saved", "vs back",
 ]
 
 
@@ -202,6 +207,22 @@ def main(args):
                   ("440D", 0), ("4411y", 0), ("4411n", 1), ("440DA", 1), ("4402", 1)):
         if (w[k + " fl"] & CF) != cf:
             fail(f"{k}: CF={w[k + ' fl'] & CF}, expected {cf}")
+    # ---- the small batch: 03h-05h, 26h (DOS21), 17h (FCB), 1Ch (VBIOS) ----
+    for k, v in (("21h05 ax", 0x0577), ("psp int20", 0x20CD), ("psp int21", 0x21CD),
+                 ("psp files", 20), ("psp parent", w["62 bx"]),
+                 ("vs size bx", 15)):
+        if w[k] != v:
+            fail(f"{k} = 0x{w[k]:04x}, expected 0x{v:04x}")
+    for k, al in (("psp ax", 0xF0), ("fcbren ax", 0), ("fcbren2 ax", 0xFF),
+                  ("vs size ax", 0x1C), ("vs save ax", 0x1C), ("vs rest ax", 0x1C)):
+        if (w[k] & 0xFF) != al:
+            fail(f"{k}: AL=0x{w[k] & 0xFF:02x}, expected 0x{al:02x}")
+    if w["fcbren open fl"] & CF:
+        fail("AH=17h: REN.INI does not open after renaming TES?.INI to REN.*")
+    if (w["vs bda"] & 0xFF) != (w["vs bda"] >> 8):
+        fail(f"AH=1Ch saved video mode 0x{w['vs bda'] & 0xFF:02x}, live 0x{w['vs bda'] >> 8:02x}")
+    if w["vs saved"] == 0x2211 or w["vs back"] != w["vs saved"]:
+        fail(f"AH=1Ch: DAC 1 saved 0x{w['vs saved']:04x}, after restore 0x{w['vs back']:04x}")
     print("\nPASS" if ok else "\nFAIL")
     return ok
 
