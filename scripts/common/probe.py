@@ -542,6 +542,35 @@ def dump_cpu(target, syms, out=print):
             + " | " + " ".join(f"{x:02x}" for x in code[8:]))
     except KeyError as e:
         out(f"  cpu: code: {e}")
+    # WHERE THE TIMER AND KEYBOARD IRQS GO: the gates the guest's IDT holds
+    # for IRQ 0 and IRQ 1 (its 8259 base moved by pic_delta) and each
+    # handler's first bytes -- what a stopped guest clock or a game deaf to
+    # its keys is read from. Protected mode only: a real-mode vector is in
+    # the IVT, which --guest-save already shows.
+    if rd("CPU_CR0") & 1:
+        delta = b.read_uint32(st + o["CPU_PIC_DELTA"]) & 0xFF
+        idt = rd("CPU_IDTR_BASE")
+        out(f"  cpu: IDT {idt:#x} limit {rd('CPU_IDTR_LIMIT') & 0xFFFF:#x}, "
+            f"8259 delta {delta:#x}")
+        out(f"  cpu: GDT {rd('CPU_GDT_BASE'):#x} limit {rd('CPU_GDT_LIMIT') & 0xFFFF:#x}, "
+            f"LDT {rd('CPU_LDT_SEL') & 0xFFFF:04x} at {rd('CPU_LDT_BASE'):#x} "
+            f"limit {rd('CPU_LDT_LIMIT'):#x}")
+        for irq in (0, 1):
+            vec = (8 + irq + delta) & 0xFF
+            try:
+                g = guest_read(b, syms, (idt + vec * 8) & 0xFFFFFFFF, 8)
+                sel = g[2] | g[3] << 8
+                off = g[0] | g[1] << 8 | g[6] << 16 | g[7] << 24
+                out(f"  cpu: IRQ {irq} = INT {vec:02x}h, gate {sel:04x}:{off:08x} "
+                    f"type {g[5]:#04x}")
+                tbl = rd("CPU_LDT_BASE") if sel & 4 else rd("CPU_GDT_BASE")
+                dsc = guest_read(b, syms, (tbl + (sel & ~7)) & 0xFFFFFFFF, 8)
+                base = dsc[2] | dsc[3] << 8 | dsc[4] << 16 | dsc[7] << 24
+                h = guest_read(b, syms, (base + off) & 0xFFFFFFFF, 48)
+                out(f"  cpu: handler at linear {base + off:#x}: "
+                    + " ".join(f"{x:02x}" for x in h))
+            except KeyError as e:
+                out(f"  cpu: IRQ {irq} gate: {e}")
 
 
 def sample(target, syms, watches=(), derefs=(), count=10, interval=1.0,

@@ -152,7 +152,7 @@ static char dsk_path[128];   /* /roms/dos/<name>: 256 -> 128 (2026-11-03, RAM_EM
 /* Where this title's SIDE files go -- the .ftd, the .dosset, x86page.swp,
    x86xms.swp, the NOR snapshot placeholder -- named as if the image sat
    there. The .dsk core keeps them beside the image (/roms/dos); the folder
-   core puts them in X86_DATA_DIR (/data/dos/dosatc/DOOM.ftd), so /roms/dos
+   core puts them in X86_DATA_DIR (/data/dos/dosat/DOOM.ftd), so /roms/dos
    holds only the .dos launchers, /dos only the games' folders, and nothing
    collides with the .dsk core's DOOM.ftd. Set at the mount. */
 #if X86_FOLDER
@@ -721,6 +721,15 @@ static uint32_t tick_last_ms;
 static uint32_t pit_restarts_seen;
 extern uint8_t x86_pit_ch_mode[3];
 extern uint8_t x86_oneshot_block;
+/* The one-shot block (x86_io.c, x86_pic_eoi_nonspecific) waits for the
+   guest's next channel 0 load. Pinball Fantasies loads it a few hundred
+   instructions later; Pinball Illusions never does -- its main loop waits for
+   the counter its IRQ 0 handler advances, and a real one-shot still fires
+   once. So the block is BOUNDED like every other hold: this many frames with
+   no load is not a handler about to reload, and the tick goes in. */
+#define ONESHOT_BLOCK_FRAMES 4u
+static uint8_t  oneshot_block_frames;
+volatile uint32_t x86_oneshot_forced;  /* blocks released by the bound */
 extern uint32_t x86_pit_cut_left;
 /* PHASE MODE. After the guest loads PIT channel 0 the ticks follow THAT
    period's phase, in instructions, across frame boundaries, instead of being
@@ -3351,10 +3360,10 @@ static int mount_guest_disk(void)
         if (hostio_stat(root, NULL) != 2)
             hostio_mkdir(root);
         x86_hostfs_set_root(root);
-        /* What the core writes goes to its own data folder, out of /dos
-           (the games' folders only): /roms/dos/DOOM.dos ->
-           /data/dos/dosatc/DOOM.ftd. Named after the core, so the day this
-           build is dosat.bin it is /data/dos/dosat with no other change. */
+        /* What the core writes goes to the data folder, out of /dos (the
+           games' folders only): /roms/dos/DOOM.dos ->
+           /data/dos/dosat/DOOM.ftd. The same folder as the .dsk core's
+           .cfg files, which never share a name with these. */
         hostio_mkdir(X86_DATA_DIR);
         snprintf(side_path, sizeof(side_path), X86_DATA_DIR "/%s", b0);
     }
@@ -7094,6 +7103,13 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
              * game reprogrammed the timer for itself. */
             uint32_t div = x86_pit0_divisor();
             guest_tick_divisor = div;
+            if (!x86_oneshot_block)
+                oneshot_block_frames = 0;
+            else if (++oneshot_block_frames >= ONESHOT_BLOCK_FRAMES) {
+                x86_oneshot_block = 0;
+                oneshot_block_frames = 0;
+                x86_oneshot_forced++;
+            }
             plan_div = div;
             plan_ms = dt ? dt : 1u;
 

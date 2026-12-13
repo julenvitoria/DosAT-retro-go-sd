@@ -34,20 +34,20 @@ The name is provisional: if all goes well, this becomes the main core.
 /cores/dosatc/         <- its modules (*.BIN): they always go with that dosatc.bin
 /roms/dos/MONKEY.dos   <- what the list shows: it IS the game's configuration
 /dos/MONKEY/           <- the game's files: its C: drive
-/data/dos/dosatc/      <- what the core writes (nothing to touch there)
+/data/dos/dosat/       <- what the core writes (nothing to touch there)
 ```
 
 - **The `.dos` is the `.cfg`**: the same text as in
   [Configuring a game](#configuring-a-game-cfg), only with a `.dos`
-  extension and in `/roms/dos/`. The folder core does not look at
-  `/data/dos/dosat/` (that belongs to the `.dsk` core). An empty `.dos` is a
+  extension and in `/roms/dos/`. The folder core reads no `.cfg` from
+  `/data/dos/dosat/` (those belong to the `.dsk` core). An empty `.dos` is a
   game with no settings: default buttons and its folder's `AUTOEXEC.BAT`.
 - **The folder is named after the `.dos`**: `MONKEY.dos` starts `/dos/MONKEY/`.
   If it does not exist the core creates it empty. Inside, file names must be
   DOS names (8.3: `MONKEY.EXE`, `000.LFL`), as in a `.dsk`.
 - **What the game writes** (its saves, its setup) stays in `/dos/MONKEY/`, and
   can be copied to the PC or edited.
-- **What the core writes** goes to `/data/dos/dosatc/`: `MONKEY.ftd`,
+- **What the core writes** goes to `/data/dos/dosat/`: `MONKEY.ftd`,
   `MONKEY.dosset` (menu settings), and `x86page.swp` and `x86xms.swp`
   (memory that does not fit in the console). `/roms/dos` holds only `.dos`
   files and `/dos` only the games' folders.

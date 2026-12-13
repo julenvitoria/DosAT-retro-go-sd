@@ -34,20 +34,20 @@ El nombre es provisional: si todo va bien, este será el núcleo principal.
 /cores/dosatc/         <- sus módulos (*.BIN): van siempre con ese dosatc.bin
 /roms/dos/MONKEY.dos   <- lo que sale en la lista: ES la configuración del juego
 /dos/MONKEY/           <- los archivos del juego: es su disco C:
-/data/dos/dosatc/      <- lo que escribe el núcleo (no hace falta tocarlo)
+/data/dos/dosat/       <- lo que escribe el núcleo (no hace falta tocarlo)
 ```
 
 - **El `.dos` es el `.cfg`**: el mismo texto de la sección
   [Configurar un juego](#configurar-un-juego-cfg), solo que con extensión
-  `.dos` y en `/roms/dos/`. El núcleo de carpetas no mira
-  `/data/dos/dosat/` (eso es del núcleo `.dsk`). Un `.dos` vacío es un juego
+  `.dos` y en `/roms/dos/`. El núcleo de carpetas no lee ningún `.cfg` de
+  `/data/dos/dosat/` (esos son del núcleo `.dsk`). Un `.dos` vacío es un juego
   sin configuración: botones por defecto y el `AUTOEXEC.BAT` de su carpeta.
 - **La carpeta se llama como el `.dos`**: `MONKEY.dos` arranca `/dos/MONKEY/`.
   Si no existe, el núcleo la crea vacía. Dentro, los nombres de archivo han de
   ser de DOS (8.3: `MONKEY.EXE`, `000.LFL`), como en un `.dsk`.
 - **Lo que escribe el juego** (sus partidas, su configuración) queda en
   `/dos/MONKEY/`, y se puede copiar al PC o editar.
-- **Lo que escribe el núcleo** va a `/data/dos/dosatc/`: `MONKEY.ftd`,
+- **Lo que escribe el núcleo** va a `/data/dos/dosat/`: `MONKEY.ftd`,
   `MONKEY.dosset` (ajustes del menú), y `x86page.swp` y `x86xms.swp`
   (memoria que no cabe en la consola). En `/roms/dos` solo quedan los `.dos`
   y en `/dos` solo las carpetas de los juegos.
