@@ -22,6 +22,50 @@ en ensamblador para la consola.
 /data/dos/dosat/MONKEY.cfg <- su configuración (opcional), con el mismo nombre
 ```
 
+## Juegos en carpetas: DosAT carpetas (`dosatc.bin`)
+
+Un segundo núcleo que usa el juego tal cual, como una carpeta de archivos, sin
+imagen `.dsk`. Sale en retro-go como **DosAT carpetas** y convive con
+`dosat.bin` en la misma tarjeta. Jugando va igual de rápido que con `.dsk`.
+
+```
+/cores/dosatc.bin      <- el núcleo de carpetas
+/cores/dosatc/         <- sus módulos (*.BIN): van siempre con ese dosatc.bin
+/roms/dos/MONKEY.dos   <- lo que sale en la lista: ES la configuración del juego
+/dos/MONKEY/           <- los archivos del juego: es su disco C:
+```
+
+- **El `.dos` es el `.cfg`**: el mismo texto de la sección
+  [Configurar un juego](#configurar-un-juego-cfg), solo que con extensión
+  `.dos` y en `/roms/dos/`. El núcleo de carpetas no mira
+  `/data/dos/dosat/` (eso es del núcleo `.dsk`). Un `.dos` vacío es un juego
+  sin configuración: botones por defecto y el `AUTOEXEC.BAT` de su carpeta.
+- **La carpeta se llama como el `.dos`**: `MONKEY.dos` arranca `/dos/MONKEY/`.
+  Si no existe, el núcleo la crea vacía. Dentro, los nombres de archivo han de
+  ser de DOS (8.3: `MONKEY.EXE`, `000.LFL`), como en un `.dsk`.
+- **Lo que escribe el juego** (sus partidas, su configuración) queda en
+  `/dos/MONKEY/`, y se puede copiar al PC o editar.
+- **Lo que escribe el núcleo** va a `/dos/`, junto a las carpetas: `MONKEY.ftd`
+  y `MONKEY.dosset` (ajustes del menú), y `x86page.swp` y `x86xms.swp`
+  (memoria que no cabe en la consola). En `/roms/dos` solo quedan los `.dos`.
+- **El mismo juego en `.dsk` y en carpeta** son dos juegos aparte: cada uno con
+  su configuración (`/data/dos/dosat/MONKEY.cfg` y `/roms/dos/MONKEY.dos`).
+- **Pasar un `.dsk` a carpeta**, en el PC:
+
+  ```
+  python3 scripts/dsk2dir.py SD MONKEY.dsk --cfg-dir CARPETA_DE_LOS_CFG
+  ```
+
+  Deja `SD/dos/MONKEY/` y `SD/roms/dos/MONKEY.dos` (con `MONKEY.cfg` dentro,
+  si está en `CARPETA_DE_LOS_CFG`): se copia `SD` en la raíz de la tarjeta.
+  A mano es lo mismo: la carpeta del juego a `/dos/MONKEY/` y su `.cfg`,
+  renombrado a `MONKEY.dos`, a `/roms/dos/`.
+- **Cargas**: un juego que lee sus archivos y a la vez llena la memoria
+  extendida carga algo más lento que desde `.dsk` (Kyrandia: ~39,5 s frente a
+  ~37 s).
+- Las partidas guardadas de retro-go (PAUSE/SET) no están probadas todavía con
+  este núcleo.
+
 ## Crear el `.dsk` de un juego
 
 Un `.dsk` es una imagen de disco con los archivos del juego dentro.

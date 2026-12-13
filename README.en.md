@@ -22,6 +22,50 @@ rewritten in assembly for the console.
 /data/dos/dosat/MONKEY.cfg <- its configuration (optional), same name
 ```
 
+## Games as folders: DosAT carpetas (`dosatc.bin`)
+
+A second core that uses the game as it is, a folder of files, with no `.dsk`
+image. It shows up in retro-go as **DosAT carpetas** and lives beside
+`dosat.bin` on the same card. In play it is as fast as the `.dsk` core.
+
+```
+/cores/dosatc.bin      <- the folder core
+/cores/dosatc/         <- its modules (*.BIN): they always go with that dosatc.bin
+/roms/dos/MONKEY.dos   <- what the list shows: it IS the game's configuration
+/dos/MONKEY/           <- the game's files: its C: drive
+```
+
+- **The `.dos` is the `.cfg`**: the same text as in
+  [Configuring a game](#configuring-a-game-cfg), only with a `.dos`
+  extension and in `/roms/dos/`. The folder core does not look at
+  `/data/dos/dosat/` (that belongs to the `.dsk` core). An empty `.dos` is a
+  game with no settings: default buttons and its folder's `AUTOEXEC.BAT`.
+- **The folder is named after the `.dos`**: `MONKEY.dos` starts `/dos/MONKEY/`.
+  If it does not exist the core creates it empty. Inside, file names must be
+  DOS names (8.3: `MONKEY.EXE`, `000.LFL`), as in a `.dsk`.
+- **What the game writes** (its saves, its setup) stays in `/dos/MONKEY/`, and
+  can be copied to the PC or edited.
+- **What the core writes** goes to `/dos/`, beside the folders: `MONKEY.ftd`
+  and `MONKEY.dosset` (menu settings), and `x86page.swp` and `x86xms.swp`
+  (memory that does not fit in the console). `/roms/dos` holds only `.dos`
+  files.
+- **The same game as `.dsk` and as a folder** are two separate games, each
+  with its own configuration (`/data/dos/dosat/MONKEY.cfg` and
+  `/roms/dos/MONKEY.dos`).
+- **Turning a `.dsk` into a folder**, on the PC:
+
+  ```
+  python3 scripts/dsk2dir.py SD MONKEY.dsk --cfg-dir FOLDER_WITH_THE_CFGS
+  ```
+
+  It leaves `SD/dos/MONKEY/` and `SD/roms/dos/MONKEY.dos` (with `MONKEY.cfg`
+  inside, if it is in `FOLDER_WITH_THE_CFGS`): copy `SD` to the root of the
+  card. By hand it is the same: the game's folder to `/dos/MONKEY/` and its
+  `.cfg`, renamed `MONKEY.dos`, to `/roms/dos/`.
+- **Loading**: a game that reads its files while filling extended memory
+  loads somewhat slower than from a `.dsk` (Kyrandia: ~39.5 s against ~37 s).
+- retro-go save states (PAUSE/SET) are not tested with this core yet.
+
 ## Making a game's `.dsk`
 
 A `.dsk` is a disk image with the game's files inside.
