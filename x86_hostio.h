@@ -21,7 +21,7 @@ void    *hostio_open(const char *path, const char *mode);
 int      hostio_close(void *f);
 uint32_t hostio_read(void *f, void *dst, uint32_t n);
 uint32_t hostio_write(void *f, const void *src, uint32_t n);
-int      hostio_seek(void *f, uint32_t pos);
+int      hostio_seek(void *f, uint32_t pos, int rd);   /* rd: next op reads */
 int      hostio_flush(void *f);
 int      hostio_remove(const char *path);
 int      hostio_rename(const char *from, const char *to);

@@ -19,6 +19,7 @@
 #include "cutils.h"
 #include "x86_cpu.h"
 #include "x86_pager.h"       /* X86_PG_SIZE -- the granule XMS moves split on */
+#include "x86_video_planar.h" /* x86_vga_planar_active: AH=3Fh into A000 */
 #include "x86_modules.h"
 #include "x86_ems.h"          /* x86_ems_present() -- gates the EMMXXXX0 open */
 #include "x86_cd.h"           /* drive D: when a title has a CD image */
@@ -3454,13 +3455,37 @@ static int dos_int21_raw(uint8_t func)
         uint32_t lin = cpu_state_ptr->segs[3].base + dx;
         uint32_t total = 0;
         while (total < cx) {
+            /* Folder core: straight into the guest page, up to its end --
+               one f_read per page instead of one per 512 bytes, so
+               x86_hostio.c can send whole kilobytes to the card in one
+               command. The planar VGA window still goes through copy_in,
+               which applies the write path. */
+            uint32_t at = lin + total;
+            uint32_t run = 4096u - (at & 4095u);
+            if (run > cx - total)
+                run = cx - total;
+#if X86_FOLDER
+            void *p = (at - 0xA0000u < 0x10000u && x86_vga_planar_active())
+                    ? NULL : x86_guest_ptr(at, run);
+#else
+            void *p = NULL;     /* .dsk: not measured there yet */
+            (void)run;
+#endif
+            UINT n = 0;
+            if (p) {
+                if (f_read(f, p, (UINT)run, &n) != FR_OK || n == 0)
+                    break;
+                total += n;
+                if (n < run)
+                    break;
+                continue;
+            }
             uint8_t buf[512];
             UINT want = (cx - total > sizeof(buf)) ? sizeof(buf)
                                                    : (UINT)(cx - total);
-            UINT n = 0;
             if (f_read(f, buf, want, &n) != FR_OK || n == 0)
                 break;
-            if (x86_guest_copy_in(lin + total, buf, n) != n)
+            if (x86_guest_copy_in(at, buf, n) != n)
                 break;
             total += n;
         }

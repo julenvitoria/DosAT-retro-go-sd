@@ -142,7 +142,7 @@ static void *real(FIL *fp, unsigned op)
     }
     pool[s].lru = ++tick;
     if (pool[s].pos != fp->fptr || pool[s].last != op) {
-        if (hostio_seek(pool[s].fp, (uint32_t)fp->fptr) != 0)
+        if (hostio_seek(pool[s].fp, (uint32_t)fp->fptr, op == 1) != 0)
             return NULL;
         pool[s].pos = (uint32_t)fp->fptr;
     }

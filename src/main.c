@@ -1740,9 +1740,30 @@ X86_UC_TEXT(sd_fread) static size_t sd_fread(void *buf, size_t n, FILE *f)
 #else
 #define sd_fread(dst, n, f)  (gw_firmware_abi()->fread((dst), 1, (n), (f)))
 #endif
+#if X86_FOLDER
+/* The folder mount's reads take the same one-command path (x86_hostio.c):
+   with plain fread a 5,000-byte game-file read was five 1 KB card commands,
+   and Kyrandia's loader is a long run of exactly those. */
+size_t x86_sd_fread(void *buf, size_t n, void *f)
+{
+    return sd_fread(buf, n, (FILE *)f);
+}
+#endif
 
 static void pgf_acc(volatile uint32_t *total, volatile uint32_t *worst,
                     uint32_t cycles);
+#if X86_FOLDER
+/* The folder mount's card time (x86_hostio.c), charged like a .dsk read: it
+   goes into io_block_us, so a frame spent waiting on a game file does not
+   cut the guest's slice. Uncharged, Kyrandia's load (one file read per XMS
+   move) ran ~10% longer than from the .dsk -- same card time, fewer guest
+   instructions per frame. */
+volatile uint32_t hostfs_us = 0;
+void x86_hostio_charge(uint32_t cycles)
+{
+    pgf_acc(&hostfs_us, NULL, cycles);
+}
+#endif
 
 volatile uint32_t dsk_opens        = 0;   /* ONE per title if this is working */
 volatile uint32_t dsk_us_open      = 0;

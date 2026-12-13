@@ -20,24 +20,106 @@ extern void *(*x86_io_alloc)(uint32_t bytes);
 
 static const gw_firmware_abi_t *abi(void) { return gw_firmware_abi(); }
 
+/* Every card round trip is timed and charged to io_block_us (main.c). */
+#define CYC (*(volatile uint32_t *)0xE0001004u)   /* DWT_CYCCNT */
+extern void x86_hostio_charge(uint32_t cycles);
+#define CHARGED(T, expr) do { uint32_t t0_ = CYC; T = (expr); \
+                              x86_hostio_charge(CYC - t0_); } while (0)
+
 void *hostio_open(const char *path, const char *mode)
 {
-    return abi()->fopen(path, mode);
+    void *f;
+    CHARGED(f, abi()->fopen(path, mode));
+    return f;
 }
-int hostio_close(void *f) { return abi()->fclose((FILE *)f); }
+int hostio_close(void *f)
+{
+    int r;
+    CHARGED(r, abi()->fclose((FILE *)f));
+    return r;
+}
+/*
+ * READS STAY 1 KB-ALIGNED ON THE CARD (2026-12-13).
+ *
+ * The firmware builds FatFs with FF_FS_TINY 1: ONE sector window shared by
+ * every open file. A read that starts or ends inside a sector goes through
+ * it, and if the XMS store or the pagefile left a half-written sector there,
+ * that sector is written back first. A .dsk never paid it -- the core's own
+ * FatFs asks the image for whole sectors -- but a game file is read at
+ * whatever offset the game likes: Kyrandia's loader paid 6.5 s for its file
+ * reads from the folder against ~1.4-2 s from the .dsk (console).
+ *
+ * So a read stream is only ever positioned on a 1 KB boundary (hostio_seek
+ * with rd: seek down, refill the stdio buffer there, step forward inside
+ * it), its refills are then whole 1 KB, and a large read takes the
+ * buffered bytes, the whole kilobytes straight to dst (x86_sd_fread: one
+ * card command), and only the remainder through the buffer. Uses newlib's
+ * FILE layout (_p, _r), as x86_sd_fread already does.
+ */
+extern size_t x86_sd_fread(void *buf, size_t n, void *f);   /* main.c */
+static uint32_t aligned_read(FILE *fp, uint8_t *d, uint32_t n)
+{
+    uint32_t done = (uint32_t)fp->_r < n ? (uint32_t)fp->_r : n;
+    if (done) {
+        memcpy(d, fp->_p, done);
+        fp->_p += done;
+        fp->_r -= (int)done;
+    }
+    uint32_t bulk = (n - done) & ~1023u;
+    if (bulk && fp->_r == 0) {
+        uint32_t got = (uint32_t)x86_sd_fread(d + done, bulk, fp);
+        done += got;
+        if (got < bulk)
+            return done;
+    }
+    if (done < n)
+        done += (uint32_t)abi()->fread(d + done, 1, n - done, fp);
+    return done;
+}
 uint32_t hostio_read(void *f, void *dst, uint32_t n)
 {
-    return (uint32_t)abi()->fread(dst, 1, n, (FILE *)f);
+    uint32_t r;
+    CHARGED(r, aligned_read((FILE *)f, (uint8_t *)dst, n));
+    return r;
 }
 uint32_t hostio_write(void *f, const void *src, uint32_t n)
 {
-    return (uint32_t)abi()->fwrite(src, 1, n, (FILE *)f);
+    uint32_t r;
+    CHARGED(r, (uint32_t)abi()->fwrite(src, 1, n, (FILE *)f));
+    return r;
 }
-int hostio_seek(void *f, uint32_t pos)
+static int aligned_seek(FILE *fp, uint32_t pos)
 {
-    return abi()->fseek((FILE *)f, (long)pos, SEEK_SET);
+    uint32_t a = pos & ~1023u;
+    uint8_t c;
+    if (abi()->fseek(fp, (long)a, SEEK_SET) != 0)
+        return -1;
+    if (pos == a)
+        return 0;
+    /* One byte through the buffer refills it with the whole aligned 1 KB;
+       the rest of the way to pos is a step inside that buffer. */
+    if (abi()->fread(&c, 1, 1, fp) == 1 && (uint32_t)fp->_r >= pos - a - 1u) {
+        fp->_p += pos - a - 1u;
+        fp->_r -= (int)(pos - a - 1u);
+        return 0;
+    }
+    return abi()->fseek(fp, (long)pos, SEEK_SET);   /* past EOF: plain */
 }
-int hostio_flush(void *f) { return abi()->fflush((FILE *)f); }
+int hostio_seek(void *f, uint32_t pos, int rd)
+{
+    int r;
+    if (rd)
+        CHARGED(r, aligned_seek((FILE *)f, pos));
+    else
+        CHARGED(r, abi()->fseek((FILE *)f, (long)pos, SEEK_SET));
+    return r;
+}
+int hostio_flush(void *f)
+{
+    int r;
+    CHARGED(r, abi()->fflush((FILE *)f));
+    return r;
+}
 int hostio_remove(const char *path) { return abi()->remove(path); }
 int hostio_rename(const char *from, const char *to)
 {
