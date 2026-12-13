@@ -85,7 +85,7 @@ def remote_dirs_exist(g, name, dirs):
         parent, leaf = os.path.split(d)
         rp = f"/dos/{name}" + (f"/{parent.replace(os.sep, '/')}" if parent else "")
         try:
-            listing = g.sd_list_dir(rp).split()
+            listing = g.sd_list_dir(rp).splitlines()
         except Exception:
             return False
         if leaf + "/" not in listing:
@@ -99,7 +99,7 @@ def push_console(out, names):
     b, g = sd()
     try:
         try:
-            present = g.sd_list_dir("/dos").split()
+            present = g.sd_list_dir("/dos").splitlines()
         except Exception:
             present = []
         for name in names:
