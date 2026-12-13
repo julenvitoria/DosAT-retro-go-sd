@@ -44,3 +44,4 @@ __pycache__/
 # FatFs objects are built in-tree; never commit them.
 lib/FatFs/*.o
 lib/FatFs/*.d
+/dosatc/

@@ -1872,6 +1872,20 @@ Python (a port of the public-domain blast.c), each file's size checked.
 MONSTER.SOU a talkie DOS interpreter reads, every line at its original offset;
 needs ffmpeg, and is useless with a floppy EXE, which never opens the file.
 
+### `dsk2dir.py` — a .dsk as a folder (the `dosatc.bin` core)
+
+```bash
+python3 scripts/dsk2dir.py OUT A.dsk B.dsk ...            # OUT/dos/A/, OUT/roms/dos/A.dos
+python3 scripts/dsk2dir.py OUT A.dsk --console            # and push it to the console
+```
+
+`make -f Makefile.core pack X86_FOLDER=1` builds `dosatc.bin` (tab "DosAT
+carpetas", modules in `/cores/dosatc/`): it launches `/roms/dos/<T>.dos` with
+C: = `/dos/<T>/` (`x86_hostfs.c`), beside the `.dsk` core. The .cfg is still
+`/data/dos/dosat/<T>.cfg`. The probe cannot create directories, so for
+`--console` launch the `.dos` once first: the core creates a missing
+`/dos/<T>/` (empty C:). Titles with subdirectories go by hand.
+
 ### `sdcard.py` — compose the SD card
 
 `create_image()` formats the partition with plain `mformat -F` and, only if that

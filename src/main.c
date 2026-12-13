@@ -57,7 +57,16 @@
 #include "x86_modules.h"
 #include "x86_cd.h"       /* drive D: from a CD image (optional module) */
 #include "x86_mod.h"      /* rare functions loaded from /cores/dosat/   */
+#ifndef X86_FOLDER
+#define X86_FOLDER 0                 /* 1: dosatc.bin, C: is a folder (Makefile.core) */
+#endif
+#ifndef X86_MOD_DIR
+#define X86_MOD_DIR "/cores/dosat"   /* dosatc for the folder build (Makefile.core) */
+#endif
 #include "x86_settings.h" /* per-title settings: the format and the policy   */
+#if X86_FOLDER
+#include "x86_hostio.h"    /* the folder mount: C: is /dos/<TITLE>/          */
+#endif
 #include "x86_cfg.h"      /* per-title settings: the DOSBox-syntax .cfg      */
 #include "x86_pad.h"      /* per-title [gamepad] mapping + typematic repeat  */
 
@@ -1398,7 +1407,7 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
                modules could not be given any over the probe: the core
                makes the folder itself (EEXIST is success). */
             if (mod_slot && abi->rg_storage_mkdir)
-                abi->rg_storage_mkdir("/cores/dosat");
+                abi->rg_storage_mkdir(X86_MOD_DIR);
         }
         guest_ram_pages = guest_ram ? pages : 0;
         guest_ram_pages_short = (GUEST_RAM_SIZE / 4096u) - guest_ram_pages;
@@ -2671,7 +2680,9 @@ X86_UC_TEXT(ft_dir_path) static void ft_dir_path(char *p)
         if (dsk_path[i] == '.') dot = i;
         else if (dsk_path[i] == '/') dot = 0;
     }
-    if (!dot) dot = i;
+    /* The folder core keeps the extension (DOOM.dos.ftd): DOOM.dsk's list
+       sits beside it under the same stem and belongs to the other core. */
+    if (!dot || X86_FOLDER) dot = i;
     memcpy(p + dot, ".ftd", 5);
 }
 
@@ -3276,8 +3287,27 @@ static int mount_guest_disk(void)
     dsk_close_file();
     strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
     dsk_cur_path = dsk_path;
+#if X86_FOLDER
+    {
+        /* /roms/dos/DOOM.dos -> C: is /dos/DOOM (x86_hostfs.c). */
+        char root[48] = "/dos/";
+        const char *b = strrchr(dsk_path, '/');
+        b = b ? b + 1 : dsk_path;
+        unsigned n = 5;
+        while (*b && *b != '.' && n < sizeof(root) - 1)
+            root[n++] = *b++;
+        root[n] = 0;
+        /* A launcher whose folder is missing gets an empty C: rather than no
+           game: the probe's helper cannot create directories, so this is how
+           a title's folder first reaches a card over the probe. */
+        if (hostio_stat(root, NULL) != 2)
+            hostio_mkdir(root);
+        x86_hostfs_set_root(root);
+    }
+#else
     x86_disk_set_reader(sd_sector_read, dsk_path, ACTIVE_FILE->size);
     x86_disk_set_writer(sd_sector_write);
+#endif
     if (f_mount(&dsk_fs, "", 1) != FR_OK)
         return -1;
     /* A partitioned image is a hard disk: the guest runs from C:. */
@@ -3414,11 +3444,11 @@ int x86_osk_disk_insert(int i)
     return -1;
 }
 
-/* x86_mod.c's reader: /cores/dosat/<NAME>.BIN through the firmware's stdio. */
+/* x86_mod.c's reader: X86_MOD_DIR/<NAME>.BIN (/cores/dosat or dosatc) through the firmware's stdio. */
 static int mod_read_card(const char *name, void *dst, uint32_t off, uint32_t n)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-    char path[32] = "/cores/dosat/";
+    char path[32] = X86_MOD_DIR "/";
     size_t len = strlen(path);
     for (size_t i = 0; name[i] && len < sizeof(path) - 5; i++)
         path[len++] = name[i];

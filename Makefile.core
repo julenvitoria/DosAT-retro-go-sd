@@ -49,6 +49,23 @@ x86_probe.c \
 x86_zones.c \
 x86_vprof.c
 
+# THE FOLDER MOUNT (x86_hostfs.c): C: is /dos/<TITLE>/ on the card, launched
+# from /roms/dos/<TITLE>.dos, instead of a .dsk. The core's own FatFs goes;
+# x86_hostfs.c answers its dsk_f_* calls from the firmware's files.
+X86_FOLDER ?= 0
+ifeq ($(X86_FOLDER),1)
+CORE_C_SOURCES := $(filter-out lib/FatFs/ff.c lib/FatFs/ffunicode.c,$(CORE_C_SOURCES)) \
+                  x86_hostfs.c x86_hostio.c
+CORE_EXTENSIONS := dos
+# Its own file, tab and module folder, so it sits beside the .dsk core.
+CORE_FILE := dosatc
+CORE_SYSNAME := DosAT carpetas
+else
+CORE_EXTENSIONS := dsk
+CORE_FILE := dosat
+CORE_SYSNAME := DosAT
+endif
+
 CORE_ASM_SOURCES := \
 cpu_exec.S \
 cga_blit.S \
@@ -333,7 +350,7 @@ $(if $(X86_PG_DONATE_RESERVE),-DX86_PG_DONATE_RESERVE=$(X86_PG_DONATE_RESERVE)u)
 
 # Backward seeks on a contiguous read-only guest file land in O(1) instead of
 # re-walking its FAT chain (lib/FatFs/ff.c f_lseek; talkie speech streaming).
-CORE_C_DEFS += -DX86_FF_CONTIG=1
+CORE_C_DEFS += -DX86_FF_CONTIG=1 -DX86_FOLDER=$(X86_FOLDER) -DX86_MOD_DIR=\"/cores/$(CORE_FILE)\"
 
 # Our FatFs interprets the guest .dsk; the firmware's FatFs (reached through
 # the SDK bridge, which maps f_* to core_f_*) reads the SD card underneath it.
@@ -366,7 +383,7 @@ GNW_CORE_SDK ?= sdk
 BUILD_DIR ?= build/$(PROJECT_KIND)
 
 # /cores/dosat.bin (2026-11-05: was dos.bin)
-PACKED_BIN  := dosat.bin
+PACKED_BIN  := $(CORE_FILE).bin
 # Both logos are WHITE ON BLACK (the owner's style, 2026-10-30): white is
 # what the launcher draws in the theme colour. pack_core's default is the
 # other way round (dark = drawn), hence --logo-invert below.
@@ -455,8 +472,8 @@ pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO) $(MOD_STAMP)
 	$(V)$(ECHO) [ PACK CORE ] $(PACKED_BIN)
 	$(V)python3 $(PACK_CORE) \
 		--elf $(TARGET_ELF) --bin $(TARGET_BIN) \
-		--system-name "DosAT" --dirname dos \
-		--extensions "dsk" \
+		--system-name "$(CORE_SYSNAME)" --dirname dos \
+		--extensions "$(CORE_EXTENSIONS)" \
 		--core-name "DosAT (TinyEMU x86)" \
 		--version 0.1.0 \
 		--pad-logo $(PAD_LOGO) \
