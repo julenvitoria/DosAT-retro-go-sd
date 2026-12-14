@@ -151,7 +151,7 @@ MSCDEX that announces it, as on a PC with a CD reader.
 
 | Key | Values | What it does |
 |---|---|---|
-| `image` | file name | The disc image: an `.iso`, or the `.cue` of a `.cue`/`.bin` pair. Looked for in the same folder as the `.dos` (`/roms/dos/`); with a leading `/`, a full path on the card. |
+| `image` | file name | The disc image: an `.iso`, or the `.cue` of a `.cue`/`.bin` pair. Looked for in the game's folder (`C:`, subfolders allowed: `CD/GAME.iso`), then the bare name in that folder, and failing that beside the `.dos` (`/roms/dos/`); with a leading `/`, a full path on the card. |
 
 ```ini
 [cd]
@@ -159,8 +159,9 @@ image = MYGAME.cue
 ```
 
 DOSBox's own line in `[autoexec]` works as it is too:
-`imgmount d "C:\games\MYGAME.cue" -t iso` (only the file name of the path is
-used).
+`imgmount d C:\CD\MYGAME.cue -t iso`. The path is read inside `C:`, the
+game's folder; if it is not there (a PC path, as in DOSBox), only the file
+name is looked for, in the game's folder and then in `/roms/dos/`.
 
 - The CD is **read-only**, like a real one.
 - The usual way is to install the game in its folder (C:) and leave the big

@@ -2344,10 +2344,14 @@ python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # /dos/FOLDT/, and the guest (tests/
                                          # guest/foldt.asm) reads, creates,
                                          # reads back, finds *.TXT, MDs and
-                                         # writes in a subfolder, asks 36h;
-                                         # parks with AX=C0DEh or BADxh naming
-                                         # the step. Negative control: READ.TXT
-                                         # one byte off stops it at BAD2.
+                                         # writes in a subfolder, asks 36h,
+                                         # reads D: off C:\CD\FOLDT.ISO (the
+                                         # image IN the title's folder, put in
+                                         # by the .dos's imgmount line); parks
+                                         # with AX=C0DEh or BADxh naming the
+                                         # step. Negative controls: READ.TXT
+                                         # one byte off -> BAD2; the core of
+                                         # 8a3b6dc -> cd_mount_rc -4, BAD8.
 python3 tests/test_sound.py              # FOUR ARMS, all driven by GUEST code.
                                          # The third is FM SYNTHESIS: guest code
                                          # programs one voice through OUT

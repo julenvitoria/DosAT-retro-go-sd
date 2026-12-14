@@ -417,8 +417,9 @@ static int cfg_autoexec_inert(const unsigned char *s, const unsigned char *e)
  * `imgmount d GAME.ISO -t iso` (or `-t cdrom`): DOSBox's way to put a disc in
  * the drive, and the one `mount`/`imgmount` line this core can act on -- the
  * image becomes `[cd] image` (x86_cd.h). DOSBox names a HOST path there
- * ("C:\juegos\x\GAME.CUE"), which means nothing on the card, so only the
- * file name is kept: the image is looked for beside the .dsk. 1 = taken,
+ * ("C:\juegos\x\GAME.CUE"), which means nothing on the card, so the .dsk
+ * core keeps only the file name and looks beside the .dsk. The folder core
+ * keeps the path inside C: (see below). 1 = taken,
  * 0 = not a CD imgmount (left to the inert list), -1 = refused.
  */
 static int cfg_autoexec_imgmount(const unsigned char *s, const unsigned char *e)
@@ -447,10 +448,30 @@ static int cfg_autoexec_imgmount(const unsigned char *s, const unsigned char *e)
         }
     if (!cd || f == fe)
         return 0;
+#if X86_FOLDER
+    /* The folder core keeps the path INSIDE C: (`C:\CD\GAME.ISO` ->
+       `CD/GAME.ISO`): the image lives in the title's folder, and main.c's
+       cd_mount_image() falls back to the bare name, then to /roms/dos. */
+    {
+        char tmp[X86_SETTINGS_STR_MAX];
+        unsigned long n = 0;
+        (void)b;
+        if (fe - f >= 2 && f[1] == ':')
+            f += 2;
+        while (f < fe && (*f == '\\' || *f == '/'))
+            f++;
+        for (p = f; p < fe && n < sizeof(tmp) - 1; p++)
+            tmp[n++] = (char)(*p == '\\' ? '/' : *p);
+        if (n == 0)
+            return 0;
+        return x86_settings_str_set(X86_STR_CD, tmp, n) ? 1 : -1;
+    }
+#else
     for (b = p = f; p < fe; p++)
         if (*p == '\\' || *p == '/' || *p == ':')
             b = p + 1;
     return x86_settings_str_set(X86_STR_CD, (const char *)b, (unsigned long)(fe - b)) ? 1 : -1;
+#endif
 }
 
 /* Split [s, e) into a first word and a tail, and store them as entry and args.

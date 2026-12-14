@@ -155,7 +155,7 @@ MSCDEX que la anuncia, igual que en un PC con lector de CD.
 
 | Clave | Valores | Qué hace |
 |---|---|---|
-| `image` | nombre de archivo | La imagen del disco: un `.iso`, o el `.cue` de una pareja `.cue`/`.bin`. Se busca en la misma carpeta que el `.dos` (`/roms/dos/`); con una `/` delante, ruta completa de la tarjeta. |
+| `image` | nombre de archivo | La imagen del disco: un `.iso`, o el `.cue` de una pareja `.cue`/`.bin`. Se busca en la carpeta del juego (`C:`, con subcarpetas: `CD/JUEGO.iso`), luego solo el nombre en esa carpeta, y si no está, junto al `.dos` (`/roms/dos/`); con una `/` delante, ruta completa de la tarjeta. |
 
 ```ini
 [cd]
@@ -163,8 +163,9 @@ image = MIJUEGO.cue
 ```
 
 Vale también la línea de DOSBox en `[autoexec]`, tal cual:
-`imgmount d "C:\juegos\MIJUEGO.cue" -t iso` (de la ruta solo se usa el nombre
-del archivo).
+`imgmount d C:\CD\MIJUEGO.cue -t iso`. La ruta se lee dentro de `C:`, la
+carpeta del juego; si ahí no está (una ruta del PC, como en DOSBox), se busca
+solo el nombre del archivo, en la carpeta del juego y luego en `/roms/dos/`.
 
 - El CD es **de solo lectura**, como uno de verdad.
 - Lo normal es instalar el juego en su carpeta (C:) y dejar en el CD los datos

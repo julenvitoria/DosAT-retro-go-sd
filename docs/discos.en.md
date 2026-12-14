@@ -60,9 +60,17 @@ floppy looks for it in the same place. Changing floppies during play (the green
 - Copy into the game's folder everything it uses from the CD. Games that can
   read it all from the hard disk work (for example the "talkie" versions of
   Monkey Island 2 or of Indiana Jones and the Fate of Atlantis).
-- Or leave the CD image (`.iso`, or `.cue` + `.bin`) in `/roms/dos/`, beside
-  the `.dos`, and name it in its `[cd]` (`image = GAME.iso`): the game sees a
-  `D:` drive. There is no CD music.
+- Or put the CD image (`.iso`, or `.cue` + `.bin`) in the game's folder and
+  mount it from the `.dos` with DOSBox's own line:
+
+  ```ini
+  [autoexec]
+  imgmount d C:\CD\GAME.iso -t iso
+  GAME
+  ```
+
+  or with `[cd]` and `image = CD/GAME.iso`. The game sees a `D:` drive, and
+  everything the game needs stays in its folder. There is no CD music.
 
 **LucasArts games on floppies.** `scripts/lucasarts_unpack.py` takes the files
 out of the install floppies without installing (see

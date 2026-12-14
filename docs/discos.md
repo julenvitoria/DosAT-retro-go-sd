@@ -62,9 +62,17 @@ núcleo de `.dsk`.
 - Copia a la carpeta del juego todo lo que use del CD. Valen los juegos que
   pueden leerlo todo desde el disco duro (por ejemplo las versiones «talkie»
   de Monkey Island 2 o de Indiana Jones and the Fate of Atlantis).
-- O deja la imagen del CD (`.iso`, o `.cue` + `.bin`) en `/roms/dos/`, junto
-  al `.dos`, y ponla en su `[cd]` (`image = JUEGO.iso`): el juego ve una
-  unidad `D:`. No hay música de CD.
+- O mete la imagen del CD (`.iso`, o `.cue` + `.bin`) en la carpeta del juego
+  y móntala desde el `.dos`, con la línea de DOSBox tal cual:
+
+  ```ini
+  [autoexec]
+  imgmount d C:\CD\JUEGO.iso -t iso
+  JUEGO
+  ```
+
+  o con `[cd]` e `image = CD/JUEGO.iso`. El juego ve una unidad `D:`. Así
+  todo lo del juego queda en su carpeta. No hay música de CD.
 
 **Juegos de LucasArts en disquetes.** `scripts/lucasarts_unpack.py` saca los
 archivos de los disquetes de instalación sin tener que instalar (ver

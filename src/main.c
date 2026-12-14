@@ -1995,6 +1995,20 @@ X86_CD_TEXT(cd_image_read) static int cd_image_read(uint32_t off, void *dst, uin
     return rc;
 }
 
+#if X86_FOLDER
+/* The title's folder, C:: /roms/dos/DOOM.dos -> /dos/DOOM. */
+static void title_root(char *root, size_t cap)
+{
+    const char *b = strrchr(dsk_path, '/');
+    b = b ? b + 1 : dsk_path;
+    size_t n = 5;
+    memcpy(root, "/dos/", 5);
+    while (*b && *b != '.' && n < cap - 1)
+        root[n++] = *b++;
+    root[n] = 0;
+}
+#endif
+
 /* `name` resolved against the folder of `base` (a path with a '/'), unless it
    is rooted. 0 when it fits. */
 X86_CD_TEXT(cd_join) static int cd_join(char *out, size_t cap, const char *base, const char *name)
@@ -2061,10 +2075,42 @@ X86_CD_TEXT(cd_mount_image) static void cd_mount_image(void)
         cd_fp = NULL;
     }
     x86_cd_unmount();
+#if X86_FOLDER
+    /* The image belongs in the title's folder, beside its files: `image =
+       DARK.ISO` or `imgmount d C:\CD\DARK.ISO` is looked for in C: first --
+       the path as given, then the bare name -- and only then beside the
+       launcher in /roms/dos, where the .dsk core kept it. A rooted name
+       (`/...`) is used as it is. */
+    {
+        const char *base = img;
+        for (const char *q = img; *q; q++)
+            if (*q == '/')
+                base = q + 1;
+        int found = 0;
+        if (img[0] != '/') {
+            char root[48];
+            title_root(root, sizeof(root));
+            size_t rl = strlen(root);
+            root[rl] = '/';
+            root[rl + 1] = 0;
+            if (cd_join(path, sizeof(path), root, img) == 0 && hostio_stat(path, NULL) == 1)
+                found = 1;
+            else if (base != img && cd_join(path, sizeof(path), root, base) == 0
+                     && hostio_stat(path, NULL) == 1)
+                found = 1;
+        }
+        if (!found && cd_join(path, sizeof(path), dsk_path,
+                              img[0] == '/' ? img : base) != 0) {
+            x86_cd_mount_rc = -1;
+            return;
+        }
+    }
+#else
     if (cd_join(path, sizeof(path), dsk_path, img) != 0) {
         x86_cd_mount_rc = -1;
         return;
     }
+#endif
     l = strlen(path);
     if (l > 4 && path[l - 4] == '.' && (path[l - 3] | 32) == 'c'
         && (path[l - 2] | 32) == 'u' && (path[l - 1] | 32) == 'e') {
@@ -3363,14 +3409,10 @@ static int mount_guest_disk(void)
 #if X86_FOLDER
     {
         /* /roms/dos/DOOM.dos -> C: is /dos/DOOM (x86_hostfs.c). */
-        char root[48] = "/dos/";
-        const char *b = strrchr(dsk_path, '/');
-        b = b ? b + 1 : dsk_path;
-        const char *b0 = b;
-        unsigned n = 5;
-        while (*b && *b != '.' && n < sizeof(root) - 1)
-            root[n++] = *b++;
-        root[n] = 0;
+        char root[48];
+        const char *b0 = strrchr(dsk_path, '/');
+        b0 = b0 ? b0 + 1 : dsk_path;
+        title_root(root, sizeof(root));
         /* A launcher whose folder is missing gets an empty C: rather than no
            game: the probe's helper cannot create directories, so this is how
            a title's folder first reaches a card over the probe. */

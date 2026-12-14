@@ -9,6 +9,8 @@
 ;   BAD6  MD SUB, then create SUB\X.TXT and write to it
 ;   BAD7  the free disk space (AH=36h): clusters of 32 KB or less (the
 ;         gwemu card is too small to show the 2 GB clamp itself)
+;   BAD8  open and read D:\README.TXT: the CD image IN THE TITLE'S FOLDER
+;         (C:\CD\FOLDT.ISO, mounted by the launcher's imgmount line)
         org 0x100
         mov si, 0xBAD1
         mov ax, 0x3D00                  ; open READ.TXT, read only
@@ -112,6 +114,28 @@
         cmp ax, 0x8000
         ja fail                         ; clusters stop at 32 KB
 
+        mov si, 0xBAD8
+        mov ax, 0x3D00                  ; D:\README.TXT, off the CD image
+        mov dx, f_cd
+        int 0x21
+        jc fail
+        mov bx, ax
+        mov ah, 0x3F
+        mov cx, 64
+        mov dx, buf
+        int 0x21
+        jc fail
+        cmp ax, cd_len
+        jne fail
+        mov cx, cd_len
+        mov si, cd_txt
+        mov di, buf
+        repe cmpsb
+        mov si, 0xBAD8
+        jne fail
+        mov ah, 0x3E
+        int 0x21
+
         mov ax, 0xC0DE
 park:   sti
         jmp park
@@ -123,6 +147,9 @@ f_out:  db "OUT.TXT", 0
 f_wild: db "*.TXT", 0
 f_sub:  db "SUB", 0
 f_subx: db "SUB\X.TXT", 0
+f_cd:   db "D:\README.TXT", 0
+cd_txt: db "DosAT CD test", 13, 10
+cd_len equ $ - cd_txt
 want:   db "DosAT folder test", 13, 10
 want_len equ $ - want
 out_txt: db "written by the guest", 13, 10
