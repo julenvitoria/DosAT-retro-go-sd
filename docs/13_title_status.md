@@ -1136,3 +1136,28 @@ tick arms, under 300 ms CPU halts every 2 s to stand in for slow SD writes.
   Wolfenstein 3D measure the same in play with and without it. With the floor
   the events arrive as hardware ticks (~9,400 a run, the driver's 140/s)
   instead of half of them through the driver's hand-made `int 8`.
+
+## The folder core's title sweep, and the 12-12 batch on it (2026-12-14)
+
+Console, folder core at c752134, every `.dos` on the card launched and
+captured after 30-40 s (`console_play.py sweep`): the 33 titles of the card
+all boot to their usual screen, none halted, no seam refusal, no I/O error.
+The batch converted from `.dsk` with `dsk2dir.py`:
+
+- **Master of Orion** stopped with "requires at least 120,000 bytes of hard
+  drive space": INT 21h AH=36h on the folder core's card-sized volume made
+  AX*BX*CX pass 2^31. Clamped at 2 GB like real DOS (c752134); reaches the
+  intro (`ems_version = 40`).
+- **Blake Stone**: the demo plays. **Curse of Enchantia**: title screen.
+  **Aces Over Europe**: the intro over clouds (`vga_pages = 3`).
+  **California Games**: the EGA option (6) now draws the main menu and the
+  name entry, no stripes (`conv_kb = 600`). **4D Boxing**: the boxer select.
+- 4D Boxing counts **two seam refusals** (reason 3, a fixed mapping): word
+  stores at 0xAFFFC/0xAFFFE in mode 13h whose top bytes belong at 0xB0000.
+  They are harmless: the aperture is in DTCM at 0x20009FE0, allocated 32 B
+  over for alignment, and the spill lands in that pad (`core_dtcm_next` =
+  0x20019FF8), while 0xB0000 is not displayed in mode 13h.
+- **Gabriel Knight** stops at boot now and then with SCI's "Fatal: Not an
+  object: $6eb / Script 64908/$4b" -- 1 in 20 launches on c15, and seen on
+  c10 too, before the one-shot floor: not new. It boots through ~90,000
+  pager evictions in its first 50 s; unexplained.
