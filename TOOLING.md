@@ -2012,6 +2012,17 @@ python3 scripts/deploy_device.py                  # firmware + core
 python3 scripts/deploy_device.py --no-firmware    # core only (the inner loop)
 ```
 
+**The console runs the FOLDER core: build it with `make -f Makefile.core pack
+X86_FOLDER=1`.** The plain `pack` is the `.dsk` build the test tiers boot; it
+registers as "DosAT dsk" and opens no `.dos`, so `deploy_device.py` refuses it
+(the system name in the packed header says which build it is) unless
+`--allow-dsk-core`. `--preselect NAME` refuses a file that is not in
+`/roms/dos` and leaves `/CONFIG` alone: a missing title preselects nothing, the
+launcher stays on whatever tab it showed (another core's), and a timeline's
+presses act there -- 2026-12-14, a GameMaker title and a blue screen.
+`--preselect` and `--restore-config` imply `--no-firmware --no-core` before
+any file check, so they work from a checkout with no firmware build.
+
 Flashes `gw_retro_go_intflash.bin` to internal flash and pushes
 `/cores/dosat.bin` over the probe, and the `dosat/` module folder beside it to
 `/cores/dosat/` (a core refuses modules from another build). **It never touches `/CONFIG`, `/roms` or
@@ -3187,7 +3198,7 @@ the module docstring).
 
 ```sh
 python3 scripts/console_play.py save-config          # FIRST, once per session
-python3 scripts/console_play.py launch KEEN4.dsk     # preselect + reset + wait 16 s; SILENT and DIM (--volume 0-9 to hear it, --backlight 0-9 to see it)
+python3 scripts/console_play.py launch KEEN4.dos     # preselect + reset + wait 16 s (no extension -> .dos); SILENT and DIM (--volume 0-9 to hear it, --backlight 0-9 to see it)
 python3 scripts/console_play.py step build/core/dos_core.elf build/artifacts/k1.png \
         "1 press start; 4 press a; 7 hold left 2"    # then captures the panel
 python3 scripts/console_play.py shot  build/core/dos_core.elf build/artifacts/k2.png

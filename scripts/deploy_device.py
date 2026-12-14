@@ -52,6 +52,9 @@ def main():
                    help="push only the core; leave internal flash alone")
     p.add_argument("--no-core", action="store_true",
                    help="flash only the firmware; leave the SD card alone")
+    p.add_argument("--allow-dsk-core", action="store_true",
+                   help="push a .dsk build (X86_FOLDER=0) anyway. The console "
+                        "runs the FOLDER core; refused by default")
     p.add_argument("--preselect", metavar="ROM.dsk",
                    help="TEMPORARILY point /CONFIG at this ROM so a timeline "
                         "can be replayed from reset. The existing /CONFIG is "
@@ -82,20 +85,36 @@ def main():
                         "level back")
     args = p.parse_args()
 
+    if args.preselect or args.restore_config:
+        # Config surgery only; do not also reflash unless explicitly asked.
+        # Decided BEFORE the file checks below, which it exempts: a preselect
+        # from a checkout with no firmware build used to die on the missing
+        # gw_retro_go_intflash.bin it was never going to flash.
+        if not any([args.no_firmware, args.no_core]):
+            args.no_firmware = args.no_core = True
+
     intflash = os.path.join(args.firmware_dir, "gw_retro_go_intflash.bin")
     if not args.no_firmware and not os.path.exists(intflash):
         sys.exit(f"missing {intflash} -- python3 scripts/build_retrogo.py")
     if not args.no_core and not os.path.exists(args.core):
         sys.exit(f"missing {args.core} -- make")
+    # THE CONSOLE RUNS THE FOLDER CORE. `make -f Makefile.core pack` builds
+    # the .dsk core by default (the test tiers boot .dsk titles), and that
+    # build registers as "DosAT dsk" and opens only .dsk files: deployed by
+    # mistake on 2026-12-14, it made every /roms/dos/*.dos preselect fail, the
+    # launcher stayed on another core's tab, and the timeline's A presses
+    # started a GameMaker title that blue-screened. The system name packed
+    # into the header says which build this is.
+    if not args.no_core and not args.allow_dsk_core:
+        with open(args.core, "rb") as fh:
+            if b"DosAT dsk\0" in fh.read(4096):
+                sys.exit(f"{args.core} is the .dsk build -- the console runs "
+                         f"the folder core: make -f Makefile.core pack "
+                         f"X86_FOLDER=1 (or --allow-dsk-core)")
 
     from gnwmanager.gnw import GnW
     from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
     from scripts.common.sdcard import HardwareProbeSDCardManager, push_modules
-
-    if args.preselect or args.restore_config:
-        # Config surgery only; do not also reflash unless explicitly asked.
-        if not any([args.no_firmware, args.no_core]):
-            args.no_firmware = args.no_core = True
 
     backend = OpenOCDBackend()
     backend.open()
@@ -143,6 +162,16 @@ def main():
         print(f"saved existing /CONFIG ({len(existing)} B) -> {BACKUP}")
 
         startup = rom_path("dos", os.path.basename(args.preselect))
+        # A /CONFIG naming a file that is not on the card preselects NOTHING:
+        # retro-go stays on whatever tab it last showed -- the owner's other
+        # cores included -- and a timeline's presses then act on THAT. Check
+        # before writing (2026-12-14: "CALIFORNIA GAMES.dsk" on a card that
+        # has only the .dos).
+        name = os.path.basename(args.preselect)
+        listing = gnw.sd_list_dir("/roms/dos")
+        if not any(l.strip().endswith(name) for l in listing.splitlines()):
+            sys.exit(f"/roms/dos/{name} is not on the card -- /CONFIG left "
+                     f"as it was (the folder core's titles are NAME.dos)")
         # PATCH the owner's /CONFIG, do not rebuild it: a blob from defaults
         # switched his launcher to English, theme 2 and no standby until the
         # restore ran -- and a session that skipped the restore left it so

@@ -9,7 +9,7 @@ masked tiles black; Dark Forces "loading for three minutes" was sitting at
 "press any key"; Pinball Dreams 2 "at 55 fps" was the probe's own sampling.
 
     console_play.py save-config            # FIRST: keep the owner's /CONFIG
-    console_play.py launch KEEN4.dsk       # preselect, reset, wait for launch
+    console_play.py launch KEEN4.dos       # preselect, reset, wait for launch
     console_play.py step ELF out.png "1 press start; 4 hold left 2; 5 press a"
     console_play.py shot ELF out.png       # capture the panel, nothing else
     console_play.py type ELF "r" [out.png] # TYPE keys: "aZ1!{F1}{UP}{ENTER}"
@@ -151,7 +151,9 @@ def cmd_launch(a):
         # /CONFIG names the FILE: "PINFANT" preselected nothing, the launcher
         # stayed on whatever tab it was on, and the run silently measured the
         # menu. Seen 2026-11-30.
-        a.rom += ".dsk"
+        # .dos: the folder core is what the console runs (a .dsk name on
+        # that card preselects nothing; deploy_device.py now refuses it).
+        a.rom += ".dos"
         print(f"no extension given: launching {a.rom}")
     r = py("scripts/deploy_device.py", "--no-firmware", "--no-core",
            "--preselect", a.rom,
