@@ -2324,6 +2324,13 @@ python3 tests/test_cd.py                 # THE CD DRIVE (x86_cd.c), tier 1. An
                                          # D: in one program are told apart.
                                          # Negative control: a blank image must
                                          # not mount and MSCDEX must be absent.
+python3 tests/test_keyboard_retrogo.py   # Tier 2: the host TYPES into the
+                                         # core (scripts/common/keyboard.py,
+                                         # what console_play `type` uses):
+                                         # "aZ1!{F1}{UP}{ENTER}" must reach
+                                         # INT 16h in tests/guest/kbdt.asm as
+                                         # seven exact AX values (C0DEh, or
+                                         # BADn + BX = what key n came back as)
 python3 tests/test_cd_retrogo.py [--cue] # Tier 2: the real core under retro-go,
                                          # a card with CDCOPY.dsk + CDCOPY.cfg
                                          # (`[cd] image`) + the image as a
@@ -3184,6 +3191,9 @@ python3 scripts/console_play.py launch KEEN4.dsk     # preselect + reset + wait 
 python3 scripts/console_play.py step build/core/dos_core.elf build/artifacts/k1.png \
         "1 press start; 4 press a; 7 hold left 2"    # then captures the panel
 python3 scripts/console_play.py shot  build/core/dos_core.elf build/artifacts/k2.png
+python3 scripts/console_play.py type  build/core/dos_core.elf "s" [out.png]
+        # TYPE keys the buttons cannot press (an installer's R/S, a name):
+        # "Prueba{ENTER}", "{F1}{DOWN}"; Shift is automatic; never resets
 python3 scripts/console_play.py watch build/core/dos_core.elf -n 7 -i 10
 python3 scripts/console_play.py death build/core/dos_core.elf   # a STOPPED guest:
         # the CPU's own CS:EIP, SS:SP and exit info (`probe.py --reg r10` is
@@ -3353,6 +3363,7 @@ Importable support only — no CLIs.
 | `probe.py` | Sample PC, globals, pointer derefs and array dumps on a running target; `read_faults` decodes CFSR/HFSR/BFAR |
 | `probe_acc.py` | Host side of the probe accumulator: locate `x86_probe`, ask the target to reset it, read it back, and JOIN runtime evidence with the expectations table into one status per row. The precedence rule is the module's whole correctness argument — **runtime evidence wins**, and the table only classifies calls the target says WERE answered. Layout mirrors `x86_probe.h` |
 | `probe_expect.py` | The curated "what SHOULD we have returned" table — RBIL-shaped (vector, AH, subfunction, what a real BIOS/DOS does) plus what OUR handler does about it. This is the oracle, and the module docstring records why it is a table rather than a port-capable `refdos.py` or a DOSBox capture |
+| `keyboard.py` | `type_text(backend, syms, text)` writes set-1 scancodes (make + break, Shift and E0 around them, `{NAME}` keys) into `x86_io.kbd_queue` with the target halted, waiting for room rather than dropping codes; any backend. Used by `console_play.py type` and `test_keyboard_retrogo.py` |
 | `watchpoint.py` | Z2/Z3 data watchpoints over the GDB remote protocol, and the unsolicited stop reply that follows a resume |
 | `iso9660.py` | `build_iso(files)` builds an ISO 9660 image in memory (level-1 names with `;1`, nested directories, PVD, path tables) and `to_raw(iso, mode)` turns it into raw 2,352-byte MODE1/MODE2 sectors, so `test_cd.py` and `test_cd_retrogo.py` know every byte of the disc without genisoimage |
 | `fat12.py` | Builds a 64 KB FAT12 volume in memory with named files and known contents. A test that asserts on a shipped `.dsk` is asserting on someone else's data; this lets `test_dos.py` write the bytes it then expects to read back |

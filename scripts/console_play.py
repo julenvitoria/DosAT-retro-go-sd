@@ -12,6 +12,7 @@ masked tiles black; Dark Forces "loading for three minutes" was sitting at
     console_play.py launch KEEN4.dsk       # preselect, reset, wait for launch
     console_play.py step ELF out.png "1 press start; 4 hold left 2; 5 press a"
     console_play.py shot ELF out.png       # capture the panel, nothing else
+    console_play.py type ELF "r" [out.png] # TYPE keys: "aZ1!{F1}{UP}{ENTER}"
     console_play.py watch ELF [-n 12] [-i 10]   # speed / pager / SD, sparsely
     console_play.py death ELF              # a stopped guest: CS:EIP, SS:SP, bytes
     console_play.py measure ELF TL out.png # counters across a played timeline
@@ -61,6 +62,14 @@ session's first act is to save what is on the card NOW
 re-points the tool's backup at it every time, and restore-config writes it
 back and verifies it byte for byte.
 
+`type` puts keys straight into the core's emulated keyboard queue
+(scripts/common/keyboard.py), for what the buttons cannot press: Dark Forces'
+iMUSE setup asks R/P and S/N, a game asks a name. {NAME} is a named key
+(ENTER ESC TAB BKSP SPACE F1-F12 UP DOWN LEFT RIGHT HOME END PGUP PGDN INS
+DEL); upper case and shifted symbols get Shift. It never resets; with out.png
+it captures afterwards like `shot`. tests/test_keyboard_retrogo.py is its
+gwemu proof.
+
 `watch` samples few and far apart on purpose: every sample halts the CPU.
 """
 import argparse
@@ -71,6 +80,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ORIG = os.path.join(ROOT, "build", "CONFIG.device-original")
@@ -312,6 +322,23 @@ def cmd_watch(a):
         prev = d
     if prev is None:
         print("NO SAMPLES", (r.stdout + r.stderr)[-300:])
+
+
+def cmd_type(a):
+    from common.elf import get_symbols
+    from common.keyboard import type_text
+    from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
+    syms = get_symbols(a.elf)
+    b = OpenOCDBackend()
+    b.open()
+    try:
+        n = type_text(b, syms, a.text, gap=a.gap)
+    finally:
+        b.close()
+    print(f"typed {n} key(s)")
+    if a.out:
+        time.sleep(a.settle)
+        shot(a.elf, a.out)
 
 
 def cmd_death(a):
@@ -602,6 +629,15 @@ def main():
     p.add_argument("out")
     p.add_argument("events")
     p.set_defaults(fn=cmd_step)
+    p = sub.add_parser("type")
+    p.add_argument("elf")
+    p.add_argument("text", help='keys: "r", "PRUEBA{ENTER}", "{F1}{DOWN}"')
+    p.add_argument("out", nargs="?", help="capture the panel afterwards")
+    p.add_argument("--gap", type=float, default=0.15,
+                   help="seconds between keys (default 0.15)")
+    p.add_argument("--settle", type=float, default=1.0,
+                   help="seconds before the capture (default 1)")
+    p.set_defaults(fn=cmd_type)
     p = sub.add_parser("death")
     p.add_argument("elf")
     p.set_defaults(fn=cmd_death)
