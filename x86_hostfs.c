@@ -119,7 +119,8 @@ static int full_path(const TCHAR *p, char *out)
     }
     while (*p == '/' || *p == '\\')
         p++;
-    if (n + a + 3 + strlen(p) > HOSTFS_PATH)
+    unsigned len = strlen(p);
+    if (n + a + 3 + len > HOSTFS_PATH)
         return -1;
     memcpy(out, root, n);
     if (a) {
@@ -127,12 +128,18 @@ static int full_path(const TCHAR *p, char *out)
         memcpy(out + n, a_dir, a);
         n += a;
     }
-    if (*p) {
+    /* The guest's part goes UPPERCASE, as DOS stores every name: lookups are
+       case-blind either way, but what a program CREATES kept its own case --
+       Gunship 2000's installer made mps/, gs2000/ and Gs2000.com (console,
+       2026-12-14). The title's own root and A:'s folder keep theirs. */
+    if (len) {
         out[n++] = '/';
-        strcpy(out + n, p);
-    } else {
-        out[n] = 0;
+        for (unsigned i = 0; i < len; i++) {
+            char c = p[i];
+            out[n++] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+        }
     }
+    out[n] = 0;
     return 0;
 }
 

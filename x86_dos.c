@@ -2054,6 +2054,70 @@ static int dos_exec_overlay(const char *path)
 }
 #endif /* X86_DOS_EXEC */
 
+#if X86_FOLDER && X86_DOS_EXEC
+/*
+ * THERE IS NO COMMAND.COM, so an EXEC of it is answered here. A C runtime's
+ * system() and its spawn of a .BAT run COMSPEC with "/C program args": run
+ * the program itself, with the rest as its tail. Without /C it is a shell
+ * the caller wanted to drop the user into; it "exits" at once, code 0.
+ * Gunship 2000's installer ends with such a call and printed "installation
+ * failed" when it found no COMMAND.COM, in its folder or on the PATH, after
+ * installing every file (console, 2026-12-14).
+ * 0 = not COMMAND.COM, 1 = path/tail rewritten, 2 = nothing to run.
+ */
+X86_UC_TEXT(dos_comspec) static int dos_comspec(char *path, unsigned pmax,
+                                                uint8_t *tail, unsigned *tail_len)
+{
+    static const char cc[] = "COMMAND.COM";
+    const char *b = path;
+    for (const char *q = path; *q; q++)
+        if (*q == '/' || *q == '\\' || *q == ':')
+            b = q + 1;
+    for (unsigned i = 0; i < sizeof cc; i++) {
+        char c = b[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 32);
+        if (c != cc[i])
+            return 0;
+    }
+    unsigned i = 0, n = *tail_len, k = 0;
+    while (i < n && tail[i] == ' ')
+        i++;
+    if (i + 1 >= n || tail[i] != '/' || (tail[i + 1] | 32) != 'c')
+        return 2;
+    for (i += 2; i < n && tail[i] == ' '; i++)
+        ;
+    char name[64];
+    while (i < n && tail[i] != ' ' && tail[i] != '\r' && k < sizeof name - 5)
+        name[k++] = (char)tail[i++];
+    name[k] = 0;
+    if (!k)
+        return 2;
+    memmove(tail, tail + i, n - i);
+    *tail_len = n - i;
+    int dot = 0;
+    for (unsigned j = 0; j < k; j++)
+        if (name[j] == '.')
+            dot = 1;
+        else if (name[j] == '\\' || name[j] == '/')
+            dot = 0;
+    if (dot) {
+        x86_dos_path_conv(name, path, pmax);
+        return 1;
+    }
+    /* COMMAND.COM's own order for a bare name: .COM, then .EXE. */
+    static const char ext[2][5] = { ".COM", ".EXE" };
+    FILINFO fno;
+    for (unsigned e = 0; e < 2; e++) {
+        memcpy(name + k, ext[e], 5);
+        x86_dos_path_conv(name, path, pmax);
+        if (f_stat(path, &fno) == FR_OK)
+            return 1;
+    }
+    return 1;                       /* not found: the load says 2, as DOS */
+}
+#endif
+
 static int dos_exec_child(void)
 {
     uint32_t *r = cpu_state_ptr->regs;
@@ -2155,6 +2219,18 @@ static int dos_exec_child(void)
             x86_guest_copy_out(tail, tail_lin + 1, tail_len) != tail_len)
             tail_len = 0;
     }
+
+#if X86_FOLDER
+    int cs = dos_comspec(path, sizeof(path), tail, &tail_len);
+    if (cs == 2) {                  /* a bare shell: it "ran", and exited 0 */
+        dos_ret_code = 0;
+        x86_set_ax(0);
+        ok_clear_cf();
+        return 1;
+    }
+    if (cs)
+        strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
+#endif
 
     uint8_t fcbs[32];
     memset(fcbs, 0, sizeof(fcbs));

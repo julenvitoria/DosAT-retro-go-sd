@@ -10,6 +10,9 @@
 ;         is the root; select C: again and AH=19h says C:
 ;   BAD6  MD C:\GAME, write C:\GAME\DISK.ID, read it back
 ;   BAD7  find first A:\*.ID finds DISK.ID
+;   BAD8  AH=43h on "C:\GAME\" (its separator kept) is a directory
+;   BAD9  EXEC C:\COMMAND.COM "/C D:\CHILD" runs CHILD.COM (exit 5Ah), and
+;         a bare COMMAND.COM "exits" 0 -- there is no COMMAND.COM to run
         org 0x100
         mov sp, stack_top
         mov si, 0xBAD1
@@ -126,6 +129,46 @@
         mov si, 0xBAD7
         jne fail
 
+        mov si, 0xBAD8                  ; an installer's "is it there?"
+        mov ax, 0x4300
+        mov dx, f_gameslash
+        int 0x21
+        jc fail
+        test cl, 0x10
+        jz fail
+
+        mov si, 0xBAD9                  ; system("D:\CHILD")
+        mov word [pb_tail], cc_tail
+        mov ax, 0x4B00
+        mov dx, f_comspec
+        mov bx, pblock
+        int 0x21
+        mov si, 0xBAD9
+        jc fail
+        push cs
+        pop ds
+        push cs
+        pop es
+        mov ah, 0x4D
+        int 0x21
+        cmp al, 0x5A
+        jne fail
+        mov word [pb_tail], cmdtail     ; a bare shell
+        mov ax, 0x4B00
+        mov dx, f_comspec
+        mov bx, pblock
+        int 0x21
+        mov si, 0xBAD9
+        jc fail
+        push cs
+        pop ds
+        push cs
+        pop es
+        mov ah, 0x4D
+        int 0x21
+        cmp al, 0
+        jne fail
+
         mov ax, 0xC0DE
 park:   sti
         jmp park
@@ -169,11 +212,17 @@ f_child:       db "CHILD.COM", 0
 f_aid:         db "A:\DISK.ID", 0
 f_id:          db "DISK.ID", 0
 f_game:        db "C:\GAME", 0
+f_gameslash:   db "C:\GAME\", 0
 f_cid:         db "C:\GAME\DISK.ID", 0
 f_wild:        db "A:\*.ID", 0
 id_txt:        db "DISCO1"
 id_len         equ $ - id_txt
 cmdtail:       db 0, 13
+f_comspec:     db "C:\COMMAND.COM", 0
+cc_tail:       db cc_len
+cc_txt:        db " /C D:\CHILD"
+cc_len         equ $ - cc_txt
+               db 13
 fcb:           times 16 db 0
 pblock:        dw 0                     ; the parent's environment
 pb_tail:       dw cmdtail, 0
