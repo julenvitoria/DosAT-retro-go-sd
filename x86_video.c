@@ -2305,12 +2305,73 @@ uint16_t x86_video_read_cell(void)
  * an open defect). Ours are three C functions over one cursor, so covering
  * them costs nothing but doing it.
  */
-static void gfx_putchar(uint8_t ch, uint8_t colour, unsigned col, unsigned row)
+/*
+ * EGA 0Dh text. A glyph goes into the PLANES, through the card's own write
+ * path, as the EGA BIOS does it: write mode 0, no set/reset, bit mask FFh,
+ * the cell cleared in all four planes, then the glyph's bits stored with the
+ * map mask = the colour. Every register touched is put back, so the guest's
+ * next store sees the card as it left it.
+ *
+ * gfx_putchar() wrote these into the CGA buffer, which 0Dh does not show:
+ * Rockford, which took CGA mode 4 until INT 10h AH=1Bh started answering VGA
+ * (ff85aae), now takes 0Dh, and its "Do you have a joystick? Press Y or N"
+ * became an empty frame (2026-12-14). Page 0 only, like the rest of the
+ * character path (x86_bios.c, AH=05h).
+ */
+static uint8_t ega_idx_rd(unsigned port, unsigned i)
+{
+    x86_port_write(port, i, 1);
+    return (uint8_t)x86_port_read(port + 1u, 1);
+}
+X86_UC_TEXT(ega_putchar) static void ega_putchar(const unsigned char *g,
+                                                 uint8_t colour, unsigned col,
+                                                 unsigned row)
+{
+    const uint8_t seq_i = (uint8_t)x86_port_read(0x3C4, 1);
+    const uint8_t gc_i  = (uint8_t)x86_port_read(0x3CE, 1);
+    const uint8_t mask  = ega_idx_rd(0x3C4, 2);
+    uint8_t gc[9];
+    unsigned fg = colour & 0x0Fu;
+
+    for (unsigned i = 0; i < 9; i++)
+        gc[i] = ega_idx_rd(0x3CE, i);
+    if (!fg)
+        fg = 15;                    /* colour 0 means visible: see above */
+    x86_port_write(0x3CE, 0x0001, 2);   /* set/reset enable off  */
+    x86_port_write(0x3CE, 0x0003, 2);   /* replace, no rotate    */
+    x86_port_write(0x3CE, 0x0005, 2);   /* write mode 0          */
+    x86_port_write(0x3CE, 0xFF08, 2);   /* bit mask: all eight   */
+    for (unsigned pass = 0; pass < 2; pass++) {
+        x86_port_write(0x3C4, 0x0002u | ((pass ? fg : 0x0Fu) << 8), 2);
+        for (unsigned line = 0; line < CELL_H; line++) {
+            unsigned bits = pass ? g[line] : 0, b = 0;
+            for (unsigned p = 0; p < 8; p++)
+                if (bits & (1u << p))
+                    b |= 0x80u >> p;
+            x86_vga_planar_store((row * CELL_H + line) * EGA_ROWBYTES + col, b, 1);
+        }
+    }
+    x86_port_write(0x3C4, 0x0002u | (mask << 8), 2);
+    for (unsigned i = 0; i < 9; i++)
+        x86_port_write(0x3CE, i | ((unsigned)gc[i] << 8), 2);
+    x86_port_write(0x3C4, seq_i, 1);
+    x86_port_write(0x3CE, gc_i, 1);
+}
+
+X86_UC_TEXT(gfx_putchar) static void gfx_putchar(uint8_t ch, uint8_t colour,
+                                                 unsigned col, unsigned row)
 {
     const unsigned char *g = x86_font8x8()[ch];
     unsigned wide = (cur_desc->kind == VM_CGA2);
 
-    if (row >= TEXT_ROWS || col >= cur_desc->cols || !cga_storage_ok())
+    if (row >= TEXT_ROWS || col >= cur_desc->cols)
+        return;
+    if (cur_desc->kind == VM_EGA4) {
+        if (x86_vga_ega_planes())
+            ega_putchar(g, colour, col, row);
+        return;
+    }
+    if (!cga_storage_ok())
         return;
 
     if (wide) {
@@ -2352,7 +2413,7 @@ static void gfx_putchar(uint8_t ch, uint8_t colour, unsigned col, unsigned row)
 /* Scroll a graphics screen: a text "row" is EIGHT SCANLINES of pixels here, not
    160 bytes of cells. Both banks move, so this walks scanlines rather than
    memmoving the buffer. */
-static void gfx_scroll(uint8_t lines)
+X86_UC_TEXT(gfx_scroll) static void gfx_scroll(uint8_t lines)
 {
     unsigned shift = lines * CELL_H;
 
