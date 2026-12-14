@@ -68,15 +68,14 @@
     .endr
     .endm
 
-/* X86_DIAG_CGA_COLD: a TRACE build (TOOLING.md, the invariant traps) needs
-   ~120 B of ITCM the stock build does not have; this is the 1.5 KB that can
-   leave for the length of a diagnosis of any title that is not CGA. It costs
-   the guest one pager frame, so never ship it. */
-#ifdef X86_DIAG_CGA_COLD
-    .section .text.cga_mode4_blit, "ax", %progbits
-#else
-    .section .itcram_hot, "ax", %progbits
-#endif
+/* RAM_UC, not ITCM (2026-12-13). It runs once a frame, for CGA mode 4 titles
+   only, and its 1.5 KB were the largest single block of an ITCM that was full
+   to the byte: the interpreter needs that room more. RAM_UC is cacheable AXI
+   SRAM like the FM synthesiser beside it, and the segment's page-alignment
+   tail had 3.6 KB spare, so the move costs neither a guest frame nor the video
+   arena. (The old X86_DIAG_CGA_COLD switch moved it to RAM_EMU for trace
+   builds, at the price of a pager frame; it is no longer needed.) */
+    .section .text.__uc.cga_mode4_blit, "ax", %progbits
     .global cga_mode4_blit
     .type cga_mode4_blit, %function
     .align 2

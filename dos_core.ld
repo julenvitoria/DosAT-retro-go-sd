@@ -62,11 +62,11 @@ SECTIONS
     . = ALIGN(4);
     /* `.text.__uc.*` (X86_UC_TEXT, x86_cpu.h) is NOT matched here: cold code
        that goes to the RAM_UC segment below, as .bss.__uc.* does. */
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .text)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .text.[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .text._[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .text.__[!u]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .text.__u[!c]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text._[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.__[!u]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.__u[!c]*)
     *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .rodata*)
     /* What modules use and the core alone would drop (x86_dos_mod.h). */
     KEEP(*(.mod_keep))
@@ -206,6 +206,11 @@ SECTIONS
        [sblaster] .cfg keys in RAM_EMU. */
     *x86_pgfile.o(.text*)
     *x86_pgfile.o(.rodata*)
+    /* The .dosset settings (2026-12-14): read at launch, written from the
+       menu, never per frame. Code only -- its tables and state would not fit
+       the page-alignment gap. Moved when the mode 0 one-shot floor took
+       RAM_EMU 24 B over a frame boundary. */
+    *x86_settings.o(.text*)
     /* The .cfg parser (2026-11-07): run once per launch, before the guest
        starts. Moved here when `[video] vga_hz` would otherwise have pushed
        RAM_EMU over a frame boundary. */
