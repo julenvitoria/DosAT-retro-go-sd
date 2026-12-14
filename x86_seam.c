@@ -88,11 +88,12 @@ volatile uint32_t x86_seam_overflow = 0;
 volatile uint32_t x86_seam_flushes  = 0;
 
 #ifdef X86_DBG_SEAM
-/* TEMP-DBG: the first 16 refusals, {reason, lin, linear EIP (R10), k, k1}. */
+/* TEMP-DBG: the first 16 refusals, {reason, lin, linear EIP, k, k1}. R10 is the host
+   pointer of the next opcode byte, so the EIP is R10 - code_k. */
 uint32_t x86_dbg_seam[16 * 5];
 static uint32_t dbg_seam_eip;
 #define SEAM_OVF(r) do { uint32_t i_ = x86_seam_overflow; if (i_ < 16u) { \
-    uint32_t *e_ = &x86_dbg_seam[i_ * 5u]; e_[0] = (r); e_[1] = lin; e_[2] = dbg_seam_eip; \
+    uint32_t *e_ = &x86_dbg_seam[i_ * 5u]; e_[0] = (r); e_[1] = lin; e_[2] = dbg_seam_eip - cpu_state_ptr->code_k; \
     e_[3] = guest_page_table_ptr[lin >> FOLD_SHIFT]; \
     e_[4] = ((lin >> FOLD_SHIFT) + 1u < FOLD_ENTRIES) ? guest_page_table_ptr[(lin >> FOLD_SHIFT) + 1u] : 0; } \
     x86_seam_overflow++; } while (0)
