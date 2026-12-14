@@ -728,6 +728,9 @@ extern uint8_t x86_oneshot_block;
    once. So the block is BOUNDED like every other hold: this many frames with
    no load is not a handler about to reload, and the tick goes in. */
 #define ONESHOT_BLOCK_FRAMES 4u
+/* The fewest guest instructions between a mode 0 load and its interrupt: see
+   the re-plan in the frame loop. */
+#define ONESHOT_MIN_INSNS 64u
 static uint8_t  oneshot_block_frames;
 volatile uint32_t x86_oneshot_forced;  /* blocks released by the bound */
 extern uint32_t x86_pit_cut_left;
@@ -7493,6 +7496,24 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                     if (x86_pit_ch_mode[0] == 0u) {
                         per = nd * ((x86_pit_kips ? x86_pit_kips : 5500u) >> 4) / 75u;
                         per_next = 0x7FFFFFFFu;
+                        /* ...BUT NEVER IN THE NEXT FEW INSTRUCTIONS. A handler
+                           that runs late loads a SHORT count to catch up, and
+                           a real PIT then fires within a microsecond -- a
+                           few instructions on the chip, several times more
+                           here, where the guest runs far slower against the
+                           PIT. Pinball Fantasies Deluxe's sound driver reads
+                           its event pointer, reloads the one-shot, and only
+                           then advances the pointer; when its main loop had
+                           already run INT 08h by hand because the IRQ was late
+                           (driver 02D7), the next one landed in that gap, the
+                           pointer moved twice past the wrap test, and the next
+                           event was a far call to 0000:0000 -- PINBALL.EXE
+                           ended through a PSP's INT 20h, or ran the vector
+                           table into an unimplemented opcode (console,
+                           2026-12-13; the after-the-fact stack looked like an
+                           overflow and was the vector table's own garbage). */
+                        if (per < ONESHOT_MIN_INSNS)
+                            per = ONESHOT_MIN_INSNS;
                     }
                     /* The phase plan's protected-mode floor, here too: this
                        frame's rate is what a load just left behind, and the

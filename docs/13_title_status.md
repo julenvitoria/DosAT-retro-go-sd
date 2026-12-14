@@ -1101,3 +1101,38 @@ was. The other three each stopped on a different piece of the BIOS:
 Console: all four reach play and take input (captures in build/run/nuevos4).
 Big Top needs a fixed `cycles` (400). Alley Cat, Prince, Keen 4, Monkey VGA,
 Duke Nukem 1/2 and Lemmings start as before. Tests 30/30.
+
+## Pinball Fantasies Deluxe — the intermittent halt was a one-shot landing in its own reload (2026-12-14)
+
+`PINBALLD` (cd `\21STCENT`, `pfd`) froze now and then after a stall: the
+picture stopped, or the next key did nothing. Caught on the console with
+`watch_memory.py` (`dos_exec_depth`, the guest stack) and a ring of the last
+tick arms, under 300 ms CPU halts every 2 s to stand in for slow SD writes.
+
+- The sound driver (a TSR; INT 08h is its code segment, its data that + 1F0h)
+  runs a table of timer events. Its INT 08h reads the event pointer `[6F63]`,
+  reloads PIT channel 0 in **mode 0** with a count that subtracts how late it
+  is, and only then advances the pointer by 9 and wraps it at the table end.
+- Its INT 66h AL=08h poll issues `int 8` **by hand** when the IRQ is late
+  (driver 02D7). After a stall the count it reloads is tiny, and our one-shot
+  landed a few instructions later -- inside that same handler, between the
+  reload and the advance. Both passes moved the pointer, the wrap test never
+  saw the end, and the next event was a `call far 0000:0000`: the vector table
+  ran as code, ending `PINBALL.EXE` through a PSP's `INT 20h` (pfd then starts
+  it again over a stale INT 9) or on an unimplemented opcode.
+- A real PIT fires that short count within a microsecond, a few instructions;
+  the guest here runs far slower against the PIT, so the gap is wide. Fix:
+  `ONESHOT_MIN_INSNS` (64) -- the first tick after a mode 0 load never comes
+  sooner (`src/main.c`, the mid-frame re-plan).
+- The stack that looked overflowed (chained `pusha` frames, SP odd) was the
+  vector table's own bytes run as code, not nesting. A first draft that held
+  real-mode ticks while a handler ran was measured, did not fix it, and was
+  dropped.
+- Menu -> table is NORMAL: the menu `PINBALL.EXE` exits with 4C00h and pfd
+  starts it again for the table, reloading the driver.
+- Measured (stress harness above, a table plus flippers each run): without
+  the floor 1 failure in 14 here (and about 1 in 6 in earlier runs of the same
+  kind); with it 0 in 45. Pinball Fantasies, Pinball Dreams 1 and 2 and
+  Wolfenstein 3D measure the same in play with and without it. With the floor
+  the events arrive as hardware ticks (~9,400 a run, the driver's 140/s)
+  instead of half of them through the driver's hand-made `int 8`.
