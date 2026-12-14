@@ -1,88 +1,87 @@
-# Making the games' `.dsk` images
+# Preparing the games
 
 *[Leer en español](discos.md) · Back to the [README](../README.en.md)*
 
-Each game goes on the card as **one `.dsk` disk image** in `/roms/dos/`: a file
-that is a PC disk inside, holding the game's files. The core boots from that
-image, and whatever the game saves (saved games, settings) is written into it.
-
-## What you need
-
-- The game's files in a folder on your computer (already installed: see
-  below).
-- **Python 3** and **mtools**, and this repository downloaded so you have
-  `scripts/make_dsk.py`.
-  - Linux: `sudo apt install mtools` (Debian/Ubuntu).
-  - macOS: `brew install mtools`.
-  - Windows: inside WSL (Ubuntu), as on Linux.
+Each game goes on the card as **a folder holding its files**, as they are, in
+`/dos/`, and **a `.dos`** with its name in `/roms/dos/`, which is what shows in
+retro-go's list. The folder is the game's `C:` drive: whatever it saves
+(saved games, settings) is written there, as ordinary files.
 
 ## Step by step
 
-1. Put the game's files in a folder, for example `MONKEY/`. Whatever is inside
-   the folder becomes the root of the disk.
-2. Find the name of the program that starts the game (`MONKEY.EXE`,
+1. Copy the game's folder, already installed (see below), to the card as
+   `/dos/MONKEY/`. Whatever is inside becomes the root of `C:`.
+2. Find out the name of the program that starts the game (`MONKEY.EXE`,
    `DUNE2.EXE`, `GAME.BAT`…).
-3. Make the image:
+3. Create `/roms/dos/MONKEY.dos`, a text file with at least:
 
+   ```ini
+   [autoexec]
+   MONKEY
    ```
-   python3 scripts/make_dsk.py --src MONKEY --out MONKEY.dsk --autoexec MONKEY
-   ```
 
-   `--autoexec` writes a one-line `AUTOEXEC.BAT` inside that starts that
-   program. If you would rather say it in the `.cfg`, leave it out.
-4. Copy `MONKEY.dsk` to `/roms/dos/` and, if it has one, its `MONKEY.cfg` to
-   `/data/dos/dosat/`.
+   The other options (buttons, speed, sound) are in
+   [Configuring a game](../README.en.md#configuring-a-game-cfg) and in
+   [cfg.md](cfg.md). If the folder already has an `AUTOEXEC.BAT` that starts
+   the game, the `.dos` can be empty.
 
-## Floppy or hard disk
+The names of the `.dos` and of the folder must match: `MONKEY.dos` starts
+`/dos/MONKEY/`. If the folder does not exist, the core creates it empty.
 
-The script picks by the game's size:
+## File names
 
-- **Up to 2.88 MB** it makes a floppy, and the game sees drive `A:`.
-- **Larger** it makes a hard disk, and the game sees `C:`.
-
-Some games refuse to start from a floppy (Risky Woods, for example). For those,
-force a hard disk with `--size-mb`:
-
-```
-python3 scripts/make_dsk.py --src RISKY --out RISKY.dsk --autoexec RISKY --size-mb 3
-```
-
-It is also a way to leave free space for saved games. A floppy `.img` you
-already have works as it is: rename it to `.dsk`.
-
-**Without mtools** (for example on Windows without WSL): the other core's
-`tools/fat12.py` ([DosXT-retro-go-sd](https://github.com/julenvitoria/DosXT-retro-go-sd))
-only needs Python 3 and does the same:
-
-```
-python3 fat12.py todsk MONKEY MONKEY.dsk --run "MONKEY"
-```
+Inside the folder, files and subfolders need **DOS (8.3) names**: up to 8
+letters, a dot and up to 3 more (`MONKEY.EXE`, `000.LFL`, `SAVEGAME`). Games of
+the time already come like that. On an exFAT card long names have no short
+version, and the game would not see them.
 
 ## Which program starts
 
 In this order:
 
-1. The one the `.cfg` names in `[autoexec]` (see [cfg.en.md](cfg.en.md)).
-2. The one the `.dsk`'s `AUTOEXEC.BAT` names. `cd` and one line with the
-   program are understood; `CAT` looks for `CAT.COM` and then `CAT.EXE`.
+1. The one the `.dos` names in `[autoexec]` (see [cfg.md](cfg.md)). If the
+   game is in a subfolder, put `cd \FOLDER` first.
+2. The one the game folder's `AUTOEXEC.BAT` names. `cd`, `md` and a line with
+   the program are understood; `CAT` looks for `CAT.COM`, then `CAT.EXE`.
 
 ## Special cases
 
 **Games with an installer.** Many games came compressed and had to be
-installed. The simplest way is to install them on your computer with
-[DOSBox](https://www.dosbox.com/) and make the `.dsk` from the installed
-folder.
+installed. The simplest way is to install them on the PC with
+[DOSBox](https://www.dosbox.com/) and copy the installed folder to the card.
 
-**Multi-floppy games.** If they install, as above: one `.dsk` with
-everything. If they are played by swapping floppies, make one `.dsk` per floppy
-with names that sort in order. In the game, the green **`A:`** key of the
-on-screen keyboard opens the disk list to swap (see
-[controles.en.md](controles.en.md)).
+**Games on several floppies.** Install them, as above, or copy the contents of
+every floppy into the same folder: nearly every game that asks for another
+floppy looks for it in the same place. Changing floppies during play (the green
+**`A:`** key of the on-screen keyboard) only exists in the `.dsk` core.
 
-**CD games.** Copy everything the game uses from the CD into its folder. There
-is no emulated CD drive and no CD music: games that can read everything from
-the hard disk work (for example the "talkie" versions of Monkey Island 2 or
-Indiana Jones and the Fate of Atlantis).
+**CD games.** Two ways:
 
-**LucasArts floppy games.** `scripts/lucasarts_unpack.py` extracts the files
-from the install floppies without installing (see [TOOLING.md](../TOOLING.md)).
+- Copy into the game's folder everything it uses from the CD. Games that can
+  read it all from the hard disk work (for example the "talkie" versions of
+  Monkey Island 2 or of Indiana Jones and the Fate of Atlantis).
+- Or leave the CD image (`.iso`, or `.cue` + `.bin`) in `/roms/dos/`, beside
+  the `.dos`, and name it in its `[cd]` (`image = GAME.iso`): the game sees a
+  `D:` drive. There is no CD music.
+
+**LucasArts games on floppies.** `scripts/lucasarts_unpack.py` takes the files
+out of the install floppies without installing (see
+[TOOLING.md](../TOOLING.md)).
+
+## Games you already have as `.dsk`
+
+Up to version 0.2.2 each game was a `.dsk` disk image. To turn one into a
+folder, on the PC (it needs **Python 3** and **mtools**: `sudo apt install
+mtools` on Debian/Ubuntu, `brew install mtools` on macOS, WSL on Windows):
+
+```
+python3 scripts/dsk2dir.py SD MONKEY.dsk --cfg-dir FOLDER_WITH_THE_CFGS
+```
+
+It leaves `SD/dos/MONKEY/` and `SD/roms/dos/MONKEY.dos` (with `MONKEY.cfg`
+inside, if it is in `FOLDER_WITH_THE_CFGS`): copy `SD` to the root of the card.
+Several `.dsk` at once: put them all after `SD`.
+
+Without mtools, any program that opens floppy or hard-disk images (7-Zip, for
+example) can take the files out by hand. The `.cfg`, renamed to `.dos`, goes
+to `/roms/dos/`.

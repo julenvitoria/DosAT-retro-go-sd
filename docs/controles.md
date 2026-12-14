@@ -41,9 +41,11 @@ Ocupa dos filas arriba y dos abajo; el juego no se mueve.
 
 ## Cambiar de disco
 
-La tecla verde **`A:`** del teclado en pantalla abre la lista de `.dsk` de la
-carpeta: arriba/abajo elige, **A** lo carga en lugar del disco actual, **B**
-vuelve. Sirve para los juegos de varios disquetes.
+Solo en el núcleo de `.dsk` (hasta la versión 0.2.2): la tecla verde **`A:`**
+del teclado en pantalla abre la lista de `.dsk` de la carpeta: arriba/abajo
+elige, **A** lo carga en lugar del disco actual, **B** vuelve. Con juegos en
+carpeta, copia el contenido de todos los disquetes en la misma carpeta (ver
+[discos.md](discos.md)).
 
 ## Ratón
 

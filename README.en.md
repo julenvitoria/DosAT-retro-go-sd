@@ -40,6 +40,9 @@ Each game is a folder holding its files as they are, with no disk image.
   `MONKEY.dosset` (menu settings), and `x86page.swp` and `x86xms.swp`
   (memory that does not fit in the console).
 
+Preparing a game step by step, and big games, CD games, several floppies or an
+installer: [**docs/discos.en.md**](docs/discos.en.md).
+
 ## Games as `.dsk`
 
 Up to version 0.2.2 DosAT used `.dsk` disk images (the ones
@@ -58,9 +61,6 @@ card. By hand it is the same: the `.dsk`'s files to `/dos/MONKEY/` and its
 The `.dsk` core lives on in the
 [`nucleo-dsk`](https://github.com/julenvitoria/DosAT-retro-go-sd/tree/nucleo-dsk)
 branch and in [version 0.2.2](https://github.com/julenvitoria/DosAT-retro-go-sd/releases/tag/v0.2.2).
-
-Big games, CD games, several floppies or an installer:
-[**docs/discos.md**](docs/discos.md).
 
 ## Configuring a game (`.cfg`)
 

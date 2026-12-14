@@ -2335,6 +2335,19 @@ python3 tests/test_cd_retrogo.py [--cue] # Tier 2: the real core under retro-go,
                                          # x86_cd_calls/reads and cd_seeks.
                                          # Scratch in build/run/cdt-*, deleted
                                          # unless --keep-temp.
+python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
+                                         # release ships. Builds it itself
+                                         # (X86_FOLDER=1, own BUILD_DIR under
+                                         # build/run/foldt-*, so the .dsk build
+                                         # the rest use is untouched), lays a
+                                         # card with /roms/dos/FOLDT.dos and
+                                         # /dos/FOLDT/, and the guest (tests/
+                                         # guest/foldt.asm) reads, creates,
+                                         # reads back, finds *.TXT, MDs and
+                                         # writes in a subfolder, asks 36h;
+                                         # parks with AX=C0DEh or BADxh naming
+                                         # the step. Negative control: READ.TXT
+                                         # one byte off stops it at BAD2.
 python3 tests/test_sound.py              # FOUR ARMS, all driven by GUEST code.
                                          # The third is FM SYNTHESIS: guest code
                                          # programs one voice through OUT

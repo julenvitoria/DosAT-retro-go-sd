@@ -40,9 +40,11 @@ It takes two rows at the top and two at the bottom; the game does not move.
 
 ## Swapping disks
 
-The green **`A:`** key of the on-screen keyboard opens the list of `.dsk` files
-in the folder: up/down picks, **A** loads it in place of the current disk,
-**B** goes back. It is for multi-floppy games.
+Only in the `.dsk` core (up to version 0.2.2): the green **`A:`** key of the
+on-screen keyboard opens the list of `.dsk` files in the folder: up/down picks,
+**A** loads it in place of the current disk, **B** goes back. With games as
+folders, copy every floppy's contents into the same folder (see
+[discos.en.md](discos.en.md)).
 
 ## Mouse
 

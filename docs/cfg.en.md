@@ -7,11 +7,14 @@
 
 ## Where it goes
 
-In the folder `/data/dos/dosat/`, with the same name as the image:
-`/roms/dos/MONKEY.dsk` → `/data/dos/dosat/MONKEY.cfg`. That way it does not show up in the
-game menu and the other core (DosXT, `dosxt.bin`, which reads `/data/dos/dosxt/`) can keep
-its own `.cfg` for the same game. All of it is optional: with no `.cfg` the game starts
-with whatever its `.dsk`'s `AUTOEXEC.BAT` says, and with the default buttons.
+The `.cfg` **is the game's `.dos`**: `/roms/dos/MONKEY.dos`, the file that
+shows in retro-go's list and starts the folder `/dos/MONKEY/` (see
+[discos.en.md](discos.en.md)). All of it is optional: with an empty `.dos` the
+game starts with whatever its folder's `AUTOEXEC.BAT` says, and with the
+default buttons.
+
+The `.dsk` core (up to version 0.2.2, branch `nucleo-dsk`) reads the same text
+from `/data/dos/dosat/MONKEY.cfg`, beside `/roms/dos/MONKEY.dsk`.
 
 ## Format
 
@@ -133,7 +136,7 @@ DOS, so it takes two things from this section:
 - `mount`, other `imgmount`s, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
   are ignored without an error, so a DOSBox `[autoexec]` can be pasted in.
 
-Without `[autoexec]`, the `.dsk`'s `AUTOEXEC.BAT` decides.
+Without `[autoexec]`, the game folder's `AUTOEXEC.BAT` decides.
 
 The same can be written with separate keys, in any section: `entry` (the
 program), `args` (its parameters), `cwd` (the folder), `pre` (with `entry`:
@@ -148,7 +151,7 @@ MSCDEX that announces it, as on a PC with a CD reader.
 
 | Key | Values | What it does |
 |---|---|---|
-| `image` | file name | The disc image: an `.iso`, or the `.cue` of a `.cue`/`.bin` pair. Looked for in the same folder as the `.dsk` (e.g. `/roms/dos/`); with a leading `/`, a full path on the card. |
+| `image` | file name | The disc image: an `.iso`, or the `.cue` of a `.cue`/`.bin` pair. Looked for in the same folder as the `.dos` (`/roms/dos/`); with a leading `/`, a full path on the card. |
 
 ```ini
 [cd]
@@ -160,9 +163,9 @@ DOSBox's own line in `[autoexec]` works as it is too:
 used).
 
 - The CD is **read-only**, like a real one.
-- The usual way is to install the game on the `.dsk` (C:) and leave the big
-  data (videos, voices, music) on the CD. The game's program must be on the
-  `.dsk`: a program cannot be started from D: yet.
+- The usual way is to install the game in its folder (C:) and leave the big
+  data (videos, voices, music) on the CD. The game's program must be in the
+  folder: a program cannot be started from D: yet.
 - **CD audio tracks do not play** (the game believes they do).
 - `.bin` images of MODE1 or MODE2 data tracks.
 - It costs about 6.5 KB of memory, which **only games with `[cd]` lose**:

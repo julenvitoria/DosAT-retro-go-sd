@@ -7,11 +7,13 @@
 
 ## Dónde va
 
-En la carpeta `/data/dos/dosat/`, con el mismo nombre que la imagen:
-`/roms/dos/MONKEY.dsk` → `/data/dos/dosat/MONKEY.cfg`. Así no sale en el menú de
-juegos, y el otro núcleo (DosXT, `dosxt.bin`, que lee `/data/dos/dosxt/`) puede tener su
-propio `.cfg` para el mismo juego sin que se mezclen. Todo es opcional: sin `.cfg` el juego arranca con lo
-que diga el `AUTOEXEC.BAT` de su `.dsk` y con los botones por defecto.
+El `.cfg` **es el `.dos`** del juego: `/roms/dos/MONKEY.dos`, el archivo que
+sale en la lista de retro-go y que arranca la carpeta `/dos/MONKEY/` (ver
+[discos.md](discos.md)). Todo es opcional: con un `.dos` vacío el juego arranca
+con lo que diga el `AUTOEXEC.BAT` de su carpeta y con los botones por defecto.
+
+El núcleo de `.dsk` (hasta la versión 0.2.2, rama `nucleo-dsk`) lee el mismo
+texto de `/data/dos/dosat/MONKEY.cfg`, al lado de `/roms/dos/MONKEY.dsk`.
 
 ## Formato
 
@@ -138,7 +140,7 @@ su propio DOS, así que de esta sección toma dos cosas:
 - `mount`, otros `imgmount`, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
   se ignoran sin dar error, para poder pegar un `[autoexec]` de DOSBox.
 
-Sin `[autoexec]` manda el `AUTOEXEC.BAT` del `.dsk`.
+Sin `[autoexec]` manda el `AUTOEXEC.BAT` de la carpeta del juego.
 
 Lo mismo se puede escribir con claves sueltas, en cualquier sección:
 `entry` (el programa), `args` (sus parámetros), `cwd` (la carpeta), `pre`
@@ -153,7 +155,7 @@ MSCDEX que la anuncia, igual que en un PC con lector de CD.
 
 | Clave | Valores | Qué hace |
 |---|---|---|
-| `image` | nombre de archivo | La imagen del disco: un `.iso`, o el `.cue` de una pareja `.cue`/`.bin`. Se busca en la misma carpeta que el `.dsk` (por ejemplo `/roms/dos/`); con una `/` delante, ruta completa de la tarjeta. |
+| `image` | nombre de archivo | La imagen del disco: un `.iso`, o el `.cue` de una pareja `.cue`/`.bin`. Se busca en la misma carpeta que el `.dos` (`/roms/dos/`); con una `/` delante, ruta completa de la tarjeta. |
 
 ```ini
 [cd]
@@ -165,9 +167,9 @@ Vale también la línea de DOSBox en `[autoexec]`, tal cual:
 del archivo).
 
 - El CD es **de solo lectura**, como uno de verdad.
-- Lo normal es instalar el juego en el `.dsk` (C:) y dejar en el CD los datos
+- Lo normal es instalar el juego en su carpeta (C:) y dejar en el CD los datos
   grandes (vídeos, voces, músicas). El programa del juego tiene que estar en
-  el `.dsk`: todavía no se puede arrancar un programa desde D:.
+  la carpeta: todavía no se puede arrancar un programa desde D:.
 - Las pistas de **audio del CD no suenan** (el juego cree que suenan).
 - Imágenes `.bin` de datos MODE1 o MODE2 (las de PlayStation no, claro).
 - Ocupa unos 6,5 KB de memoria, que **solo pierden los juegos que ponen
