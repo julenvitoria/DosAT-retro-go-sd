@@ -2847,6 +2847,21 @@ static int con_getc(uint8_t *ch)
     return 1;
 }
 
+/* The far side of x86_hle_con_int16(): a guest INT 16h returned `key` for
+   AH=01/07/08h -- the same split con_getc() makes of a BIOS key. */
+void x86_dos_con_key(uint16_t key, uint8_t func)
+{
+    uint8_t ch = (uint8_t)key;
+    if (ch == 0 || ch == 0xE0) {                /* extended: scan code next */
+        ch = 0;
+        con_pending = (uint8_t)(key >> 8);
+    }
+    x86_set_al(ch);
+    x86_set_ah(func);
+    if (func == 0x01 && ch)
+        x86_video_teletype(ch);
+}
+
 int x86_dos_int21(uint8_t func)
 {
     int is_mem = dos_func_is_mem(func);
@@ -3245,6 +3260,8 @@ static int dos_int21_raw(uint8_t func)
     case 0x07:                                  /* direct input, no echo */
     case 0x08: {                                /* input, no echo */
         uint8_t ch;
+        if (!con_pending && x86_hle_con_int16(func))
+            return 1;                           /* the guest's INT 16h answers */
         if (!con_getc(&ch))
             return 2;                           /* nothing yet: retry */
         x86_set_al(ch);
@@ -3254,6 +3271,8 @@ static int dos_int21_raw(uint8_t func)
     }
     case 0x0B: {                                /* input status */
         uint16_t key;
+        if (!con_pending && x86_hle_con_int16(0x0B))
+            return 1;
         x86_set_al((con_pending || x86_kb_peek(&key)) ? 0xFF : 0x00);
         return 1;
     }

@@ -16,6 +16,11 @@ shape of code keyboard.py writes reaches the guest's BIOS once. The guest
 skips what comes before the "a" (the launch timeline's A presses arrive as a
 space) and parks with AX=C0DEh, or AX=BADn and BX = what key n came back as.
 
+The same guest then hooks INT 16h with its own key queue and reads it through
+INT 21h AH=0Bh/08h/01h (BAD8..BADE): a DOS asks INT 16h for those, so a
+program that serves keys from its own INT 16h (California Games reads its
+ENTER NAME with getch()) is answered from that hook, not from the BIOS ring.
+
     python3 tests/test_keyboard_retrogo.py [--keep-temp]
 """
 import argparse
@@ -123,7 +128,11 @@ def main():
             print("PASS")
             return True
         if (eax & 0xFFF0) == 0xBAD0:
-            print(f"FAIL: key {eax & 0xF} came back as AX=0x{ebx:04x}")
+            if (eax & 0xF) >= 8:
+                print(f"FAIL: INT 21h through the hooked INT 16h, step "
+                      f"{eax & 0xF:X}: AX=0x{ebx:04x}")
+            else:
+                print(f"FAIL: key {eax & 0xF} came back as AX=0x{ebx:04x}")
         else:
             print("FAIL: the guest never finished reading the keys")
         return False

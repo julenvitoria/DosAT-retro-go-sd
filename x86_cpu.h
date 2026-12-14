@@ -550,6 +550,9 @@ uint8_t x86_kbd_ascii(uint8_t sc, int shift);
    the OSK renderer -- see the accessor's comment in x86_hle.c. */
 const unsigned char (*x86_font8x8(void))[8];
 void x86_hle_set_zf(int set);
+/* INT 21h console input through a guest-installed INT 16h (x86_hle.c). */
+int x86_hle_con_int16(uint8_t func);
+void x86_dos_con_key(uint16_t key, uint8_t func);
 int x86_video_map(void);
 uint8_t *x86_video_vram(void);
 void x86_video_render(uint8_t *dst, uint32_t stride);

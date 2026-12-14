@@ -260,6 +260,11 @@ _Static_assert(X86_EMS_HDR_LIN + 0x12u <= X86_EMS_ENTRY_LIN,
    0060:00E0. See hle_user_tick(). */
 #define TICK_EOI_SEL    0xF6u
 #define TICK_EOI_OFF    0x00E0u
+/* INT 21h console input through a hooked INT 16h: x86_hle_con_int16(). */
+#define CON16_GETC_SEL  0xF5u
+#define CON16_STAT_SEL  0xF4u
+#define CON16_GETC_OFF  0x0090u
+#define CON16_STAT_OFF  0x0094u
 static uint16_t ms_mask, ms_pend;
 
 /*
@@ -522,6 +527,14 @@ X86_UC_TEXT(x86_hle_install) int x86_hle_install(const uint8_t *vectors, unsigne
             0x07, 0x1F, 0x61, 0xCF                  /* pop es, ds, popa, iret */
         };
         memcpy(stubs + MOUSE_STUB_OFF, ms, sizeof(ms));
+    }
+    {
+        static const uint8_t con[14] = {
+            0x0F, 0x0B, CON16_GETC_SEL, 0xCF,       /* 0090: key -> AL, IRET */
+            0xB0, 0xFF, 0x75, 0x02, 0xB0, 0x00,     /* 0094: AL = ZF ? 0 : FFh */
+            0x0F, 0x0B, CON16_STAT_SEL, 0xCF
+        };
+        memcpy(stubs + CON16_GETC_OFF, con, sizeof(con));
         ms_mask = 0;
         ms_busy = 0;
     }
@@ -663,6 +676,69 @@ static int hle_user_tick(void)
     return 1;
 }
 
+/*
+ * DOS CONSOLE INPUT THROUGH A HOOKED INT 16h.
+ *
+ * A real DOS reads the keyboard for INT 21h AH=01/07/08/0Bh through the CON
+ * driver, and CON asks INT 16h -- whatever INT 16h is at the time. We answered
+ * from the BIOS ring directly, which is the same thing only while INT 16h is
+ * ours. California Games (Epyx, 1988) takes INT 09h over, buffers keys in its
+ * own ring, hooks INT 16h to serve that ring, and reads the player's name with
+ * the C runtime's getch() -- AH=08h. The BIOS ring never filled, and ENTER NAME
+ * swallowed every key (console, 2026-12-14).
+ *
+ * So when the vector is not ours, the service CALLS it, the way hle_user_tick()
+ * calls INT 1Ch: FLAGS, CS, IP pushed, AH = 00h (read) or 01h (status), and a
+ * return into one of two stubs here that turn the INT 16h answer into the DOS
+ * one before the stub's IRET pops the caller's own frame:
+ *
+ *   0060:0090  0F 0B F5 / IRET                    a key in AX -> AL (+ pending scan)
+ *   0060:0094  B0 FF / 75 02 / B0 00 / 0F 0B F4 / IRET   ZF -> AL = 00h / FFh
+ *
+ * Real mode only; in protected mode the IVT is not what an INT goes through.
+ */
+_Static_assert(MOUSE_STUB_OFF + 18u <= CON16_GETC_OFF,
+               "the console stubs must sit above the mouse event stub");
+_Static_assert(CON16_STAT_OFF + 10u <= X86_XMS_ENTRY_OFF,
+               "the console stubs must end before the XMS entry");
+static uint8_t con16_func;
+
+int x86_hle_con_int16(uint8_t func)
+{
+    X86CPUState *c = cpu_state_ptr;
+    const uint8_t *iv = (const uint8_t *)x86_guest_ptr(0x16u * 4u, 4);
+    uint32_t off, seg, sp, i;
+    uint16_t w[3], *fl;
+
+    if (!iv || (c->cr0 & 1u))
+        return 0;
+    off = (uint32_t)iv[0] | ((uint32_t)iv[1] << 8);
+    seg = (uint32_t)iv[2] | ((uint32_t)iv[3] << 8);
+    if (seg == STUB_SEG)
+        return 0;                       /* still ours: the BIOS ring is the answer */
+    fl = guest_flags_on_stack();
+    w[0] = (uint16_t)(func == 0x0Bu ? CON16_STAT_OFF : CON16_GETC_OFF);
+    w[1] = (uint16_t)STUB_SEG;
+    w[2] = (uint16_t)((fl ? *fl : 0x0002u) & ~0x0300u);  /* as an INT leaves them */
+    sp = c->regs[4] & 0xFFFFu;
+    for (i = 3; i-- > 0u; ) {
+        uint8_t *p;
+        sp = (sp - 2u) & 0xFFFFu;
+        p = (uint8_t *)x86_guest_ptr(c->segs[2].base + sp, 2);
+        if (!p)
+            return 0;                   /* no stack to call on: SP is not moved */
+        p[0] = (uint8_t)w[i]; p[1] = (uint8_t)(w[i] >> 8);
+    }
+    c->regs[4] = (c->regs[4] & 0xFFFF0000u) | sp;
+    con16_func = func;
+    x86_set_ah(func == 0x0Bu ? 0x01u : 0x00u);
+    c->segs[X86_CPU_SEG_CS].sel = (uint16_t)seg;
+    c->segs[X86_CPU_SEG_CS].base = seg << 4;
+    c->segs[X86_CPU_SEG_CS].limit = 0xFFFF;
+    c->eip = off;
+    return 1;
+}
+
 int x86_hle_dispatch(uint8_t vector)
 {
     /* Diagnostic: the last 32 services requested, as (vector << 8) | AH, with
@@ -699,6 +775,12 @@ int x86_hle_dispatch(uint8_t vector)
          * the game sat on a black screen. */
         if (!hle_user_tick())
             x86_pic_eoi_nonspecific();   /* the BIOS handler's OUT 20h,20h */
+        return 1;
+    case CON16_GETC_SEL:                 /* a hooked INT 16h answered AH=00h */
+        x86_dos_con_key((uint16_t)cpu_state_ptr->regs[0], con16_func);
+        return 1;
+    case CON16_STAT_SEL:                 /* ... or AH=01h: AL is already set */
+        x86_set_ah(0x0Bu);
         return 1;
     case TICK_EOI_SEL:                   /* INT 1Ch returned: now the EOI */
         x86_pic_eoi_nonspecific();
