@@ -13,6 +13,10 @@
 ;   BAD8  AH=43h on "C:\GAME\" (its separator kept) is a directory
 ;   BAD9  EXEC C:\COMMAND.COM "/C D:\CHILD" runs CHILD.COM (exit 5Ah), and
 ;         a bare COMMAND.COM "exits" 0 -- there is no COMMAND.COM to run
+;   BADA  find first C:\GAME\*.* with the directory bit returns "." -- a
+;         subdirectory always holds it on DOS -- while C:\GAME\ finds
+;         NOTHING (the name after the separator is empty): Dark Forces'
+;         installer tests a directory with both
         org 0x100
         mov sp, stack_top
         mov si, 0xBAD1
@@ -169,6 +173,23 @@
         cmp al, 0
         jne fail
 
+        mov si, 0xBADA                 ; "is C:\GAME there?" as DF asks it
+        mov ah, 0x1A                    ; the PSP's own DTA again (EXEC moved it)
+        mov dx, 0x80
+        int 0x21
+        mov ah, 0x4E
+        mov cx, 0x16
+        mov dx, f_gamewild
+        int 0x21
+        jc fail
+        cmp word [0x80 + 0x1E], '.'     ; ".", then a NUL
+        jne fail
+        mov ah, 0x4E
+        mov cx, 0x16
+        mov dx, f_gameslash
+        int 0x21
+        jnc fail
+
         mov ax, 0xC0DE
 park:   sti
         jmp park
@@ -213,6 +234,7 @@ f_aid:         db "A:\DISK.ID", 0
 f_id:          db "DISK.ID", 0
 f_game:        db "C:\GAME", 0
 f_gameslash:   db "C:\GAME\", 0
+f_gamewild:    db "C:\GAME\*.*", 0
 f_cid:         db "C:\GAME\DISK.ID", 0
 f_wild:        db "A:\*.ID", 0
 id_txt:        db "DISCO1"

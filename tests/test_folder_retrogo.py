@@ -67,7 +67,8 @@ INST_STEP = {0xBAD1: "AH=19h is not D: -- the launch did not start on the CD",
              0xBAD6: "MD C:\\GAME and write/read C:\\GAME\\DISK.ID",
              0xBAD7: "find first A:\\*.ID",
              0xBAD8: "AH=43h on C:\\GAME\\ (trailing separator) is not a directory",
-             0xBAD9: "EXEC COMMAND.COM /C D:\\CHILD (or a bare COMMAND.COM) failed"}
+             0xBAD9: "EXEC COMMAND.COM /C D:\\CHILD (or a bare COMMAND.COM) failed",
+             0xBADA: "find first C:\\GAME\\*.* (directories too) did not return \".\""}
 
 
 def nasm(src, dst):

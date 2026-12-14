@@ -890,6 +890,14 @@ static char dos_find_pat[11];
 static uint8_t dos_find_attr;
 static uint8_t dos_find_open;
 static uint8_t dos_find_serial;
+/* "." and ".." still to hand out, 2 then 1. A DOS subdirectory always holds
+   both, so "SUB\*.*" with the directory bit never comes back empty there;
+   FatFs never returns them (and exFAT, the folder core's card, has none).
+   Dark Forces' installer tests that a directory exists with exactly that
+   search: told "no files" for the C:\DARK it had just made, it gave up
+   before making C:\DARK\LFD and failed writing MENU.LFD (console,
+   2026-12-14). */
+static uint8_t dos_find_dots;
 /* 0: a 4Eh/4Fh search. Otherwise an FCB one (AH=11h/12h), and how its DTA
    record starts: 1 for a normal FCB (drive byte), 8 for an extended one (the
    7-byte FF header, then the drive byte). */
@@ -980,6 +988,17 @@ static int dos_find_report(const FILINFO *fno)
 static int dos_find_step(void)
 {
     FILINFO fno;
+    while (dos_find_dots) {
+        char field[11];
+        memset(&fno, 0, sizeof(fno));
+        memset(field, ' ', sizeof(field));
+        fno.fattrib = AM_DIR;
+        fno.fname[0] = field[0] = '.';
+        if (dos_find_dots-- == 1)
+            fno.fname[1] = field[1] = '.';
+        if ((dos_find_attr & AM_DIR) && dos_83_match(dos_find_pat, field))
+            return dos_find_report(&fno);
+    }
     for (;;) {
         if (f_readdir(&dos_find_dir, &fno) != FR_OK || fno.fname[0] == 0)
             return 0;
@@ -2982,6 +3001,7 @@ static int dos_fcb_find(uint8_t func)
         dos_find_open = 1;
         dos_find_serial++;
         dos_find_fcb = ext ? 8 : 1;
+        dos_find_dots = 0;
         dos_find_attr = ext ? (uint8_t)(hdr[6] & (AM_HID | AM_SYS | AM_DIR)) : 0;
         for (unsigned i = 0; i < 11; i++)
             dos_find_pat[i] = (char)dos_up((char)fcb[1 + i]);
@@ -3731,6 +3751,19 @@ static int dos_int21_raw(uint8_t func)
      */
     case 0x4E: {                                /* find first */
         char path[64];
+        {   /* "C:\DARK\" names nothing to DOS -- the name after the last
+               separator is empty -- but the conversion below drops the
+               separator and would find DARK. Dark Forces' installer tests
+               a directory with that and with "C:\DARK\*.*"; finding both
+               it stopped with "error creating the directory C:\DARK\"
+               (console, 2026-12-14). */
+            guest_str(cpu_state_ptr->segs[3].base + dx, path, sizeof(path));
+            unsigned n = (unsigned)strlen(path);
+            if (n && (path[n - 1] == '\\' || path[n - 1] == '/')) {
+                fail(0x12);
+                return 1;
+            }
+        }
         dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path,
                             sizeof(path));
         dos_log_path(path);
@@ -3756,6 +3789,14 @@ static int dos_int21_raw(uint8_t func)
         dos_find_serial++;
         dos_find_fcb = 0;
         dos_find_attr = (uint8_t)(cx & (AM_HID | AM_SYS | AM_DIR));
+        {   /* a subdirectory, not the root: "X:" and separators aside */
+            const char *d = dir;
+            if (d[0] && d[1] == ':')
+                d += 2;
+            while (*d == '/' || *d == '\\')
+                d++;
+            dos_find_dots = *d ? 2 : 0;
+        }
         dos_83_pattern(stem, dos_find_pat);
         if (!dos_find_step()) {
             f_closedir(&dos_find_dir);
