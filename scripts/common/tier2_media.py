@@ -56,7 +56,7 @@ def ensure_sdcard(sd, fw_dir, core_bin="dosat.bin", rom=None):
     rom defaults to $GUEST_DSK, then ALLEYCAT.dsk beside the firmware build --
     the title the tier-2 tests' expectations are written against."""
     if not os.path.exists(core_bin):
-        sys.exit(f"missing {core_bin} -- build the core first (make core)")
+        sys.exit(f"missing {core_bin} -- build the .dsk core first (make -f Makefile.core pack)")
     if os.path.exists(sd) and os.path.getmtime(sd) >= os.path.getmtime(core_bin):
         return sd
     fw_root = os.path.dirname(os.path.abspath(fw_dir))

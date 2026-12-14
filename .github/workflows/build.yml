@@ -1,7 +1,10 @@
 name: Build DosAT core
 
-# Builds dosat.bin (`make core`, with the core SDK vendored in sdk/) and keeps it as an
-# artifact; for a tag (a new release) dosat.bin is also attached to the release.
+# Builds dosat.bin (`make core`: the folder core, with the core SDK vendored in
+# sdk/) and its modules (dosat/*.BIN, which only load beside the dosat.bin they
+# were built with) and keeps them as an artifact; for a tag (a new release)
+# dosat.bin and dosat-sd.zip (cores/dosat.bin + cores/dosat/, unzipped at the
+# root of the card) are attached to the release.
 
 on:
   workflow_dispatch:
@@ -38,12 +41,21 @@ jobs:
           name: dosat-${{ github.sha }}
           path: |
             dosat.bin
+            dosat/
             build/core/dos_core.elf
             build/core/dos_core.map
           if-no-files-found: error
+
+      - name: Card zip
+        run: |
+          mkdir -p sdzip/cores
+          cp -r dosat.bin dosat sdzip/cores/
+          (cd sdzip && zip -qr ../dosat-sd.zip cores)
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dosat.bin
+          files: |
+            dosat.bin
+            dosat-sd.zip

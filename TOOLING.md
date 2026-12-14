@@ -1940,18 +1940,19 @@ Python (a port of the public-domain blast.c), each file's size checked.
 MONSTER.SOU a talkie DOS interpreter reads, every line at its original offset;
 needs ffmpeg, and is useless with a floppy EXE, which never opens the file.
 
-### `dsk2dir.py` — a .dsk as a folder (the `dosatc.bin` core)
+### `dsk2dir.py` — a .dsk as a folder (the folder core, `dosat.bin`)
 
 ```bash
 python3 scripts/dsk2dir.py OUT A.dsk B.dsk ...            # OUT/dos/A/, OUT/roms/dos/A.dos
 python3 scripts/dsk2dir.py OUT A.dsk --console            # and push it to the console
 ```
 
-`make -f Makefile.core pack X86_FOLDER=1` builds `dosatc.bin` (tab "DosAT
-carpetas", modules in `/cores/dosatc/`): it launches `/roms/dos/<T>.dos` with
-C: = `/dos/<T>/` (`x86_hostfs.c`), beside the `.dsk` core. The launcher IS
-the .cfg: the core reads `/roms/dos/<T>.dos` as the title's settings and
-nothing else (`/data/dos/dosat/` is the `.dsk` core's); `--cfg-dir DIR`
+`make core` (= `make -f Makefile.core pack X86_FOLDER=1`) builds the folder
+core, the product since 2026-12-14: `dosat.bin`, tab "DosAT", modules in
+`/cores/dosat/`. It launches `/roms/dos/<T>.dos` with C: = `/dos/<T>/`
+(`x86_hostfs.c`). The launcher IS the .cfg: the core reads
+`/roms/dos/<T>.dos` as the title's settings and nothing else (`.cfg` files
+in `/data/dos/dosat/` belong to the .dsk core); `--cfg-dir DIR`
 writes `DIR/<T>.cfg` into it. What it writes per title -- `<T>.ftd`,
 `<T>.dosset`, `x86page.swp`, `x86xms.swp` -- goes to `/data/dos/dosat/`
 (`X86_DATA_DIR`, beside the `.dsk` core's .cfg files), so `/roms/dos` holds only the
@@ -2948,12 +2949,14 @@ written to `/tmp` — it is RAM-backed on this machine.
 
 ```bash
 python3 scripts/build_retrogo.py --clean   # firmware (separate tree)
-make sdcard                                # core -> pack -> SD image
+make sdcard                                # .dsk core -> pack -> SD image
 python3 tests/test_core_retrogo.py
 ```
 
 `make sdcard` chains the core build, so the image can never be assembled around
-a stale core.
+a stale core. It builds the **.dsk** core (`X86_FOLDER=0`): every tier-2 test
+boots `.dsk` titles. The product -- `make core`, the CI, a release -- is the
+folder core (`X86_FOLDER=1`); both are `dosat.bin` (see Makefile.core).
 
 **`gwemu_release` does NOT rebuild the emulator bank images.** Its prep block is
 guarded by `if [ ! -f build/sdcard.img ]` and prints "QEMU images already exist

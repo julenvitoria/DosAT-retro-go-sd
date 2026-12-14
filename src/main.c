@@ -58,13 +58,13 @@
 #include "x86_cd.h"       /* drive D: from a CD image (optional module) */
 #include "x86_mod.h"      /* rare functions loaded from /cores/dosat/   */
 #ifndef X86_FOLDER
-#define X86_FOLDER 0                 /* 1: dosatc.bin, C: is a folder (Makefile.core) */
+#define X86_FOLDER 0                 /* 1: the product, C: is a folder (Makefile.core) */
 #endif
 #ifndef X86_DATA_DIR
 #define X86_DATA_DIR "/data/dos/dosat"  /* folder build: side files (Makefile.core) */
 #endif
 #ifndef X86_MOD_DIR
-#define X86_MOD_DIR "/cores/dosat"   /* dosatc for the folder build (Makefile.core) */
+#define X86_MOD_DIR "/cores/dosat"   /* both builds (Makefile.core) */
 #endif
 #include "x86_settings.h" /* per-title settings: the format and the policy   */
 #if X86_FOLDER
@@ -3524,7 +3524,7 @@ int x86_osk_disk_insert(int i)
     return -1;
 }
 
-/* x86_mod.c's reader: X86_MOD_DIR/<NAME>.BIN (/cores/dosat or dosatc) through the firmware's stdio. */
+/* x86_mod.c's reader: X86_MOD_DIR/<NAME>.BIN (/cores/dosat) through the firmware's stdio. */
 static int mod_read_card(const char *name, void *dst, uint32_t off, uint32_t n)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();

@@ -2,7 +2,7 @@
 
 Last truth-pass 2026-09-02 against `1f51996`. Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
 
-**This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale.
+**This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale. **2026-12-14: the product is the FOLDER core** (`make core` = `X86_FOLDER=1`, `/roms/dos/<T>.dos` + `/dos/<T>/`); the test tiers still build and boot the `.dsk` core (`make sdcard`). The `.dsk`-only core as last released (v0.2.2) is branch `nucleo-dsk`.
 
 ## TIER 2 IS BACK (2026-10-16) — it was a stale gwemu, not us
 
@@ -10,7 +10,6 @@ Last truth-pass 2026-09-02 against `1f51996`. Running: [`TOOLING.md`](TOOLING.md
 - **Re-verified at tier 2**, gwemu 2026-10-10 + the external_cores firmware (`b791f155`): ALLEYCAT launches, `core_magic`='TINY', `core_ready`=1, frames advancing, 0 evictions in 55 s.
 - **The frame-count conflict is SETTLED by measurement**: `guest_ram_pages` = **151**, `_pages_short` = **9** (neither 160 nor the static 154). The pool IS short: the NOR snapshot stays disabled (`nor_snap_result=2`) and the pagefile is reached sooner.
 - **Guard**: `GwemuTarget` reads `GPIOC_IDR` while halted and refuses a gwemu holding PC5 low (`GWEMU_ALLOW_PC5_LOW=1` overrides), positive and negative control checked.
-- Tier-2 items marked UNMEASURED below can now be measured; nothing dated before 2026-08-19 changed.
 
 ## 2026-10-17..23: Monkey, Keen 4 card, audio clock, Loom, Rick (silicon-checked by the owner)
 

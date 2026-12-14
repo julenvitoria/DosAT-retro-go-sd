@@ -228,11 +228,15 @@ RETROGO_SD ?= sdcard_retrogo.img
 # (which rewrites dos.bin) yet never re-stat'd it -- and happily packaged a
 # stale core into the SD image. sdcard.py rebuilds the image unconditionally,
 # so there is nothing for timestamps to save here anyway.
+# `core` is the product (the folder core, X86_FOLDER=1: see Makefile.core);
+# the SD image is for gwemu's test tiers, which boot .dsk titles, so it builds
+# the .dsk core itself.
 .PHONY: core sdcard
 core:
-	$(MAKE) -f Makefile.core pack
+	$(MAKE) -f Makefile.core pack X86_FOLDER=1
 
-sdcard: core
+sdcard:
+	$(MAKE) -f Makefile.core pack X86_FOLDER=0
 	python3 scripts/sdcard.py --image $(RETROGO_SD)
 
 gwemu_media: qemu_bank1.bin qemu_bank2.bin extflash.bin sdcard.img

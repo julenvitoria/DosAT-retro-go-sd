@@ -15,7 +15,7 @@ core's). With --cfg-dir holding <NAME>.cfg that text is written into the
 --console pushes each converted title onto the REAL console's card over the
 probe (launcher, then the files). The probe's helper cannot create a
 directory, so /dos/<NAME>/ must already exist: launch the title's .dos once
-with the folder core (dosatc.bin), which creates it. A title with
+with the folder core (dosat.bin), which creates it. A title with
 subdirectories gets an AUTOEXEC.BAT of MD lines first (the core carries MD
 out); launch it once more and run --console again to push the files.
 
