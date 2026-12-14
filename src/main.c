@@ -3302,7 +3302,14 @@ static int exec_program(const char *cmd, const char *tail, int first)
     int rooted = 0;
     for (const char *c = cmd; *c; c++)
         if (*c == '/' || *c == '\\') rooted = 1;
+#if X86_FOLDER
+    /* The current drive's own CWD, or the letter the line names: "D:/SETUP"
+       off the CD, "A:/INSTALL" off the floppy folder (x86_dos.c). */
+    (void)rooted;
+    x86_dos_path_conv(cmd, full, sizeof(full));
+#else
     path_join(full, sizeof(full), rooted ? "" : x86_dos_get_cwd(), cmd);
+#endif
     /* A .BAT NAMED BY THE .cfg is followed once, as AUTOEXEC.BAT's own target
        already was (parse_batch). The imager writes `DUKE1.BAT` in [autoexec]
        for Duke Nukem 1, whose DUKE1.BAT is the one line `dn1`: handed to the
@@ -3419,6 +3426,7 @@ static int mount_guest_disk(void)
         if (hostio_stat(root, NULL) != 2)
             hostio_mkdir(root);
         x86_hostfs_set_root(root);
+        x86_hostfs_set_a("");
         /* What the core writes goes to the data folder, out of /dos (the
            games' folders only): /roms/dos/DOOM.dos ->
            /data/dos/dosat/DOOM.ftd. The same folder as the .dsk core's
@@ -3465,6 +3473,7 @@ volatile uint32_t dsk_swaps = 0;              /* host-readable: menu inserts don
 /* Walk the title's folder. want < 0: fill the table and return the count;
    want >= 0: stop at that image, its FILINFO in *out, and return the folder
    prefix length (-1 if it is not there any more). */
+#if !X86_FOLDER
 static int dsk_walk(int want, FILINFO *out)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
@@ -3499,6 +3508,7 @@ static int dsk_walk(int want, FILINFO *out)
     abi->f_closedir(&dir);
     return want >= 0 ? rc : seen;
 }
+#endif
 
 /* Host buffers for the I/O layer (the SB direct-DAC FIFO): the AHB heap, like
    the disk cache and the OSK's disk table -- never RAM_EMU, which is guest
@@ -3508,6 +3518,99 @@ static void *io_alloc_ahb(uint32_t bytes)
     return (void *)gw_firmware_abi()->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_AHB, 1, bytes);
 }
 
+#if X86_FOLDER
+/*
+ * THE FOLDER CORE'S DISK KEY: drive A: is a folder inside C: (`mount a
+ * DISCOS\DISCO1`, x86_hostfs.c), and "changing the disk" is moving it to
+ * another folder BESIDE that one -- DISCOS\DISCO2, DISCOS\DISCO3. So the menu
+ * lists the folders next to A:'s, and a title without `mount a` has none.
+ * Open files are left alone: an installer closes them before it asks.
+ */
+static int a_walk(int want, char *name, unsigned cap)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    DIR dir;                  /* on the stack: .bss is guest frames */
+    FILINFO fi;
+    char path[96];
+    const char *a = x86_hostfs_a();
+    const char *slash = strrchr(a, '/');
+    unsigned pl = slash ? (unsigned)(slash - a) : 0;
+    int seen = 0, rc = -1;
+
+    if (!a[0])
+        return -1;
+    title_root(path, sizeof(path));
+    size_t n = strlen(path);
+    if (pl) {
+        if (n + 1 + pl >= sizeof(path))
+            return -1;
+        path[n++] = '/';
+        memcpy(path + n, a, pl);
+        path[n + pl] = 0;
+    }
+    if (abi->f_opendir(&dir, path) != FR_OK)
+        return -1;
+    while (abi->f_readdir(&dir, &fi) == FR_OK && fi.fname[0]) {
+        if (!(fi.fattrib & AM_DIR) || (fi.fattrib & (AM_HID | AM_SYS)) || fi.fname[0] == '.')
+            continue;
+        if (want >= 0) {
+            if (seen++ == want) {
+                strncpy(name, fi.fname, cap - 1);
+                name[cap - 1] = 0;
+                rc = (int)pl;
+                break;
+            }
+            continue;
+        }
+        if (seen >= DSK_MENU_MAX)
+            break;
+        strncpy(dsk_menu->name[seen], fi.fname, DSK_MENU_NAME - 1);
+        if (!strcasecmp(fi.fname, slash ? slash + 1 : a))
+            dsk_menu_cur = (int8_t)seen;
+        seen++;
+    }
+    abi->f_closedir(&dir);
+    return want >= 0 ? rc : seen;
+}
+
+int x86_osk_disk_scan(void)
+{
+    if (!dsk_menu)
+        dsk_menu = (dsk_menu_t *)gw_firmware_abi()->mem_ctl(GW_MEM_OP_ALLOC,
+                                                    GW_MEM_AHB, 1, sizeof(dsk_menu_t));
+    dsk_menu_cur = -1;
+    int n = dsk_menu ? a_walk(-1, NULL, 0) : 0;
+    dsk_menu_n = (uint8_t)(n < 0 ? 0 : n);
+    return dsk_menu_n;
+}
+
+const char *x86_osk_disk_name(int i)
+{
+    return (i >= 0 && i < dsk_menu_n) ? dsk_menu->name[i] : "";
+}
+
+int x86_osk_disk_current(void) { return dsk_menu_cur; }
+
+int x86_osk_disk_insert(int i)
+{
+    char name[64];
+    if (i == dsk_menu_cur)
+        return 0;
+    if (i < 0 || i >= dsk_menu_n)
+        return -1;
+    int pl = a_walk(i, name, sizeof(name));
+    if (pl < 0 || (size_t)pl + 1 + strlen(name) >= sizeof(dsk_menu->path))
+        return -1;
+    char *p = dsk_menu->path;
+    memcpy(p, x86_hostfs_a(), (size_t)pl);
+    p[pl] = pl ? '/' : 0;
+    strcpy(p + (pl ? pl + 1 : 0), name);
+    x86_hostfs_set_a(p);
+    dsk_menu_cur = (int8_t)i;
+    dsk_swaps++;
+    return 0;
+}
+#else
 int x86_osk_disk_scan(void)
 {
     FILINFO fi;
@@ -3565,6 +3668,8 @@ int x86_osk_disk_insert(int i)
     f_mount(&dsk_fs, "", 1);
     return -1;
 }
+
+#endif /* X86_FOLDER */
 
 /* x86_mod.c's reader: X86_MOD_DIR/<NAME>.BIN (/cores/dosat) through the firmware's stdio. */
 static int mod_read_card(const char *name, void *dst, uint32_t off, uint32_t n)
@@ -3833,7 +3938,23 @@ static void guest_reset(void)
 #endif
         /* find_startup_program() would otherwise set the CWD itself, so the
            .cfg's has to be installed instead of it, not before it. */
+#if X86_FOLDER
+        if (x86_settings_str_is_set(X86_STR_FLOPPY))
+            x86_hostfs_set_a(x86_settings_str(X86_STR_FLOPPY));
+        /* `d:` / `a:` in [autoexec] (x86_cfg.c): the launch starts on that
+           drive -- an installer run from its CD or its floppies. */
+        if (d[0] && d[1] == ':' && (d[0] | 32) != 'c') {
+            unsigned l = (unsigned)((d[0] & ~32) - 'A');
+            if (x86_cd_letter && l == x86_cd_letter)
+                x86_cd_chdir(d + 2);
+            else if (l < 2u && x86_hostfs_a()[0])
+                x86_dos_cur_drive = 0;
+            x86_dos_set_cwd("");
+        } else
+            x86_dos_set_cwd(d[0] && d[1] == ':' ? d + 2 : d);
+#else
         x86_dos_set_cwd(d);
+#endif
         snprintf(startup, sizeof(startup), "%s", e);
         snprintf(cmdtail, sizeof(cmdtail), "%s", a);
         dsk_startup_ok = 1;

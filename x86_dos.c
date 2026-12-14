@@ -23,6 +23,9 @@
 #include "x86_modules.h"
 #include "x86_ems.h"          /* x86_ems_present() -- gates the EMMXXXX0 open */
 #include "x86_cd.h"           /* drive D: when a title has a CD image */
+#if X86_FOLDER
+#include "x86_hostio.h"       /* A: as a folder inside C: */
+#endif
 #include "x86_xms.h"          /* X86_XMS_ENTRY_OFF -- its RETF is the case map */
 #include "lib/FatFs/ff.h"
 #include "x86_mod.h"          /* rare functions: modules on the card */
@@ -730,18 +733,64 @@ static void dos_path_fold(char *p)
     p[n] = 0;
 }
 
+/* One function again in the .dsk build: split in two it cost that build a
+   pager frame (tests/budgets.json). */
+#if X86_FOLDER
+#define DOS_CONV_INLINE
+#else
+#define DOS_CONV_INLINE __attribute__((always_inline)) inline
+#endif
+static DOS_CONV_INLINE void dos_path_conv(const char *raw, char *out, unsigned max);
+static char dos_up(char c);
 static void dos_path_from_guest(uint32_t lin, char *out, unsigned max)
 {
     char raw[64];
     guest_str(lin, raw, sizeof(raw));
+    dos_path_conv(raw, out, max);
+}
 
+/*
+ * A DOS path as the FatFs layer takes it. The .dsk core has one volume, so
+ * every letter means it and the letter is dropped. The folder core keeps two:
+ * a path on the CD comes out "D:/PATH" and one on A: (a folder inside C:,
+ * x86_hostfs.c) "A:/PATH" -- A: has no CWD of its own, it is always its root.
+ * Everything else is C:, relative to dos_cwd.
+ */
+static DOS_CONV_INLINE void dos_path_conv(const char *raw, char *out, unsigned max)
+{
     const char *s = raw;
+#if X86_FOLDER
+    if (x86_cd_letter) {
+        int on = x86_cd_path_str(raw, out + 3, max - 3);
+        if (on) {
+            out[0] = (char)('A' + x86_cd_letter);
+            out[1] = ':';
+            out[2] = '/';
+            if (on < 0)
+                out[3] = 0;
+            return;
+        }
+    }
+    unsigned drv = (s[0] && s[1] == ':') ? (unsigned)(dos_up(s[0]) - 'A')
+                                         : x86_dos_cur_drive;
+    int on_a = drv < 2u && x86_hostfs_a()[0];
+#endif
     if (s[0] && s[1] == ':')                    /* drop any "X:" */
         s += 2;
     int absolute = (*s == '\\' || *s == '/');
     while (*s == '\\' || *s == '/')             /* and any leading separator */
         s++;
 
+#if X86_FOLDER
+    if (on_a) {
+        out[0] = 'A';
+        out[1] = ':';
+        out[2] = '/';
+        out += 3;
+        max -= 3;
+        absolute = 1;
+    }
+#endif
     unsigned i = 0;
     if (!absolute && dos_cwd[0]) {
         while (dos_cwd[i] && i < max - 2) {
@@ -1843,7 +1892,12 @@ static uint16_t dos_env_build(const char *path, uint16_t owner)
     memcpy(env, base, n);
     env[n++] = 0;                       /* end of the strings */
     env[n++] = 1; env[n++] = 0;         /* one trailing item follows */
-    env[n++] = 'C'; env[n++] = ':'; env[n++] = '\\';
+#if X86_FOLDER
+    if (path[1] != ':')                 /* "D:/INSTALL.EXE" names its drive */
+#endif
+    {
+        env[n++] = 'C'; env[n++] = ':'; env[n++] = '\\';
+    }
     /* `path` is a FatFs path, with '/' separators. The program's own path is
        DOS's and must say '\': a title that finds its home directory by
        cutting argv[0] at the last backslash got "C:\" out of "C:\DARK/DARK.EXE"
@@ -1887,7 +1941,12 @@ static uint16_t dos_env_copy(uint16_t src, const char *path, uint16_t owner)
     uint8_t tail[3 + 80];
     unsigned t = 0;
     tail[t++] = 1; tail[t++] = 0;
-    tail[t++] = 'C'; tail[t++] = ':'; tail[t++] = '\\';
+#if X86_FOLDER
+    if (path[1] != ':')                 /* "D:/SETUP.EXE" names its drive */
+#endif
+    {
+        tail[t++] = 'C'; tail[t++] = ':'; tail[t++] = '\\';
+    }
     for (unsigned i = 0; path[i] && t < sizeof(tail) - 1; i++)
         tail[t++] = (uint8_t)(path[i] == '/' ? '\\' : dos_up(path[i]));
     tail[t++] = 0;
@@ -2752,6 +2811,12 @@ static void dos_chdir(uint32_t lin)
     char path[64];
     dos_path_from_guest(lin, path, sizeof(path));    /* folds . and .. */
     dos_log_path(path);
+#if X86_FOLDER
+    if (path[1] == ':') {               /* A: (the CD answers its own) */
+        ok_clear_cf();                  /* has no CWD: it stays at its root */
+        return;
+    }
+#endif
     unsigned n = (unsigned)strlen(path);
     if (n >= sizeof(dos_cwd)) { fail(0x03); return; }
     const char *norm = path;
@@ -3706,7 +3771,16 @@ static int dos_int21_raw(uint8_t func)
            executable". Real DOS returns nothing and leaves the flags. */
         return 1;
     case 0x0E:                                  /* select drive */
+#if X86_FOLDER
+        /* C:, A: when `mount a` gave it a folder, or the CD (x86_cd.c has
+           already noted that one and passed the call on). */
+        if ((uint8_t)dx == 2u || ((uint8_t)dx == 0u && x86_hostfs_a()[0]))
+            x86_dos_cur_drive = (uint8_t)dx;
+        x86_set_al(x86_cd_letter ? (uint8_t)(x86_cd_letter >= 4u ? x86_cd_letter + 1u : 5u)
+                                 : 3u);         /* LASTDRIVE */
+#else
         x86_set_al((uint8_t)(x86_dos_cur_drive + 1u));  /* LASTDRIVE */
+#endif
         return 1;
     case 0x47: {                                /* get current directory */
         /*
@@ -3720,6 +3794,10 @@ static int dos_int21_raw(uint8_t func)
          */
         uint32_t lin = cpu_state_ptr->segs[3].base + (uint16_t)r[6];
         const char *c = x86_dos_get_cwd();
+#if X86_FOLDER
+        if ((uint8_t)dx == 1u || ((uint8_t)dx == 0u && x86_dos_cur_drive == 0u))
+            c = "";                             /* A: is always at its root */
+#endif
         char buf[64];
         unsigned i = 0;
         while (c[i] && i < sizeof(buf) - 1) {
@@ -3791,6 +3869,10 @@ int  x86_dos_handle_device(uint16_t h) __attribute__((alias("dos_handle_device")
 int  x86_dos_name_is_device(const char *p) __attribute__((alias("dos_name_is_device")));
 void x86_dos_path_from_guest(uint32_t lin, char *out, unsigned max)
     __attribute__((alias("dos_path_from_guest")));
+#if X86_FOLDER
+void x86_dos_path_conv(const char *raw, char *out, unsigned max)
+    __attribute__((alias("dos_path_conv")));
+#endif
 void x86_dos_guest_str(uint32_t lin, char *out, unsigned max) __attribute__((alias("guest_str")));
 void x86_dos_log_path(const char *p) __attribute__((alias("dos_log_path")));
 void x86_dos_fcb_path(const uint8_t *fcb, char *out, unsigned max)

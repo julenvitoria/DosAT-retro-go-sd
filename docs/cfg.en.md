@@ -165,12 +165,31 @@ name is looked for, in the game's folder and then in `/roms/dos/`.
 
 - The CD is **read-only**, like a real one.
 - The usual way is to install the game in its folder (C:) and leave the big
-  data (videos, voices, music) on the CD. The game's program must be in the
-  folder: a program cannot be started from D: yet.
+  data (videos, voices, music) on the CD. A program on the CD can run too: a
+  `d:` line before it (see [Drives](#drives-a-and-d-folder-core)).
 - **CD audio tracks do not play** (the game believes they do).
 - `.bin` images of MODE1 or MODE2 data tracks.
 - It costs about 6.5 KB of memory, which **only games with `[cd]` lose**:
   without the key that memory is the game's.
+
+### Drives `A:` and `D:` (folder core)
+
+In `[autoexec]`, in DOSBox's own words:
+
+| Line | What it does |
+|---|---|
+| `mount a DISKS\DISK1` | Drive `A:` is that folder, inside the game's. It is the `floppy` key. The green **`A:`** key of the on-screen keyboard moves `A:` to another folder beside it (`DISK2`, `DISK3`…): an installer's "insert disk 2". |
+| `d:` / `a:` | The program starts on that drive: an installer on the CD or on the floppies. A `cd` after it stays on it. |
+
+```ini
+[autoexec]
+mount a DISKS\DISK1
+a:
+INSTALL
+```
+
+`A:` has no current directory of its own: it is always at its root. Without
+`mount a`, `A:` is the same as `C:`, as before.
 
 ### `[gamepad]`
 

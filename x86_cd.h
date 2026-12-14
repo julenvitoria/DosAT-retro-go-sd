@@ -46,6 +46,17 @@ int x86_cd_int21(uint8_t func);
 /* INT 2Fh AH=15h (MSCDEX). */
 int x86_cd_int2f(void);
 
+#if X86_FOLDER
+/* Programs off the CD (folder core, x86_hostfs.c): the CD's own path of a
+   guest path (1 on the CD, 0 not, -1 climbs out), a lookup (0 none, 1 file,
+   2 directory), bytes of an extent into host memory, and the launch's
+   starting drive and directory. */
+int x86_cd_path_str(const char *raw, char *out, unsigned max);
+int x86_cd_stat(const char *p, uint32_t *lba, uint32_t *size);
+uint32_t x86_cd_pread(uint32_t lba, uint32_t off, void *dst, uint32_t n);
+void x86_cd_chdir(const char *p);
+#endif
+
 /* Witnesses for probe.py. */
 extern volatile uint32_t x86_cd_reads;      /* sectors fetched from the image */
 extern volatile uint32_t x86_cd_calls;      /* INT 21h/2Fh requests answered  */

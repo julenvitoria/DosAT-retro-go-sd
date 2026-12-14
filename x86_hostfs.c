@@ -32,6 +32,7 @@
 
 #include "lib/FatFs/ff.h"
 #include "x86_hostio.h"
+#include "x86_cd.h"
 
 extern void *(*x86_io_alloc)(uint32_t bytes);
 
@@ -71,14 +72,61 @@ void x86_hostfs_set_root(const char *r)
     root[sizeof(root) - 1] = 0;
 }
 
+/*
+ * THE OTHER LETTERS. x86_dos.c hands a path on A: as "A:/..." and one on the
+ * CD as "D:/..." (any letter but A); a bare path is C:.
+ *
+ *   A: is a FOLDER INSIDE C: (`mount a DISCOS\DISCO1`): an installer that
+ *      copies from A: to C: reads the floppies' files from there, and the
+ *      OSK's disk key moves A: to a sibling folder ("insert disk 2").
+ *   D: is the CD image (x86_cd.c): only reached here by what reads a file
+ *      through FatFs rather than INT 21h -- the program loader, so a program
+ *      ON the CD can run. Read-only.
+ */
+static char a_dir[40];
+
+void x86_hostfs_set_a(const char *d)
+{
+    unsigned n = 0;
+    if (d[0] && d[1] == ':')
+        d += 2;
+    while (*d == '/' || *d == '\\')
+        d++;
+    for (; *d && n < sizeof(a_dir) - 1; d++)
+        a_dir[n++] = (char)(*d == '\\' ? '/' : *d);
+    while (n && a_dir[n - 1] == '/')
+        n--;
+    a_dir[n] = 0;
+    /* A: stays inside the title's folder, like everything else here: a
+       `mount a ..\OTHER` gets no A: at all rather than another title's. */
+    if (strstr(a_dir, ".."))
+        a_dir[0] = 0;
+}
+
+const char *x86_hostfs_a(void) { return a_dir; }
+
+static int is_cd(const TCHAR *p)
+{
+    return p[0] && p[1] == ':' && p[0] != 'A';
+}
+
 static int full_path(const TCHAR *p, char *out)
 {
-    unsigned n = strlen(root);
+    unsigned n = strlen(root), a = 0;
+    if (p[0] == 'A' && p[1] == ':') {
+        p += 2;
+        a = strlen(a_dir);
+    }
     while (*p == '/' || *p == '\\')
         p++;
-    if (n + 2 + strlen(p) > HOSTFS_PATH)
+    if (n + a + 3 + strlen(p) > HOSTFS_PATH)
         return -1;
     memcpy(out, root, n);
+    if (a) {
+        out[n++] = '/';
+        memcpy(out + n, a_dir, a);
+        n += a;
+    }
     if (*p) {
         out[n++] = '/';
         strcpy(out + n, p);
@@ -164,12 +212,29 @@ FRESULT f_open(FIL *fp, const TCHAR *path, BYTE mode)
             return FR_NOT_ENOUGH_CORE;
         memset(hf, 0, HOSTFS_FILES * sizeof(hostfs_file_t));
     }
-    if (full_path(path, p))
-        return FR_INVALID_NAME;
     for (id = 0; id < HOSTFS_FILES && hf[id].path[0]; id++)
         ;
     if (id == HOSTFS_FILES)
         return FR_TOO_MANY_OPEN_FILES;
+    if (is_cd(path)) {                  /* the CD: read-only, read by x86_cd.c */
+        uint32_t lba;
+        if (mode & (FA_WRITE | FA_CREATE_NEW | FA_CREATE_ALWAYS | FA_OPEN_ALWAYS))
+            return FR_DENIED;
+        if (!x86_cd_letter || x86_cd_stat(path + 2, &lba, &size) != 1)
+            return FR_NO_FILE;
+        strncpy(hf[id].path, path, HOSTFS_PATH - 1);
+        hf[id].slot = -1;
+        memset(fp, 0, sizeof(*fp));
+        fp->obj.fs = vol;
+        fp->obj.id = (WORD)(id + 1u);
+        fp->obj.objsize = size;
+        fp->obj.sclust = lba;
+        fp->flag = FA_READ;
+        x86_hostfs_opens++;
+        return FR_OK;
+    }
+    if (full_path(path, p))
+        return FR_INVALID_NAME;
 
     int kind = hostio_stat(p, &size);
     if (kind == 2)
@@ -232,6 +297,12 @@ FRESULT f_read(FIL *fp, void *buff, UINT btr, UINT *br)
         return FR_OK;
     if (btr > fp->obj.objsize - fp->fptr)
         btr = (UINT)(fp->obj.objsize - fp->fptr);
+    if (is_cd(hf[fp->obj.id - 1].path)) {
+        UINT got = (UINT)x86_cd_pread(fp->obj.sclust, (uint32_t)fp->fptr, buff, btr);
+        fp->fptr += got;
+        *br = got;
+        return got == btr ? FR_OK : FR_DISK_ERR;
+    }
     void *f = real(fp, 1);
     if (!f)
         return FR_DISK_ERR;
@@ -479,6 +550,18 @@ static FRESULT stat_full(char *p, FILINFO *fno)
 FRESULT f_stat(const TCHAR *path, FILINFO *fno)
 {
     char p[HOSTFS_PATH];
+    if (is_cd(path)) {
+        uint32_t lba, size;
+        int k = x86_cd_letter ? x86_cd_stat(path + 2, &lba, &size) : 0;
+        if (!k)
+            return FR_NO_FILE;
+        if (fno) {
+            memset(fno, 0, sizeof(*fno));
+            fno->fsize = size;
+            fno->fattrib = (BYTE)(k == 2 ? AM_DIR | AM_RDO : AM_RDO);
+        }
+        return FR_OK;
+    }
     if (full_path(path, p) || !*path)
         return FR_INVALID_NAME;
     return stat_full(p, fno);

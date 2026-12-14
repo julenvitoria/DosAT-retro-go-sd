@@ -2352,6 +2352,18 @@ python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # step. Negative controls: READ.TXT
                                          # one byte off -> BAD2; the core of
                                          # 8a3b6dc -> cd_mount_rc -4, BAD8.
+                                         # Second scenario, "installer"
+                                         # (tests/guest/instt.asm): SETUP.COM
+                                         # on a CD image, started from D: with
+                                         # A: = DISCOS\DISCO1 (`mount a`, `d:`):
+                                         # EXECs CHILD.COM off the CD, reads
+                                         # A:, selects A: and back, copies to
+                                         # C:\GAME, finds A:\*.ID. The core of
+                                         # 5203728 never finds SETUP (FAIL).
+                                         # --only folder|installer runs one;
+                                         # prints x86_pg_frames_total (149 for
+                                         # both cores) and, on a failure, the
+                                         # last DOS path and error.
 python3 tests/test_sound.py              # FOUR ARMS, all driven by GUEST code.
                                          # The third is FM SYNTHESIS: guest code
                                          # programs one voice through OUT

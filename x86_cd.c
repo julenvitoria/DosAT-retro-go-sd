@@ -266,6 +266,12 @@ static int cd_drive_is(uint8_t dl)
    '/' separated, upper case, no leading separator, "." and ".." resolved.
    0 when the path is not on the CD (another letter, or none while the current
    drive is the hard disk); -1 when it is on the CD but climbs out of it. */
+#if X86_FOLDER
+#define CD_PATH_INLINE
+#else
+#define CD_PATH_INLINE __attribute__((always_inline)) inline
+#endif
+static CD_PATH_INLINE int cd_path_str(const char *raw, char *out, unsigned max);
 static int cd_path(uint32_t lin, char *out, unsigned max)
 {
     char raw[80];
@@ -277,6 +283,11 @@ static int cd_path(uint32_t lin, char *out, unsigned max)
         raw[i++] = (char)c;
     }
     raw[i] = 0;
+    return cd_path_str(raw, out, max);
+}
+
+static CD_PATH_INLINE int cd_path_str(const char *raw, char *out, unsigned max)
+{
     const char *s = raw;
     if (s[0] && s[1] == ':') {
         if ((uint8_t)(cd_up(s[0]) - 'A') != x86_cd_letter)
@@ -319,6 +330,63 @@ static int cd_path(uint32_t lin, char *out, unsigned max)
     out[n] = 0;
     return 1;
 }
+
+#if X86_FOLDER
+/*
+ * RUNNING A PROGRAM OFF THE CD (folder core). INT 21h's own file calls on D:
+ * are answered below, but the program loader and EXEC read through FatFs --
+ * the folder core's x86_hostfs.c -- so it is handed the CD as "D:/PATH" and
+ * comes here for the lookup and the bytes. An installer on a game's CD
+ * (D:\INSTALL.EXE) and a game that runs from its disc need exactly this.
+ */
+int x86_cd_path_str(const char *raw, char *out, unsigned max)
+{
+    return cd_path_str(raw, out, max);
+}
+
+/* 0 = not there, 1 = a file, 2 = a directory; `p` as cd_path_str() makes it. */
+int x86_cd_stat(const char *p, uint32_t *lba, uint32_t *size)
+{
+    cd_ent_t e;
+    while (*p == '/')
+        p++;
+    if (!cd_lookup(p, &e))
+        return 0;
+    *lba = e.lba;
+    *size = e.size;
+    return (e.attr & 0x10) ? 2 : 1;
+}
+
+/* `n` bytes of the extent at `lba`, from `off`, into HOST memory. */
+uint32_t x86_cd_pread(uint32_t lba, uint32_t off, void *dst, uint32_t n)
+{
+    uint32_t done = 0;
+    while (done < n) {
+        uint32_t at = off + done;
+        const uint8_t *src = cd_sector(lba + at / CD_SEC);
+        if (!src)
+            break;
+        uint32_t in = at % CD_SEC, k = CD_SEC - in;
+        if (k > n - done)
+            k = n - done;
+        memcpy((uint8_t *)dst + done, src + in, k);
+        done += k;
+    }
+    return done;
+}
+
+/* The launch starts on the CD: it becomes the current drive, `p` its CWD. */
+void x86_cd_chdir(const char *p)
+{
+    char tmp[sizeof(cd_cwd) + 2];
+    tmp[0] = '\\';
+    strncpy(tmp + 1, p, sizeof(tmp) - 2);
+    tmp[sizeof(tmp) - 1] = 0;
+    cd_cur = 1;
+    if (cd_path_str(tmp, cd_cwd, sizeof(cd_cwd)) != 1)
+        cd_cwd[0] = 0;
+}
+#endif
 
 /* ---- INT 21h ----------------------------------------------------------- */
 
@@ -380,8 +448,12 @@ int x86_cd_int21(uint8_t func)
     switch (func) {
     case 0x0E:                                      /* select drive */
         cd_cur = (dl == x86_cd_letter);
+#if X86_FOLDER
+        return 0;                   /* x86_dos.c tracks A: and C: and answers */
+#else
         x86_set_al((uint8_t)(x86_cd_letter >= 4u ? x86_cd_letter + 1u : 5u));
         break;
+#endif
     case 0x19:                                      /* current drive */
         if (!cd_cur)
             return 0;

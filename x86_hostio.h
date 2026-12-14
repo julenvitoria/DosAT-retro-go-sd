@@ -34,6 +34,10 @@ void     hostio_closedir(unsigned slot);
 
 /* x86_hostfs.c: the folder the guest's C: is, e.g. "/dos/DOOM". */
 void     x86_hostfs_set_root(const char *root);
+/* A: as a folder inside C: ("" = no A:), set from the .cfg's `mount a` and
+   moved by the OSK's disk key. */
+void        x86_hostfs_set_a(const char *dir);
+const char *x86_hostfs_a(void);
 extern volatile uint32_t x86_hostfs_reopens;    /* a handle evicted, reopened */
 extern volatile uint32_t x86_hostfs_opens;
 

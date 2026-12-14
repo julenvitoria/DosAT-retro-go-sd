@@ -168,6 +168,10 @@ static const x86_cfg_key_t x86_cfg_keys[] = {
     /* The CD drive: `[cd] image = GAME.CUE` (x86_cd.h). */
     { "image",        "cd",   X86_STR_CD,          X86_CFG_T_STR  },
     { "cycles_for",   "cpu",  X86_STR_CYCLES_FOR,  X86_CFG_T_STR  },
+#if X86_FOLDER
+    /* Drive A: as a folder inside C: (folder core): `mount a DISCOS\DISCO1`. */
+    { "floppy",       NULL,   X86_STR_FLOPPY,      X86_CFG_T_STR  },
+#endif
     { "use_cmdtail",  NULL,   X86_SET_USE_CMDTAIL, X86_CFG_T_BOOL },
     /* No x87 (X86_SET_FPU): its code becomes guest memory. */
     { "fpu",          "cpu",  X86_SET_FPU,         X86_CFG_T_BOOL },
@@ -474,6 +478,45 @@ static int cfg_autoexec_imgmount(const unsigned char *s, const unsigned char *e)
 #endif
 }
 
+#if X86_FOLDER
+/*
+ * THE FOLDER CORE'S DRIVES, in DOSBox's own words:
+ *   `mount a DISCOS\DISCO1`  drive A: is that folder inside C: (`floppy`);
+ *   `d:` / `a:`              the launch starts on that drive (`cwd` "D:"),
+ *                            and a `cd` after it stays on it.
+ * 1 = taken, 0 = not one of these.
+ */
+static int cfg_autoexec_drive(const unsigned char *s, const unsigned char *e)
+{
+    const unsigned char *p = cfg_verb(s, e, "mount");
+    if (p) {
+        while (p < e && cfg_is_space(*p)) p++;
+        if (p + 1 >= e || cfg_lower(*p) != 'a' || !cfg_is_space(p[1]))
+            return 0;                       /* `mount c ...`: inert, as before */
+        p++;
+        while (p < e && cfg_is_space(*p)) p++;
+        const unsigned char *q = e;
+        if (p < e && *p == '"') {
+            p++;
+            for (q = p; q < e && *q != '"'; q++)
+                ;
+        }
+        return p < q && x86_settings_str_set(X86_STR_FLOPPY, (const char *)p,
+                                             (unsigned long)(q - p));
+    }
+    if (e - s >= 2 && s[1] == ':' && cfg_lower(s[0]) != 'c'
+        && cfg_lower(s[0]) >= 'a' && cfg_lower(s[0]) <= 'z') {
+        p = s + 2;
+        while (p < e && (*p == '\\' || *p == '/'))
+            p++;
+        if (p != e)
+            return 0;
+        return x86_settings_str_set(X86_STR_CWD, (const char *)s, 2);
+    }
+    return 0;
+}
+#endif
+
 /* Split [s, e) into a first word and a tail, and store them as entry and args.
    Returns 1 if it took. */
 static int cfg_autoexec_command(const unsigned char *s, const unsigned char *e)
@@ -612,6 +655,12 @@ x86_cfg_status_t x86_cfg_parse(const unsigned char *buf, unsigned long len,
                     continue;
                 }
             }
+#if X86_FOLDER
+            if (cfg_autoexec_drive(buf + ls, buf + le)) {
+                r.applied++;
+                continue;
+            }
+#endif
             if (cfg_autoexec_inert(buf + ls, buf + le))
                 continue;
             {
@@ -623,8 +672,22 @@ x86_cfg_status_t x86_cfg_parse(const unsigned char *buf, unsigned long len,
                 if (p) {
                     while (p < buf + le && cfg_is_space(*p))
                         p++;
-                    if (!x86_settings_str_set(X86_STR_CWD, (const char *)p,
-                                              (unsigned long)(buf + le - p))) {
+                    int ok;
+#if X86_FOLDER
+                    /* `d:` then `cd SETUP`: the directory is on that drive. */
+                    const char *cw = x86_settings_str(X86_STR_CWD);
+                    if (x86_settings_str_is_set(X86_STR_CWD) && cw[0] && cw[1] == ':'
+                        && !cw[2] && !(buf + le - p >= 2 && p[1] == ':')) {
+                        char t[X86_SETTINGS_STR_MAX];
+                        int n = snprintf(t, sizeof t, "%c:%.*s", cw[0],
+                                         (int)(buf + le - p), (const char *)p);
+                        ok = n > 0 && n < (int)sizeof t
+                             && x86_settings_str_set(X86_STR_CWD, t, (unsigned long)n);
+                    } else
+#endif
+                    ok = x86_settings_str_set(X86_STR_CWD, (const char *)p,
+                                              (unsigned long)(buf + le - p));
+                    if (!ok) {
                         if (r.bad_value == 0)
                             cfg_keep(r.first_bad, buf + ls, buf + le);
                         r.bad_value++;

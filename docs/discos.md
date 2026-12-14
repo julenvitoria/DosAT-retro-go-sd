@@ -25,8 +25,15 @@ la lista de retro-go. La carpeta es el disco `C:` del juego: lo que guarda
    [cfg.md](cfg.md). Si la carpeta ya trae un `AUTOEXEC.BAT` que arranca el
    juego, el `.dos` puede estar vacío.
 
-El nombre del `.dos` y el de la carpeta han de coincidir: `MONKEY.dos` arranca
-`/dos/MONKEY/`. Si la carpeta no existe, el núcleo la crea vacía.
+El nombre del `.dos` manda: es el que sale en la lista de retro-go y el de la
+carpeta que el juego ve como `C:`. `MONKEY.dos` arranca `/dos/MONKEY/`, y
+`MONKEY ISLAND 2.dos` arranca `/dos/MONKEY ISLAND 2/` (con espacios vale). Si
+la carpeta no existe, el núcleo la crea vacía.
+
+**Cada juego solo ve su carpeta.** Para él, `C:\` es `/dos/MONKEY/` y no hay
+nada por encima: no puede leer ni escribir en la carpeta de otro juego, ni en
+el resto de la tarjeta. Lo mismo vale para lo que instala un instalador, que
+siempre acaba dentro de esa carpeta.
 
 ## Nombres de archivo
 
@@ -47,15 +54,35 @@ Por orden:
 ## Casos especiales
 
 **Juegos con instalador.** Muchos juegos venían comprimidos y había que
-instalarlos. Lo más sencillo es instalarlos en el PC con
-[DOSBox](https://www.dosbox.com/) y copiar a la tarjeta la carpeta ya
-instalada.
+instalarlos. Se pueden instalar en el PC con [DOSBox](https://www.dosbox.com/)
+y copiar la carpeta ya instalada, o **instalarlos en la consola**:
 
-**Juegos de varios disquetes.** Instálalos, como arriba, o copia en la misma
-carpeta el contenido de todos los disquetes: casi todos los juegos que piden
-otro disquete lo buscan en el mismo sitio. El cambio de disquete durante la
-partida (la tecla verde **`A:`** del teclado en pantalla) solo existe en el
-núcleo de `.dsk`.
+1. Copia cada disquete en una carpeta dentro de la del juego:
+   `/dos/JUEGO/DISCOS/DISCO1/`, `/dos/JUEGO/DISCOS/DISCO2/`…
+2. En el `.dos`:
+
+   ```ini
+   [autoexec]
+   mount a DISCOS\DISCO1
+   a:
+   INSTALL
+   ```
+
+   El instalador ve el primer disquete en `A:` e instala en `C:`, la carpeta
+   del juego.
+3. Cuando pida otro disquete, pulsa la tecla verde **`A:`** del teclado en
+   pantalla y elige `DISCO2`.
+4. Al terminar, cambia el `[autoexec]` para que arranque el juego (por ejemplo
+   `cd \JUEGO` y `JUEGO`). La carpeta `DISCOS` ya se puede borrar.
+
+Desde un CD es igual, con la imagen montada (ver abajo), `d:` en lugar de `a:`
+y sin `mount a`.
+
+**Juegos de varios disquetes.** Instálalos, como arriba. Los que no tienen
+instalador y piden otro disquete durante la partida: o copias todos los
+disquetes en la misma carpeta (casi todos lo buscan en el mismo sitio), o los
+pones en carpetas `DISCOS\DISCO1`… con `mount a` y los cambias con la tecla
+**`A:`**.
 
 **Juegos de CD.** Dos formas:
 

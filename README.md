@@ -27,7 +27,10 @@ Cada juego es una carpeta con sus archivos, tal cual, sin imagen de disco.
 ```
 
 - **Poner un juego**: copia su carpeta a `/dos/MONKEY/` y crea
-  `/roms/dos/MONKEY.dos`. Los dos nombres han de coincidir.
+  `/roms/dos/MONKEY.dos`. Los dos nombres han de coincidir: el del `.dos` es
+  el que sale en la lista y el de la carpeta que el juego ve como `C:`.
+- **Cada juego solo ve su carpeta**: no puede tocar la de otro juego ni el
+  resto de la tarjeta.
 - **El `.dos` es el `.cfg`**: el texto de
   [Configurar un juego](#configurar-un-juego-cfg), con extensión `.dos`. Un
   `.dos` vacío también vale: botones por defecto y el `AUTOEXEC.BAT` de la

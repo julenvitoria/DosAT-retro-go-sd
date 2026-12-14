@@ -25,8 +25,15 @@ retro-go's list. The folder is the game's `C:` drive: whatever it saves
    [cfg.md](cfg.md). If the folder already has an `AUTOEXEC.BAT` that starts
    the game, the `.dos` can be empty.
 
-The names of the `.dos` and of the folder must match: `MONKEY.dos` starts
-`/dos/MONKEY/`. If the folder does not exist, the core creates it empty.
+The `.dos`'s name decides: it is what shows in retro-go's list and the name of
+the folder the game sees as `C:`. `MONKEY.dos` starts `/dos/MONKEY/`, and
+`MONKEY ISLAND 2.dos` starts `/dos/MONKEY ISLAND 2/` (spaces are fine). If the
+folder does not exist, the core creates it empty.
+
+**Each game sees only its own folder.** To it, `C:\` is `/dos/MONKEY/` and
+there is nothing above it: it cannot read or write another game's folder, nor
+the rest of the card. The same goes for what an installer installs, which
+always ends up inside that folder.
 
 ## File names
 
@@ -47,13 +54,34 @@ In this order:
 ## Special cases
 
 **Games with an installer.** Many games came compressed and had to be
-installed. The simplest way is to install them on the PC with
-[DOSBox](https://www.dosbox.com/) and copy the installed folder to the card.
+installed. You can install them on the PC with [DOSBox](https://www.dosbox.com/)
+and copy the installed folder, or **install them on the console**:
 
-**Games on several floppies.** Install them, as above, or copy the contents of
-every floppy into the same folder: nearly every game that asks for another
-floppy looks for it in the same place. Changing floppies during play (the green
-**`A:`** key of the on-screen keyboard) only exists in the `.dsk` core.
+1. Copy each floppy into a folder inside the game's:
+   `/dos/GAME/DISKS/DISK1/`, `/dos/GAME/DISKS/DISK2/`…
+2. In the `.dos`:
+
+   ```ini
+   [autoexec]
+   mount a DISKS\DISK1
+   a:
+   INSTALL
+   ```
+
+   The installer sees the first floppy on `A:` and installs to `C:`, the
+   game's folder.
+3. When it asks for another floppy, press the green **`A:`** key of the
+   on-screen keyboard and pick `DISK2`.
+4. When it is done, change the `[autoexec]` to start the game (for example
+   `cd \GAME` and `GAME`). The `DISKS` folder can then be deleted.
+
+From a CD it is the same, with the image mounted (see below), `d:` instead of
+`a:` and no `mount a`.
+
+**Games on several floppies.** Install them, as above. Those with no installer
+that ask for another floppy during play: either copy every floppy into the same
+folder (nearly all of them look in the same place), or put them in folders
+`DISKS\DISK1`… with `mount a` and swap them with the **`A:`** key.
 
 **CD games.** Two ways:
 

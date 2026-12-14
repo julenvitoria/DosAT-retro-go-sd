@@ -324,6 +324,12 @@ typedef enum {
        Fantasies Deluxe: Pinball Fantasies needs 2000, Pinball Mania 3000.
        Name without a path; the extension may be left out. */
     X86_STR_CYCLES_FOR = 5,
+    /* Folder core: drive A: as a folder inside C: -- `mount a DISCOS\DISCO1`
+       in [autoexec], or `floppy = ` written out. What an installer copies
+       from; the OSK's disk key moves it to a sibling folder (x86_hostfs.c). */
+#if X86_FOLDER
+    X86_STR_FLOPPY = 6,     /* the .dsk build: its 65 B of RAM_EMU cost a frame */
+#endif
     X86_STR_COUNT
 } x86_setting_str_id_t;
 

@@ -765,6 +765,10 @@ int x86_dos_exec_next(const char *path, const char *cmdline);
 void x86_dos_set_cwd(const char *dir);
 void x86_dos_disk_changed(void);   /* the OSK swapped the .dsk: drop handles, CWD */
 const char *x86_dos_get_cwd(void);
+#if X86_FOLDER
+/* A DOS path ("D:\\SETUP", "INSTALL") as the folder core's FatFs takes it. */
+void x86_dos_path_conv(const char *raw, char *out, unsigned max);
+#endif
 uint16_t x86_dos_psp(void);
 extern uint32_t x86_dos_last_error;
 /* Last path the guest opened or created. Diagnostic only: an unserviced file

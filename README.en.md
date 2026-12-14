@@ -27,7 +27,10 @@ Each game is a folder holding its files as they are, with no disk image.
 ```
 
 - **Adding a game**: copy its folder to `/dos/MONKEY/` and create
-  `/roms/dos/MONKEY.dos`. The two names must match.
+  `/roms/dos/MONKEY.dos`. The two names must match: the `.dos`'s is what shows
+  in the list and the name of the folder the game sees as `C:`.
+- **Each game sees only its own folder**: it cannot touch another game's
+  folder or the rest of the card.
 - **The `.dos` is the `.cfg`**: the text of
   [Configuring a game](#configuring-a-game-cfg), with a `.dos` extension. An
   empty `.dos` is fine too: default buttons and the folder's `AUTOEXEC.BAT`.

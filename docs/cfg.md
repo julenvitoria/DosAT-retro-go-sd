@@ -169,12 +169,32 @@ solo el nombre del archivo, en la carpeta del juego y luego en `/roms/dos/`.
 
 - El CD es **de solo lectura**, como uno de verdad.
 - Lo normal es instalar el juego en su carpeta (C:) y dejar en el CD los datos
-  grandes (vídeos, voces, músicas). El programa del juego tiene que estar en
-  la carpeta: todavía no se puede arrancar un programa desde D:.
+  grandes (vídeos, voces, músicas). También se puede arrancar un programa del
+  CD: una línea `d:` antes del programa (ver
+  [Unidades](#unidades-a-y-d-núcleo-de-carpetas)).
 - Las pistas de **audio del CD no suenan** (el juego cree que suenan).
 - Imágenes `.bin` de datos MODE1 o MODE2 (las de PlayStation no, claro).
 - Ocupa unos 6,5 KB de memoria, que **solo pierden los juegos que ponen
   `[cd]`**: sin la clave, esa memoria es del juego.
+
+### Unidades `A:` y `D:` (núcleo de carpetas)
+
+En `[autoexec]`, con las palabras de DOSBox:
+
+| Línea | Qué hace |
+|---|---|
+| `mount a DISCOS\DISCO1` | La unidad `A:` es esa carpeta, dentro de la del juego. Es la clave `floppy`. La tecla verde **`A:`** del teclado en pantalla cambia `A:` a otra carpeta al lado (`DISCO2`, `DISCO3`…): el «inserte el disco 2» de un instalador. |
+| `d:` / `a:` | El programa arranca en esa unidad: un instalador del CD o de los disquetes. Un `cd` detrás se queda en ella. |
+
+```ini
+[autoexec]
+mount a DISCOS\DISCO1
+a:
+INSTALL
+```
+
+`A:` no tiene directorio actual propio: siempre está en su raíz. Sin
+`mount a`, `A:` es lo mismo que `C:`, como hasta ahora.
 
 ### `[gamepad]`
 
