@@ -332,7 +332,7 @@ def cmd_type(a):
     b = OpenOCDBackend()
     b.open()
     try:
-        n = type_text(b, syms, a.text, gap=a.gap)
+        n = type_text(b, syms, a.text, gap=a.gap, hold=a.hold)
     finally:
         b.close()
     print(f"typed {n} key(s)")
@@ -635,6 +635,8 @@ def main():
     p.add_argument("out", nargs="?", help="capture the panel afterwards")
     p.add_argument("--gap", type=float, default=0.15,
                    help="seconds between keys (default 0.15)")
+    p.add_argument("--hold", type=float, default=0.3,
+                   help="seconds each key is held down (default 0.3)")
     p.add_argument("--settle", type=float, default=1.0,
                    help="seconds before the capture (default 1)")
     p.set_defaults(fn=cmd_type)

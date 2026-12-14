@@ -7,10 +7,14 @@ set-1 scancodes (x86_io.kbd_queue, x86_io.c:x86_kbd_scancode) that the guest
 drains through IRQ 1 and port 60h; a host write into that queue IS a keypress
 to the guest -- BIOS, INT 16h and a game's own IRQ 1 handler all see it.
 
-Each key is written with the target HALTED (head/tail and the bytes in one
-consistent step), then the target runs on. A key is only written whole --
-make and break, and Shift or the E0 prefix around it -- when the queue has room
-for all of it, so a full queue makes the host wait instead of dropping codes.
+Each key is HELD: its make codes (Shift and the E0 prefix included) go in,
+`hold` seconds pass (0.3 by default), then its break codes. Games built on the Wolfenstein 3D
+engine (Blake Stone) do not read a buffer: their menus poll a key-DOWN table
+once a frame, and a make followed at once by its break is never seen down --
+Esc did nothing there, and 0.1 s held still missed its Y/N prompt; 0.4 s worked.
+Each half is written with the target HALTED (head/tail and the bytes in one
+consistent step), and only whole, when the queue has room for all of it, so a
+full queue makes the host wait instead of dropping codes.
 The offsets come from the ELF's absolute IO_KBD_* symbols (offset.c), not from
 this file.
 
@@ -59,7 +63,7 @@ QUEUE = 16
 
 
 def codes_for(text):
-    """The text as a list of keys, each the scancode bytes for one press."""
+    """The text as a list of keys, each (make bytes, break bytes)."""
     keys, i = [], 0
     text = text.replace("\\n", "\n")
     while i < len(text):
@@ -75,7 +79,8 @@ def codes_for(text):
                 raise ValueError(f"unknown key {{{name}}}; known: "
                                  + " ".join(sorted(NAMED)))
             sc, ext = NAMED[name]
-            keys.append([0xE0, sc, 0xE0, sc | 0x80] if ext else [sc, sc | 0x80])
+            keys.append(([0xE0, sc], [0xE0, sc | 0x80]) if ext
+                        else ([sc], [sc | 0x80]))
             i = end + 1
             continue
         else:
@@ -83,37 +88,43 @@ def codes_for(text):
         if c not in CHARS:
             raise ValueError(f"no key for {c!r}")
         sc, shift = CHARS[c]
-        keys.append([LSHIFT, sc, sc | 0x80, LSHIFT | 0x80] if shift
-                    else [sc, sc | 0x80])
+        keys.append(([LSHIFT, sc], [sc | 0x80, LSHIFT | 0x80]) if shift
+                    else ([sc], [sc | 0x80]))
     return keys
 
 
-def type_text(backend, syms, text, gap=0.15, timeout=10.0):
-    """Queue every key of `text`, waiting for room; returns the key count."""
+def _queue(backend, q, head, tail, codes, timeout):
+    """Append `codes` to the guest's queue in one halted step, once it fits."""
+    end = time.monotonic() + timeout
+    while True:
+        backend.halt()
+        try:
+            h, t = bytes(backend.read_memory(head, 2))   # head, tail adjacent
+            if tail != head + 1:
+                t = bytes(backend.read_memory(tail, 1))[0]
+            if (h - t - 1) % QUEUE >= len(codes):
+                for code in codes:
+                    backend.write_memory(q + t, bytes([code]))
+                    t = (t + 1) % QUEUE
+                backend.write_memory(tail, bytes([t]))
+                return
+        finally:
+            backend.resume()
+        if time.monotonic() > end:
+            raise TimeoutError("the guest is not draining the keyboard "
+                               "queue (is the core running?)")
+        time.sleep(0.05)
+
+
+def type_text(backend, syms, text, gap=0.15, hold=0.3, timeout=10.0):
+    """Press and release every key of `text` (held `hold` s); returns the count."""
     io = syms["x86_io"]
     q, head, tail = (io + syms["IO_KBD_QUEUE"], io + syms["IO_KBD_HEAD"],
                      io + syms["IO_KBD_TAIL"])
     keys = codes_for(text)
-    for key in keys:
-        end = time.monotonic() + timeout
-        while True:
-            backend.halt()
-            try:
-                h, t = bytes(backend.read_memory(head, 2))   # head, tail adjacent
-                if tail != head + 1:
-                    t = bytes(backend.read_memory(tail, 1))[0]
-                free = (h - t - 1) % QUEUE
-                if free >= len(key):
-                    for code in key:
-                        backend.write_memory(q + t, bytes([code]))
-                        t = (t + 1) % QUEUE
-                    backend.write_memory(tail, bytes([t]))
-                    break
-            finally:
-                backend.resume()
-            if time.monotonic() > end:
-                raise TimeoutError("the guest is not draining the keyboard "
-                                   "queue (is the core running?)")
-            time.sleep(0.05)
+    for make, brk in keys:
+        _queue(backend, q, head, tail, make, timeout)
+        time.sleep(hold)
+        _queue(backend, q, head, tail, brk, timeout)
         time.sleep(gap)
     return len(keys)
