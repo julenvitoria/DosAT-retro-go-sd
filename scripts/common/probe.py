@@ -425,6 +425,31 @@ def parse_guest(spec):
     return addr, int(len_s or "64", 0), (label or f"guest:{addr:#x}")
 
 
+PG_STRIDE = 4096 + 8        # x86_pager.c X86_PG_STRIDE: a frame and its seam slack
+PG_NO_FRAME = 0xFF
+
+
+def _pager_frame_host(backend, syms, page):
+    """Host address of a resident pager page through pg_frame[] and the
+    extent table, the way frame_addr() finds it; None when it has no frame
+    (or the ELF has no pager)."""
+    need = ("pg_frame", "extents", "extent_count")
+    if any(n not in syms for n in need) or page >= 0x10000:
+        return None
+    pgf = backend.read_uint32(syms["pg_frame"])
+    if not pgf:
+        return None
+    f = backend.read_memory(pgf + page, 1)[0]
+    if f == PG_NO_FRAME:
+        return None
+    for e in range(backend.read_uint32(syms["extent_count"])):
+        base, first, count = (backend.read_uint32(syms["extents"] + 12 * e + 4 * i)
+                              for i in range(3))
+        if first <= f < first + count:
+            return base + (f - first) * PG_STRIDE
+    return None
+
+
 def guest_read(backend, syms, lin, nbytes):
     """Read guest LINEAR memory through the fold table. Returns bytes, with
     0xFF for any page that is unmapped (FOLD_INVALID) -- which is exactly what
@@ -447,7 +472,13 @@ def guest_read(backend, syms, lin, nbytes):
             # reads -- a hot loader loop read back as 0xFF until this.
             out += backend.read_memory(host, n)
         elif k & FOLD_INVALID:
-            out += b"\xff" * n
+            # Unmapped is not absent: x86_pager_age() unmaps every RESIDENT
+            # page each ageing pass so its next touch is seen, and the frame
+            # keeps the bytes. Read those from the frame; only a page with no
+            # frame reads 0xFF, as the guest would see it.
+            host = _pager_frame_host(backend, syms, page)
+            out += (backend.read_memory(host + off, n) if host is not None
+                    else b"\xff" * n)
         else:
             out += backend.read_memory(host, n)
     return bytes(out)
@@ -542,6 +573,15 @@ def dump_cpu(target, syms, out=print):
             + " | " + " ".join(f"{x:02x}" for x in code[8:]))
     except KeyError as e:
         out(f"  cpu: code: {e}")
+    # The STACK: what called the code at EIP. A wild jump into unmapped
+    # memory (0xFF all the way) is read from here, not from EIP.
+    sp_lin = (rd("SEG_SS_BASE") + rd("REG_ESP")) & 0xFFFFFFFF
+    try:
+        st16 = guest_read(b, syms, sp_lin, 32)
+        out(f"  cpu: stack at {sp_lin:#x}: " + " ".join(
+            f"{st16[i] | st16[i + 1] << 8:04x}" for i in range(0, 32, 2)))
+    except KeyError as e:
+        out(f"  cpu: stack: {e}")
     # WHERE THE TIMER AND KEYBOARD IRQS GO: the gates the guest's IDT holds
     # for IRQ 0 and IRQ 1 (its 8259 base moved by pic_delta) and each
     # handler's first bytes -- what a stopped guest clock or a game deaf to

@@ -254,9 +254,13 @@ Since demand paging landed, `guest_ram` is a frame POOL, not a flat image of the
 low megabyte: `*guest_ram+0x400` reads the pool's first page, so the BDA comes
 back as zeros and a code dump comes back as an unrelated page — a wrong answer
 that looks exactly like a correct one. Both options walk `guest_page_table_ptr`
-(host = lin + k, one entry per 4 KB page) and render a page whose entry is
-`FOLD_INVALID` as `0xFF`, which is what the guest would fetch there, so a dump
-never silently invents zeros for memory that is not mapped.
+(host = lin + k, one entry per 4 KB page). An entry that is `FOLD_INVALID` but
+whose page is still RESIDENT is read from its frame (`pg_frame[]` and the extent
+table): the pager's ageing pass unmaps every resident page twice a second so
+its next touch is seen, and before this a halted guest dumped as 157 pages of
+`0xFF`. Only a page with no frame renders as `0xFF`, which is what the guest
+would fetch there, so a dump never silently invents zeros for memory that is
+not mapped.
 
 #### Driving the reference PC (`scripts/ref_dos.py`)
 
@@ -827,6 +831,28 @@ watchpoint on a completion flag into a clean snapshot of what a load produced.
 
 Caveat: a stop can repeat on the same access without advancing. Treat repeated
 identical hits as one event, not as several.
+
+**On silicon** (`--target hardware --no-flash`, attached to what runs) the
+watchpoint is a DWT comparator set with OpenOCD's `wp` and polled with
+`curstate`: `--length` must be a power of two and the address aligned to it --
+`--align` rounds the resolved address down. `--break` stops on EXECUTION of
+`--addr` instead (an FPB breakpoint, `bp ... hw`): put it on a C function the
+interpreter calls on an event (`x86_div_fault_eip`) and r0 is its argument.
+`--timeline` plays keys through the same probe connection (two connections at
+once are not allowed), `--delay` waits before arming (a guest page has no frame
+until the guest runs), and `--rounds N --halt-ms M` halts the target every
+`--timeout` seconds while it waits -- the perturbation a probe sample makes,
+for faults the probe provokes. Each hit prints r0-r12, LR, 24 words of the ARM
+stack (a `memcpy` keeps its caller's r4-r7 there), the guest's selectors and
+eight words of its own stack. A `guest:` address whose page is unmapped by
+ageing resolves through its frame, and a hit says when the page has moved to
+another frame since arming. Found the PINBALLD halt: a write watch on the
+code page named an EXEC, a watch on `dos_exec_depth` named the INT 20h behind
+it, and a watch on the guest stack showed what ran before (2026-12-13; the
+cause is in `docs/13`). A `dos_exec_depth` watch over a whole launch is also a
+cheap pass/fail for a title that dies by ending its own program: count the
+hits whose LR is `x86_dos_terminate` (an INT 20h) -- the total of hits is
++-1, a write can slip past between two of them.
 
 ### `hit_histogram.py` — which arm of a handler does the guest actually take
 
