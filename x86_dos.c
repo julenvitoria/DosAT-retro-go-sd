@@ -3652,7 +3652,13 @@ static int dos_int21_raw(uint8_t func)
            guest died there (console, 2026-12-02). The one mounted disk
            answers for every letter, as everywhere else here. DOS's counts are
            16-bit: a volume past 65,535 clusters reports bigger clusters
-           (AX doubled, BX and DX halved), which keeps the BYTES right. */
+           (AX doubled, BX and DX halved), which keeps the BYTES right --
+           but never past 32 KB clusters, where the counts clamp at 65,535
+           instead: just under 2 GB, the most real DOS ever reports here.
+           Programs multiply AX*BX*CX in a signed 32-bit long; on the folder
+           core's 32 GB card the clusters had grown to 16 MB and the product
+           wrapped, and Master of Orion stopped with "requires at least
+           120,000 bytes of hard drive space" (console, 2026-12-14). */
         FATFS *fs;
         DWORD nfree = 0;
         if (f_getfree("", &nfree, &fs) != FR_OK) {
@@ -3660,7 +3666,7 @@ static int dos_int21_raw(uint8_t func)
             return 1;
         }
         uint32_t spc = fs->csize, total = fs->n_fatent - 2u, freec = nfree;
-        while ((total > 0xFFFFu || freec > 0xFFFFu) && spc < 0x8000u) {
+        while ((total > 0xFFFFu || freec > 0xFFFFu) && spc < 64u) {
             spc <<= 1; total >>= 1; freec >>= 1;
         }
         x86_set_ax((uint16_t)spc);
