@@ -127,7 +127,8 @@ def main():
     BACKUP = "build/CONFIG.device-backup"
 
     if args.preselect:
-        from scripts.common.retrogo_config import build as build_config, rom_path
+        from scripts.common.retrogo_config import (build as build_config,
+                                                   patch as patch_config, rom_path)
         # BACK UP FIRST, ALWAYS. /CONFIG carries the owner's preselected title
         # and overclock level; regenerating it without a copy silently discards
         # settings made through the launcher UI and there is no way back.
@@ -141,17 +142,26 @@ def main():
             fh.write(existing)
         print(f"saved existing /CONFIG ({len(existing)} B) -> {BACKUP}")
 
-        oc = args.oc_level if args.oc_level is not None else 0
-        if args.oc_level is None:
-            print("NOTE: reusing overclock level 0; pass --oc-level to match "
-                  "what the launcher had, and --restore-config puts the "
-                  "original back verbatim either way")
         startup = rom_path("dos", os.path.basename(args.preselect))
-        gnw.sd_write_file("/CONFIG", build_config(startup_file=startup,
-                                                  menu_timeout_s=0,
-                                                  volume=args.volume,
-                                                  backlight=args.backlight,
-                                                  cpu_oc_level=oc))
+        # PATCH the owner's /CONFIG, do not rebuild it: a blob from defaults
+        # switched his launcher to English, theme 2 and no standby until the
+        # restore ran -- and a session that skipped the restore left it so
+        # (owner, 2026-12-14). Only the title, volume, backlight and (when
+        # asked) the overclock change; a /CONFIG this layout cannot parse
+        # falls back to the old build from defaults.
+        changes = dict(startup_file=startup, volume=args.volume,
+                       backlight=args.backlight)
+        if args.oc_level is not None:
+            changes["cpu_oc_level"] = args.oc_level
+        blob = patch_config(existing, **changes)
+        if blob is None:
+            oc = args.oc_level if args.oc_level is not None else 0
+            print("NOTE: the card's /CONFIG did not parse; built one from "
+                  "defaults (--restore-config puts the original back)")
+            blob = build_config(startup_file=startup, menu_timeout_s=0,
+                                volume=args.volume, backlight=args.backlight,
+                                cpu_oc_level=oc)
+        gnw.sd_write_file("/CONFIG", blob)
         print(f"/CONFIG now preselects {startup}")
 
     if args.restore_config:

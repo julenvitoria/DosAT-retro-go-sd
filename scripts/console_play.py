@@ -144,7 +144,8 @@ def cmd_launch(a):
         a.rom += ".dsk"
         print(f"no extension given: launching {a.rom}")
     r = py("scripts/deploy_device.py", "--no-firmware", "--no-core",
-           "--preselect", a.rom, "--oc-level", str(a.oc),
+           "--preselect", a.rom,
+           *(["--oc-level", str(a.oc)] if a.oc is not None else []),
            "--volume", str(a.volume),
            "--backlight", str(getattr(a, "backlight", 0)), capture_output=True)
     print("\n".join(l for l in r.stdout.splitlines()
@@ -566,7 +567,8 @@ def main():
     p = sub.add_parser("launch")
     p.add_argument("rom")
     p.add_argument("--wait", type=float, default=16.0)
-    p.add_argument("--oc", type=int, default=0)
+    p.add_argument("--oc", type=int, default=None,
+                   help="overclock level; omitted, the owner's stays")
     p.add_argument("--volume", type=int, default=0,
                    help="launcher volume while testing, 0-9 (default 0: "
                         "silent -- the console sits on someone's desk and the "
@@ -586,7 +588,8 @@ def main():
                    help="more core counters to print while following, a,b,c")
     p.add_argument("--pc", type=float, default=0,
                    help="also halt every N s and print PC/LR (perturbs a little)")
-    p.add_argument("--oc", type=int, default=0)
+    p.add_argument("--oc", type=int, default=None,
+                   help="overclock level; omitted, the owner's stays")
     p.add_argument("--volume", type=int, default=0)
     p.add_argument("--backlight", type=int, default=0)
     p.set_defaults(fn=cmd_boot)

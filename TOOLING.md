@@ -3243,6 +3243,13 @@ python3 scripts/console_play.py restore-config       # LAST: verified byte for b
   keeps ONE backup of `/CONFIG` and a second `--preselect` overwrites it with a
   preselecting copy, and because the owner's `/CONFIG` changes whenever he
   plays. `launch` refuses to run before `save-config`.
+- `--preselect` (so `launch`) PATCHES the card's `/CONFIG`
+  (`retrogo_config.patch`): only the title, volume, backlight and, with
+  `--oc`, the overclock change; the owner's language, theme, font, tab and
+  standby stay. It used to build a blob from defaults, which put his launcher
+  in English until `restore-config` ran -- and left it so when a session
+  skipped the restore. A `/CONFIG` that does not parse still falls back to the
+  defaults. `restore-config` at the end is unchanged (byte for byte).
 - `launch` keeps the card's pre-launch `/CONFIG` as `CONFIG.device-original.card-<stamp>` whenever it differs from the saved original, and never decides whose it is: an earlier version adopted it, and so adopted the `/CONFIG` retro-go rewrites after launching a game. Run `save-config` FIRST in every session; the `.card-*` copies are what undoes a mistake.
 - From a git worktree with no `references/` build of its own, pass
   `--firmware-dir <main checkout>/references/game-and-watch-retro-go-sd/build`
