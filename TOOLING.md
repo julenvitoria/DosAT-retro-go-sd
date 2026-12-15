@@ -37,6 +37,10 @@ python3 scripts/build_retrogo.py --extflash-offset-mb 4
 python3 scripts/build_retrogo.py --bank 2             # productive dual-boot
 ```
 
+Since `v2.0.0-rc2` the firmware has C++ (`Core/Src/heap.cpp`), and the
+Debian `arm-none-eabi-g++` ships without libstdc++'s headers (`cstddef: No such
+file`): build with Arm's toolchain, `--define GCC_PATH=/root/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi/bin`.
+
 Defaults to retro-go's release parameters with `INTFLASH_BANK=1` (boots
 directly) and a 64 MB part. Give `--extflash-part-mb` and `--extflash-offset-mb`;
 the size is derived. Builds `gwemu_release`, so emulator and device media match.
