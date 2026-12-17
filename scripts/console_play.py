@@ -83,6 +83,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from scripts.common.panel import reset_and_halt, restart         # noqa: E402
+
 ORIG = os.path.join(ROOT, "build", "CONFIG.device-original")
 BACKUP = os.path.join(ROOT, "build", "CONFIG.device-backup")
 RUN = os.path.join(ROOT, "build", "run", "console_play")
@@ -113,16 +116,14 @@ def reset():
     from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
     b = OpenOCDBackend()
     b.open()
-    b.reset_and_halt()
-    b.resume()
+    restart(b)
     b.close()
 
 
 def cmd_save_config(_):
     b, g = sd()
     cur = g.sd_read_file("/CONFIG")
-    b.reset_and_halt()
-    b.resume()
+    restart(b)
     if os.path.exists(ORIG) and open(ORIG, "rb").read() != cur:
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         shutil.copy(ORIG, f"{ORIG}.bak-{stamp}")
@@ -138,8 +139,7 @@ def cmd_restore_config(_):
            "--restore-config", capture_output=True)
     b, g = sd()
     ok = g.sd_read_file("/CONFIG") == open(ORIG, "rb").read()
-    b.reset_and_halt()
-    b.resume()
+    restart(b)
     print("restored and verified" if ok else "RESTORE FAILED:\n" + r.stdout[-400:])
     sys.exit(0 if ok else 1)
 
@@ -209,7 +209,7 @@ def cmd_boot(a):
     b = OpenOCDBackend()
     b.open()
     try:
-        b.reset_and_halt()
+        reset_and_halt(b)
         for v in addr.values():      # RAM survives a reset: last run's values
             b.write_uint32(v, 0)
         b.resume()
@@ -550,8 +550,7 @@ def cmd_status(_):
         except Exception:
             off = None
     finally:
-        b.reset_and_halt()
-        b.resume()
+        restart(b)
         b.close()
     pre = re.findall(rb"/roms/[\x20-\x7e]{3,}", cur)
     orig = open(ORIG, "rb").read() if os.path.exists(ORIG) else None
@@ -579,8 +578,7 @@ def cmd_offsav(_):
             sys.exit(f"copy {dest} does not read back identical: NOT removing")
         g.sd_unlink("/data/off.sav")
     finally:
-        b.reset_and_halt()
-        b.resume()
+        restart(b)
         b.close()
     print(f"copied {len(data)} B to {os.path.relpath(dest, ROOT)} and removed "
           f"/data/off.sav")

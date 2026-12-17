@@ -2353,6 +2353,12 @@ python3 tests/test_cd_retrogo.py [--cue] # Tier 2: the real core under retro-go,
                                          # x86_cd_calls/reads and cd_seeks.
                                          # Scratch in build/run/cdt-*, deleted
                                          # unless --keep-temp.
+python3 tests/test_panel_restart.py      # Tier 2: scripts/common/panel.py cuts
+                                         # the panel's supplies, restarts, and
+                                         # retro-go comes up and powers them.
+                                         # Control: a plain reset finds them on.
+                                         # gwemu has no panel to leave white:
+                                         # the cure itself is not shown here.
 python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # release ships. Builds it itself
                                          # (X86_FOLDER=1, own BUILD_DIR under
@@ -3359,6 +3365,7 @@ Importable support only — no CLIs.
 |---|---|
 | `target.py` | `Image` (what boots) + `GwemuTarget`/`HardwareTarget` (where). One launch path for every tier. Also `timeline_quit_time(path)`: a test that polls longer than the timeline's `quit` outlives gwemu, and the dropped GDB link looks like a target fault. Derive waits from it; never hardcode. |
 | `elf.py` | `get_symbols`, `nearest_symbol` |
+| `panel.py` | `restart(backend)` / `reset_and_halt(backend)`: reset the console with the panel's 1.8 V and 3.3 V cut first, as the firmware does before a hot boot. A reset with the panel still powered sometimes leaves it WHITE, and no capture shows it. Every script that restarts the console uses it; never a bare `reset_and_halt()` + `resume()` |
 | `sdcard.py` | Three SD destinations (image / probe / mounted) plus `compose()`, which lays out what the firmware needs |
 | `tier2_media.py` | The tier-2 tests' media, found or made: `firmware_dir()` falls back to the MAIN worktree's `references/.../build` when this checkout has none (a git worktree never does), and `ensure_sdcard()` builds `sdcard_retrogo.img` with `scripts/sdcard.py` when it is missing or OLDER than `dosat.bin` -- the stale-image trap of `docs/04`. ROM: `$GUEST_DSK`, else ALLEYCAT.dsk. Used by `test_core_retrogo`, `test_screen`, `test_timeline`, which now run with no arguments (mtools still has to be on `PATH`) |
 | `timeline.py` | The `.tl` grammar (gwemu's, in full) plus the two players: gwemu replays a file itself, hardware gets `ShadowWordPlayer` writing `0x30001FF4` over the probe. `--timeline` therefore means the same thing on both tiers. Reports what was ACTUALLY delivered — lateness per state change and the hold each press got — instead of assuming the file's schedule |

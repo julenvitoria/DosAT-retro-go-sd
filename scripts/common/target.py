@@ -34,6 +34,7 @@ from gnwmanager.gnw import GnW
 from gnwmanager.ocdbackend.gdb_backend import GDBBackend
 from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
 
+from .panel import reset_and_halt
 from .sdcard import (HardwarePhysicalSDCardManager, HardwareProbeSDCardManager,
                      QemuSDCardManager)
 from .timeline import (ShadowWordPlayer, TimelineError, parse,
@@ -537,7 +538,7 @@ class HardwareTarget(Target):
             if self.hard_reset:
                 print("--no-flash --hard-reset: resetting the device, "
                       "leaving flash untouched")
-                self.backend.reset_and_halt()
+                reset_and_halt(self.backend)
                 if self.precise_faults:
                     self._enable_precise_faults()
                 self.backend.resume()
@@ -618,14 +619,16 @@ class HardwareTarget(Target):
         # device must start from the same state a power cycle gives it.
         if self.hard_reset:
             print("hard reset: resetting the CPU and every peripheral")
-            self.gnw.reset_and_halt()
+            reset_and_halt(self.backend)
+            self.gnw.reset_context_counter()
             if self.precise_faults:
                 self._enable_precise_faults()
             self.backend.resume()
             return
 
         base = 0x08100000 if self.image.intflash_bank == 2 else 0x08000000
-        self.gnw.reset_and_halt()
+        reset_and_halt(self.backend)
+        self.gnw.reset_context_counter()
         self.backend.write_register("msp", self.gnw.read_uint32(base))
         self.backend.write_register("pc", self.gnw.read_uint32(base + 4))
         self.backend.resume()
