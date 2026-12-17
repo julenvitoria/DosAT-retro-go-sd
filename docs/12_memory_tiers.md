@@ -499,6 +499,20 @@ refuses (`x86_ems_frame_refused`) rather than quietly overlaying the display.
 | BIOS identification page at 0xFF000 | 4 KB |
 | **the arena** — everything else | 143,360 B |
 
+**F0000-FFFFF reads and takes no store** (`x86_rom_protect`, x86_mem.c,
+2026-12-17). Both pages used to be mapped like RAM there, so a guest store to
+the ROM stuck. Prehistorik 2 looks for that: INT 3's vector points at
+F000:00FC, and at the first hit from an enemy it runs `mov al,[bx]` / `xor byte
+[bx],55h` / `sub al,[bx]` / `add cs:[62B8h],al`. AL is 0 on a PC; here it was
+55h, which turned a `PUSH AX` of its own into a `MOVSW`, and the next `RET`
+took a wrong word. The sixteen fold entries now hold a sentinel of their own
+(`X86_FOLD_ROM_K`), so each guest access there takes the interpreter's fold
+trap and ends in `x86_rom_slow()`: a read gets the page, a store gets the
+open-bus page as scratch paper, wiped before the next access. RAM pays nothing;
+a read of the ROM costs a C call. C0000-EFFFF stays as it was (the EMS frame
+and the UMBs live there), and host code writes the ROM through
+`x86_guest_ptr()` as before. `tests/test_rom.py`.
+
 The `.dsk` sector cache is **not** here: it is `GW_MEM_AHB`, because it is a DMA
 staging buffer and D2 SRAM is the only SRAM DMA1/DMA2 can reach, and because
 `GW_MEM_AHB` is the only ABI pool with a real `free()`.

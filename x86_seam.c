@@ -319,7 +319,7 @@ X86_UC_TEXT(x86_seam_flush) void x86_seam_flush(void)
             /* The neighbour went away between the pull and the push. Nothing
                can be pushed; say so rather than write through a sentinel. */
             { uint32_t lin = nb - 1u; (void)lin; SEAM_OVF(8); }
-        } else {
+        } else if (!X86_FOLD_IS_ROM(nb + k1)) {     /* a ROM takes no store */
             uint8_t *dst = (uint8_t *)x86_fold_ptr(nb, k1);
             for (uint32_t i = 0; i < X86_PG_SLACK; i++)
                 if (seam_slot[s].slack[i] != seam_slot[s].orig[i]) {

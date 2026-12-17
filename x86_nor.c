@@ -372,6 +372,11 @@ void x86_nor_slow_r(uint32_t bad)
         return;
     }
 
+    if (X86_FOLD_IS_ROM(bad)) {
+        cpu_state_ptr->nor_ptr = x86_rom_slow(bad - X86_FOLD_ROM_K, 0);
+        return;
+    }
+
     if (!x86_nor_attached) {            /* a flash-tier page read in place */
         cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 0);
         if (!cpu_state_ptr->nor_ptr)
@@ -400,7 +405,8 @@ volatile uint32_t x86_pg_code_promote = 1;
 void x86_nor_slow_x(uint32_t bad)
 {
     uint32_t lin;
-    if (!X86_FOLD_IS_VGA(bad) && !is_fold_miss(bad, &lin) && !x86_nor_attached) {
+    if (!X86_FOLD_IS_VGA(bad) && !is_fold_miss(bad, &lin)
+        && !X86_FOLD_IS_ROM(bad) && !x86_nor_attached) {
         cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, (int)x86_pg_code_promote);
         if (!cpu_state_ptr->nor_ptr)
             x86_nor_unmapped++;
@@ -505,6 +511,11 @@ void x86_nor_slow_w(uint32_t bad)
         cpu_state_ptr->nor_ptr = x86_pager_fault(lin, 1);
         if (!cpu_state_ptr->nor_ptr)
             x86_nor_unmapped++;
+        return;
+    }
+
+    if (X86_FOLD_IS_ROM(bad)) {
+        cpu_state_ptr->nor_ptr = x86_rom_slow(bad - X86_FOLD_ROM_K, 1);
         return;
     }
 

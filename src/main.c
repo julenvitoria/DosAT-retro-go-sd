@@ -3914,6 +3914,7 @@ static void guest_reset(void)
             x86_seam_fixed_slack(0xFFu, upper_filler);
     }
     x86_bios_rom_install();
+    x86_rom_protect(upper_filler, bios_id_page);    /* F0000-FFFFF: no stores */
 
     /*
      * EMS, and it is set up HERE rather than beside XMS above for one reason:

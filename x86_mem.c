@@ -127,6 +127,68 @@ int x86_map_fixed(uint32_t guest, void *host, uint32_t bytes)
 }
 
 /*
+ * THE BIOS ROM IS READ-ONLY (2026-12-17).
+ *
+ * F0000-FFFFF is two host pages: the open-bus page of FFs, aliased over
+ * F0000-FEFFF, and the BIOS page at FF000. Mapped like RAM they kept what the
+ * guest stored. Prehistorik 2 asks: it points INT 3 at F000:00FC, flips a byte
+ * through that vector and adds the difference it reads back to its own code --
+ * 0 on a PC, 55h here, which turned a PUSH AX into a MOVSW and killed the game
+ * the first time an enemy touched the player (console). The test is meant for
+ * a debugger, whose INT 3 handler is in RAM.
+ *
+ * So the sixteen entries hold a sentinel (X86_FOLD_ROM_K) and every guest
+ * access arrives here through the interpreter's fold trap; RAM pays nothing.
+ * A read gets the page. A store gets the open-bus page as scratch paper, with
+ * the true bytes copied under it first (a read-modify-write loads through the
+ * same pointer), and the next access wipes it back to FF. The BIOS page itself
+ * is never handed to a store. Host-side code is not the guest: x86_guest_ptr()
+ * gives it the real page, which is how the ROM gets written at all.
+ *
+ * An access straddling FFFFF/100000 has the neighbour's bytes lent to it in
+ * the open-bus page (x86_seam_fixed_slack), so nothing is wiped or redirected
+ * while a straddle is pending.
+ */
+X86_UC_BSS(x86_rom_page) uint8_t *x86_rom_page[2];
+X86_UC_BSS(x86_rom_stores) volatile uint32_t x86_rom_stores;
+X86_UC_BSS(rom_scratch) static uint32_t rom_scratch;
+
+X86_UC_TEXT(x86_rom_protect) void x86_rom_protect(uint8_t *bus, uint8_t *id)
+{
+    if (!bus || !id)
+        return;
+    x86_rom_page[0] = bus;
+    x86_rom_page[1] = id;
+    rom_scratch = 0;
+    for (uint32_t p = 0xF0u; p < 0x100u; p++)
+        guest_page_table_ptr[p] = X86_FOLD_ROM_K;
+    x86_code_invalidate();
+}
+
+X86_UC_TEXT(x86_rom_slow) uint32_t x86_rom_slow(uint32_t lin, int write)
+{
+    uint32_t off = lin & (PAGE_SIZE - 1u);
+    uint8_t *bus = x86_rom_page[0];
+    uint8_t *src = x86_rom_page[lin >= 0xFF000u];
+
+    if (cpu_state_ptr->seam_n)
+        return (uint32_t)(uintptr_t)(src + off);
+    if (rom_scratch) {
+        memset(bus, 0xFF, PAGE_SIZE);
+        rom_scratch = 0;
+    }
+    if (!write)
+        return (uint32_t)(uintptr_t)(src + off);
+    rom_scratch = 1;
+    x86_rom_stores++;
+    if (src != bus) {
+        uint32_t n = PAGE_SIZE - off;
+        memcpy(bus + off, src + off, n > 16u ? 16u : n);
+    }
+    return (uint32_t)(uintptr_t)(bus + off);
+}
+
+/*
  * Guest linear -> host pointer, for host-side code servicing an HLE call.
  *
  * Goes through the same fold table the interpreter uses, so an unmapped page
@@ -197,8 +259,8 @@ void *x86_guest_ptr(uint32_t lin, uint32_t bytes)
        Host-side stores through this pointer are RAW, exactly as they were
        before the trap existed: the planar write modes are the interpreter's
        business and no HLE service writes planes. */
-    if (X86_FOLD_IS_VGA(host))
-        return (void *)X86_FOLD_VGA_HOST(host);
+    if (X86_FOLD_IS_VGA(host) || X86_FOLD_IS_ROM(host))
+        return x86_fold_ptr(lin, k);
     if (host & 0x80000000u) {
         /* ...and a flash-tier page read in place (x86_pager.c, DIRECT PAGES)
            comes into a frame for the same reason. */

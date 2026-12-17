@@ -1055,6 +1055,18 @@ extern volatile uint32_t x86_code_reloc_faults; /* bytes that would not fold  */
 /* Is a trapped pointer an aperture access, and what host address is it? */
 #define X86_FOLD_IS_VGA(bad)   ((uint32_t)(bad) >= X86_FOLD_VGA_MIN)
 #define X86_FOLD_VGA_HOST(bad) ((uint32_t)(bad) & ~X86_FOLD_VGA_TAG)
+/* ---- the BIOS ROM's fold sentinel (x86_mem.c, x86_rom_protect) -----------
+ *
+ * F0000-FFFFF answers reads and ignores stores, as a ROM does. Its sixteen
+ * entries hold this constant, so `lin + k` is 0x8F0F0000-0x8F0FFFFF: bit 31,
+ * which traps, and a range of its own between a fold miss and the NOR window.
+ */
+#define X86_FOLD_ROM_K         0x8F000000u
+#define X86_FOLD_IS_ROM(bad)   (((uint32_t)(bad) & 0xFF000000u) == X86_FOLD_ROM_K)
+void x86_rom_protect(uint8_t *bus, uint8_t *id);
+uint32_t x86_rom_slow(uint32_t lin, int write);
+extern uint8_t *x86_rom_page[2];            /* [0] F0000-FEFFF, [1] FF000 */
+extern volatile uint32_t x86_rom_stores;    /* guest stores thrown away   */
 /* A fold entry changed: the interpreter's code pointer may have been made
    from the old one. Fold again at the next instruction boundary. */
 static inline void x86_code_invalidate(void)
@@ -1074,6 +1086,8 @@ static inline void *x86_fold_ptr(uint32_t lin, uint32_t k)
     uint32_t host = lin + k;
     if (X86_FOLD_IS_VGA(host))
         host = X86_FOLD_VGA_HOST(host);
+    else if (X86_FOLD_IS_ROM(host))
+        return x86_rom_page[lin >= 0xFF000u] + (lin & 0xFFFu);
     return (void *)(uintptr_t)host;
 }
 

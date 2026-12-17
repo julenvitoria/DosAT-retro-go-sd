@@ -7971,6 +7971,46 @@ static void cdtest_run(void)
 }
 
 /* --------------------------------------------------------------------------
+ * THE BIOS ROM TAKES NO STORE (x86_mem.c, x86_rom_protect), run_romtest_flag:
+ * 1 = protected, 2 = the same guest with the two pages mapped like RAM, which
+ * is the negative control. The pages are laid out as src/main.c lays them: the
+ * BIOS page, then the open-bus page whose first eight bytes it borrows for a
+ * straddle at FFFFF/100000. The guest code at CDT_CODE and the routine at
+ * F000:F900 come from tests/test_rom.py.
+ */
+volatile uint32_t run_romtest_flag = 0;
+volatile uint32_t romtest_r[4];
+uint8_t romtest_code[16];                   /* goes to F000:F900 */
+
+static void romtest_run(int protect)
+{
+    uint8_t *id = vga_test_aperture, *bus = vga_test_aperture + 4096;
+    uint32_t keep[16];
+
+    memcpy(keep, &guest_page_table_ptr[0xF0], sizeof(keep));
+    memset(bus, 0xFF, 4096);
+    for (uint32_t lin = 0xF0000u; lin < 0x100000u; lin += 4096u)
+        x86_map_fixed(lin, bus, 4096u);
+    x86_map_fixed(0xFF000u, id, 4096u);
+    x86_seam_fixed_slack(0xFFu, bus);
+    x86_bios_rom_install();
+    if (protect)
+        x86_rom_protect(bus, id);
+    /* After the protection: host-side code still writes the ROM. */
+    x86_guest_copy_in(0xFF900u, romtest_code, sizeof(romtest_code));
+    x86_rom_stores = 0;
+    kbd_test_reset_cpu(CDT_CODE);
+    romtest_r[0] = kbd_test_run_to_halt();
+    romtest_r[1] = x86_rom_stores;
+    romtest_r[2] = id[0xFFEu] | ((uint32_t)id[0xFF5u] << 8)
+                 | ((uint32_t)id[0x900u] << 16);
+    romtest_r[3] = x86_seam_overflow;
+    x86_seam_fixed_slack(0, NULL);
+    memcpy(&guest_page_table_ptr[0xF0], keep, sizeof(keep));
+    x86_code_invalidate();
+}
+
+/* --------------------------------------------------------------------------
  * THE MODULE LOADER (x86_mod.c), run_modtest_flag == 1. The host writes a
  * module FILE (header + image) into modtest_img; the reader serves it as
  * TESTMOD, the slot is a buffer here, and the guest code at CDT_CODE makes the
@@ -8607,6 +8647,11 @@ void Reset_Handler(void) {
         if (run_cdtest_flag == 1) {
             cdtest_run();
             run_cdtest_flag = 0;
+        }
+
+        if (run_romtest_flag) {
+            romtest_run(run_romtest_flag == 1);
+            run_romtest_flag = 0;
         }
 
         if (run_modtest_flag == 1) {

@@ -1209,14 +1209,17 @@ new path.
 
 ## UGH, Prehistorik 2 — seen in the same sweep (2026-12-17)
 
-- **UGH**: the title and the menus came out in pieces. It is unchained with a
-  96-byte row and pages past 5A00h: `[video] vga_pages = 3` in its .dos file and
-  the title, credits and menu are whole. Gameplay not looked at.
-- **Prehistorik 2**: the text screen first on is the CRACK's, not the game's. It
-  scrolls in mode 3 with a display start, 82-cell rows, a split at scanline 129,
-  a preset row scan and its own font; the text renderer knows none of the five.
-  Any key leaves it. Not done.
-- **Prehistorik 2, OPEN**: it halts in level 1 when an enemy touches the player
-  (one heart goes, then `exit_reason` 4 at 0000:0093, SS=0087). Standing still it
-  runs. The same with r9, so it is old, and `vga_pages = 3` changes nothing.
-  `x86_seam_overflow` reads 10 a moment earlier, with the game still running.
+- **UGH** plays. The title and the menus came out in pieces: it is unchained with a 96-byte row and pages past 5A00h: `[video]
+  vga_pages = 3` in its .dos file and everything is whole, 58 fps on the console.
+  Buttons: `b = kp0` (player 1's action, and it passes the screens), `a = up`,
+  `start = f1`; F2-F5 of its menu are on the on-screen keyboard.
+- **Prehistorik 2**, the owner's videos. The "MODE" screen showed its top half
+  only, figures of one screen stood beside the next, a row of coloured dots
+  stayed under the level's score bar: docs/08, "Mode 0Dh: the window".
+- **Prehistorik 2** halted in level 1 the first time an enemy touched the player
+  (`exit_reason` 4 at 0000:0093, SS=0087), with r9 too, so it is an old fault. It
+  is a trap of the title's own for a debugger: it writes a byte through INT 3's
+  vector, which points into the BIOS ROM, and adds what changed to its code.
+  Our ROM took the store (docs/12, "F0000-FFFFF reads and takes no store").
+  Found with `X86_TRACE_LOWEIP` and then `X86_TRACE_MEMEQ` on the byte that had
+  changed. Console with the fix: two hits, two hearts, and it plays on.
