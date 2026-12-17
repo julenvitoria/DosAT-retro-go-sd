@@ -3,8 +3,9 @@
 ; scripts/common/keyboard.py -- "aZ1!{F1}{UP}{ENTER}": a plain letter, a
 ; shifted letter, a digit, a shifted symbol, a function key, an E0-prefixed
 ; arrow and Enter. Parks with AX=C0DEh, or AX=BADn (n = the key, 2-7) and
-; BX = the AX it got instead. Anything before the first "a" is skipped: the
-; launch timeline's own A presses reach the guest as keys too (a space).
+; BX = the AX it got instead. Anything before the first "a" is skipped, and a
+; space wherever it comes: the launch timeline's own A presses reach the guest
+; as keys too, the second of them in the middle of the typing on a busy host.
 ;
 ; Then a second phase, no typing: the guest hooks INT 16h with a handler that
 ; serves its OWN queue (as California Games does) and reads it through INT 21h
@@ -18,6 +19,8 @@ sync:   xor ah, ah
         mov cx, 2
 next:   xor ah, ah
         int 0x16
+        cmp ax, 0x3920          ; the launch's second A, late on a busy host
+        je next
         cmp ax, [si]
         jne bad
         add si, 2

@@ -13,8 +13,8 @@ and a card carrying them.
 The keys are "aZ1!{F1}{UP}{ENTER}" -- a letter, Shift + letter, a digit,
 Shift + symbol, a function key, an E0-prefixed arrow and Enter -- so every
 shape of code keyboard.py writes reaches the guest's BIOS once. The guest
-skips what comes before the "a" (the launch timeline's A presses arrive as a
-space) and parks with AX=C0DEh, or AX=BADn and BX = what key n came back as.
+skips what comes before the "a" and every space (the launch timeline's A presses
+arrive as one, late when the host is busy) and parks with AX=C0DEh, or AX=BADn and BX = what key n came back as.
 
 The same guest then hooks INT 16h with its own key queue and reads it through
 INT 21h AH=0Bh/08h/01h (BAD8..BADE): a DOS asks INT 16h for those, so a
