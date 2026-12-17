@@ -204,7 +204,7 @@ volatile uint32_t run_arena_flag = 0;
 volatile uint32_t arena_r[32];
 
 volatile uint32_t run_pager_flag = 0;
-volatile uint32_t pager_r[96];
+volatile uint32_t pager_r[104];
 
 /* The pagefile, as a plain RAM buffer.
  *
@@ -996,6 +996,130 @@ static void present_test_run(uint32_t which)
         present_r[1] = x86_modey_fallbacks; /* must be 180                    */
     }
     x86_vga_modey_arm(0);
+}
+
+/* ---------------------------------------------------------------------------
+ * THE CARD COMES FIRST AT A MODE SET (x86_video.c, ega_card_extend()).
+ *
+ * The core's own layout (35 arena pages, CGA, the 13h aperture) with a pool of
+ * 24 frames whose guest has touched 22 pages in both sampler windows: the
+ * reserve is the whole pool, which is what Prehistorik 2 was at when its
+ * player skipped the titles.
+ *
+ *   [0]  no cap: the card is the arena's piece alone           19,456
+ *   [1]  the same mode set AGAIN, still no cap: no change      19,456
+ *   [2]  set again with the guest kept to 8 frames: it GROWS   > 19,456
+ *   [3]  a store past the first piece lands in the second      1
+ *   [4]  set with AL bit 7 ("do not clear"): what was stored survives
+ *   [5]  from text, the cap alone                              == [2]
+ *   [6]  the frames are back with the guest in text            24
+ *   [7]  control: no cap, but a guest that touched 4 pages     > 19,456
+ */
+volatile uint32_t run_egacap_flag = 0;
+volatile uint32_t egacap_r[8];
+
+#define EGACAP_FRAMES  24u
+#define EGACAP_PAGES   22u
+#define EGACAP_FIRST   (0xC0000u >> 12)
+#define EGACAP_MEM_OFF (256u * 1024u)
+
+static int egacap_read(uint32_t slot, void *dst)
+{
+    (void)slot;
+    memset(dst, 0, 4096u);
+    return 0;
+}
+
+static int egacap_write(uint32_t slot, const void *src)
+{
+    (void)slot;
+    (void)src;
+    return 0;
+}
+
+/* The pool, and a guest that touched `pages` of its pages in both windows. */
+static void egacap_pool(uint32_t pages)
+{
+    x86_pager_reset();
+    x86_livemap_clear();
+    x86_pager_policy_enable(1);
+    /* A floor under the pool's size: with the shipping 64 the floor refuses,
+       and the working set decides nothing. */
+    x86_pager_policy_config(2u, 2u, 3u);
+    x86_pager_set_backing(egacap_read, egacap_write);
+    x86_pager_own(EGACAP_FIRST, EGACAP_PAGES);
+    x86_pager_add_frames(test_ram + EGACAP_MEM_OFF, X86_PG_POOL_BYTES(EGACAP_FRAMES));
+    for (uint32_t i = 0; i < EGACAP_PAGES; i++)
+        guest_page_table[EGACAP_FIRST + i] = FOLD_INVALID;
+    for (unsigned w = 0; w < 2; w++) {
+        for (uint32_t p = 0; p < pages; p++)
+            (void)x86_pager_fault((EGACAP_FIRST + p) << 12, 1);
+        x86_livemap_clear();
+        x86_pager_wss_sample();
+    }
+}
+
+static void egacap_test_run(void)
+{
+    void *cga = NULL, *v13 = NULL;
+    const uint32_t keep = x86_vga_ega_guest_frames;
+
+    for (unsigned i = 0; i < 8; i++)
+        egacap_r[i] = 0;
+
+    x86_arena_reset();
+    x86_arena_add_region(arena_test_mem, 35u * 4096u);
+    x86_arena_claim(X86_ARENA_ID_CGA, 1, X86_VRAM_BYTES, &cga);
+    x86_arena_claim(X86_ARENA_ID_VGA13, 1, X86_VGA_APERTURE_BYTES, &v13);
+    x86_video_init(cga, cga_test_palette);
+    x86_video_set_aperture(v13, vga_test_pal);
+    x86_video_map();
+    x86_video_set_mode(0x03);
+
+    x86_vga_ega_guest_frames = 0;               /* as it was before 2026-12-17 */
+    egacap_pool(4u);
+    x86_video_set_mode(0x0D);
+    egacap_r[7] = x86_vga_ega_card_offsets;
+    x86_video_set_mode(0x03);
+
+    egacap_pool(EGACAP_PAGES);
+    x86_video_set_mode(0x0D);
+    egacap_r[0] = x86_vga_ega_card_offsets;
+    x86_video_set_mode(0x0D);
+    egacap_r[1] = x86_vga_ega_card_offsets;
+    x86_vga_ega_guest_frames = 8u;
+    x86_video_set_mode(0x0D);
+    egacap_r[2] = x86_vga_ega_card_offsets;
+    {
+        const uint32_t a = 0x5000u;             /* 20,480: past the first piece */
+        uint8_t *const *pt = x86_vga_ega_ptab();
+        x86_vga_planar_seq_write(2, 0x0F);
+        x86_vga_planar_store(a, 0x5A, 1);
+        /* IN the second piece: a card without one would recycle a blank page
+           of the first for this store, and read it back just as well. */
+        const uint8_t *p2 = x86_vga_ega_planes2();
+        const uint32_t n2 = 4u * (x86_vga_ega_card_offsets - x86_vga_ega_split());
+        egacap_r[3] = p2 && pt && pt[a >> 8] >= p2 && pt[a >> 8] < p2 + n2
+                      && pt[a >> 8][0] == 0x5A;
+        x86_video_set_mode_ex(0x0D, 1);
+        pt = x86_vga_ega_ptab();
+        egacap_r[4] = x86_vga_ega_planes2() == p2 && pt && pt[a >> 8] >= p2
+                      && pt[a >> 8] < p2 + n2 && pt[a >> 8][0] == 0x5A;
+    }
+    x86_video_set_mode(0x03);
+    x86_video_set_mode(0x0D);
+    egacap_r[5] = x86_vga_ega_card_offsets;
+    x86_video_set_mode(0x03);
+    egacap_r[6] = x86_pg_frames_total;
+
+    x86_vga_ega_guest_frames = keep;
+    x86_arena_reset();
+    x86_pager_reset();
+    x86_pager_set_backing(NULL, NULL);
+    x86_pager_policy_config(X86_PG_RESERVE_FLOOR, X86_PG_RESERVE_MARGIN,
+                            X86_PG_POLICY_QUIET);
+    for (uint32_t i = 0; i < EGACAP_PAGES; i++)
+        guest_page_table[EGACAP_FIRST + i] = FOLD_INVALID;
 }
 
 /* ---------------------------------------------------------------------------
@@ -5436,6 +5560,16 @@ static int pol_tick_until_grow(void)
     return 0;
 }
 
+/* One sampler window of a guest that does not fit its frames. */
+static void pol_thrash_window(void)
+{
+    uint32_t ev0 = x86_pg_evictions;
+
+    for (uint32_t i = 0; i < 400u && x86_pg_evictions - ev0 <= X86_PG_THRASH_EV; i++)
+        pol_touch(PGT_PAGES);
+    x86_pager_wss_sample();
+}
+
 static void pager_policy_arms(void)
 {
     uint32_t donated_first, ev_at_shrink;
@@ -5531,6 +5665,36 @@ static void pager_policy_arms(void)
     pager_r[91] = x86_pg_donated;                               /* 0 */
     pager_r[92] = x86_pg_frames_total;                          /* 8 */
 
+    /* ---- 5. THE CAP: a card placed while the guest is at its peak ------- */
+    /* Prehistorik 2, its titles skipped (x86_video.c, X86_EGA_GUEST_FRAMES).
+       Eight pages over SEVEN frames, so both windows before the loan are real
+       thrash and the peak is in the ratchet too: the reserve is the whole pool
+       and (96) lends nothing. Under a cap of four the same ask is met (97).
+       Then the grace. What ran BEFORE the loan must not take it back at the
+       next tick (98), and one window of thrash after it is not thrash that
+       lasts either (99) -- but the second is (100), so the cap has not switched
+       the valve off. By then the ratchet is what the guest had since the loan,
+       4 frames + the margin (102), not the peak of 7: that is what the SHRINK
+       lends again by. */
+    pol_setup(7u);
+    pol_thrash_window();
+    pol_thrash_window();
+    (void)x86_pager_policy_tick();
+    pager_r[103] = x86_pg_policy_ratchet;                       /* 9: the peak */
+    pager_r[96] = x86_pager_donate_upto(2u * 4096u, 4096u);     /* 0 */
+    x86_pager_set_donate_cap(4u);
+    pager_r[97] = (x86_pager_donate_upto(2u * 4096u, 4096u) > 0u);  /* 1 */
+    x86_pager_set_donate_cap(0u);
+    pager_r[98] = (x86_pager_policy_tick() != X86_PG_POLICY_SHRINK);    /* 1 */
+    pol_thrash_window();
+    pager_r[99] = (x86_pager_policy_tick() != X86_PG_POLICY_SHRINK);    /* 1 */
+    pol_thrash_window();
+    pager_r[100] = (x86_pager_policy_tick() == X86_PG_POLICY_SHRINK);   /* 1 */
+    pager_r[102] = x86_pg_policy_ratchet;                       /* 6 */
+    x86_pager_reclaim_from_arena();
+    /* The cap is the caller's and not a setting: the next ask is refused. */
+    pager_r[101] = x86_pager_donate_upto(2u * 4096u, 4096u);    /* 0 */
+
     x86_pager_policy_enable(1);
     x86_pager_policy_config(X86_PG_RESERVE_FLOOR, X86_PG_RESERVE_MARGIN,
                             X86_PG_POLICY_QUIET);
@@ -5540,7 +5704,7 @@ static void pager_policy_arms(void)
 
 static void pager_test_run(void)
 {
-    for (uint32_t i = 0; i < 96; i++)
+    for (uint32_t i = 0; i < 104; i++)
         pager_r[i] = 0;
 
     /* THE STATIC ARMS RUN WITH THE POLICY OFF, and that is the header's own
@@ -8746,6 +8910,10 @@ void Reset_Handler(void) {
         if (run_planar_flag == 2) {
             planar_test_run();
             run_planar_flag = 0;
+        }
+        if (run_egacap_flag == 1) {
+            egacap_test_run();
+            run_egacap_flag = 0;
         }
         if (run_egafit_flag == 1) {
             egafit_test_run();

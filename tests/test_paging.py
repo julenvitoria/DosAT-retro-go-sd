@@ -160,7 +160,7 @@ def main(args):
         ]
 
         # ---- demand paging, driven by guest instructions -------------------
-        p = run_arm(b, syms, "run_pager_flag", "pager_r", 96)
+        p = run_arm(b, syms, "run_pager_flag", "pager_r", 104)
         if p is None:
             print("FAIL: target never ran the pager test")
             return False
@@ -320,6 +320,18 @@ def main(args):
             # pool size -- the tree's behaviour before this work.
             ("grow disabled: nothing is lent",       p[91], 0),
             ("  ... the pool is untouched",          p[92], 8),
+
+            # A CARD PLACED WHILE THE GUEST IS AT ITS PEAK. The measured reserve
+            # is the whole pool, and the card's own cap is what lends (docs/12
+            # 9c); the thrash before the loan is not held against it.
+            ("the peak before a loan is learned",    p[103], 9),
+            ("  ... so nothing is lent",             p[96], 0),
+            ("  ... under the card's cap, it is",    p[97], 1),
+            ("  ... the thrash before does not shrink it", p[98], 1),
+            ("  ... nor one window after",           p[99], 1),
+            ("  ... two windows after do",           p[100], 1),
+            ("  ... by what it had since the loan",  p[102], 6),
+            ("  ... and the cap does not stay set",  p[101], 0),
         ]
 
         # ---- the HMA: backed when A20 is open, aliased when it is not ------

@@ -1216,6 +1216,9 @@ new path.
 - **Prehistorik 2**, the owner's videos. The "MODE" screen showed its top half
   only, figures of one screen stood beside the next, a row of coloured dots
   stayed under the level's score bar: docs/08, "Mode 0Dh: the window".
+- **Prehistorik 2**, level 1 with large black holes when the titles are skipped
+  with the button (gwemu; never seen on the console). The level fills the 64 KB
+  of every plane and the card was 36,864 offsets: docs/12 §9h.
 - **Prehistorik 2**'s first screen, the presentation of the group that cracked
   this copy, was rows of odd characters: docs/08, "Text in the program's own
   characters".

@@ -204,7 +204,10 @@ static uint8_t *donated_base;
 static uint32_t donated_frames;
 static uint32_t donated_lo;      /* its first frame index, kept for the return */
 static uint32_t donate_reserve = X86_PG_DONATE_RESERVE;
-static uint32_t donate_pinned;      /* x86_pager_set_donate_pinned() */
+static uint32_t donate_cap;         /* x86_pager_set_donate_cap(); 0 = none */
+#if X86_PG_WSS
+static uint32_t loan_judged;        /* sampler window from which the loan counts */
+#endif
 static uint32_t pol_floor;          /* defined with the policy, below */
 
 #define DWT_CYCCNT (*(volatile uint32_t *)0xE0001004)
@@ -1100,9 +1103,11 @@ uint32_t x86_pager_donate_to_arena(uint32_t bytes)
            set is the whole pool (reserve_eff == frames_total), so the
            measured reserve refused its pages outright and its Mode X intro
            drew four pages into one: the smear. Pinned, only the hard floor
-           holds. */
-        if (donate_pinned && reserve > pol_floor)
-            reserve = pol_floor;
+           holds. A 16-colour card at its mode set is the same thing with a
+           higher floor (X86_EGA_GUEST_FRAMES, x86_video.c). */
+        const int capped = donate_cap && reserve > donate_cap;
+        if (capped)
+            reserve = donate_cap;
         if (!n || live < reserve || n > live - reserve)
             goto refuse;
 
@@ -1184,6 +1189,21 @@ uint32_t x86_pager_donate_to_arena(uint32_t bytes)
         x86_pg_donated = best_n;
         x86_pg_donate_bytes = best_got;
         rebuild_free_list();
+#if X86_PG_WSS
+        /* A LOAN THE CAP FORCED IS JUDGED BY WHAT COMES AFTER IT. The windows
+           before it are the load that made the measured set big, and the
+           evictions of this very loan are its price, not thrash: counted, a
+           SHRINK took the loan back while the level was still being drawn. The
+           tick waits for two windows of its own (policy_tick), and the ratchet
+           starts again with them: left at the load's peak, the first SHRINK
+           of the session could lend nothing back. */
+        loan_judged = x86_pg_wss_samples;
+        if (capped) {
+            loan_judged += 2u;
+            ws_ev_mark = x86_pg_evictions;
+            x86_pg_policy_ratchet = 0;
+        }
+#endif
         return best_got;
     }
 refuse:
@@ -1306,7 +1326,8 @@ static uint32_t pol_quiet;
    pool and must state its own arithmetic instead of the shipping part's. */
 static uint32_t pol_floor  = X86_PG_RESERVE_FLOOR;
 
-void x86_pager_set_donate_pinned(int on) { donate_pinned = on ? 1u : 0u; }
+void x86_pager_set_donate_cap(uint32_t frames) { donate_cap = frames; }
+void x86_pager_set_donate_pinned(int on) { donate_cap = on ? pol_floor : 0u; }
 static uint32_t pol_margin = X86_PG_RESERVE_MARGIN;
 static uint32_t pol_quiet_n = X86_PG_POLICY_QUIET;
 
@@ -1395,6 +1416,11 @@ int x86_pager_policy_tick(void)
     if (!policy_on)
         return X86_PG_POLICY_HOLD;
 
+#if X86_PG_WSS
+    /* Both of the sampler's windows are still from before the loan. */
+    if (donated_frames && (int32_t)(loan_judged - x86_pg_wss_samples) > 0)
+        return X86_PG_POLICY_HOLD;
+#endif
     ev = x86_pg_evictions;
     live = frame_count - donated_frames;
     /* The watermark first (it fires BEFORE a write), the eviction counter

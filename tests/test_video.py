@@ -1831,6 +1831,52 @@ def vcard_checks(b, syms):
     return True
 
 
+def egacap_checks(b, syms):
+    """A card placed while the guest's memory is at its peak comes whole.
+
+    Prehistorik 2 fills all 64 KB of a 0Dh plane. Sized by the working set
+    alone, the card of a player who skipped the titles was 36,864 offsets and
+    the level had black holes. Arm [0] is that (the cap off); [7] is the same
+    pool with a guest that uses little of it, so it IS the working set that
+    refuses in [0].
+    """
+    for n in ("run_egacap_flag", "egacap_r"):
+        if n not in syms:
+            print(f"missing symbol {n}")
+            return False
+    b.write_uint32(syms["run_egacap_flag"], 1)
+    if not wait_flag(b, syms["run_egacap_flag"], 0, "card cap arm hung"):
+        return False
+    r = [b.read_uint32(syms["egacap_r"] + 4 * i) for i in range(8)]
+    print(f"  guest at its peak: card {r[0]}, set again {r[1]} | capped: "
+          f"{r[2]}, stored in its second piece {r[3]}, kept by AL bit 7 {r[4]}, "
+          f"from text {r[5]} | frames back {r[6]} | idle guest: {r[7]}")
+    if r[7] < 19456 + 15 * 1024:
+        print(f"FAIL: the control pool lends nothing to anybody ({r[7]})")
+        return False
+    if r[0] != 19456 or r[1] != 19456:
+        print(f"FAIL: the control lent frames ({r[0]}, {r[1]}; 19,456 is the "
+              f"arena's piece alone), so the arms below prove nothing")
+        return False
+    if r[2] < 19456 + 15 * 1024:
+        print(f"FAIL: 0Dh set again left the card at {r[2]} offsets. It is "
+              f"blank at that moment; the second piece has to come now")
+        return False
+    if not r[3] or not r[4]:
+        print(f"FAIL: a store past the first piece is not in the second "
+              f"({r[3]}), or a mode set that keeps the picture did not ({r[4]})")
+        return False
+    if r[5] != r[2]:
+        print(f"FAIL: from text the card is {r[5]} offsets, not {r[2]}")
+        return False
+    if r[6] != 24:
+        print(f"FAIL: {r[6]} of 24 frames came back to the guest in text")
+        return False
+    print("PASS: a 16-colour card comes first at its mode set, and the frames "
+          "go back with the mode")
+    return True
+
+
 def egafit_checks(b, syms):
     """The ENLARGED EGA card: the CGA loan, the compaction, and the refusal.
 
@@ -2160,6 +2206,8 @@ def main(args):
         # LAST: it re-points the video layer at arena blocks of its own and
         # rebuilds the arena around them, so nothing may run after it that
         # expects the harness's standard buffers still to be claimed.
+        if not egacap_checks(b, syms):
+            return False
         if not egafit_checks(b, syms):
             return False
         # LAST for the same reason egafit is: it rebuilds the arena around

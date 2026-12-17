@@ -118,6 +118,9 @@ uint32_t       x86_vga_ega_plane_offsets(void);
    at plane offset x86_vga_ega_split(). NULL drops it. x86_vga_ega_plane_offsets()
    is always the TOTAL. */
 void           x86_vga_ega_set_planes2(void *planes, uint32_t plane_offsets);
+/* The most frames the measured reserve may keep from a 16-colour card at its
+   mode set; 0 = all it asks for (x86_video.c, ega_card_extend()). */
+extern uint32_t x86_vga_ega_guest_frames;
 const uint8_t *x86_vga_ega_planes2(void);
 uint32_t       x86_vga_ega_split(void);
 /* THE VIRTUAL CARD (x86_video_planar.c, at ega_ptab): plane offset a lives at

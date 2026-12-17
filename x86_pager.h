@@ -362,6 +362,9 @@ extern volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
 /* Let the next donations ignore the measured reserve (down to the floor):
    a Mode Y card the title's .cfg pinned. */
 void x86_pager_set_donate_pinned(int on);
+/* The same with a floor of the caller's: the measured reserve holds back at
+   most `frames` from the next donations, until it is set to 0 again. */
+void x86_pager_set_donate_cap(uint32_t frames);
 
 #define X86_PG_RESERVE_FLOOR   64u   /* frames the guest keeps come what may */
 #define X86_PG_RESERVE_MARGIN   8u   /* runway: the shrink fires on this      */

@@ -1776,8 +1776,25 @@ static uint32_t modey_fit_offsets(void)
  * bottom of every level was lost. In two pieces the full card costs ~29.
  *
  * Returns 1 if a second piece was added. Nothing already in the card moves.
+ *
+ * AT A MODE SET THE CARD COMES FIRST (2026-12-17). The reserve is the working
+ * set of the last ten seconds, and a title that sets 0Dh right after unpacking
+ * itself is at its peak just then -- which a ratchet then kept for the session.
+ * Prehistorik 2, started by a player who skips its titles: 144 pages measured,
+ * a card of 36,864 offsets, and a level that fills all 65,536 (DOSBox-X: 256
+ * pages of 256 in use) drawn with black holes in it, 33,412 stores lost. So at
+ * a mode set (`fresh`) the reserve may hold back X86_EGA_GUEST_FRAMES and no
+ * more; a guest that really cannot live with that thrashes for two windows
+ * and the SHRINK below takes the loan back, as it always did.
  */
-static int ega_card_extend(void)
+#ifndef X86_EGA_GUEST_FRAMES
+#define X86_EGA_GUEST_FRAMES 104u
+#endif
+/* Runtime for the harness, whose pool is 24 frames (x86_pager_policy_config()
+   exists for the same reason). */
+uint32_t x86_vga_ega_guest_frames = X86_EGA_GUEST_FRAMES;
+
+static int ega_card_extend(int fresh)
 {
     uint32_t have = x86_vga_ega_split();
     void *blk = NULL;
@@ -1785,7 +1802,10 @@ static int ega_card_extend(void)
     if (!have || have >= X86_EGA_PLANE_MAX || x86_vga_ega_planes2())
         return 0;
     uint32_t want = X86_EGA_PLANE_MAX - have;
-    if (!x86_pager_donate_upto(4u * want, X86_ARENA_PAGE))
+    x86_pager_set_donate_cap(fresh ? x86_vga_ega_guest_frames : 0u);
+    uint32_t got = x86_pager_donate_upto(4u * want, X86_ARENA_PAGE);
+    x86_pager_set_donate_cap(0);
+    if (!got)
         return 0;
     for (uint32_t o = want; o >= EGA_OFFS_PER_PAGE; o -= EGA_OFFS_PER_PAGE) {
         if (x86_arena_claim(X86_ARENA_ID_EGA2, 1, 4u * o, &blk) == 0) {
@@ -1821,7 +1841,7 @@ static void ega_card_place(int may_borrow)
         x86_vga_ega_card_offsets = offs;
         x86_video_log_event(8, offs >> 8, 0);
         if (may_borrow)
-            (void)ega_card_extend();
+            (void)ega_card_extend(1);
     } else {
         /* Loud: the mode is about to be refused, and the counter plus the
            arena deficit are what say why. */
@@ -2131,7 +2151,7 @@ void x86_video_policy_tick(void)
            the quiet second before growing left Keen 4 a card of 31,744
            offsets for ~1.5 s while it loaded, and a quick keypress drew the
            world map into it: a black band top and bottom on the device. */
-        (void)ega_card_extend();
+        (void)ega_card_extend(0);
         return;
     }
     /* GROW is permission, not an instruction: only when the headroom funds at
@@ -2147,7 +2167,7 @@ void x86_video_policy_tick(void)
        device. Picture quality is not worth that trade. */
     if (x86_vga_ega_planes2() || x86_pg_donated)
         return;
-    (void)ega_card_extend();
+    (void)ega_card_extend(0);
 }
 
 static uint8_t mode_keep;          /* x86_video_set_mode_ex(): AL bit 7 */
@@ -2172,10 +2192,16 @@ static int mode_select(uint8_t mode)
            in beside the map, a row of dots stayed under the level's score bar,
            and a map cut short left its display start and pel pan under the
            whole level. Done IN PLACE: the storage stays where it is, so
-           nothing is asked of the arena or the pager. */
+           nothing is asked of the arena or the pager -- unless a SHRINK left
+           the card short: it is blank now, the one moment its second piece
+           can come back without losing anything drawn. */
         if (d->kind == VM_EGA4 && x86_vga_planar_active()) {
             if (!mode_keep) {           /* AL bit 7: see the block below */
                 x86_vga_planar_arm(0);
+                if (x86_vga_ega_card_offsets < X86_EGA_PLANE_MAX) {
+                    ega_card_trim();
+                    (void)ega_card_extend(1);
+                }
                 x86_vga_planar_arm(1);
             }
             x86_vga_crtc_preset(mode);

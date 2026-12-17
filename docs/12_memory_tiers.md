@@ -859,6 +859,51 @@ RAM_UC (`X86_NOR_SNAP=0` never attaches a snapshot).
 launcher-phase key attributed to the core). Not seen in 5 runs with
 `X86_SD_DIRECT=0`; not investigated.
 
+### 9h. At a mode set the 16-colour card comes first (2026-12-17)
+
+The reserve is what the guest touched in the last two windows, and a ratchet
+keeps the highest it has been. A title that sets 0Dh right after unpacking itself
+is at its peak just then, and the card it got for it lasted the session.
+
+Prehistorik 2, gwemu tier 2, titles skipped with the button (143 and 144 pages
+touched in the window before 0Dh, of 153 frames):
+
+| | reserve | card | stores lost in level 1 |
+|---|---:|---:|---:|
+| before | 151 -- by the ratchet: the set was down to 95 in the level | 36,864 | 33,412 |
+| now | capped at 104 | **65,536** | **0** |
+
+DOSBox-X's level 1 uses all 256 pages of 256 offsets, so any shorter card has
+black holes in it. Whole, the picture is the same as DOSBox-X's, 0 pixels of
+64,000 apart. A player who waits at the titles never saw it: the owner's video
+and the console this day had the full card.
+
+So at a mode set (`ega_card_extend(1)`, `x86_video.c`) the measured reserve may
+keep `x86_vga_ega_guest_frames` (104) from the card and no more. 0Dh set again
+while it is up gives a short card its second piece back as well: the card is
+blank at that moment, so nothing drawn can be lost. In play nothing changed: GROW
+and the re-loan after a SHRINK still go by the measured reserve.
+
+**A loan the cap forced is judged by what comes after it.** The policy waits for
+two sampler windows of its own before it learns or shrinks, and the ratchet
+starts again with the loan. The windows before it are the load that made the set
+big, and the loan's own evictions are its price; counted, they took the card away
+while the level was being drawn. And with the load's peak still in the ratchet
+(152), the first SHRINK of the session, whenever it came, could lend nothing
+back: 36,864 offsets again, in the middle of a level.
+
+`tests/test_paging.py` (the last eight of the policy arm; three fail without the
+grace) and `egacap_checks()` in `tests/test_video.py` (with the cap at 0, the old
+rule, the same pool lends nothing) hold both halves. **Silicon unmeasured**: what
+up to ~40 evictions at the mode set cost there, against the ~10 a short card took
+(§9c: ~12 ms each at worst, often nothing).
+
+Seen in passing, not changed: the policy's `live` is `frame_count` less the
+donation, and that keeps counting the frames of a loan slot (§9d) once they went
+back to their owner -- 9 in Prehistorik 2. After one the guest has that many
+fewer than the arithmetic says, and a SHRINK comes later than written or not at
+all. `x86_pg_frames_total` is the true count.
+
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 
 After §9g a page read is ~1.6 ms and there are 100-200 of them a second in

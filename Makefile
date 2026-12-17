@@ -144,6 +144,9 @@ TEST_OBJS = x86_cpu.o x86_nor.o x86_profile.o x86_probe.o x86_io.o x86_opl.o emu
 MOD_SOURCES := $(sort $(wildcard mods/*.c))
 TEST_OBJS += x86_mod.o $(MOD_SOURCES:.c=.o) build/gen_test/x86_mod_table.o
 mods/%.o: CFLAGS += -I.
+# The harness itself is built for size: at -O2 the tests it carries passed the
+# 256 KB of the flash bank (2026-12-17). The code under test keeps its -O2.
+tests/main.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \
@@ -184,6 +187,7 @@ emu8950.o: lib/emu8950/emu8950.c
 
 qemu_bank1.bin: test_core.elf
 	$(OBJCOPY) -O binary $< test_core_intflash.bin
+	@n=$$(stat -c %s test_core_intflash.bin); test $$n -le 262144 || { echo "test image: $$n bytes, the bank holds 262144 -- cut, it would only say 'target never ran'" >&2; exit 1; }
 	dd if=test_core_intflash.bin of=qemu_bank1.bin bs=256k count=1 conv=sync 2>/dev/null
 
 qemu_bank2.bin: qemu_bank1.bin

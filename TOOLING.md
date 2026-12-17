@@ -609,7 +609,7 @@ x86_arena_refusals,x86_arena_deficit,x86_pinned_pages,x86_a20_state
 | `x86_vga_modey_alias_hits` / `x86_vga_modey_pages` | **The gate on `X86_MODEY_EXTRA_PAGES`, and the WOLF3D golden is not.** Each extra Mode Y display page costs 65,536 B / 16 pager frames donated to the arena, so the knob trades a RENDERING defect against a PAGING one. A/B'd at tier 2 on `timelines/wolf3d-still.tl`: **2 extra pages** -> `pages=3`, `alias_hits=0`, `frames_total=126`, 40 evictions; **1 extra page** -> `pages=2`, `frames_total=142` (+16 back to the guest), 18 evictions, and `alias_hits` **13,119,029**. The in-code claim that one extra page "already removes the hazard" is FALSE and this is what disproves it. **The golden passed on BOTH arms** -- it captures the credits screen, which never exercises a third display start -- so grading this knob on the golden alone would have shipped the doubled-walls defect back. Grade it here |
 | `x86_vga_modey_cache_offs` / `_lost_cache` / `_lost_lo` / `_lost_hi` | The Mode Y off-screen cache: the plane offsets FITTED (it is sized from the arena, not fixed -- 15,616 on the shipping layout, covering 0xC300..0xFFFF), stores discarded past it, and **the lowest and highest offset a discard happened at**. The last two are the point: a discard COUNT cannot say how much bigger the cache needs to be -- 16,896 discards reads the same whether they are one offset past the end or spread over 8 KB -- and these named the shortfall as the window's TAIL in one run |
 | `x86_arena_bytes` / `_used` / `_free` / `_largest` | the display's AXI, as one pool instead of three permanent blocks. **`_largest` is the number that decides whether a mode fits**, not `_free`: a claim's block must be contiguous, so a fragmented arena can have room for an EGA plane and no run to put it in |
-| `x86_vga_ega_card_offsets` | the EGA 0Dh card actually fitted, in PLANE OFFSETS (one offset is four interleaved bytes, so the card is 4x this). Sized from the arena at the mode set, not fixed: 0Dh lends the CGA claim out and pulls the 13h aperture down to the bottom, which is 19,456 offsets on the shipping layout against the 8,192 that cut Keen 4's intro off at row 128. Read it with `x86_vga_planar_lost` and `x86_vga_latch_miss` -- a small card shows up there first |
+| `x86_vga_ega_card_offsets` | the EGA 0Dh card actually fitted, in PLANE OFFSETS (one offset is four interleaved bytes, so the card is 4x this). Sized from the arena at the mode set, not fixed: 0Dh lends the CGA claim out and pulls the 13h aperture down to the bottom, which is 19,456 offsets on the shipping layout against the 8,192 that cut Keen 4's intro off at row 128. Read it with `x86_vga_planar_lost` and `x86_vga_latch_miss` -- a small card shows up there first. At a mode set the guest keeps at most `x86_vga_ega_guest_frames` (104) frames from it; 0 = the rule before 2026-12-17 (docs/12 §9h) |
 | `x86_arena_deficit` | bytes the LAST refused claim could not place. This is what a refusal message quotes -- "EGA needs 118,784 bytes more than exist" is actionable and "EGA failed" is not |
 | `x86_arena_refusals` / `_claims_ok` | claims refused outright and claims satisfied. A claim is **all or nothing**: the previous port measured a partial EGA card as producing worse output than no EGA (8 KB/plane truncates cleanly; 16 KB and 32 KB alias the floating pages onto each other and fill the screen with noise that reads as a rendering defect). A rising `_refusals` with a black screen is the system working |
 | `x86_pinned_pages` | guest pages the pager may never evict. 24 with CGA VRAM and the 13h aperture mapped (8 + 16); a 0 here while a mode is up means the display's storage is evictable, which is a defect the picture would show a frame later |
@@ -2638,6 +2638,11 @@ python3 tests/test_video.py              # CGA mode 4 blitter, pixel-exact, plus
                                          # arena with no spare page 0Dh must be
                                          # refused and counted, never quietly
                                          # given a card of zero.
+                                         # Before it, the CARD'S CAP: a pool
+                                         # whose guest touched nearly all of it
+                                         # must still lend 0Dh its second piece at
+                                         # the mode set, also when 0Dh is set again
+                                         # over itself (docs/12 9h).
                                          # A THIRD Mode Y arm asks a question no
                                          # pixel test can: WHICH FRAMES ARE
                                          # PAINTED. Mode Y aliases every page
@@ -2849,7 +2854,7 @@ python3 tests/test_paging.py             # the guest memory ARCHITECTURE, as
                                          # deficit. Two arms (0x110000 and
                                          # 0x200000 not aliased) fail on the
                                          # pre-fix whole-space wrap.
-                                         # 181 checks: 32 the HMA, 16 the
+                                         # 237 checks: 32 the HMA, 16 the
                                          # a guest that opens A20, writes the
                                          # HMA, reads it back, MASKS A20 and
                                          # must then see the ALIAS (getting
@@ -3047,6 +3052,10 @@ bank-2 build is the stock-firmware backup and is left alone). Same failure shape
 as the stale SD image in docs/04, one layer down: **when tier 2 behaves like
 code you did not write, check the mtime of `qemu_bank1.bin` against
 `gw_retro_go_intflash.bin` before anything else.**
+
+**The harness image has to fit the 256 KB bank.** Past it the image was cut and
+every test said "target never ran"; `make` stops with the size now, and
+`tests/main.o` is built with `-Os` (the code under test keeps `-O2`).
 
 **Where the line sits:** make compiles (`Makefile` for the bare-metal harness,
 `Makefile.core` for the packed core) — it owns source→binary dependency graphs.

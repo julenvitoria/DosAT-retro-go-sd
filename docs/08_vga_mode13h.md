@@ -801,7 +801,7 @@ not have:
 - **0Dh set again while it is up** clears the card and resets the registers, as
   any BIOS mode set does. `mode_select()` took it for nothing to do; only the
   256-colour modes had that right. Done in place: the storage stays where it is,
-  so nothing is asked of the arena or the pager.
+  and only a card left short asks the pager for the rest (docs/12 §9h).
 
 `ega16_window()` paints row by row whenever one of the first three is not what
 the mode set leaves; every other screen pays one test a frame. It is cold code
