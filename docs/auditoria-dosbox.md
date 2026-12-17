@@ -84,10 +84,10 @@ IOCTL 9 de 13, INT 10h 21 de 43, INT 15h 10 de 20, EMS 23 de 25, XMS 22 de 22.
 `0Ah` ¿handle remoto?, `0Eh` mapa de unidades lógicas. Respuestas fijas.
 
 **INT 10h**
-- `AH=11h` fuentes de texto: cargar una fuente propia (`00h`/`10h`), las de
-  ROM (`01h`-`04h`, `12h`, `14h`, `22h`-`24h`) e información de fuente
-  (`30h`, muy usada para saber la altura del carácter). Juegos en modo texto
-  con caracteres dibujados por ellos, y modos de 43/50 líneas.
+- `AH=11h` fuentes de texto: las de ROM (`01h`-`04h`, `12h`, `14h`,
+  `22h`-`24h`), para los modos de 43/50 líneas. Cargar una fuente propia
+  (`00h`/`10h`) y elegir dos a la vez (`03h`) está desde el 2026-12-17 en 80
+  columnas (docs/08); la información de fuente (`30h`), antes.
 - `AH=12h` funciones alternativas: `BL=30h` líneas de resolución, `31h`, `33h`,
   `34h`, `36h` (apagar o encender la pantalla).
 - `AH=10h`: `13h`/`1Ah` páginas de la paleta DAC, `1Bh` paso a grises, `18h`

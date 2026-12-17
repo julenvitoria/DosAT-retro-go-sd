@@ -211,6 +211,9 @@ static uint8_t  *vga_dac;           /* 768 B: 256 x (r,g,b), 6 bits each     */
 static uint8_t  ega_clut_valid;
 static uint32_t *vga_clut256;       /* 1 KB: ARGB8888, what the LTDC scans   */
 static void text_render(uint8_t *dst, uint32_t stride);
+static void text_card_render(uint8_t *dst, uint32_t stride);
+/* Character sets a program loaded: 0 none, 1 letters only, 2 it draws with them. */
+X86_UC_BSS(text_sets) static uint8_t text_sets;
 static void cga_mode6_blit(uint8_t *dst, uint32_t stride);
 static void vga13_blit(uint8_t *dst, uint32_t stride);
 static void blit_ega16(uint8_t *dst, uint32_t stride);
@@ -582,7 +585,8 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
         band = 0;
     if (cur_desc && cur_desc->kind == VM_EGA4 && video_mode == 0x10)
         band = 0;                       /* 350 rows fill the panel */
-    int aa = X86_TEXT_AA && x86_video_is_text() && x86_text_aa;
+    const int own = text_sets == 2u && x86_video_is_text();
+    int aa = X86_TEXT_AA && x86_video_is_text() && x86_text_aa && !own;
     /* Index 0 is CGA black everywhere EXCEPT under a per-frame anti-aliased
        allocation, where entry 0 is level 0 of whichever pair happened to rank
        first. Clearing with a hardcoded 0 there paints the letterbox in that
@@ -610,7 +614,7 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
        light blue (Ironman) got two light bands that read as white on the
        panel. EGA: entry 16 is the fixed CGA black (ega_sync_palette()).
        Mode 13h: every entry is the game's, so take the darkest one it has. */
-    if (!aa && cur_desc && cur_desc->kind == VM_EGA4) {
+    if (!aa && cur_desc && (cur_desc->kind == VM_EGA4 || own)) {
         clear = 16u;
     } else if (!aa && cur_desc && cur_desc->kind == VM_VGA8 && vga_dac) {
         unsigned best = 0xFFFFu;
@@ -637,7 +641,10 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
     }
     switch (cur_desc->kind) {
     case VM_TEXT:
-        text_render(top, stride);
+        if (own)
+            text_card_render(top, stride);
+        else
+            text_render(top, stride);
         break;
     case VM_CGA1:
         cga_mode6_blit(top, stride);
@@ -811,7 +818,7 @@ int x86_video_ui_colour(unsigned n)
        brown (Lemmings' level briefing). Search, as in a 256-colour mode. */
     if (cur_desc->kind == VM_EGA4)
         return ega_split_row() ? -1 : (int)(16u + (n & 15u));
-    return (int)(n & 15u);
+    return (int)(n & 15u) + (text_sets == 2u && cur_desc->kind == VM_TEXT ? 16 : 0);
 }
 
 /* The table that search runs over: the guest's 256 colours, or the 32 the
@@ -2152,6 +2159,7 @@ static int mode_select(uint8_t mode)
         x86_video_log_event(5, mode, video_mode);   /* refused; old mode stays */
         return 0;
     }
+    text_sets = 0;                      /* a mode set brings our letters back */
     /* ...except a 256-colour mode, which is set again IN FULL: the registers
        are what a title left them, and a BIOS mode set promises its own. After
        Pinball Fantasies' hand-built 640x480x16 menu its table program sets
@@ -2172,6 +2180,8 @@ static int mode_select(uint8_t mode)
             }
             x86_vga_crtc_preset(mode);
             x86_video_refresh_palette();
+        } else if (d->kind == VM_TEXT) {
+            x86_vga_crtc_preset(mode);  /* text_card_render() draws from them */
         }
         return 1;
     }
@@ -2241,11 +2251,11 @@ static int mode_select(uint8_t mode)
  * attribute palette (x86_vga_crtc_preset), so 08-0F must stay the bright
  * colours; entries 0-15 come out exactly the CGA colours they were before.
  */
-static void dac_load_ega200(void)
+static void dac_load_ega200(unsigned n)
 {
     if (!vga_dac)
         return;
-    for (unsigned i = 0; i < 64; i++) {
+    for (unsigned i = 0; i < n; i++) {
         const unsigned hi = (i & 0x18u) ? 0x15u : 0u;
         uint8_t *e = vga_dac + i * 3u;
         e[0] = (uint8_t)(((i & 4u) ? 0x2Au : 0u) + hi);
@@ -2254,6 +2264,7 @@ static void dac_load_ega200(void)
         if ((i & 0x1Fu) == 6u)
             e[1] = 0x15u;               /* brown, as on a CGA monitor */
     }
+    vga_dac_dirty = 1;
 }
 
 /* Mode 10h's DAC: the 64 colours of an EGA on its own monitor -- bits 0-2 are
@@ -2289,7 +2300,10 @@ void x86_video_set_mode(uint8_t mode)
     if (mode == 0x10)
         dac_load_ega64();
     else if (cur_desc->kind == VM_EGA4 || mode == 0x12)
-        dac_load_ega200();              /* the BIOS reloads it; see above */
+        dac_load_ega200(64);            /* the BIOS reloads it; see above */
+    else if (cur_desc->kind == VM_TEXT)
+        dac_load_ega200(16);            /* the sixteen it reads; a 13h title
+                                           may count on the rest */
     if (mode_keep) {
         /* The palette and the registers are set as usual; the memory is not
            touched. Only the planar-to-planar case above really keeps it. */
@@ -2896,6 +2910,214 @@ static void text_render(uint8_t *dst, uint32_t stride)
                 *(uint32_t *)(o + gy * stride) = (m & fw) | (~m & bw);
             }
         }
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * A TEXT SCREEN IN THE PROGRAM'S OWN CHARACTERS (2026-12-17).
+ *
+ * INT 10h AH=11h loads a character set, and the renderer above draws with ours
+ * whatever is loaded. A program can also DRAW with one: the screen in front of
+ * Prehistorik 2 is a logo cut into 240 characters, in a second set that
+ * attribute bit 3 picks, under two lines of text that slide by pixels, with a
+ * moving display start, a split and colours of its own. It came out as the code
+ * page in rows.
+ *
+ * So from the first such set an 80-column program loads to the next mode set,
+ * the screen is drawn from the card's registers and halved both ways: a panel
+ * pixel is lit when two of its four are. The sets live in the A000 window, which
+ * is plane 2 as a text mode shows it to the CPU: 32 bytes a character, 8 KB a
+ * set. An odd row scan is the one thing not exact: a pair of scan lines that
+ * runs into the next row of cells repeats its first.
+ *
+ * AN ALPHABET IS NOT A DRAWING. Frotz (Zork) loads a whole one, and 8x16 letters
+ * halved are hard to read where our 4x8 ones are made for it. So each stretch of
+ * the code page that arrives is told apart (text_letters) and letters are put
+ * back as ours, 4x8 drawn double, which halves to what text_render() draws; with
+ * nothing else loaded the screen stays text_render()'s.
+ */
+X86_UC_TEXT(text_set) static uint8_t *text_set(unsigned n)
+{
+    return vga_aperture + (n & 3u) * 0x4000u + (n & 4u) * 0x800u;
+}
+
+/* Row r of our character c in a cell of h rows, bit 7 leftmost. */
+X86_UC_TEXT(text_ours) static unsigned text_ours(unsigned c, unsigned r, unsigned h)
+{
+    const unsigned y = (h < 12u ? r : r & ~1u) * 8u / h;
+    unsigned b = 0;
+
+    if (y > 7u)
+        return 0;
+#if X86_TEXT_BILEVEL_FONT
+    for (unsigned k = 0; k < 4u; k++)           /* bit 0 is the leftmost */
+        if (font4x8_cp437[c][y] >> k & 1u)
+            b |= 0xC0u >> (2u * k);
+#else
+    b = __builtin_arm_rbit(x86_font8x8()[c][y]) >> 24;
+#endif
+    return b;
+}
+
+/*
+ * Are characters a..b of a set the letters of their codes? Count the pixels that
+ * differ from ours, and from ours one code aside: a drawing is as far from the
+ * one as from the other. For ASCII the first is at most 0.86 of the second over
+ * 174 text fonts (8x8 to 8x16), and 0.95 or more for the two sets of that logo.
+ */
+X86_UC_TEXT(text_letters) static int text_letters(const uint8_t *set, unsigned a,
+                                                  unsigned b, unsigned h)
+{
+    unsigned own = 0, aside = 0;
+
+    for (unsigned c = a; c <= b; c++)
+        for (unsigned r = 0; r < h; r++) {
+            for (unsigned x = set[c * 32u + r] ^ text_ours(c, r, h); x; x &= x - 1u)
+                own++;
+            for (unsigned x = set[c * 32u + r] ^ text_ours(c ^ 1u, r, h); x; x &= x - 1u)
+                aside++;
+        }
+    return own * 10u < aside * 9u;
+}
+
+/* Ours for characters a..b of a set. */
+X86_UC_TEXT(text_put_ours) static void text_put_ours(uint8_t *set, unsigned a,
+                                                     unsigned b, unsigned h)
+{
+    for (unsigned i = a * 32u; i < (b + 1u) * 32u; i++)
+        set[i] = (uint8_t)text_ours(i >> 5, i & 31u, h);
+}
+
+X86_UC_TEXT(x86_video_load_font) void x86_video_load_font(void)
+{
+    /* The stretches told apart: signs, ASCII in two, accents, frames, the rest. */
+    static const uint8_t __attribute__((section(".text.__uc.text_from"))) from[7] =
+        { 0x00, 0x20, 0x60, 0x80, 0xB0, 0xE0, 0xFF };
+    const uint32_t *r = cpu_state_ptr->regs;
+    const unsigned al = r[0] & 0xFFu, bl = r[3] & 0xFFu, bios = al & 0x0Fu;
+    const unsigned src = cpu_state_ptr->segs[0].base;
+    unsigned h = (r[3] >> 8) & 0xFFu, n = r[1] & 0xFFFFu, first = r[2] & 0xFFu;
+    uint8_t *crtc = x86_vga_crtc_file(), *set = text_set(bl), rom[32];
+    unsigned ours = bios, drawn = 0;
+
+    if (al == 0x03u) {                  /* which two sets the screen shows */
+        x86_vga_seq_file()[3] = (uint8_t)bl;
+        return;
+    }
+    if (al > 0x14u || bios > 4u || !vga_aperture || cur_desc->kind != VM_TEXT
+        || cur_desc->cols != 80)
+        return;
+    if (bios) {
+        h = bios == 1u ? 14u : bios == 2u ? 8u : 16u;
+        first = 0;
+        n = 256;
+    }
+    if (!h || h > 32u || !n)
+        return;
+    if (n > 256u - first)
+        n = 256u - first;
+    if (al & 0x10u)                     /* 1xh: the rows follow the set */
+        crtc[9] = (uint8_t)((crtc[9] & 0xE0u) | (h - 1u));
+    const unsigned cell = (crtc[9] & 31u) + 1u;
+    if (!text_sets) {
+        if (bios)
+            return;
+        memset(vga_aperture, 0, X86_VGA_APERTURE_BYTES);
+        text_put_ours(vga_aperture, 0, 255, cell);
+        text_sets = 1;
+    }
+    if (!bios) {
+        for (unsigned i = 0; i < n; i++) {
+            memset(set + (first + i) * 32u, 0, 32u);
+            x86_guest_copy_out(set + (first + i) * 32u,
+                               src + ((r[5] + i * h) & 0xFFFFu), h);
+        }
+        /* The BIOS's table, fetched with AL=30h and loaded by hand, is ours
+           too -- also when the program takes it for an 8x14 or 8x16 one. */
+        ours = first <= 'A' && first + n > 'A'
+            && x86_guest_copy_out(rom, 0xFF000u + 'A' * h, h) == h
+            && !memcmp(rom, set + 'A' * 32u, h);
+    }
+    if (ours) {
+        text_put_ours(set, first, first + n - 1u, cell);
+        return;
+    }
+    for (unsigned i = 0; i < 6u; i++) {
+        unsigned a = from[i], b = from[i + 1u] - (i < 5u);
+
+        a = a < first ? first : a;
+        b = b > first + n - 1u ? first + n - 1u : b;
+        if (a > b)
+            continue;
+        if (b - a >= 19u && text_letters(set, a, b, h))
+            text_put_ours(set, a, b, cell);
+        else
+            drawn |= i == 1u ? 2u : 1u;
+    }
+    /* Rows too low for half a letter to be read stay text_render()'s, unless
+       the letters themselves are drawn with. */
+    if (drawn & 2u || (drawn && cell >= 12u))
+        text_sets = 2;
+}
+
+/* Half a row of scan lines: 81 cells from `a`, lines g0 and g1 of them, four
+   panel pixels each. In cached memory: it runs 200 times a frame. */
+__attribute__((noinline))
+static void text_card_line(uint32_t *o, unsigned a, unsigned g0, unsigned g1,
+                           const uint8_t *set0, const uint8_t *set1, unsigned bg)
+{
+    const uint16_t *cells = (const uint16_t *)cga_vram;
+
+    for (unsigned x = 0; x < 81u; x++, a++) {
+        const unsigned c = cells[a & (X86_VRAM_BYTES / 2u - 1u)];
+        const uint8_t *f = ((c & 0x0800u) ? set1 : set0) + (c & 0xFFu) * 32u;
+        const uint32_t fw = ((c >> 8) & 15u) * 0x01010101u;
+        const uint32_t bw = ((c >> 12) & bg) * 0x01010101u;
+        const unsigned p = f[g0], q = f[g1], p1 = p >> 1, q1 = q >> 1;
+        unsigned two = ((p & p1) | (q & q1) | ((p | p1) & (q | q1))) & 0x55u;
+
+        two = (two | two >> 1) & 0x33u;         /* bits 6,4,2,0 to 3..0 */
+        two = (two | two >> 2) & 0x0Fu;
+        const uint32_t m = ega_nib[two] * 0xFFu;
+        o[x] = (m & fw) | (~m & bw);
+    }
+}
+
+X86_UC_TEXT(text_card_render) static void text_card_render(uint8_t *dst, uint32_t stride)
+{
+    const uint8_t *crtc = x86_vga_crtc_file(), *attr = x86_vga_attr_palette();
+    const unsigned s = x86_vga_seq_file()[3];
+    const uint8_t *set0 = text_set((s & 3u) | (s >> 2 & 4u));
+    const uint8_t *set1 = text_set((s >> 2 & 3u) | (s >> 3 & 4u));
+    const unsigned h = (crtc[9] & 31u) + 1u, pitch = crtc[0x13] * 2u;
+    const unsigned split = crtc[0x18] | (crtc[7] & 0x10u) << 4
+                         | (crtc[9] & 0x40u) << 3;
+    const unsigned bg = attr[0x10] & 8u ? 7u : 15u;     /* bit 7 blinks, or not */
+    unsigned a = (unsigned)crtc[0x0C] << 8 | crtc[0x0D], g = crtc[8] & 31u;
+    unsigned pan = x86_vga_pel_panning() / 2u, below = 0;
+
+    if (ega_resolve(0) || !ega_clut_valid) {
+        for (unsigned i = 16; i < X86_TEXT_CLUT_ENTRIES; i++)
+            cga_clut[i] = cga_argb[i - 16];     /* the keyboard's, the bands' */
+        ega_clut_valid = 1;
+        cga_clut_dirty = 1;
+    }
+    for (unsigned y = 0; y < CGA_HEIGHT; y++, dst += stride) {
+        uint32_t line[81];
+
+        if (!below && 2u * y > split) {
+            below = 1;
+            a = g = 0;
+            if (attr[0x10] & 0x20u)
+                pan = 0;
+        }
+        while (g >= h) {
+            g -= h;
+            a += pitch;
+        }
+        text_card_line(line, a, g, g + 1u < h ? g + 1u : g, set0, set1, bg);
+        memcpy(dst, (const uint8_t *)line + pan, 320u);
+        g += 2u;
     }
 }
 

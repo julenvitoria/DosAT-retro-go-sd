@@ -7971,6 +7971,42 @@ static void cdtest_run(void)
 }
 
 /* --------------------------------------------------------------------------
+ * A TEXT SCREEN IN THE PROGRAM'S OWN CHARACTERS (x86_video.c, text_card_render),
+ * run_owntext_flag: 1 = run the guest at CDT_CODE to its HLT and paint, 2 = paint
+ * again (the host has changed registers or cells in between). Guest and expected
+ * picture come from tests/test_owntext.py.
+ */
+volatile uint32_t run_owntext_flag = 0;
+volatile uint32_t owntext_r[2];
+
+static void owntext_run(int run)
+{
+    static const uint8_t hle_vectors[] = { 0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21 };
+
+    if (run) {
+        const uint32_t keep = guest_page_table_ptr[0xFF];
+
+        x86_video_init(cga_test_vram, cga_test_palette);
+        x86_video_set_aperture(vga_test_aperture, vga_test_pal);
+        x86_video_map();
+        x86_bios_init();
+        x86_hle_install(hle_vectors, sizeof(hle_vectors));
+        x86_map_fixed(0xFF000u, test_ram + 0x90000, 4096u);
+        x86_bios_rom_install();         /* the font INT 10h AX=1130h points at */
+        kbd_test_reset_cpu(CDT_CODE);
+        owntext_r[0] = kbd_test_run_to_halt();
+        guest_page_table_ptr[0xFF] = keep;
+        x86_code_invalidate();
+    }
+    memset(cga_test_out, 0xEE, 320 * 240);
+    {
+        uint32_t t0 = DWT_CYCCNT;
+        x86_video_render(cga_test_out, 320);
+        owntext_r[1] = DWT_CYCCNT - t0;
+    }
+}
+
+/* --------------------------------------------------------------------------
  * THE BIOS ROM TAKES NO STORE (x86_mem.c, x86_rom_protect), run_romtest_flag:
  * 1 = protected, 2 = the same guest with the two pages mapped like RAM, which
  * is the negative control. The pages are laid out as src/main.c lays them: the
@@ -8647,6 +8683,11 @@ void Reset_Handler(void) {
         if (run_cdtest_flag == 1) {
             cdtest_run();
             run_cdtest_flag = 0;
+        }
+
+        if (run_owntext_flag) {
+            owntext_run(run_owntext_flag == 1);
+            run_owntext_flag = 0;
         }
 
         if (run_romtest_flag) {

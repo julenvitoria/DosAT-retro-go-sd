@@ -810,6 +810,46 @@ in RAM_UC.
 code as it was. KEEN4, LEMMINGS, ANOTHER, MONKEY, DUKE NUKEM 1 and 2, SUPAPLEX
 were walked on the console with it and look as before.
 
+## Text in the program's own characters (2026-12-17)
+
+INT 10h AH=11h loads a character set, and the text renderer drew with ours
+whatever was loaded. The screen in front of this copy of Prehistorik 2 is DRAWN
+with characters -- a logo cut into 240 of them -- and came out as rows of the
+code page (owner's photo).
+
+From the first set like that a program loads in an 80-column mode (AL=00h, 10h)
+until the next mode set, `text_card_render()` draws the screen from the card's
+registers:
+
+- eight sets of 8 KB in the A000 window, 32 bytes a character, as a text mode
+  shows plane 2 to the CPU; two on the screen at a time, picked by attribute
+  bit 3 (Sequencer 3, AL=03h);
+- display start, Offset, Preset Row Scan, the height of a row, Line Compare, pel
+  pan (attribute 10h bit 5 stops it at the split), blink or sixteen backgrounds;
+- sixteen colours through the attribute palette and the DAC, which a text mode
+  set now reloads, as a BIOS does;
+- 640x400 halved both ways: a panel pixel is lit when two of its four are.
+
+**An alphabet is not a drawing.** Frotz (Zork, Hitchhiker's Guide) loads a whole
+8x16 one, and halved it was hard to read where our 4x8 letters, made for that
+size, were clear. So every load is told apart in six stretches of the code page
+(`text_letters()`): the pixels that differ from our letter of that code, against
+those that differ from our letter one code aside. For ASCII that ratio is at most
+0.86 over 174 text fonts (the Linux console's, 8x8 to 8x16) and 0.95 or more for
+the two sets of the logo; the line is at 0.9. Letters are put back as ours, drawn
+double, which halves to the same pixels; a load with nothing but letters leaves
+the screen to `text_render()`, as does one with rows under 12 lines unless the
+letters themselves are drawn with. The BIOS's table fetched with AL=30h and loaded
+by hand counts as ours: it is 8x8 whatever the program asked for.
+
+Not covered: 40 columns, and a program that writes its set through the Sequencer
+instead of asking the BIOS. `tests/test_owntext.py` compares the picture with one
+made from the registers alone. Under gwemu Zork's screens are pixel for pixel the
+ones before this, and the intro shows what DOSBox-X shows;
+letters of the sliding line in two colours are the program's own (its table of
+colours is 63 cells long, the letters are two cells wide, and DOSBox-X's memory
+has the same).
+
 ## Mode 10h (640x350, 16 colours) and "do not clear" -- 2026-11-24, branch `lemmings`
 
 Lemmings draws its logo and main menu in 10h and its levels in 0Dh, and sets

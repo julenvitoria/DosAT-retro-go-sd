@@ -1216,10 +1216,15 @@ new path.
 - **Prehistorik 2**, the owner's videos. The "MODE" screen showed its top half
   only, figures of one screen stood beside the next, a row of coloured dots
   stayed under the level's score bar: docs/08, "Mode 0Dh: the window".
+- **Prehistorik 2**'s first screen, the presentation of the group that cracked
+  this copy, was rows of odd characters: docs/08, "Text in the program's own
+  characters".
 - **Prehistorik 2** halted in level 1 the first time an enemy touched the player
   (`exit_reason` 4 at 0000:0093, SS=0087), with r9 too, so it is an old fault. It
   is a trap of the title's own for a debugger: it writes a byte through INT 3's
   vector, which points into the BIOS ROM, and adds what changed to its code.
   Our ROM took the store (docs/12, "F0000-FFFFF reads and takes no store").
   Found with `X86_TRACE_LOWEIP` and then `X86_TRACE_MEMEQ` on the byte that had
-  changed. Console with the fix: two hits, two hearts, and it plays on.
+  changed. Console with the fix: two hits, two hearts, and it plays on. The
+  player blinks as a black shape for a few seconds after a hit; that is the
+  title's own, DOSBox-X's level 1 shows the same.

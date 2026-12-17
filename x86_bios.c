@@ -425,11 +425,10 @@ int x86_bios_video(uint8_t func)
                 (cpu_state_ptr->regs[2] & 0xFFFFFF00u) | 24;   /* DL = rows-1 */
             return 1;
         }
-        /* The font LOADS (AL=00h-04h, 10h-14h, 20h-24h). The text renderer
-           draws with its own cell (x86_video.c), so a font handed to it would
-           not be shown; the call is accepted rather than left with the
-           caller's registers, which is what DOSBox-X's answer amounts to
-           for a program that only wants it to succeed. */
+        /* The character set LOADS: 00h-04h and 10h-14h for a text screen (a
+           program's own set is shown, x86_video_load_font()), 20h-24h for a
+           graphics one, accepted and no more. */
+        x86_video_load_font();
         return 1;
     case 0x08:                      /* read char + attribute at cursor */
         /* Unimplemented, this returned nothing and left AX holding whatever

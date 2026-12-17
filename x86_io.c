@@ -980,6 +980,10 @@ unsigned x86_vga_pel_panning(void) { return vga_regs.attr[0x13] & 7u; }
 
 /* ATC palette registers 0x00-0x0F: pixel value -> DAC entry. */
 const uint8_t *x86_vga_attr_palette(void) { return vga_regs.attr; }
+/* For a text screen with a character set of the program's own (text_card_render,
+   x86_video.c), which is drawn from most of these. */
+X86_UC_TEXT(x86_vga_crtc_file) uint8_t *x86_vga_crtc_file(void) { return vga_regs.crtc; }
+X86_UC_TEXT(x86_vga_seq_file) uint8_t *x86_vga_seq_file(void) { return vga_regs.seq; }
 /* The attribute controller as INT 10h AH=10h AL=00-03/07-09 drives it. */
 uint8_t *x86_vga_attr_regs(void) { return vga_regs.attr; }
 
@@ -1011,6 +1015,16 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
                                             x86_vga_display_mask); 13h: A3 below */
     vga_regs.crtc[0x01] = (mode == 0x0D) ? 0x27 : 0x4F; /* 40 or 80 characters
                                             (x86_vga_display_width) */
+    if (mode <= 0x03) {
+        /* Text: rows of 16 scan lines, 80 (40) cells apart, the first one
+           whole; character set 0 for both values of attribute bit 3, and
+           attribute bit 7 blinks (Mode Control 0Ch). */
+        vga_regs.crtc[0x13] = (mode >= 0x02) ? 0x28 : 0x14;
+        vga_regs.crtc[0x09] = 0x4F;
+        vga_regs.crtc[0x08] = 0;
+        vga_regs.seq[3] = 0;
+        vga_regs.attr[0x10] = 0x0C;
+    }
     if (mode == 0x10) {
         /* 350 scanlines, one per row (Vertical Display End 0x15D). */
         vga_regs.crtc[0x09] = 0x40;

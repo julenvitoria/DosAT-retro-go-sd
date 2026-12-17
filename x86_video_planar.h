@@ -45,6 +45,8 @@ unsigned       x86_vga_guest_rows(void);
 int            x86_vga_planar16(void);
 unsigned       x86_vga_split_row(void);
 const uint8_t *x86_vga_attr_palette(void);  /* ATC 0x00-0x0F, 16 entries      */
+uint8_t       *x86_vga_crtc_file(void);     /* CRTC 0x00-0x18, as written     */
+uint8_t       *x86_vga_seq_file(void);      /* Sequencer 0x00-0x04, as written */
 uint8_t *x86_vga_attr_regs(void);           /* the same, writable (INT 10h)    */
 
 /* Plant the CRTC geometry a real VGA BIOS writes for `mode`. Chained 13h does

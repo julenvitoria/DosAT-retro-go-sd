@@ -2195,6 +2195,9 @@ python3 scripts/run_tests.py             # ALL of them, sequentially: PASS/FAIL,
 python3 scripts/run_tests.py seam paging # only names containing these
 python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
                                          # 16-bit, 66/67, interrupts, speaker
+python3 tests/test_owntext.py            # text in characters the program loaded
+                                         # (INT 10h AH=11h): two sets, split,
+                                         # pan, colours; an alphabet stays ours
 python3 tests/test_rom.py                # F0000-FFFFF: reads, takes no store;
                                          # the same guest with it mapped like
                                          # RAM must answer wrong (the control)
