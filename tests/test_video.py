@@ -415,6 +415,66 @@ def vga_reg_file_checks(b, syms):
     return ok
 
 
+def vga13_panned_checks(b, syms, plain):
+    """Chained 13h with a CRTC display start, a split screen, a wider row.
+
+    The Legend of Kyrandia's intro: the sky in rows 91-199, the island in rows
+    0-63, and the CRTC asked to show row 81 first and go back to offset 0 at
+    picture row 112. Drawn from offset 0 it is the two halves swapped with a
+    black band between them. The registers are its own, read off the console.
+    """
+    if "vga_regs" not in syms:
+        print("FAIL: no vga_regs symbol; the 13h pan arm cannot run")
+        return False
+    regs = syms["vga_regs"]                     # crtc[] is the first member
+    ap = bytes((7 * (i // 320) + i) & 0xFF for i in range(65536))
+    b.write_memory(syms["vga_test_aperture"], ap)
+    saved = bytes(b.read_memory(regs, 32))
+    ok = True
+    for name, start, split, pitch, over in (
+            ("start 0x1950, split at row 112 (Kyrandia)", 0x1950, 112, 80,
+             {0x07: 0x0F, 0x09: 0x01, 0x18: 0xE0}),
+            ("start 0x3FF0, no split: rows past the 64 KB wrap", 0x3FF0, 200,
+             80, {}),
+            ("start 0, split at row 112", 0, 112, 80,
+             {0x07: 0x0F, 0x09: 0x01, 0x18: 0xE0}),
+            ("rows 640 bytes apart (Offset 0x50)", 0, 200, 160, {0x13: 0x50})):
+        crtc = bytearray(saved)
+        crtc[0x0C], crtc[0x0D] = start >> 8, start & 0xFF
+        for k, v in over.items():
+            crtc[k] = v
+        b.write_memory(regs, bytes(crtc))
+        got = render(b, syms)
+        if got is None:
+            return False
+        pic = bytearray()
+        for y in range(200):
+            a = 4 * (start + pitch * y if y < split else pitch * (y - split))
+            pic += bytes(ap[(a + x) & 0xFFFF] for x in range(320))
+        want = expected_vga13(bytes(pic))
+        if want == expected_vga13(ap):
+            print(f"FAIL: {name}: the pattern cannot tell a pan from none")
+            return False
+        if got != want:
+            i = next(i for i, (g, w) in enumerate(zip(got, want)) if g != w)
+            row, col = divmod(i, FB_STRIDE)
+            print(f"FAIL: 13h {name}: first mismatch at ({col},{row}) got "
+                  f"{got[i]} expected {want[i]}"
+                  + (" -- it is the picture from offset 0: the registers are "
+                     "ignored" if got == expected_vga13(ap) else ""))
+            ok = False
+        else:
+            print(f"PASS: 13h {name}")
+    b.write_memory(regs, saved)
+    b.write_memory(syms["vga_test_aperture"],
+                   b"".join(plain[FB_TOP + y * FB_STRIDE:FB_TOP + y * FB_STRIDE + 320]
+                            for y in range(200)))
+    if render(b, syms) != plain:
+        print("FAIL: 13h with the registers back at 0 is not the plain picture")
+        return False
+    return ok
+
+
 def vga13_checks(b, syms):
     """VGA mode 13h: 320x200x256 linear at 0xA0000, and its 256-entry DAC.
 
@@ -607,6 +667,9 @@ def vga13_checks(b, syms):
               "are the OSK's surface and are not the guest's to touch)")
         return False
     print("PASS: letterbox bars untouched")
+
+    if not vga13_panned_checks(b, syms, want):
+        return False
 
     # Leaving 13h must hand the 32-entry table back, or every later mode draws
     # through a palette nothing maintains.

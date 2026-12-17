@@ -1019,6 +1019,37 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
     }
 }
 
+/* Paints that went through vga13_panned(), for the probe: 0 = the title never
+   moved its 13h picture. */
+X86_UC_BSS(x86_vga13_pans) volatile uint32_t x86_vga13_pans;
+
+/*
+ * CHAINED 13h THAT IS NOT 200 ROWS FROM OFFSET 0. The CRTC scans the same
+ * registers whether or not the CPU's side is chained: the Start Address counts
+ * plane offsets (four bytes of A000 each), the Offset register sets the row
+ * pitch, and at Line Compare the address goes back to 0. The Legend of
+ * Kyrandia's intro keeps the island in rows 0-63 and the sky in 91-199, shows
+ * them joined (start 0x1950, split at row 112) and pans down by moving both;
+ * painted from offset 0 it was the island ABOVE the sky, with a black band
+ * between them (owner, 2026-12-17). The aperture is 64 KB and a row can run
+ * off its end.
+ */
+X86_UC_TEXT(vga13_panned) static void vga13_panned(uint8_t *dst, uint32_t stride,
+                                                   unsigned start, unsigned split,
+                                                   unsigned pitch)
+{
+    for (unsigned y = 0; y < X86_VGA13_HEIGHT; y++, dst += stride) {
+        const uint32_t a = (4u * (y < split ? start + y * pitch : (y - split) * pitch))
+                         & (X86_VGA_APERTURE_BYTES - 1u);
+        uint32_t n = X86_VGA_APERTURE_BYTES - a;
+
+        if (n > X86_VGA13_WIDTH)
+            n = X86_VGA13_WIDTH;
+        memcpy(dst, vga_aperture + a, n);
+        memcpy(dst + n, vga_aperture, X86_VGA13_WIDTH - n);
+    }
+}
+
 static void vga13_blit(uint8_t *dst, uint32_t stride)
 {
     const uint8_t *src = vga_aperture;
@@ -1028,9 +1059,18 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
         return;
     }
     if (!x86_vga_is_unchained()) {
-        /* CHAINED 13h, BYTE FOR BYTE WHAT IT ALWAYS WAS. The unchained work
-           below must not cost this path a single instruction: it is the mode
-           most titles use and the reason 13h was buildable here at all. */
+        /* CHAINED 13h. The unchained work below must not cost this path: it is
+           the mode most titles use and the reason 13h was buildable here at
+           all. The picture the mode set leaves is one straight copy. */
+        const unsigned start = x86_vga_crtc_start();
+        const unsigned split = x86_vga_split_row();
+        const unsigned pitch = x86_vga_row_pitch();
+
+        if (start || split < X86_VGA13_HEIGHT || pitch != X86_VGA13_WIDTH / 4u) {
+            x86_vga13_pans++;
+            vga13_panned(dst, stride, start, split, pitch);
+            return;
+        }
         /* One contiguous 64,000-byte run, so a 2-D engine can take it whole --
            but ONLY at the panel stride, where dst rows abut. See the hook. */
         if (x86_video_blit_hook && stride == X86_VGA13_WIDTH

@@ -75,7 +75,7 @@ firmware would keep a core-owned table that the overlay then draws through.
 | Piece | Where |
 |---|---|
 | Mode table entry `{ 0x13, VM_VGA8, 40 }`, refusal when unbacked | `x86_video.c`, `vmodes[]` / `vmode_find()` |
-| The blit — 200 rows of `memcpy` into the letterbox | `x86_video.c`, `vga13_blit()` |
+| The blit — one copy of 64,000 bytes into the letterbox; row by row when the CRTC was moved (below) | `x86_video.c`, `vga13_blit()` / `vga13_panned()` |
 | DAC (ports `0x3C6`-`0x3C9`), 6-bit storage, 6→8 expansion | `x86_video.c`, `x86_vga_dac_*` |
 | Port dispatch | `x86_io.c` |
 | `INT 10h AH=10h` AL=`10h`/`12h`/`15h`/`17h` | `x86_bios.c` — **calls the same DAC**, so there is one palette model, not two |
@@ -101,6 +101,29 @@ Three things are worth stating because each is a failure that hides:
 `x86_vga13_ok` is the witness: mode 13h with no aperture is **refused and
 logged** like any other unrenderable mode (event tag 5), rather than adopted so
 the guest can draw into the open-bus filler.
+
+### A chained picture that does not start at A000:0 (2026-12-17)
+
+The CRTC's Start Address (0Ch/0Dh), Offset (13h) and Line Compare (18h, with
+bits in 07h and 09h) decide what a chained 13h screen shows, exactly as they do
+for an unchained one; only the CPU's side of the memory is different. The blit
+read them on the unchained path alone and painted 64,000 bytes from offset 0
+for every chained title.
+
+The Legend of Kyrandia's intro is drawn for them: the island in memory rows
+0-63, the sky in 91-199, start 1950h (row 81 -- the register counts units of
+four bytes here) and the split at picture row 112. On the panel it was the
+island on top, a black band, and the sky with the Westwood logo under it. The
+start and the split then move together for the pan down to the island.
+
+`vga13_panned()` paints row by row whenever one of the three is not what the
+mode set leaves; otherwise the path is the same single copy as before. A row
+can run off the end of the 64 KB aperture and wraps. `x86_vga13_pans` counts
+the paints that took it: 0 = the title never moved its picture. It is cold code
+in RAM_UC and costs no guest frame. Kyrandia's logo screen: 57 paints a second
+on the console. `tests/test_video.py` has the arm (Kyrandia's own registers, a
+start past the wrap, a split alone, 640-byte rows), and it fails on the blit as
+it was.
 
 ## 3. Memory — what moved, and the belief that was wrong
 

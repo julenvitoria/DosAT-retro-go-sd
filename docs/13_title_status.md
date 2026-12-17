@@ -1189,3 +1189,34 @@ frozen launch read "run-time error R6003 - integer divide by 0".
 - Console, the fix with 4 KB writes on: 46 launches, 0 failures, no count above
   2,314; the cap acted in 11 of them. Loom and Indiana Jones load the same 09D9h
   at their start and the cap acts there too; neither had been seen to fail.
+
+## The Legend of Kyrandia — a black band across the intro (2026-12-17)
+
+The owner asked whether the horizontal black band at the start was normal. It
+was not: the island was painted above the sky, with the band between them. The
+intro sets the CRTC's display start and split screen in chained mode 13h and the
+blit ignored both there (docs/08 §2). With the fix, console captures of the
+Westwood logo, the title with its copyright line and the island scene are pixel
+for pixel the picture DOSBox-X holds for the same files (72-75 % of it before);
+a frame of the pan down matches at 98.5 %, with the waves animating. DOSBox-X
+shows the same registers: start 1950h and Line Compare E0h on the logo, then
+start row and split row moving together (they add up to 193). Only the intro was
+looked at.
+
+38 other titles were launched with the fix and looked at once, 38 s in:
+`x86_vga13_pans` stayed 0 in all of them, so none of those screens uses the
+new path.
+
+## UGH, Prehistorik 2 — seen in the same sweep (2026-12-17)
+
+- **UGH**: the title and the menus came out in pieces. It is unchained with a
+  96-byte row and pages past 5A00h: `[video] vga_pages = 3` in its .dos file and
+  the title, credits and menu are whole. Gameplay not looked at.
+- **Prehistorik 2**: the text screen first on is the CRACK's, not the game's. It
+  scrolls in mode 3 with a display start, 82-cell rows, a split at scanline 129,
+  a preset row scan and its own font; the text renderer knows none of the five.
+  Any key leaves it. Not done.
+- **Prehistorik 2, OPEN**: it halts in level 1 when an enemy touches the player
+  (one heart goes, then `exit_reason` 4 at 0000:0093, SS=0087). Standing still it
+  runs. The same with r9, so it is old, and `vga_pages = 3` changes nothing.
+  `x86_seam_overflow` reads 10 a moment earlier, with the game still running.
