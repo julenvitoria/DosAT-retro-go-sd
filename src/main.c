@@ -762,6 +762,34 @@ static uint32_t tick_phase_plan(uint32_t first, uint32_t left, uint32_t per,
     }
     return n;
 }
+/* A CALIBRATION SEES A PERIOD MACHINE. A title that loads channel 0 out of
+   the blue and counts a loop over the next tick is measuring the machine, and
+   a game of 1990 keeps the answer in a byte: Monkey Island (EGA, 0FE7:2E56)
+   loads 09D9h, counts a 3-instruction loop for one tick and divides by 12
+   with DIV BL, so 3,072 loops -- 4.36 M insns/s -- is "run-time error R6003
+   - integer divide by 0" and exit(255). At Max the plan's rate is this
+   frame's budget over the LAST frame's milliseconds, and a short last frame
+   (9 ms) reads as 5.5 M: 2 of 14 launches, counts 363..3,898 (console,
+   2026-12-17). Slow pagefile writes had hidden it by making that frame long,
+   which is why one 4 KB f_write() per page looked like it corrupted memory.
+   So for the first frames after a load that follows half a second with none,
+   the plan's rate is capped at about a 386DX-25's on that loop (21 clocks a
+   pass). A title that loads the count all the time (Ironman, at each retrace)
+   gets one such window at its first load and the real rate from then on. */
+#define TICK_CAL_KIPS   3300u
+#define TICK_CAL_FRAMES 3u
+#define TICK_CAL_QUIET  30u
+static uint8_t  tick_cal_frames;
+volatile uint32_t x86_tick_cal_capped;      /* plans the cap changed         */
+static uint32_t tick_plan_rate(uint32_t slice, uint32_t ms)  /* insns per ms */
+{
+    uint32_t r = slice / ms;
+    if (tick_cal_frames && !x86_pit_kips && r > TICK_CAL_KIPS) {
+        x86_tick_cal_capped++;
+        r = TICK_CAL_KIPS;
+    }
+    return r;
+}
 volatile uint32_t guest_ticks = 0;          /* ticks handed to the guest     */
 volatile uint32_t x86_clock_held_ms = 0;
 /* 1 = EVERY blocked ms is kept off the tick clocks, so they advance by what the
@@ -7371,7 +7399,9 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
          */
         uint32_t subs, sub_slice, sub_left, phase_tail = 0;
         if (tick_phase_on) {
-            uint32_t per = (slice / plan_ms) * plan_div / 1193u;
+            uint32_t per = tick_plan_rate(slice, plan_ms) * plan_div / 1193u;
+            if (tick_cal_frames)
+                tick_cal_frames--;
             /* A FLOOR ON THE TICK SPACING, in guest instructions. per is the
                frame's budget shared out by wall time, so a frame the host
                spent paging (or a host as slow as gwemu) packs a 140 Hz clock
@@ -7642,7 +7672,9 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                        PIT counts in a ms. 32-bit on purpose -- a 64-bit divide
                        links __aeabi_uldivmod into RAM_EMU, which is guest
                        frames. */
-                    uint32_t per = (slice / plan_ms) * nd / 1193u;
+                    if (!tick_phase_on || tick_phase_quiet > TICK_CAL_QUIET)
+                        tick_cal_frames = TICK_CAL_FRAMES;
+                    uint32_t per = tick_plan_rate(slice, plan_ms) * nd / 1193u;
                     uint32_t per_next = per;
                     /* MODE 0 IS A ONE-SHOT, timed on the guest's own clock.
                        Pinball Fantasies calibrates a raster split by loading

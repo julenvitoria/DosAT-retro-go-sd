@@ -1161,3 +1161,31 @@ The batch converted from `.dsk` with `dsk2dir.py`:
   object: $6eb / Script 64908/$4b" -- 1 in 20 launches on c15, and seen on
   c10 too, before the one-shot floor: not new. It boots through ~90,000
   pager evictions in its first 50 s; unexplained.
+
+## Monkey Island (EGA) — "R6003 integer divide by 0" at the start was our first tick, come too late (2026-12-17)
+
+`MONKEY` ended 1-3 launches in 12 with a frozen title or text screen, only when
+pagefile writes went out as one 4 KB command (docs/12 §9g). The panel of a
+frozen launch read "run-time error R6003 - integer divide by 0".
+
+- Its AdLib start (0FE7:2E56) loads PIT channel 0 with 09D9h (473 Hz), counts
+  passes of a 3-instruction loop for ONE tick and divides the count by 12 with
+  `DIV BL`. The quotient has to fit a byte: 3,072 passes, 9,216 instructions in
+  2.1 ms, 4.36 M insns/s, and past that the C run-time prints R6003 and exits
+  with 255. The game's own margin is thin: at 21 clocks a pass a 386DX-25 counts
+  about 2,500 and a DX-33 with no wait states would already be over.
+- At Max speed the mid-frame re-plan spaces the new ticks by `slice /
+  plan_ms`: THIS frame's budget over the LAST frame's milliseconds. After a
+  short frame (9-11 ms) that reads 4.5-5.5 M insns/s. The guest is not that
+  fast -- only its first tick after the reload was that far away.
+- The count is at linear 0x1945B. Without the fix it ranged 363-3,898 over 14
+  launches, two of them past the limit. 1 KB writes had made the frame before
+  it long, which is all they did.
+- **Fix** (`src/main.c`, `TICK_CAL_*`): for the first three frames after a
+  channel 0 load that follows half a second without one, and only at Max, the
+  plan's rate is capped at 3,300 kips. `x86_tick_cal_capped` counts the plans it
+  changed. A title that reloads the count all the time gets one such window, at
+  its first load.
+- Console, the fix with 4 KB writes on: 46 launches, 0 failures, no count above
+  2,314; the cap acted in 11 of them. Loom and Indiana Jones load the same 09D9h
+  at their start and the cap acts there too; neither had been seen to fail.
