@@ -3388,7 +3388,7 @@ Importable support only — no CLIs.
 
 | Module | Purpose |
 |---|---|
-| `target.py` | `Image` (what boots) + `GwemuTarget`/`HardwareTarget` (where). One launch path for every tier. Also `timeline_quit_time(path)`: a test that polls longer than the timeline's `quit` outlives gwemu, and the dropped GDB link looks like a target fault. Derive waits from it; never hardcode. |
+| `target.py` | `Image` (what boots) + `GwemuTarget`/`HardwareTarget` (where). One launch path for every tier. Also `timeline_quit_time(path)`: a test that polls longer than the timeline's `quit` outlives gwemu, and the dropped GDB link looks like a target fault. Derive waits from it; never hardcode. Under gwemu a small `write_uint32` goes out low byte last and alone, so a flag the target polls is set once (`EmuBackend`). |
 | `elf.py` | `get_symbols`, `nearest_symbol` |
 | `panel.py` | `restart(backend)` / `reset_and_halt(backend)`: reset the console with the panel's 1.8 V and 3.3 V cut first, as the firmware does before a hot boot. A reset with the panel still powered sometimes leaves it WHITE, and no capture shows it. Every script that restarts the console uses it; never a bare `reset_and_halt()` + `resume()` |
 | `sdcard.py` | Three SD destinations (image / probe / mounted) plus `compose()`, which lays out what the firmware needs |

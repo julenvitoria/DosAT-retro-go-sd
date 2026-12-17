@@ -10,8 +10,8 @@ Two ideas make one module enough:
 
   * WHAT boots is an Image: bank1/bank2/extflash/sdcard. The bare-metal CPU
     harness and the retro-go firmware differ only in which bytes those are.
-  * WHERE it boots is a Target: GwemuTarget (GDBBackend) or HardwareTarget
-    (OpenOCDBackend). Past `.open()` they behave identically, which is exactly
+  * WHERE it boots is a Target: GwemuTarget (EmuBackend, a GDBBackend) or
+    HardwareTarget (OpenOCDBackend). Past `.open()` they behave identically, which is exactly
     why one test script can drive both.
 
 SD card access goes through scripts/common/sdcard.py, which already models the
@@ -92,7 +92,29 @@ class _PipeSocket:
                 pass
 
 
-class GDBPipeBackend(GDBBackend):
+class EmuBackend(GDBBackend):
+    """GDBBackend whose small 32-bit writes change the target's word ONCE.
+
+    gwemu moves the bytes of an 'M' packet with memmove(), and glibc moves four
+    bytes with two stores of the same word. A harness polling `run_flag` is
+    another thread: preempt the host between the two, and the case runs, clears
+    the flag, finds it set again and runs ON from where it stopped. Seen once on
+    2026-12-17 (test_alu_fuzz: CX one less and SP two less, which is what the
+    bytes behind its HLT do) and reproduced outside gwemu: 7 writes in 20 M seen
+    twice, none in 20 M with a single byte. So a small value goes out in two
+    packets, its low byte last and alone. RAM only: a register wants its word in
+    one access.
+    """
+
+    def write_uint32(self, addr, val):
+        if 0 < val < 0x100 and addr < 0x40000000:
+            self.write_memory(addr + 1, bytes(3))
+            self.write_memory(addr, bytes([val]))
+        else:
+            super().write_uint32(addr, val)
+
+
+class GDBPipeBackend(EmuBackend):
     """GDB remote protocol over pipes, for sandboxes that deny local sockets."""
 
     def __init__(self, proc):
@@ -386,7 +408,7 @@ class GwemuTarget(Target):
             self.backend = GDBPipeBackend(self.proc)
         else:
             self.qmp = QMP(self.qmp_port)
-            self.backend = GDBBackend(host="localhost", port=self.port)
+            self.backend = EmuBackend(host="localhost", port=self.port)
         self.backend.open()
         self.sdcard = QemuSDCardManager(os.path.join(self.tmpdir, "sdcard.img"))
         self._check_time_pin()
