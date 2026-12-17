@@ -240,11 +240,13 @@ class QMP:
 class _SerialBackend:
     """Serialise every backend call behind one lock.
 
-    A hardware timeline is delivered from its own thread while the harness
-    keeps polling memory on the main one, and both go down a SINGLE OpenOCD
-    socket. Interleaving two request/response exchanges on it desynchronises
-    the link and the failure looks like a corrupted read, not a race. Every
-    attribute access is wrapped, so nothing has to remember to take the lock.
+    A timeline is delivered from its own thread while the harness keeps polling
+    memory on the main one, and both go down a SINGLE socket (OpenOCD's, or
+    gwemu's gdbstub: seen there 2026-12-17, a read answered b'OK'). Interleaving
+    two request/response exchanges on it desynchronises the link and the failure
+    looks like a corrupted read, not a race. Every attribute access is wrapped,
+    so nothing has to remember to take the lock. An RLock: a test may put a
+    function of its own in place of a call, and it calls the backend again.
     """
 
     def __init__(self, inner, lock):
@@ -405,10 +407,13 @@ class GwemuTarget(Target):
         time.sleep(1.0)
         if self.stdio_gdb:
             self.qmp = None
-            self.backend = GDBPipeBackend(self.proc)
+            backend = GDBPipeBackend(self.proc)
         else:
             self.qmp = QMP(self.qmp_port)
-            self.backend = EmuBackend(host="localhost", port=self.port)
+            backend = EmuBackend(host="localhost", port=self.port)
+        # Serialised like the console's: test_timeline plays its buttons from
+        # a thread while it polls, and two exchanges on one socket cross.
+        self.backend = _SerialBackend(backend, threading.RLock())
         self.backend.open()
         self.sdcard = QemuSDCardManager(os.path.join(self.tmpdir, "sdcard.img"))
         self._check_time_pin()
@@ -540,7 +545,7 @@ class HardwareTarget(Target):
 
     def start(self):
         print("Attaching to hardware via OpenOCD...")
-        self.backend = _SerialBackend(OpenOCDBackend(), threading.Lock())
+        self.backend = _SerialBackend(OpenOCDBackend(), threading.RLock())
         self.backend.open()
 
         # OBSERVE-ONLY: attach without disturbing what is running.
