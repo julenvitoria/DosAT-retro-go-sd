@@ -815,6 +815,34 @@ unsigned x86_vga_row_pitch(void)
 }
 
 /*
+ * WHICH BITS OF THE DISPLAY ADDRESS REACH THE MEMORY. CRTC Mode Control (17h)
+ * bit 0 clear puts the row scan counter on bit 13 -- CGA's two banks. With one
+ * scan line to a row that counter is always 0 and the picture wraps at 8 KB,
+ * which Prehistorik 2 scrolls round (ega16_window, x86_video.c). A taller row
+ * would interleave two banks instead; nothing seen does that in a planar mode,
+ * and it is left alone.
+ */
+X86_UC_TEXT(x86_vga_display_mask) unsigned x86_vga_display_mask(void)
+{
+    return (vga_regs.crtc[0x17] & 1u) || (vga_regs.crtc[0x09] & 0x1Fu)
+         ? 0xFFFFu : 0xDFFFu;
+}
+
+/*
+ * PIXELS OF A 320-PIXEL ROW THE DISPLAY SHOWS: CRTC Horizontal Display End
+ * (01h) + 1 characters. A title that scrolls sideways shows one character less
+ * and draws the next column in the one that is not shown (Prehistorik 2's map,
+ * 26h). Wider than the panel is the panel's width; under half of it is not a
+ * picture but a register file halfway through being programmed.
+ */
+X86_UC_TEXT(x86_vga_display_width) unsigned x86_vga_display_width(void)
+{
+    unsigned w = 8u * (vga_regs.crtc[0x01] + 1u);
+
+    return w < 160u || w > 320u ? 320u : w;
+}
+
+/*
  * MODE X: 240 ROWS AND THE SPLIT SCREEN.
  *
  * A title that reprograms the vertical timing for 480 scanlines (Vertical
@@ -979,6 +1007,10 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
     vga_regs.crtc[0x12] = 0x8F;
     vga_regs.crtc[0x18] = 0xFF;
     vga_regs.crtc[0x15] = 0x96;          /* Vertical Blank Start 0x196 */
+    vga_regs.crtc[0x17] = 0xE3;          /* Mode Control: no 8 KB wrap (see
+                                            x86_vga_display_mask); 13h: A3 below */
+    vga_regs.crtc[0x01] = (mode == 0x0D) ? 0x27 : 0x4F; /* 40 or 80 characters
+                                            (x86_vga_display_width) */
     if (mode == 0x10) {
         /* 350 scanlines, one per row (Vertical Display End 0x15D). */
         vga_regs.crtc[0x09] = 0x40;

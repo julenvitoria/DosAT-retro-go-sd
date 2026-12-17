@@ -784,6 +784,32 @@ and `vga13_blit` drops rows to fit. When the split leaves a short strip below
 it, the strip keeps every row -- dots with rows missing are not digits -- and
 the part above takes the squash alone (317 -> 207).
 
+## Mode 0Dh: the window, and the same mode set twice (2026-12-17)
+
+Prehistorik 2 (the owner's videos: coloured dots under the score bar, figures of
+one screen standing beside the next) uses four things of the card that 0Dh did
+not have:
+
+- **The display wraps at 8 KB.** CRTC Mode Control (17h) bit 0 clear puts the
+  row scan counter on address bit 13, CGA's two banks; with one scan line to a
+  row that counter is always 0, so the picture goes round inside 8 KB. The title
+  scrolls its "MODE" screen and its map that way and draws at `di and 1FFFh`.
+- **The split** (Line Compare), as in 13h: from that row on the card starts again
+  at offset 0, and the pel pan stops there when attribute 10h bit 5 says so.
+- **Fewer than 320 pixels a row** (CRTC 01h = 26h, 312): the column being drawn
+  is in the part that is not shown. The panel paints it in the border colour.
+- **0Dh set again while it is up** clears the card and resets the registers, as
+  any BIOS mode set does. `mode_select()` took it for nothing to do; only the
+  256-colour modes had that right. Done in place: the storage stays where it is,
+  so nothing is asked of the arena or the pager.
+
+`ega16_window()` paints row by row whenever one of the first three is not what
+the mode set leaves; every other screen pays one test a frame. It is cold code
+in RAM_UC.
+`ega_window_checks()` in `tests/test_video.py` has seven arms; six fail on the
+code as it was. KEEN4, LEMMINGS, ANOTHER, MONKEY, DUKE NUKEM 1 and 2, SUPAPLEX
+were walked on the console with it and look as before.
+
 ## Mode 10h (640x350, 16 colours) and "do not clear" -- 2026-11-24, branch `lemmings`
 
 Lemmings draws its logo and main menu in 10h and its levels in 0Dh, and sets

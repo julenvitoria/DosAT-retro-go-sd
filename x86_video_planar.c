@@ -1416,9 +1416,16 @@ __attribute__((always_inline)) static inline uint8_t *vga_cell_w(uint32_t a, int
  */
 PLANAR_HOT void x86_vga_ega_frame(uint32_t start, uint32_t pitch, uint32_t rows)
 {
+    ega_epoch++;
+    x86_vga_ega_shown(start, pitch, rows);
+}
+
+/* The marking half, for a window that is not one run of memory (0Dh wrapping at
+   8 KB, or split: ega16_window). */
+PLANAR_HOT __attribute__((noinline)) void x86_vga_ega_shown(uint32_t start, uint32_t pitch, uint32_t rows)
+{
     uint32_t n, v;
 
-    ega_epoch++;
     if (!ega_ptab || X86_EGA_VCARD_NEGCTL == 1)
         return;
     n = ((start & 0xFFu) + pitch * rows + 41u + 255u) >> 8;

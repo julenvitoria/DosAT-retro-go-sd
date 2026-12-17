@@ -1407,9 +1407,145 @@ def ega_checks(b, syms):
           "+ set/reset + write mode 1 + word OUTs + CRTC Offset/start + pel pan "
           "+ the card bound)")
 
+    ok = ega_window_checks(b, syms)
     b.write_uint32(syms["run_planar_flag"], 3)
     wait_flag(b, syms["run_planar_flag"], 0, "planar unmap hung")
-    return True
+    return ok
+
+
+def ega_decode(planes, start, pitch, pan, mask=0xFFFF, split=200, wide=320):
+    """The 320x200 picture a 0Dh CRTC window shows, worked out here from the
+    plane bytes: `planes` holds the four bytes of offset a at 4*a, as the card
+    stores them. An offset past them is a page with no storage: zero. Past
+    `wide` pixels a row is border."""
+    pic = bytearray()
+    for y in range(200):
+        row = start + y * pitch if y < split else (y - split) * pitch
+        for x in range(pan, pan + 320):
+            if x >= pan + wide:
+                pic.append(0)
+                continue
+            a = (row + (x >> 3)) & 0xFFFF & mask
+            cell = planes[4 * a:4 * a + 4] or bytes(4)
+            pic.append(sum(((cell[k] >> (7 - (x & 7))) & 1) << k
+                           for k in range(4)))
+    return bytes(pic)
+
+
+def ega_window_checks(b, syms):
+    """What Prehistorik 2 asks of a 16-colour card, on the picture ega_checks
+    has just drawn.
+
+    CRTC 17h bit 0 clear takes address bit 13 away from the display: the
+    picture wraps at 8 KB, and the "MODE" screen and the map scroll round that
+    for ever. Ignored, the lower half of the one was plain blue. CRTC 01h one
+    short hides the column the map is drawing at its right edge. The split (as
+    in 13h) sends the display back to offset 0.
+
+    And INT 10h AX=000Dh WITH 0Dh ALREADY UP is a whole mode set: the memory
+    cleared, the registers back. The title does it between screens. Skipped,
+    the last screen's figures scrolled in with the map, a row of dots stayed
+    under the level's score bar, and a map cut short left its display start and
+    pel pan under the level, 73 pixels to the right.
+    """
+    for n in ("vga_regs", "ega_planes"):
+        if n not in syms:
+            print(f"FAIL: no {n} symbol; the 0Dh window arm cannot run")
+            return False
+
+    def card():
+        return bytes(b.read_memory(b.read_uint32(syms["ega_planes"]),
+                                   4 * EGA_PLANE))
+
+    def shown():
+        got = render(b, syms)
+        return None if got is None else b"".join(
+            got[FB_TOP + y * FB_STRIDE:FB_TOP + y * FB_STRIDE + 320]
+            for y in range(200))
+
+    def check(name, want):
+        got = shown()
+        if got == want:
+            print(f"PASS: 0Dh {name}")
+            return True
+        if got is not None:
+            bad = [i for i, (g, w) in enumerate(zip(got, want)) if g != w]
+            y, x = divmod(bad[0], 320)
+            print(f"FAIL: 0Dh {name}: {len(bad)}/64000 pixels wrong, first "
+                  f"({x},{y}) got {got[bad[0]]} want {want[bad[0]]}")
+        return False
+
+    def guest(code):
+        b.write_memory(syms["test_ram"] + PLANAR_CODE_BASE, bytes(code))
+        b.write_uint32(syms["run_planar_flag"], 2)
+        return wait_flag(b, syms["run_planar_flag"], 0, "0Dh guest hung")
+
+    regs = syms["vga_regs"]                     # crtc[] is the first member
+    saved = bytes(b.read_memory(regs, 32))
+    planes = card()
+    base = ega_decode(planes, EGA_START, EGA_PITCH, EGA_PAN)
+    if base != shown():
+        print("FAIL: the picture worked out from the plane bytes is not the "
+              "one ega_checks passed; the cases below would prove nothing")
+        return False
+    ok = True
+    for name, start, mask, split, wide, over in (
+            ("wrapping at 8 KB, start 0x162B (the MODE screen)",
+             0x162B, 0xDFFF, 200, 320, {0x17: 0xE2}),
+            ("wrapping at 8 KB in the middle of a row",
+             0x1FF0, 0xDFFF, 200, 320, {0x17: 0xE2}),
+            ("the same start with 17h = E3: no wrap",
+             0x162B, 0xFFFF, 200, 320, {0x17: 0xE3}),
+            ("01h = 26h: 312 pixels and the border", EGA_START, 0xFFFF, 200,
+             312, {0x01: 0x26}),
+            ("split at row 150", EGA_START, 0xFFFF, 150, 320,
+             {0x09: 0x80, 0x18: 0x2B, 0x17: 0xE3})):
+        crtc = bytearray(saved)
+        crtc[0x0C], crtc[0x0D] = start >> 8, start & 0xFF
+        for k, v in over.items():
+            crtc[k] = v
+        b.write_memory(regs, bytes(crtc))
+        want = ega_decode(planes, start, EGA_PITCH, EGA_PAN, mask, split, wide)
+        if (mask != 0xFFFF or split != 200 or wide != 320) and \
+                want == ega_decode(planes, start, EGA_PITCH, EGA_PAN):
+            print(f"FAIL: {name}: this picture cannot tell it from none")
+            return False
+        ok = check(name, want) and ok
+    b.write_memory(regs, saved)
+
+    # AL bit 7: the registers of a mode set, the memory left alone.
+    if not guest([0xB8, 0x8D, 0x00, 0xCD, 0x10, 0xF4]):
+        return False
+    if card() != planes:
+        print("FAIL: INT 10h AX=008Dh touched the memory")
+        ok = False
+    ok = check("AX=008Dh over 0Dh: start, Offset and pan back, memory kept",
+               ega_decode(planes, 0, 40, 0)) and ok
+
+    # The title's own sequence: the map's registers, then AX=000Dh, then a
+    # write that only lands if the mode set left write mode 0.
+    code = []
+    for port, index, data in ((0x3D4, 0x17, 0xE2), (0x3D4, 0x0D, 0x1E),
+                              (0x3D4, 0x01, 0x26), (0x3CE, 0x05, 0x01),
+                              (0x3C4, 0x02, 0x01)):
+        code += [0xBA, port & 0xFF, port >> 8, 0xB8, index, data, 0xEF]
+    code += [0xBA, 0xDA, 0x03, 0xEC, 0xBA, 0xC0, 0x03, 0xB0, 0x33, 0xEE,
+             0xB0, 0x07, 0xEE]                  # pel pan 7
+    code += [0xB8, 0x0D, 0x00, 0xCD, 0x10]      # mov ax,000Dh / int 10h
+    code += [0xB8, 0x00, 0xA0, 0x8E, 0xC0]      # mov ax,0A000h / mov es,ax
+    code += [0x26, 0xC6, 0x06, 0x29, 0x00, 0x81, 0xF4]  # mov byte es:[29h],81h
+    if not guest(code):
+        return False
+    planes = card()
+    blank = bytearray(4 * EGA_PLANE)
+    blank[4 * 0x29:4 * 0x29 + 4] = b"\x81" * 4
+    if planes != blank:
+        n = sum(1 for p, q in zip(planes, blank) if p != q)
+        print(f"FAIL: INT 10h AX=000Dh over 0Dh left {n} plane bytes that are "
+              f"not a cleared card with one byte written in write mode 0")
+        ok = False
+    return check("AX=000Dh over 0Dh: a blank card and a mode set's registers",
+                 ega_decode(bytes(blank), 0, 40, 0)) and ok
 
 
 MODEY_CACHE_BASE = 0xC300       # X86_MODEY_CACHE

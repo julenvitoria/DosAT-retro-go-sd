@@ -34,6 +34,8 @@
  */
 unsigned       x86_vga_crtc_start(void);    /* display start, plane offsets   */
 unsigned       x86_vga_row_pitch(void);     /* 2 x CRTC Offset                */
+unsigned       x86_vga_display_mask(void);  /* 0xDFFF: wraps at 8 KB (17h)   */
+unsigned       x86_vga_display_width(void); /* pixels shown of 320 (01h)     */
 unsigned       x86_vga_pel_panning(void);   /* ATC index 0x13, low 3 bits     */
 /* Mode X geometry: rows on screen (200, or 240 when the CRTC is programmed
    for 480 scanlines doubled) and the split-screen row (line compare), or
@@ -122,6 +124,9 @@ uint32_t       x86_vga_ega_split(void);
    call: it ages every page and marks the displayed window as in use. */
 uint8_t *const *x86_vga_ega_ptab(void);
 void           x86_vga_ega_frame(uint32_t start, uint32_t pitch, uint32_t rows);
+/* ...and its marking half alone: the 41 plane offsets of a row from `start`,
+   plus `rows` of `pitch` before them. */
+void           x86_vga_ega_shown(uint32_t start, uint32_t pitch, uint32_t rows);
 extern volatile uint32_t x86_vga_ega_remaps;  /* pages recycled to a new offset */
 
 /* ---- the blit's half of the address model -------------------------------

@@ -1396,6 +1396,57 @@ static void blit_ega16_wide(uint8_t *dst, uint32_t stride)
     }
 }
 
+/*
+ * 0Dh WITH THE DISPLAY WRAPPING AT 8 KB, SPLIT, OR NARROWER (2026-12-17).
+ *
+ * CRTC Mode Control (17h) bit 0 clear takes bit 13 of the display address away
+ * -- CGA's two banks; with one scan line to a row the bit is always 0 -- so the
+ * picture goes round and round inside 8 KB. Prehistorik 2 scrolls its "MODE"
+ * screen and its map that way, drawing at `di and 1FFFh`; without the wrap the
+ * lower half of the one was plain blue. The split is 13h's (vga13_panned): from
+ * that row down the card starts again at offset 0, and the pel pan stops there
+ * when the Attribute Controller says so (10h bit 5). And a row can show fewer
+ * than 320 pixels, to hide the column being drawn: the rest is border.
+ *
+ * Apart from blit_ega16 so that the plain window pays one test a frame.
+ */
+X86_UC_TEXT(ega16_window) static void ega16_window(uint8_t *dst, uint32_t stride,
+                                                   uint8_t *const *ptab,
+                                                   unsigned split)
+{
+    const unsigned pitch = x86_vga_row_pitch();
+    const unsigned mask  = x86_vga_display_mask();
+    const unsigned wide  = x86_vga_display_width();
+    unsigned pan  = x86_vga_pel_panning();
+    unsigned addr = x86_vga_crtc_start();
+
+    x86_vga_ega_frame(addr & mask, 0u, 0u);     /* ages the card, once */
+    for (unsigned y = 0; y < EGA_ROWS; y++, dst += stride, addr += pitch) {
+        uint32_t line[(EGA_WIDTH + 8u) / 4u];
+        unsigned a, n;
+
+        if (y == split) {
+            addr = 0;
+            if (x86_vga_attr_palette()[0x10] & 0x20u)
+                pan = 0;
+        }
+        a = addr & mask & 0xFFFFu;
+        n = 0x2000u - (a & 0x1FFFu);        /* to the end of these 8 KB */
+        if (n > EGA_ROWBYTES + 1u)
+            n = EGA_ROWBYTES + 1u;
+        ega16_row(line, a, n, ptab);
+        x86_vga_ega_shown(a, 0u, 0u);       /* the row's pages are in use */
+        if (n <= EGA_ROWBYTES) {
+            a = (addr + n) & mask & 0xFFFFu;
+            ega16_row(line + 2u * n, a, EGA_ROWBYTES + 1u - n, ptab);
+            x86_vga_ega_shown(a, 0u, 0u);
+        }
+        memcpy(dst, (const uint8_t *)line + pan, wide);
+        if (wide < EGA_WIDTH)
+            memset(dst + wide, 0, EGA_WIDTH - wide);
+    }
+}
+
 EGA16_HOT static void blit_ega16(uint8_t *dst, uint32_t stride)
 {
     /* The card's page table (x86_video_planar.c, the virtual card). */
@@ -1405,9 +1456,15 @@ EGA16_HOT static void blit_ega16(uint8_t *dst, uint32_t stride)
        have to be honoured or the picture is a sheared crop. */
     const unsigned pitch = x86_vga_row_pitch();
     const unsigned pan   = x86_vga_pel_panning();
+    const unsigned split = x86_vga_split_row();
     unsigned addr = x86_vga_crtc_start();
 
     ega_sync_palette();
+    if (ptab && (split < EGA_ROWS || x86_vga_display_mask() != 0xFFFFu
+                 || x86_vga_display_width() < EGA_WIDTH)) {
+        ega16_window(dst, stride, ptab, split);
+        return;
+    }
     x86_vga_ega_frame(addr, pitch, EGA_ROWS);
     if (!ptab) {
         for (unsigned y = 0; y < EGA_ROWS; y++)
@@ -2100,8 +2157,24 @@ static int mode_select(uint8_t mode)
        Pinball Fantasies' hand-built 640x480x16 menu its table program sets
        13h, which was already "up": the card stayed planar at 640 and the table
        came out black with only the ball on it (console, 2026-11-24). */
-    if (d == cur_desc && mode == video_mode && d->kind != VM_VGA8)
+    if (d == cur_desc && mode == video_mode && d->kind != VM_VGA8) {
+        /* NOR A 16-COLOUR PLANAR MODE (2026-12-17). Prehistorik 2 sets 0Dh
+           again between its screens and counts on a blank card and a mode
+           set's registers: skipped, the figures of the "MODE" screen scrolled
+           in beside the map, a row of dots stayed under the level's score bar,
+           and a map cut short left its display start and pel pan under the
+           whole level. Done IN PLACE: the storage stays where it is, so
+           nothing is asked of the arena or the pager. */
+        if (d->kind == VM_EGA4 && x86_vga_planar_active()) {
+            if (!mode_keep) {           /* AL bit 7: see the block below */
+                x86_vga_planar_arm(0);
+                x86_vga_planar_arm(1);
+            }
+            x86_vga_crtc_preset(mode);
+            x86_video_refresh_palette();
+        }
         return 1;
+    }
     /* BIT 7 OF AL: "do not clear the display". Between two 16-colour planar
        modes that is the same card with the same contents at another pitch --
        so nothing is disarmed, released or re-placed, which is what clears it.
