@@ -3,9 +3,7 @@ OP .op_0f_0F
        in R3 so R2 keeps pointing at the record -- the two-byte opcodes that
        take a ModRM still need its decoder pointer. */
     LDR.W R3, [R2, #REC_TABLE_0F]
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD R10, R10, #1
+    LDRB R1, [R10], #1
 #if X86_PROFILE
     /* Second dispatch of a two-byte opcode, so it CLOSES slot 0x0F (the escape
        fetch itself) and opens slot 256+n. R2 and R3 must survive -- the record
@@ -51,9 +49,7 @@ L(opcode_0f_dispatch_target):
  * The operand is a 16-bit selector however the operand size is set, for every
  * member of the group. */
 OP .op_0f_00
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     UBFX R3, R1, #3, #3
     CMP R3, #0
     BNE.N 1f
@@ -75,11 +71,10 @@ OP .op_0f_00
     BLO.W L(OP_LLDT_MEM)
     AND.W R5, R1, #7
     ADD.W R5, R8, R5, LSL #2
-    LDRH.W R5, [R5, #8]
+    LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_LLDT_GO)
 L(OP_LLDT_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12
     LDR.W R3, [R9, R3, LSL #2]
@@ -122,8 +117,7 @@ L(OP_STORE_SEL_MEM):
        (CLAUDE.md). It does not, so it is re-read after the walk -- and it is
        re-read from the same place the dispatch chose, carried in R4, because
        R1 alone cannot say whether /0 or /1 got here. */
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     /* R1 is the ModRM byte and survives the walk; R4 would NOT -- the decoder
        clobbers R2-R5 -- so the /reg field is recomputed here rather than
        carried across. */
@@ -148,8 +142,7 @@ L(OP_LTR):
     LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_LTR_GO)
 L(OP_LTR_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12
     LDR.W R3, [R9, R3, LSL #2]
@@ -187,8 +180,7 @@ L(OP_VERRW):
     LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_VERRW_GO)
 L(OP_VERRW_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12
     LDR.W R3, [R9, R3, LSL #2]
@@ -246,9 +238,7 @@ OP .op_0f_lsl_03
     /* R0 carries 0x0F02 or 0x0F03 from the two-byte dispatch and DECODE_MODRM
        does not clobber it (R2-R5 only), so bit 0 of R0 IS the LAR/LSL choice
        and nothing has to be stashed across the walk. */
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192
     BLO.W L(OP_LAR_MEM)
     AND.W R5, R1, #7
@@ -256,8 +246,7 @@ OP .op_0f_lsl_03
     LDRH.W R5, [R5, #CPU_REGS]
     B.W L(OP_LAR_GO)
 L(OP_LAR_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     /* A HALFWORD load is a multi-byte fold site and needs SEAM_CHECK: two
        bytes can straddle a 4 KB granule whose neighbour is not the host memory
        after it (CLAUDE.md, docs/10). */
@@ -317,9 +306,7 @@ OP_AGNOSTIC .op_0f_clts_06
     B.W .fetch_decode_loop
 
 OP .op_0f_01
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     /* SMSW (/4) is decided BEFORE the ModRM walk, because it is the one member
      * of this group with a REGISTER form -- `0F 01 E0`, SMSW AX, which is what
      * a Microsoft/Borland C startup issues to read CR0.EM before it probes for
@@ -343,16 +330,17 @@ OP .op_0f_01
        whatever ESI pointed at. It never showed because nothing walked the IDT
        afterwards. Same defect the docs describe for the five handlers that
        ignore 0x67; this is a sixth. */
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     UBFX R3, R1, #3, #3
     CMP R3, #2
     BEQ.N L(OP_LGDT)
     CMP R3, #3
     BEQ.N L(OP_LIDT)
+    CMP R3, #1
+    BLS.N L(OP_SXDT)
     /* A GROUP OPCODE IS NOT AN OPCODE. "0F 01 is unimplemented" is not a
-       reportable fact -- /2, /3, /4 and /6 are implemented and /0, /1, /7 are
-       not, and which one a guest issued is the entire question. R1 is the
+       reportable fact -- /0, /1, /2, /3, /4 and /6 are implemented and /5, /7
+       are not, and which one a guest issued is the entire question. R1 is the
        ModRM byte and is still live, so the exit carries it in the high half:
        exit_info reads 0xMM0F01. Cold path, one instruction. */
     ORR.W R0, R0, R1, LSL #16
@@ -372,8 +360,7 @@ L(OP_SMSW):
     STRH.W R5, [R3, #CPU_REGS]
     B.W .fetch_decode_loop
 L(OP_SMSW_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     LDR.W R5, [R8, #CPU_CR0]
     MEM_GET_PTR R3, R7
     VGA_ST_H R5, R3, R12
@@ -419,8 +406,7 @@ L(OP_LMSW):
     LDRH.W R5, [R3, #CPU_REGS]
     B.N L(OP_LMSW_APPLY)
 L(OP_LMSW_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN]
-    BLX R12
+    MODRM_CALL
     /* A HALFWORD load is a multi-byte fold site, so it needs SEAM_CHECK --
        CLAUDE.md's rule, and the reason is that the two bytes can straddle a
        4 KB granule whose neighbour is not the host memory after it. */
@@ -474,6 +460,32 @@ L(OP_LIDT):
     STR.W R4, [R8, #CPU_IDTR_BASE]
     B.W .fetch_decode_loop
 
+/* SGDT (/0) and SIDT (/1): the six-byte store LGDT/LIDT read, unprivileged at
+   every CPL. FrontLine Design's SETSOUND.EXE (Pinball Fantasies Deluxe, F3)
+   issues `SIDT [disp16]` while it looks for a memory manager, and halted on it.
+   R3 is still the /reg field. The 16-bit form stores a 24-bit base and a zero
+   top byte, as a 386 does (a 286 stores 0xFF there). */
+L(OP_SXDT):
+    CMP R3, #0
+    ITTEE EQ
+    LDREQ.W R3, [R8, #CPU_GDT_LIMIT]
+    LDREQ.W R4, [R8, #CPU_GDT_BASE]
+    LDRHNE.W R3, [R8, #CPU_IDTR_LIMIT]
+    LDRNE.W R4, [R8, #CPU_IDTR_BASE]
+#if OPSZ == 2
+    BIC.W R4, R4, #0xFF000000
+#endif
+    SEAM_CHECK R2, R7, 8
+    UBFX R2, R7, #12, #12
+    LDR.W R2, [R9, R2, LSL #2]
+    ADDS R2, R2, R7
+    MEM_TRAP_W R2
+    STRH R3, [R2, #0]
+    STRH R4, [R2, #2]
+    LSRS R4, R4, #16
+    STRH R4, [R2, #4]
+    B.W .fetch_decode_loop
+
 /* CPL 0, but only once protected mode is on: in real mode there is no CPL and
    these are unprivileged. Returns, or branches away to the fault.
    R12 ONLY. This is called from LLDT *before* its ModRM is decoded, so R2 is
@@ -519,9 +531,7 @@ OP .op_into_CE
     B.N L(HANDLE_INTERRUPT)
 
 OP .op_int_imm8_CD
-    CODE_PTR R4
-    LDRB R4, [R4, #0]
-    ADD.W R10, R10, #1
+    LDRB R4, [R10], #1
     B.N L(HANDLE_INTERRUPT)
 L(raise_gp_fault):
     MOV.W R4, #13
@@ -553,10 +563,14 @@ L(raise_gp_fault):
     .thumb_func
 #endif
 L(HANDLE_INTERRUPT):
+    EIP_LIN R12                    @ the frame carries the linear EIP's offset
     LDR.W R12, [R8, #CPU_CR0]
+    LDR.W R3, [R8, #CPU_V86]       @ V86 runs as real mode, but its
+    ORRS R12, R12, R3              @ interrupts go to the protected-mode IDT
     TST.W R12, #1
     BNE.W L(INT_PMODE)
 
+    PF_TO_R11 R3
     PUSH_V R11, R3, R12            @ FLAGS
     LDRH.W R0, [R8, #SEG_CS_SEL]
     PUSH_V R0, R3, R12             @ CS
@@ -606,7 +620,7 @@ L(HANDLE_INTERRUPT):
     POP {R0, LR}
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R0, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 /* ---------------------------------------------------------------------------
  * The PROTECTED-MODE arm. COLD and out of line, so the real-mode fall-through
@@ -639,21 +653,22 @@ L(HANDLE_INTERRUPT):
  * Nothing is guessed here: if it does, this is the line to change.
  */
 L(INT_PMODE):
+    PF_TO_R11 R3
     LDR.W R3, [R8, #SEG_CS_BASE]
     SUB.W R3, R10, R3
     STR.W R3, [R8, #EIP_OFFSET]        @ the offset the frame must carry
     STR.W R11, [R8, #EFLAGS_OFFSET]
+    MOV R2, R0                         @ the opcode: CD/CC/CE, 0x100 = IRQ
     MOV R0, R8
     MOV R1, R4
-    MOV.W R2, #X86_INT_SOFTWARE
-    MOV.W R3, #0                       @ no error code
-    BL x86_pmode_int_gate
+    BL x86_pmode_int_entry             @ the gate, or the V86 exit
     CBNZ R0, 1f
     LDR.W R11, [R8, #EFLAGS_OFFSET]
+    PF_FROM_R11 R3
     LDR.W R10, [R8, #EIP_OFFSET]
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R10, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 1:  MOV.W R0, #X86_EXIT_GPF
     STR.W R0, [R8, #CPU_EXIT_REASON]
     LDR.W R0, [R8, #CPU_PMODE_ERR]
@@ -691,6 +706,7 @@ OP .op_iret_CF
     MOVT R3, #:upper16:x86_iret_log
     STR R5, [R3, #4]
     POP_V R11, R3, R12             @ FLAGS
+    PF_FROM_R11 R3
     MOVW R3, #:lower16:x86_iret_log
     MOVT R3, #:upper16:x86_iret_log
     STR R11, [R3, #8]
@@ -700,7 +716,7 @@ OP .op_iret_CF
     POP {R0, LR}
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R0, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 
 /* ---------------------------------------------------------------------------
  * IRET in PROTECTED MODE, same privilege. COLD and out of line.
@@ -721,6 +737,7 @@ OP .op_iret_CF
  * comes back from cpu->eflags, which the C side has masked by CPL.
  */
 L(IRET_PMODE):
+    PF_TO_R11 R0
     STR.W R11, [R8, #EFLAGS_OFFSET]
     MOV R0, R8
 #if OPSZ == 4
@@ -731,10 +748,11 @@ L(IRET_PMODE):
     BL x86_pmode_iret
     CBNZ R0, 1f
     LDR.W R11, [R8, #EFLAGS_OFFSET]
+    PF_FROM_R11 R3
     LDR.W R10, [R8, #EIP_OFFSET]
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R10, R3
-    B.W .fetch_decode_loop
+    B.W .fetch_new_eip
 1:  MOV.W R0, #X86_EXIT_GPF
     STR.W R0, [R8, #CPU_EXIT_REASON]
     LDR.W R0, [R8, #CPU_PMODE_ERR]
@@ -755,13 +773,13 @@ L(IRET_PMODE):
    jumped by a number assembled out of the following instruction. */
 OP .op_0f_jcc_rel32
     UBFX R2, R1, #0, #4
-    CODE_PTR R4
-    LDS_V R4, R4
-    EIP_ADV_V
+    FETCH_SV R4
     BL L(EVAL_COND)
     CMP R3, #1
-    IT EQ
-    ADDEQ R10, R4
+    BNE.W .fetch_decode_loop
+    JUMP_NEAR R4, R3, R12
+    EIP_LIN R12
+    ADD R10, R4
     EIP_WRAP
     B.W .fetch_decode_loop
 
@@ -771,9 +789,7 @@ OP .op_0f_jcc_rel32
    symbol, which tied the address size to the operand size. */
 OP .op_0f_setcc
     AND.W R5, R1, #15              @ cond -- R1 is about to become the ModRM
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_SETCC_MEM)
     MOV R2, R5
@@ -782,7 +798,7 @@ OP .op_0f_setcc
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     STRB.W R3, [R8, R4]
     B.W .fetch_decode_loop
 
@@ -870,9 +886,7 @@ OP_AGNOSTIC .op_0f_cpuid_A2
  * to tell a 386 from a 486 from a 586 -- and it was the title's SECOND wall,
  * three instructions after the x87 detection. */
 OP .op_0f_ba
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     UBFX R3, R1, #3, #3
     CMP R3, #4
     BLO.W .exit_loop
@@ -880,11 +894,9 @@ OP .op_0f_ba
     BLO.W L(BTGRP_MEM)
     AND.W R4, R1, #7
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #CPU_REGS
+    REGS_BIAS R4
     LDREG_V R5, R4
-    CODE_PTR R3
-    LDRB R3, [R3, #0]
-    ADD.W R10, R10, #1
+    LDRB R3, [R10], #1
     AND.W R3, R3, #(OPSZ * 8 - 1)
     LSR.W R12, R5, R3
     BFI R11, R12, #0, #1           @ CF = the bit as it was
@@ -906,11 +918,8 @@ OP .op_0f_ba
     B.W .fetch_decode_loop
 
 L(BTGRP_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
-    CODE_PTR R3                    @ the imm8 comes AFTER the displacement
-    LDRB R3, [R3, #0]
-    ADD.W R10, R10, #1
+    MODRM_CALL
+    LDRB R3, [R10], #1
     AND.W R3, R3, #(OPSZ * 8 - 1)
     UBFX R12, R1, #3, #3           @ R1 survives DECODE_MODRM; R2-R5 do not
     CMP R12, #4
@@ -991,12 +1000,10 @@ OP .op_0f_btr_B3
 OP .op_0f_btc_BB
     MOV.W R0, #3
 L(BTSTR):
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     UBFX R3, R1, #3, #3            @ Gv -- the bit offset, SIGNED
     LSL.W R3, R3, #2
-    ADD.W R3, R3, #CPU_REGS
+    REGS_BIAS R3
     LDREG_V R5, R3
     VSEXT(R5)                      @ LDREG_V zero-extends at 16 bits
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -1004,7 +1011,7 @@ L(BTSTR):
     AND.W R3, R5, #(OPSZ * 8 - 1)  @ register form: modulo the operand size
     AND.W R4, R1, #7
     LSL.W R4, R4, #2
-    ADD.W R4, R4, #CPU_REGS
+    REGS_BIAS R4
     LDREG_V R5, R4
     LSR.W R12, R5, R3
     BFI R11, R12, #0, #1           @ CF = the bit as it was
@@ -1026,8 +1033,7 @@ L(BTSTR):
 
 L(BTSTR_MEM):
     PUSH {R5}                      @ the offset does not survive the walk
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     POP {R5}
     ASR.W R4, R5, #3               @ floor(offset / 8), sign-propagating
     BIC.W R4, R4, #(OPSZ - 1)      @ ...rounded down to a whole operand
@@ -1078,19 +1084,16 @@ OP .op_0f_bsf_BC
 OP .op_0f_bsr_BD
     MOV.W R0, #1
 L(BSFR):
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(BSFR_MEM)
     AND.W R3, R1, #7
     LSL.W R3, R3, #2
-    ADD.W R3, R3, #CPU_REGS
+    REGS_BIAS R3
     LDREG_V R5, R3
     B.N L(BSFR_DO)
 L(BSFR_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     MEM_GET_PTR_R R2, R7
     LD_V R5, R2
 L(BSFR_DO):
@@ -1107,7 +1110,7 @@ L(BSFR_DO):
     CLZ R5, R5                     @ BSF
 3:  UBFX R4, R1, #3, #3
     LSL.W R4, R4, #2
-    ADD.W R4, R4, #CPU_REGS
+    REGS_BIAS R4
     STREG_V R5, R4
     B.W .fetch_decode_loop
 
@@ -1148,32 +1151,27 @@ OP .op_0f_shld_cl_A5
 OP .op_0f_shrd_cl_AD
     MOV.W R0, #1
 L(DSH):
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(DSH_MEM)
     AND.W R4, R1, #7
     LSL.W R4, R4, #2
-    ADD.W R4, R4, #CPU_REGS
+    REGS_BIAS R4
     LDREG_V R3, R4                 @ Ev, the destination
     B.N L(DSH_SRC)
 L(DSH_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     MEM_GET_PTR_RMW R2, R7         @ loaded and stored through one pointer
     LD_V R3, R2
-    MOV.W R4, #0                   @ 0 = the destination is memory, at R2
+    MOV.W R4, #1                   @ odd = the destination is memory, at R2 (0 is EAX now)
 L(DSH_SRC):
     UBFX R5, R1, #3, #3            @ Gv, the source of the shifted-in bits
     LSL.W R5, R5, #2
-    ADD.W R5, R5, #CPU_REGS
+    REGS_BIAS R5
     LDREG_V R5, R5
     TST.W R0, #2
     BEQ.N 1f
-    CODE_PTR R12                   @ the imm8 comes AFTER the displacement
-    LDRB R12, [R12, #0]
-    ADD.W R10, R10, #1
+    LDRB R12, [R10], #1
     B.N 2f
 1:  LDRB.W R12, [R8, #(CPU_REGS + 4)]   @ CL
 2:  ANDS R12, R12, #31
@@ -1230,7 +1228,8 @@ L(DSH_FLAGS):
 L(DSH_NOFLAGS):
     /* A masked-to-zero count: the value is unchanged and no flag moved. The
        write-back still happens, exactly as the Grp2 shifts' does. */
-    CBZ R4, 4f
+    LSLS R12, R4, #31              @ bit 0 set: memory. Not CBZ: offset 0 is EAX
+    BNE.N 4f
     STREG_V R3, R4
     B.W .fetch_decode_loop
 4:  VGA_ST_V R3, R2, R1
@@ -1242,12 +1241,10 @@ OP_AGNOSTIC .op_0f_mov_r32_cr_20
 OP_AGNOSTIC .op_0f_mov_cr_r32_22
     MOV.W R4, #1
 L(OP_0F_CR):
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     AND.W R2, R1, #7               @ the r32
     MOV.W R2, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     UBFX R3, R1, #3, #3            @ which control register
     CBNZ R4, 1f
     MOV.W R5, #0
@@ -1286,17 +1283,34 @@ L(OP_0F_CR):
     POP {R0-R3, R12, LR}
     B.W .fetch_decode_loop
 
+/* 0F 21 /r  MOV r32, DRn      0F 23 /r  MOV DRn, r32
+ *
+ * The debug registers. No breakpoint is ever modelled, so a write is accepted
+ * and dropped and a read gives 0 (DR7 = 0: every breakpoint off). CWSDPMI --
+ * the DPMI host DJGPP programs carry -- clears DR7 as it enters protected mode;
+ * without these the interpreter stopped on the 0F escape there (Frankie Jones
+ * 3D, 45,000 instructions in). Always 32-bit, mod ignored, like MOV CRn. */
+OP_AGNOSTIC .op_0f_mov_r32_dr_21
+    LDRB R1, [R10], #1
+    AND.W R2, R1, #7               @ the r32
+    MOV.W R2, R2, LSL #2
+    REGS_BIAS R2
+    MOV.W R5, #0
+    STR.W R5, [R8, R2]
+    B.W .fetch_decode_loop
+OP_AGNOSTIC .op_0f_mov_dr_r32_23
+    ADD.W R10, R10, #1             @ the ModRM; the write itself is dropped
+    B.W .fetch_decode_loop
+
 OP .op_0f_movzx_gv_eb
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_MOVZX_GV_EB_MEM)
     AND.W R4, R1, #7
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRB.W R4, [R8, R4]
     B.N L(OP_0F_MOVZX_GV_EB_WRITE)
 
@@ -1305,25 +1319,23 @@ L(OP_0F_MOVZX_GV_EB_MEM):
     UBFX R4, R7, #12, #12
     LDR.W R4, [R9, R4, LSL #2]
     ADDS R4, R4, R7
-    MEM_TRAP_R R4
+    MEM_TRAP_RF8 R4
     LDRB R4, [R4, #0]
 
 L(OP_0F_MOVZX_GV_EB_WRITE):
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3
     B.W .fetch_decode_loop
 
 OP .op_0f_movzx_gv_ew
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_MOVZX_GV_EW_MEM)
     AND.W R4, R1, #7
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRH.W R4, [R8, R4]
     B.N L(OP_0F_MOVZX_GV_EW_WRITE)
 
@@ -1333,27 +1345,25 @@ L(OP_0F_MOVZX_GV_EW_MEM):
     UBFX R4, R7, #12, #12
     LDR.W R4, [R9, R4, LSL #2]
     ADDS R4, R4, R7
-    MEM_TRAP_R R4
+    MEM_TRAP_RF R4
     LDRH R4, [R4, #0]
 
 L(OP_0F_MOVZX_GV_EW_WRITE):
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3
     B.W .fetch_decode_loop
 
 OP .op_0f_movsx_gv_eb
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_MOVSX_GV_EB_MEM)
     AND.W R4, R1, #7
     AND.W R5, R4, #3
     MOV.W R4, R4, LSR #2
     ADD.W R4, R4, R5, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRSB.W R4, [R8, R4]
     B.N L(OP_0F_MOVSX_GV_EB_WRITE)
 
@@ -1362,25 +1372,23 @@ L(OP_0F_MOVSX_GV_EB_MEM):
     UBFX R4, R7, #12, #12
     LDR.W R4, [R9, R4, LSL #2]
     ADDS R4, R4, R7
-    MEM_TRAP_R R4
+    MEM_TRAP_RF8 R4
     LDRSB.W R4, [R4]
 
 L(OP_0F_MOVSX_GV_EB_WRITE):
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3
     B.W .fetch_decode_loop
 
 OP .op_0f_movsx_gv_ew
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(OP_0F_MOVSX_GV_EW_MEM)
     AND.W R4, R1, #7
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDRSH.W R4, [R8, R4]
     B.N L(OP_0F_MOVSX_GV_EW_WRITE)
 
@@ -1390,13 +1398,13 @@ L(OP_0F_MOVSX_GV_EW_MEM):
     UBFX R4, R7, #12, #12
     LDR.W R4, [R9, R4, LSL #2]
     ADDS R4, R4, R7
-    MEM_TRAP_R R4
+    MEM_TRAP_RF R4
     LDRSH.W R4, [R4]
 
 L(OP_0F_MOVSX_GV_EW_WRITE):
     UBFX R3, R1, #3, #3
     MOV.W R3, R3, LSL #2
-    ADD.W R3, R3, #8
+    REGS_BIAS R3
     STREG_V R4, R3
     B.W .fetch_decode_loop
 
@@ -1426,19 +1434,16 @@ L(OP_0F_MOVSX_GV_EW_WRITE):
  * here -- that file belongs to another lane. docs/07 rows 69/6B still read
  * DEFECT. */
 OP .op_0f_imul_AF
-    CODE_PTR R1
-    LDRB R1, [R1, #0]
-    ADD.W R10, R10, #1
+    LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(IMULAF_MEM)
     AND.W R2, R1, #7
     ADD.W R2, R8, R2, LSL #2
-    ADD.W R2, R2, #8
+    REGS_BIAS R2
     LD_V R3, R2
     B.N L(IMULAF_DO)
 L(IMULAF_MEM):
-    LDR.W R12, [R2, #REC_MODRM_FN] @ decoder for the ACTIVE address size
-    BLX R12
+    MODRM_CALL
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
     LDR.W R2, [R9, R2, LSL #2]
@@ -1448,7 +1453,7 @@ L(IMULAF_MEM):
 L(IMULAF_DO):
     UBFX R4, R1, #3, #3
     MOV.W R4, R4, LSL #2
-    ADD.W R4, R4, #8
+    REGS_BIAS R4
     LDREG_V R5, R4
     /* Both operands arrived through LD_V/LDREG_V, which ZERO-extend at 16 bits.
        The low half of the product does not care, but the overflow test does,
@@ -1510,13 +1515,16 @@ OP .op_0f_pop_gs_A9
  * stack. We do not model that inhibit -- `MOV SS,x` does not either, and it is
  * the same known gap (docs/07), not a new one. */
 OP .op_0f_lss_B2
-    MOV.W R0, #2                   @ SS
+    MOV.W R0, #2
+    SUB.W R12, R10, #2             @ 0F xx: the restart point                   @ SS
     B.W L(LOAD_FAR_PTR)
 OP .op_0f_lfs_B4
-    MOV.W R0, #4                   @ FS
+    MOV.W R0, #4
+    SUB.W R12, R10, #2             @ 0F xx: the restart point                   @ FS
     B.W L(LOAD_FAR_PTR)
 OP .op_0f_lgs_B5
-    MOV.W R0, #5                   @ GS
+    MOV.W R0, #5
+    SUB.W R12, R10, #2             @ 0F xx: the restart point                   @ GS
     B.W L(LOAD_FAR_PTR)
 
 #ifndef USE_16_BIT

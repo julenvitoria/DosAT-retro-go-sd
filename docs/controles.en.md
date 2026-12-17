@@ -40,9 +40,15 @@ It takes two rows at the top and two at the bottom; the game does not move.
 
 ## Swapping disks
 
-The green **`A:`** key of the on-screen keyboard opens the list of `.dsk` files
-in the folder: up/down picks, **A** loads it in place of the current disk,
-**B** goes back. It is for multi-floppy games.
+The green **`A:`** key of the on-screen keyboard opens the list of disks:
+up/down picks, **A** puts it in place of the current one, **B** goes back. It
+is for games and installers on several floppies.
+
+- Games as folders: the floppies are folders (`DISKS\DISK1`, `DISKS\DISK2`…)
+  and the list is the folders beside the one `mount a` names (see
+  [discos.en.md](discos.en.md)).
+- The `.dsk` core (up to version 0.2.2): the list is the `.dsk` files in the
+  folder.
 
 ## Mouse
 
@@ -53,5 +59,10 @@ D-pad moves the pointer, **B** and **A** are the left and right buttons and
 To play with the mouse all the time it is easier to set it in the `.cfg`
 (`mouse = on` in `[gamepad]`): the D-pad moves the pointer without opening
 anything.
+The on-screen keyboard's mouse mode only works if the `.cfg` says
+`mouse = on` (without it the game sees no mouse at all). For a game played on
+the D-pad that uses the mouse only in its menus, set `mouse = on` and bind the
+D-pad too (`up = up`, `down = down`, `left = left`, `right = right`): the D-pad
+stays the arrows and the mouse is used from the on-screen keyboard.
 
 More detail: [input/03-onscreen-keyboard.md](input/03-onscreen-keyboard.md).

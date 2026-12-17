@@ -11,7 +11,7 @@ Examples:
     # Is our core progressing inside retro-go? Follow cpu_state_ptr to EAX.
     python3 scripts/probe.py --retrogo \\
         --watch core_ready,core_dtcm_ok,benchmark_insns \\
-        --deref cpu_state_ptr+8=EAX
+        --deref cpu_state_ptr+0=EAX
 
     # Bare-metal harness, on silicon
     python3 scripts/probe.py --target hardware --watch run_flag,benchmark_cycles
@@ -27,7 +27,7 @@ import time
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from scripts.common.probe import (                       # noqa: E402
-    dump_arrays, dump_bytes, dump_dos_log, dump_guest, dump_io_log,
+    dump_arrays, dump_bytes, dump_cpu, dump_dos_log, dump_guest, dump_io_log,
     dump_symbol_name,
     save_bytes, save_guest,
     load_symbol_maps,
@@ -119,7 +119,9 @@ def main():
                    help="ELF for symbols (default depends on --retrogo)")
     p.add_argument("--watch", default="",
                    help="comma-separated globals to read as uint32; a GROUP "
-                        f"name expands to a whole set ({', '.join(WATCH_GROUPS)})")
+                        f"name expands to a whole set ({', '.join(WATCH_GROUPS)}); "
+                        "SYM+OFF reads inside a structure, e.g. vga_regs+12 "
+                        "(CRTC display start, big-endian in the low 16 bits)")
     p.add_argument("--reg", default="",
                    help="comma-separated CPU registers to print at every "
                         "sample, e.g. r10 (the guest's LINEAR EIP while the "
@@ -172,10 +174,29 @@ def main():
                    help="read a uint32 of guest LINEAR memory at every sample, "
                         "e.g. a game's own frame counter: --guest-watch "
                         "0x5f827=FRAMES")
+    p.add_argument("--guest-poke", action="append", default=[],
+                   metavar="LINADDR=VALUE",
+                   help="write a uint32 into guest LINEAR memory through the "
+                        "fold table before sampling, e.g. to test what a game "
+                        "does with another value of one of its own variables. "
+                        "Refused if the page is not mapped")
+    p.add_argument("--panel", action="store_true",
+                   help="at every sample, read what the LTDC is SCANNING OUT "
+                        "(layer 1's registers and six rows of its buffer) and "
+                        "print how uniform it is: a panel that goes black for "
+                        "a moment (the owner's Dark Forces blinks) is a "
+                        "buffer, a layer or a colour table, and only a read "
+                        "at that moment says which. Halts a little longer "
+                        "per sample")
     p.add_argument("--guest-save", action="append", default=[],
                    metavar="LINADDR:BYTES:FILE",
                    help="write a guest LINEAR range to a file, for byte-"
                         "comparing our image against a reference emulator's")
+    p.add_argument("--cpu", action="store_true",
+                   help="dump the guest CPU: last exit_reason and exit_info "
+                        "(the opcode, for an unimplemented one), CS:EIP, the "
+                        "registers and the code bytes around EIP -- what a "
+                        "latched guest_halted needs first")
     p.add_argument("--dos-log", action="store_true",
                    help="decode the INT 21h file-call trace "
                         "(x86_dos_file_log) into one line per call")
@@ -188,6 +209,11 @@ def main():
                    help="copy the .png/.ppm a timeline's `screenshot` events "
                         "wrote out of the run directory before it is deleted "
                         "(default build/artifacts)")
+    p.add_argument("--zones", type=float, default=0.0, metavar="SECONDS",
+                   help="X86_ZONES=1 builds: ask the target to zero its zone "
+                        "counters, let it run SECONDS, and print where the "
+                        "wall time went (share per zone). Runs after the "
+                        "samples, on whatever the title is doing then")
     p.add_argument("--samples", type=int, default=10)
     p.add_argument("--interval", type=float, default=1.0)
     p.add_argument("--wait-magic", action="store_true",
@@ -232,6 +258,12 @@ def main():
         sym, nbytes, _ = parse_bytes(head)
         byte_saves.append((sym, nbytes, path))
 
+    # `SYM+OFF` in --watch: a uint32 inside a structure that has one symbol
+    # for the whole of it (vga_regs+12 is the CRTC display start).
+    for w in watches:
+        base, plus, off = w.partition("+")
+        if plus and w not in syms and base in syms:
+            syms[w] = syms[base] + int(off, 0)
     missing = [w for w in watches if w not in syms]
     missing += [s for s, _, _ in derefs if s not in syms]
     missing += [n for n in (dump_symbol_name(s) for s, _, _, _ in dumps)
@@ -274,6 +306,15 @@ def main():
                 sys.exit(f"--set: symbol {name} not found")
             target.backend.write_uint32(syms[name], int(val, 0))
             print(f"set {name} = {int(val, 0)}")
+        for spec in args.guest_poke:
+            lin_s, _, val = spec.partition("=")
+            lin = int(lin_s, 0)
+            base = target.backend.read_uint32(syms["guest_page_table_ptr"])
+            k = target.backend.read_uint32(base + 4 * (lin // 4096))
+            if k & 0x80000000 or lin % 4096 > 4092:   # FOLD_INVALID, or spans a page
+                sys.exit(f"--guest-poke: {lin:#x} is not mapped (k={k:#x})")
+            target.backend.write_uint32((lin + k) & 0xFFFFFFFF, int(val, 0))
+            print(f"guest {lin:#x} = {int(val, 0):#x}")
 
         drainer = LogDrainer(fw_elf) if fw_elf else None
         if drainer and not drainer.available:
@@ -284,6 +325,31 @@ def main():
         def on_sample(backend):
             if drainer:
                 drainer.drain(backend)
+            if args.panel:
+                # LTDC: GCR, then layer 1's control, pixel format, constant
+                # alpha and buffer address (RM0455 34.7).
+                gcr, cr, pf, alpha, fb = (backend.read_uint32(0x50001000 + o)
+                                          for o in (0x18, 0x84, 0x94, 0x98, 0xAC))
+                bpp = 1 if pf == 5 else 2               # L8, else RGB565
+                rows = b"".join(backend.read_memory(fb + r * 320 * bpp, 320 * bpp)
+                                for r in (30, 60, 90, 120, 150, 180))
+                px = rows if bpp == 1 else rows[0::2]
+                top = max(set(px), key=px.count)
+                src = ""
+                if "vga_aperture" in syms:
+                    # ...and the same six rows of what the guest drew: the
+                    # mode 13h aperture the blit copies from. Blank here too
+                    # is the GAME's doing; blank only on the panel is ours.
+                    ap = backend.read_uint32(syms["vga_aperture"])
+                    if ap:
+                        g = b"".join(backend.read_memory(ap + r * 320, 320)
+                                     for r in (25, 50, 75, 100, 125, 150))
+                        gt = max(set(g), key=g.count)
+                        src = (f" | aperture uniform={100 * g.count(gt) // len(g)}% "
+                               f"of {gt:#04x} distinct={len(set(g))}")
+                print(f"    panel: GCR={gcr:#x} L1CR={cr:#x} pf={pf} alpha={alpha:#x} "
+                      f"buffer={fb:#010x} uniform={100 * px.count(top) // len(px)}% "
+                      f"of value {top:#04x} distinct={len(set(px))}" + src)
             if gwatch:
                 vals = []
                 for lin, label in gwatch:
@@ -295,6 +361,23 @@ def main():
                count=args.samples, interval=args.interval, symbol_maps=maps,
                on_sample=on_sample,
                regs=[r for r in args.reg.split(",") if r])
+
+        if args.zones > 0:
+            from scripts.common import zones as zmod
+            zb = target.backend
+            zaddr = zmod.block_address(zb, syms)
+            zmod.request_reset(zb, zaddr)
+            time.sleep(0.5)
+            if not zmod.reset_done(zb, zaddr):
+                print("zones: the target never took the reset (no frames?)")
+            time.sleep(args.zones)
+            zs = zmod.summarise(zmod.read(zb, zaddr))
+            print(f"zones over {zs['frames']} frames "
+                  f"(instrument >= {zs['overhead_pct']:.1f}% of wall, "
+                  f"overflow {zs['overflow']}, unbalanced {zs['unbalanced']}):")
+            for r in zs["rows"]:
+                print(f"  {r['name']:>8}  {r['pct']:5.1f}%  "
+                      f"{r['calls_per_frame']:7.1f} calls/frame")
 
         # After sampling, not before: an array read at t=0 shows the state
         # before the target has done anything, which is how a full log reads
@@ -320,6 +403,11 @@ def main():
         if guests:
             target.backend.halt()
             dump_guest(target, syms, guests)
+            target.backend.resume()
+        if args.cpu:
+            print("guest CPU:")
+            target.backend.halt()
+            dump_cpu(target, syms)
             target.backend.resume()
         if args.dos_log:
             print("INT 21h file trace:")

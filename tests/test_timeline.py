@@ -32,6 +32,7 @@ from scripts.common.elf import get_symbols
 from scripts.common.target import (Image, GwemuTarget, add_target_args,
                                    open_target)
 from scripts.common import timeline as tl
+from scripts.common import tier2_media
 
 DEFAULT_TIMELINE = "timelines/alleycat-ingame.tl"
 
@@ -171,6 +172,7 @@ def replay(args, out=print):
         # the guest-facing code saw it -- not as the host believes it wrote it.
         seen = 0
         polls_seen = 0
+        core_live = None     # when poll_input first ran, relative to t0
         deadline = t0 + quit_at + 1.0
         while time.time() < deadline:
             try:
@@ -179,6 +181,8 @@ def replay(args, out=print):
             except Exception as exc:
                 out(f"backend read failed: {exc}")
                 break
+            if core_live is None and polls_seen:
+                core_live = time.time() - t0
             new = pad & ~seen
             if new:
                 now = time.time() - t0
@@ -202,10 +206,47 @@ def replay(args, out=print):
         out("NOTE: poll_input never ran -- the core did not launch in this "
             "window, so nothing downstream of the launcher can be judged.")
 
+    # Grade only the presses the core could have seen. input_pad_seen is
+    # written by the core's own poll_input(), so a press made while the
+    # launcher still owns the buttons -- the first seconds of the file, which
+    # open the ROM -- never reaches it, and its first SEEN time is the next
+    # press of that button. Under the gwemu this tree is tested on, the core
+    # starts polling ~10 s in, after the file's first four presses: graded
+    # from t=0 that read as 'start +19698ms', 'down MISSED' and a wrong order
+    # on every run, with the shadow word itself delivered 78/78 at 0.2 ms.
+    # A press within the poll period of core_live is excluded too.
+    live = (core_live or 0.0) + 0.1
+    out(f"core polling from t={core_live:.3f}s" if core_live is not None
+        else "core never polled")
     want = {}
+    skipped = []
+    # A LAUNCHER PRESS STILL HELD WHEN THE CORE STARTS POLLING is seen by the
+    # core's very first poll, and input_pad_seen is a sticky OR: that button's
+    # "first seen" is then the launcher's press, seconds before the one that
+    # would be graded, and the run failed on arrival order (one run in six
+    # once the core came up sooner, 2026-12-03). The sticky bit cannot be told
+    # from a later press of the same button, and clearing it from here races
+    # the core's own OR (tried: it lost presses), so that button is simply not
+    # graded in this run.
+    held = set()
+    if core_live is not None:
+        for name, down, up in tl.presses(events):
+            if down < live and (up is None or up > core_live - 0.1):
+                held.add(ODROID_BIT[name])
     for name, dt, _ in tl.presses(events):
         bit = ODROID_BIT[name]
+        if dt < live:
+            skipped.append(name)
+            continue
+        if bit in held:
+            continue
         want.setdefault(bit, (name, dt))
+    if held:
+        out("held across the core's first poll (not graded): "
+            + ", ".join(n for n, b_ in ODROID_BIT.items() if b_ in held))
+    if skipped:
+        out(f"before the core polled (launcher's, not graded): "
+            f"{', '.join(skipped)}")
 
     ok = True
     rows = []
@@ -261,6 +302,10 @@ def main():
     args = p.parse_args()
     if args.timeline is None:
         args.timeline = DEFAULT_TIMELINE
+    if not args.offline:
+        # references/ and the image are not in a worktree; find or make them.
+        args.firmware_dir = tier2_media.firmware_dir(args.firmware_dir)
+        args.sd = tier2_media.ensure_sdcard(args.sd, args.firmware_dir)
 
     ok = offline(args.timeline)
     if not args.offline:

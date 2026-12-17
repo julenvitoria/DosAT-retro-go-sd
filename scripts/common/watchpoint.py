@@ -17,10 +17,37 @@ itself rather than going through the request/response helper.
 """
 
 import socket
+import time
+
+
+def _gdb(backend):
+    """True for a GDB-remote backend (gwemu); False for OpenOCD's TCL one
+    (silicon), which takes `wp`/`rwp` commands instead of Z2 packets."""
+    return hasattr(backend, "_send_command")
+
+
+def _tcl(backend, cmd, decode=False):
+    """One raw OpenOCD command, under the harness's backend lock when the
+    backend is wrapped (target.py _SerialBackend): a timeline thread shares
+    the socket, and an unlocked command would desynchronise it."""
+    inner = getattr(backend, "_inner", backend)
+    lock = getattr(backend, "_lock", None)
+    if lock is None:
+        return inner(cmd, decode=decode)
+    with lock:
+        return inner(cmd, decode=decode)
 
 
 def set_write_watchpoint(backend, addr, length):
-    """Z2 = write watchpoint over [addr, addr+length)."""
+    """Z2 = write watchpoint over [addr, addr+length). On silicon it is a DWT
+    comparator through OpenOCD's `wp`: length a power of two and addr aligned
+    to it, which is what the DWT's address mask can express."""
+    if not _gdb(backend):
+        if length & (length - 1) or addr % length:
+            raise RuntimeError(f"DWT watchpoint needs a power-of-two length "
+                               f"and an aligned address: 0x{addr:08x}/{length}")
+        _tcl(backend, f"wp 0x{addr:08x} {length} w")
+        return
     reply = backend._send_command(b"Z2,%x,%x" % (addr, length))
     if reply != b"OK":
         raise RuntimeError(f"target refused a write watchpoint at "
@@ -28,6 +55,9 @@ def set_write_watchpoint(backend, addr, length):
 
 
 def clear_write_watchpoint(backend, addr, length):
+    if not _gdb(backend):
+        _tcl(backend, f"rwp 0x{addr:08x}")
+        return
     backend._send_command(b"z2,%x,%x" % (addr, length))
 
 
@@ -46,7 +76,11 @@ def drain_stop_replies(backend):
 
 def set_code_breakpoint(backend, addr):
     """Z1 = hardware breakpoint at addr. A Thumb target is given as kind 2;
-    bit 0 of a symbol address (the Thumb bit) is not part of the address."""
+    bit 0 of a symbol address (the Thumb bit) is not part of the address.
+    On silicon it is an FPB comparator through OpenOCD's `bp ... hw`."""
+    if not _gdb(backend):
+        _tcl(backend, f"bp 0x{addr & ~1:08x} 2 hw")
+        return
     reply = backend._send_command(b"Z1,%x,2" % (addr & ~1))
     if reply != b"OK":
         raise RuntimeError(f"target refused a breakpoint at "
@@ -54,6 +88,9 @@ def set_code_breakpoint(backend, addr):
 
 
 def clear_code_breakpoint(backend, addr):
+    if not _gdb(backend):
+        _tcl(backend, f"rbp 0x{addr & ~1:08x}")
+        return
     backend._send_command(b"z1,%x,2" % (addr & ~1))
 
 
@@ -76,6 +113,19 @@ def wait_for_stop(backend, timeout):
     """Resume, then block until the target stops. Returns the stop reply, or
     None on timeout -- in which case the target is halted first, because
     reading a running target gives values that never coexisted."""
+    if not _gdb(backend):
+        # OpenOCD has no stop reply to block on: poll the target state.
+        backend.resume()
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            state = _tcl(backend, "[target current] curstate")
+            if isinstance(state, bytes):
+                state = state.decode(errors="replace")
+            if state.strip() == "halted":
+                return "halted"
+            time.sleep(0.05)
+        backend.halt()
+        return None
     backend.resume()
     old = backend._socket.gettimeout()
     backend._socket.settimeout(timeout)

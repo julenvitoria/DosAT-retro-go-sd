@@ -205,6 +205,8 @@ typedef enum {
      * two guest flips and the next none (Pinball Dreams, measured on silicon
      * 2026-11-10). Needs a paced `cycles` (not max) and vga_hz near the
      * panel's 60. Default 0: no title changes unless its .cfg asks.
+     * 3 ends the slice 14/64 of a frame early and lends the second screen
+     * buffer to the pager; 4 is 3 without the loan (src/main.c).
      */
     X86_SET_VSYNC_LOCK = 9,
 
@@ -223,9 +225,58 @@ typedef enum {
      * at. Under 37,287 Hz is HALF the chip rate (24,858 Hz), anything else the
      * full 49,716 Hz (x86_opl_set_rate). Half keeps pitch and note timing and
      * loses the top octave of the waveform; measured +8-11% fps on WOLF3D.
-     * Default 49716 = today's sound.
+     * Default 22050 = half rate (2026-12-06); `oplrate = 49716` for the full sound.
      */
     X86_SET_OPL_RATE = 11,
+
+    /*
+     * `[cpu] fpu`: the x87 coprocessor. Default 1, today's machine. `false`
+     * makes D8-DF step over without executing -- a 386 with no 387, which is
+     * what the BIOS equipment word already reports -- and, read before the
+     * pool is claimed, hands the x87 code to the guest as memory (modules,
+     * x86_modules.h). For titles that never compute in floating point; a
+     * runtime's FNINIT/FNSTSW probe then simply finds no coprocessor.
+     */
+    X86_SET_FPU = 12,
+
+    /*
+     * `[video] vga_stride`: the Mode Y page size, in plane offsets, assumed
+     * from the moment a title unchains -- before its first two page flips
+     * state its own. Without the key it is WOLF3D's 16,640 (X86_MODEY_PAGE0).
+     * Doom and Dark Forces use 16,384: Doom paints its status bar's background
+     * whole before its first flip, and under the wrong stride it lands 3.2 and
+     * 6.4 rows out of place (docs/08). 0 = the build's default; 16000..20480
+     * otherwise, the strides the model can store.
+     */
+    X86_SET_VGA_STRIDE = 13,
+
+    /*
+     * `[dos] mscdex`: answer "MSCDEX installed, CD in D:" with NO drive and no
+     * CD module (x86_hle.c, mscdex_stub). For a title that only asks whether
+     * the CD software is there and keeps its data on C: -- Pinball Mania in
+     * Pinball Fantasies Deluxe, whose tables then had a page too few under a
+     * real `[cd]` (DOS error 8 on EXEC, console 2026-12-08). Default 0.
+     */
+    X86_SET_MSCDEX = 14,
+
+    /*
+     * `[dos] conv_kb`: the top of conventional memory, in KB (default 640).
+     * Our DOS loads programs at segment 0x78, far lower than any real one, so
+     * a title can see more free memory than a PC ever gave it -- and a few
+     * test for that the wrong way round. California Games asks AH=48h for
+     * 0x7FFF paragraphs EXPECTING it to fail and report the largest block;
+     * ours succeeded, it read the block's segment as the free size and quit
+     * with "YOU NEED MORE MEMORY". `conv_kb = 600` gives it a real PC's view.
+     */
+    X86_SET_CONV_KB = 15,
+
+    /*
+     * `[dos] ems_version`: what EMS AH=46h reports, 32 (default) or 40. Our
+     * EMM has the 3.2 set plus the 4.0 calls titles were found to make, and
+     * claiming 4.0 for everyone would invite calls it lacks; Master of Orion
+     * refuses to run on anything below 4.0, so it asks for it here.
+     */
+    X86_SET_EMS_VERSION = 16,
 
     X86_SET_COUNT
 } x86_setting_id_t;
@@ -261,6 +312,24 @@ typedef enum {
        What they are for is a driver that stays resident (AH=31h) for the
        game: Rick Dangerous II's AdLib is `SOUND.COM`. */
     X86_STR_PRE   = 3,
+    /* A CD image to mount as drive D: (x86_cd.h), `[cd] image = GAME.ISO`:
+       a .iso, a raw .bin or the .cue that names one. Relative to the folder
+       of the .dsk, or rooted with a leading /. Unset, the CD module's code is
+       guest memory (x86_modules.h). */
+    X86_STR_CD    = 4,
+    /* `[cpu] cycles_for = PINBALL.EXE 2000`: while a program of that name runs
+       (one the guest STARTED with AH=4Bh, at any depth), the emulated CPU runs
+       at that many kips; when it exits, the speed it replaced comes back.
+       One launcher that runs two games with different needs -- Pinball
+       Fantasies Deluxe: Pinball Fantasies needs 2000, Pinball Mania 3000.
+       Name without a path; the extension may be left out. */
+    X86_STR_CYCLES_FOR = 5,
+    /* Folder core: drive A: as a folder inside C: -- `mount a DISCOS\DISCO1`
+       in [autoexec], or `floppy = ` written out. What an installer copies
+       from; the OSK's disk key moves it to a sibling folder (x86_hostfs.c). */
+#if X86_FOLDER
+    X86_STR_FLOPPY = 6,     /* the .dsk build: its 65 B of RAM_EMU cost a frame */
+#endif
     X86_STR_COUNT
 } x86_setting_str_id_t;
 

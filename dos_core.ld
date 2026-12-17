@@ -55,16 +55,21 @@ SECTIONS
   {
     KEEP(*(.core_entry))
     KEEP(*(.gw_core_bridge_probe))
+    /* Host-read constants nothing in the core references (x86_io_log_slots):
+       --gc-sections would drop them and the tools would have to guess. */
+    KEEP(*(.keep.*))
 
     . = ALIGN(4);
     /* `.text.__uc.*` (X86_UC_TEXT, x86_cpu.h) is NOT matched here: cold code
        that goes to the RAM_UC segment below, as .bss.__uc.* does. */
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text.[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text._[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text.__[!u]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .text.__u[!c]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o) .rodata*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text._[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.__[!u]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.__u[!c]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .rodata*)
+    /* What modules use and the core alone would drop (x86_dos_mod.h). */
+    KEEP(*(.mod_keep))
     /* emu8950's DECIMATED renderers (oplrate, emu8950.c _d1): only a title
        that asks for half-rate FM runs them, and RAM_UC has no room for them
        without costing the video arena a 4 KB step. */
@@ -85,12 +90,10 @@ SECTIONS
   {
     __CORE_DATA_START__ = .;   /* savestates: the first byte of core state */
     *(.data*)
-  } >RAM_EMU :data
 
-  __CORE_CODE_END__ = .;
-
-  .bss (NOLOAD) :
-  {
+    /* .bss IS LOADED TOO, as zeros (8 KB of file), in this same section: the
+       modules come after it, the flat payload has no gap to give, and the SDK's
+       Makefile extracts .core_entry and .data only. */
     . = ALIGN(8);
     /* `.bss.__uc.*` (X86_UC_BSS, x86_cpu.h) is NOT matched here: those cold
        debug logs go to the RAM_UC segment below. `[!_]` keeps the pattern
@@ -123,12 +126,45 @@ SECTIONS
     *(.dtcm_bss)
     *(.dtcm_bss.*)
     . = ALIGN(8);
+
+    /* The optional modules (x86_modules.h), most needed first. */
+    . = ALIGN(8);
+    __MOD_XMS_START__ = .;
+    *x86_xms.o(.text .text.* .rodata*)
+    . = ALIGN(8);
+    __MOD_FPU_START__ = .;
+    *x86_x87.o(.text .text.* .rodata*)
+    . = ALIGN(8);
+    __MOD_SB_START__ = .;
+    *(.mods_sb.*)
+    . = ALIGN(8);
+    __MOD_EMS_START__ = .;
+    *x86_ems.o(.text .text.* .rodata*)
+    . = ALIGN(8);
+    __MOD_CD_START__ = .;
+    *x86_cd.o(.text .text.* .rodata*)
+    *(.mods_cd.*)
+    . = ALIGN(8);
+    /* Start-up code, done with by the time the pool is claimed: always given
+       to the guest (X86_ONCE_TEXT). */
+    __MOD_ONCE_START__ = .;
+    *(.mods_once*)
+    /* The .cfg parser: read once, before the pool (cfg_read_once, src/main.c). */
+    *x86_cfg.o(.text* .rodata*)
+    . = ALIGN(8);
   } >RAM_EMU :data
 
+  __CORE_CODE_END__ = .;
   __CORE_BSS_END__ = .;
 
   ASSERT(__CORE_BSS_END__ <= __RAM_EMU_END__,
          "Error: core code+data+bss overflows RAM_EMU")
+
+  /* The module slot (x86_mod.h): the last two pager frames of RAM_EMU, lent to
+     the guest until a module is loaded. Modules are linked at this address. */
+  __MOD_SLOT_START__ = __RAM_EMU_END__ - 8208;
+  ASSERT(__CORE_BSS_END__ <= __MOD_SLOT_START__,
+         "Error: core overlaps the module slot")
 
   /* ------------------------------------------------------------------ */
   /* Segment 1: the interpreter hot loop, executing from 0-wait ITCM.    */
@@ -170,11 +206,14 @@ SECTIONS
        [sblaster] .cfg keys in RAM_EMU. */
     *x86_pgfile.o(.text*)
     *x86_pgfile.o(.rodata*)
+    /* The .dosset settings (2026-12-14): read at launch, written from the
+       menu, never per frame. Code only -- its tables and state would not fit
+       the page-alignment gap. Moved when the mode 0 one-shot floor took
+       RAM_EMU 24 B over a frame boundary. */
+    *x86_settings.o(.text*)
     /* The .cfg parser (2026-11-07): run once per launch, before the guest
        starts. Moved here when `[video] vga_hz` would otherwise have pushed
        RAM_EMU over a frame boundary. */
-    *x86_cfg.o(.text*)
-    *x86_cfg.o(.rodata*)
     /* Cold functions marked X86_UC_TEXT: rare BIOS/DOS paths. */
     *(.text.__uc.*)
     . = ALIGN(4);

@@ -123,6 +123,11 @@ static const x86_vmode vmodes[] = {
        card is the virtual one (x86_video_planar.c), so 16,000 visible offsets
        fit the same way Keen 4's 64 KB scrolling plane does. */
     { 0x0E, VM_EGA4, 80 },
+    /* 640x350x16 on the same virtual card, at 0Eh's pitch: 28,000 offsets a
+       page. Lemmings puts its logo and its main menu in it (and was refused:
+       it then drew them into 0Dh, colours wrong and the menu mostly missing).
+       blit_ega16_wide squashes the 350 rows onto the panel's 240. */
+    { 0x10, VM_EGA4, 80 },
     /* 12h, 640x480x16 (2026-11-21). Pinball Fantasies puts its title and its
        table menu in it; refused, the title stayed in Mode X and drew 16-colour
        planes into a 256-colour screen -- sparse dots on black. It is the
@@ -154,7 +159,15 @@ static const x86_vmode *vmode_find(uint8_t mode)
        difference is that this one depends on an allocation. */
     if (mode == 0x13 && !x86_vga13_ok)
         return 0;
-    if (mode == 0x12 && (!x86_vga13_ok || !x86_vga_modey_flat))
+    /* ...the flat card it HAS, or the one this title's .cfg will get it at the
+       mode set. The pages are claimed on entering a 256-colour mode and given
+       back on leaving it, so asking only "is it flat NOW" refused 12h to a
+       game arriving from TEXT mode: Pinball Fantasies, when a key cuts its
+       logos short, goes 13h -> 03h -> 12h, was refused, and drew its 640x480
+       menu into mode 13h -- dots on black (owner's photo, 2026-11-24).
+       mode_select() checks that the claim really produced the card. */
+    if (mode == 0x12 && (!x86_vga13_ok
+                         || !(x86_vga_modey_flat || x86_video_modey_layout_flat())))
         return 0;                       /* needs the flat card: see vmodes[] */
     /* EGA 0Dh needs plane storage out of the arena, and a REFUSAL MUST BE LOUD:
        "EGA needs N more bytes than exist" is actionable, "the screen is blank"
@@ -162,7 +175,7 @@ static const x86_vmode *vmode_find(uint8_t mode)
        so this cannot pass here and fail at the claim below. If the claim is
        already held (we are re-entering 0Dh) the dry run accounts for that --
        re-claiming an id releases the old claim first. */
-    if ((mode == 0x0D || mode == 0x0E)
+    if ((mode == 0x0D || mode == 0x0E || mode == 0x10)
         && (!x86_vga13_ok
             || !x86_arena_would_fit(X86_ARENA_ID_EGA, 1,
                                     4u * X86_EGA_PLANE_OFFSETS))) {
@@ -195,8 +208,6 @@ static uint8_t  *vga_aperture;      /* 64 KB at guest 0xA0000, or NULL       */
 static uint8_t  *vga_dac;           /* 768 B: 256 x (r,g,b), 6 bits each     */
 /* EGA 0Dh palette staging. Last (attribute palette, DAC) pair pushed, so the
    32-entry CLUT is rebuilt only when the guest actually changes one of them. */
-static uint8_t  ega_attr_shadow[16];
-static uint8_t  ega_dac_shadow[16 * 3];
 static uint8_t  ega_clut_valid;
 static uint32_t *vga_clut256;       /* 1 KB: ARGB8888, what the LTDC scans   */
 static void text_render(uint8_t *dst, uint32_t stride);
@@ -566,8 +577,11 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
     unsigned band = (240u - CGA_HEIGHT) / 2u;
     /* Mode X at 240 rows fills the panel: no letterbox (vga13_blit). */
     if (cur_desc && cur_desc->kind == VM_VGA8 && x86_vga_is_unchained()
-        && (x86_vga_modex_rows() == 240u || video_mode == 0x12))
+        && (x86_vga_modex_rows() == 240u || video_mode == 0x12
+            || x86_vga_planar16()))
         band = 0;
+    if (cur_desc && cur_desc->kind == VM_EGA4 && video_mode == 0x10)
+        band = 0;                       /* 350 rows fill the panel */
     int aa = X86_TEXT_AA && x86_video_is_text() && x86_text_aa;
     /* Index 0 is CGA black everywhere EXCEPT under a per-frame anti-aliased
        allocation, where entry 0 is level 0 of whichever pair happened to rank
@@ -632,7 +646,7 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
         vga13_blit(top, stride);
         break;
     case VM_EGA4:
-        if (video_mode == 0x0E)
+        if (video_mode == 0x0E || video_mode == 0x10)
             blit_ega16_wide(top, stride);
         else
             blit_ega16(top, stride);
@@ -787,13 +801,30 @@ static void vga_clut_rebuild(void)
  * -1 in a 256-colour mode, where the guest owns every entry and the caller has
  * to search x86_video_clut256() for the nearest one.
  */
+static unsigned ega_split_row(void);
 int x86_video_ui_colour(unsigned n)
 {
     if (!cur_desc || cur_desc->kind == VM_VGA8)
         return -1;
+    /* Mode 10h with two palettes a frame (ega_split_note): 16-31 hold the
+       BOTTOM palette then, not the fixed colours, and the keyboard came out
+       brown (Lemmings' level briefing). Search, as in a 256-colour mode. */
     if (cur_desc->kind == VM_EGA4)
-        return (int)(16u + (n & 15u));
+        return ega_split_row() ? -1 : (int)(16u + (n & 15u));
     return (int)(n & 15u);
+}
+
+/* The table that search runs over: the guest's 256 colours, or the 32 the
+   panel holds while mode 10h's palette split is armed. NULL when
+   x86_video_ui_colour() has fixed entries to give instead. */
+X86_UC_TEXT(x86_video_ui_palette) const uint32_t *x86_video_ui_palette(unsigned *n)
+{
+    if (cur_desc && cur_desc->kind == VM_EGA4 && cga_clut && ega_split_row()) {
+        *n = X86_TEXT_CLUT_ENTRIES;
+        return cga_clut;
+    }
+    *n = 256u;
+    return x86_video_clut256();
 }
 
 const uint32_t *x86_video_clut256(void)
@@ -806,7 +837,13 @@ const uint32_t *x86_video_clut256(void)
 
 /* --- DAC ports, called from x86_io.c ------------------------------------- */
 
-void x86_vga_dac_set_write_index(uint8_t idx) { vga_dac_wr = (uint16_t)idx * 3u; }
+static void ega_split_note(void);
+X86_UC_TEXT(x86_vga_dac_set_write_index) void x86_vga_dac_set_write_index(uint8_t idx)
+{
+    vga_dac_wr = (uint16_t)idx * 3u;
+    if (video_mode == 0x10)
+        ega_split_note();
+}
 void x86_vga_dac_set_read_index(uint8_t idx)  { vga_dac_rd = (uint16_t)idx * 3u; }
 void x86_vga_dac_set_mask(uint8_t m)          { vga_dac_mask = m; }
 uint8_t x86_vga_dac_get_mask(void)            { return vga_dac_mask; }
@@ -912,14 +949,19 @@ void x86_vga_dac_set_block(unsigned first, unsigned count, const uint8_t *rgb)
  * title ran at 34 fps with half the CPU in here). Colours go through the attribute palette and Colour Select
  * (x86_vga_attr16) into DAC indices, and the panel's CLUT is the DAC.
  */
-static void blit_vga12(uint8_t *dst, uint32_t stride)
+/* In RAM_UC, not RAM_EMU: 400 bytes that RAM_EMU did not have left after the
+   hand-built-12h and same-mode-set fixes of 2026-11-24, and that segment had
+   800 spare below its page boundary. Same memory, same speed. */
+X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
 {
     const unsigned pitch = x86_vga_row_pitch();
     uint32_t addr = x86_vga_crtc_start();
     uint8_t lut[16];
 
+    unsigned cs, cs2;
+    const unsigned split = x86_vga_cs_split(240u, &cs, &cs2);
     for (unsigned i = 0; i < 16u; i++)
-        lut[i] = (uint8_t)x86_vga_attr16(i);
+        lut[i] = (uint8_t)x86_vga_attr16(i, cs);
     /* A plane byte's four EVEN pixels, one per byte. Built per paint, on the
        stack: 2,560 shifts against 19,200 cells that each needed sixteen, and
        RAM_EMU has no kilobyte to keep it in. The odd pixels are the same
@@ -932,10 +974,21 @@ static void blit_vga12(uint8_t *dst, uint32_t stride)
        every row of one the guest has double-scanned down to 640x240 (Pinball
        Fantasies' menu). */
     const unsigned step = x86_vga_scan_per_row() >= 2u ? pitch : 2u * pitch;
+    /* Fewer than 480 shown (The Incredible Machine blanks from line 400):
+       those rows spread over the 240, not 480 of which the bottom 80 are a
+       page the guest never meant to show. */
+    const unsigned grows = x86_vga_guest_rows();
+    const uint32_t start = addr;
 
     for (unsigned y = 0; y < 240u; y++, dst += stride, addr += step) {
         unsigned x = 0;
 
+        if (step != pitch && grows < 480u)
+            addr = start + (y * grows / 240u) * pitch;
+
+        if (y == split)
+            for (unsigned i = 0; i < 16u; i++)
+                lut[i] = (uint8_t)x86_vga_attr16(i, cs2);
         while (x < 80u) {
             const uint8_t *pb, *c;
             uint32_t a, n;
@@ -996,7 +1049,7 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
      * a non-zero CRTC display start and a non-standard Offset render correctly.
      * At start 0 and Offset 40 it reduces to the loop above exactly.
      */
-    if (video_mode == 0x12) {
+    if (video_mode == 0x12 || x86_vga_planar16()) {
         blit_vga12(dst, stride);
         return;
     }
@@ -1105,9 +1158,69 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
 #define EGA_ROWS      200u
 #define EGA_ROWBYTES  (EGA_WIDTH / 8u)   /* 40 bytes per plane per row */
 
-/* (ega_attr_shadow / ega_dac_shadow / ega_clut_valid are declared up with the
+/* (ega_clut_valid is declared up with the
    other mode statics: x86_video_refresh_palette() invalidates the flag, and it
    runs long before this section.) */
+
+/* The sixteen colours the registers say NOW, into CLUT entries base..base+15.
+   Nonzero when any of them moved. */
+X86_UC_TEXT(ega_resolve) static int ega_resolve(unsigned base)
+{
+    const uint8_t *attr = x86_vga_attr_palette();
+    int moved = 0;
+
+    for (unsigned i = 0; i < 16; i++) {
+        const uint8_t *e = vga_dac + (attr[i] & 0x3Fu) * 3u;
+        const uint32_t c = dac_expand(e[0], e[1], e[2]);
+        if (cga_clut[base + i] != c) {
+            cga_clut[base + i] = c;
+            moved = 1;
+        }
+    }
+    return moved;
+}
+
+/*
+ * TWO PALETTES IN ONE FRAME (mode 10h only). Lemmings' level briefing waits for
+ * the retrace to end, loads one palette, counts 60 horizontal blanks and loads
+ * another: the level preview on top in one set of sixteen colours, the text
+ * below in the other. One palette a frame showed whichever was loaded last.
+ *
+ * Noted at each DAC index write, by how many lines of guest time have passed
+ * since 0x3DA last read "in retrace": near zero is the top load, 16 or more is
+ * the second. Three frames of the pair in a row arm it; eight painted frames
+ * without one drop it. While armed, entries 0-15 are the top palette and 16-31
+ * the bottom one, so the on-screen keyboard's fixed colours are the bottom's.
+ */
+X86_UC_BSS(ega_split) static uint8_t  ega_split_hits, ega_split_age, ega_split_low;
+X86_UC_BSS(ega_split) static uint16_t ega_split_line;
+
+X86_UC_TEXT(ega_split_note) static void ega_split_note(void)
+{
+    const uint32_t line = x86_vga_lines_since_retrace();
+
+    if (!vga_dac || !cga_clut)
+        return;
+    if (line < 16u) {
+        if (ega_split_low && ega_split_hits >= 3u && ega_resolve(16))
+            cga_clut_dirty = 1;         /* what the bottom was left showing */
+        ega_split_low = 0;
+    } else if (line < 340u && !ega_split_low) {
+        ega_split_low = 1;
+        ega_split_line = (uint16_t)line;
+        ega_split_age = 0;
+        if (ega_split_hits < 3u)
+            ega_split_hits++;
+        else if (ega_resolve(0))
+            cga_clut_dirty = 1;
+    }
+}
+
+/* The guest line the second palette starts at, 0 = no split. */
+static unsigned ega_split_row(void)
+{
+    return video_mode == 0x10 && ega_split_hits >= 3u ? ega_split_line : 0u;
+}
 
 /*
  * Pixel value -> Attribute Controller palette register -> DAC entry -> RGB.
@@ -1122,22 +1235,17 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
  */
 X86_UC_TEXT(ega_sync_palette) static void ega_sync_palette(void)
 {
-    const uint8_t *attr = x86_vga_attr_palette();
-
     if (!cga_clut || !vga_dac)
         return;
-    if (ega_clut_valid
-        && memcmp(ega_attr_shadow, attr, sizeof ega_attr_shadow) == 0
-        && memcmp(ega_dac_shadow, vga_dac, sizeof ega_dac_shadow) == 0)
+    if (ega_split_row())
+        return;                         /* both halves are kept by the note */
+    /* Compared on the sixteen colours themselves, not on shadows of the
+       registers: the shadow of the DAC covered entries 0-15 only, which is all
+       an identity palette reads, and mode 10h's palette (14h, 38h-3Fh) reads
+       past it -- a fade of those entries would never have reached the panel. */
+    const int same = !ega_resolve(0) && ega_clut_valid;
+    if (same)
         return;
-
-    memcpy(ega_attr_shadow, attr, sizeof ega_attr_shadow);
-    memcpy(ega_dac_shadow, vga_dac, sizeof ega_dac_shadow);
-
-    for (unsigned i = 0; i < 16; i++) {
-        const uint8_t *e = vga_dac + (attr[i] & 0x3Fu) * 3u;
-        cga_clut[i] = dac_expand(e[0], e[1], e[2]);
-    }
     /* 16-31 are the FIXED CGA colours, not a mirror of 0-15: a 4-bit pixel
        never reaches them, so they are free to be what host UI drawn over the
        picture needs -- the on-screen keyboard's blue caps and yellow cursor
@@ -1160,7 +1268,11 @@ X86_UC_TEXT(ega_sync_palette) static void ega_sync_palette(void)
  * into four pixel bytes, and four planes are four ORs per four pixels. Both
  * the table and the loop live in ITCM, beside the planar store path.
  */
+/* A diagnostic build that needs ITCM room (the trace sampler: scripts/
+   trace_diff.py) takes this one out with EXTRA_CFLAGS=-DEGA16_HOT= . */
+#ifndef EGA16_HOT
 #define EGA16_HOT __attribute__((section(".itcram_hot.ega16")))
+#endif
 __attribute__((section(".itcram_hot.ega16tab"), aligned(4)))
 static const uint32_t ega_nib[16] = {
     /* byte k of entry n = bit (3 - k) of n: bit 3 is the leftmost pixel */
@@ -1212,23 +1324,35 @@ static void blit_ega16_wide(uint8_t *dst, uint32_t stride)
     uint8_t *const *ptab = x86_vga_ega_ptab();
     const unsigned pitch = x86_vga_row_pitch();
     const unsigned pan   = x86_vga_pel_panning();
-    unsigned addr = x86_vga_crtc_start();
+    const unsigned start = x86_vga_crtc_start();
+    /* Mode 10h: the guest's rows (350, or what its CRTC says) squashed onto
+       all 240 of the panel by dropping rows, as the tall Mode X picture is. */
+    const unsigned rows  = video_mode == 0x10 ? 240u : EGA_ROWS;
+    const unsigned grows = video_mode == 0x10 ? x86_vga_guest_rows() : EGA_ROWS;
 
+    if (ega_split_hits && ++ega_split_age > 8u) {
+        ega_split_hits = ega_split_low = 0;
+        ega_clut_valid = 0;
+    }
     ega_sync_palette();
-    x86_vga_ega_frame(addr, pitch, EGA_ROWS);
+    const unsigned split = ega_split_row();
+    x86_vga_ega_frame(start, pitch, grows);
     if (!ptab) {
-        for (unsigned y = 0; y < EGA_ROWS; y++)
+        for (unsigned y = 0; y < rows; y++)
             memset(dst + y * stride, 0, EGA_WIDTH);
         return;
     }
-    for (unsigned y = 0; y < EGA_ROWS; y++, dst += stride, addr = (addr + pitch) & 0xFFFFu) {
+    for (unsigned y = 0; y < rows; y++, dst += stride) {
         uint32_t line[(2u * EGA_WIDTH + 8u) / 4u];
         const uint8_t *l;
+        const unsigned addr = (start + (grows > rows ? y * grows / rows : y)
+                                       * pitch) & 0xFFFFu;
 
         ega16_row(line, addr, EGA_WIDE_ROWBYTES + 1u, ptab);
         l = (const uint8_t *)line + pan;
+        const uint8_t hi = split && y * grows / rows >= split ? 16u : 0u;
         for (unsigned x = 0; x < EGA_WIDTH; x++, l += 2)
-            dst[x] = l[0] ? l[0] : l[1];
+            dst[x] = (uint8_t)((l[0] ? l[0] : l[1]) + hi);
     }
 }
 
@@ -1922,6 +2046,8 @@ void x86_video_policy_tick(void)
     (void)ega_card_extend();
 }
 
+static uint8_t mode_keep;          /* x86_video_set_mode_ex(): AL bit 7 */
+
 static int mode_select(uint8_t mode)
 {
     const x86_vmode *d = vmode_find(mode);
@@ -1929,14 +2055,41 @@ static int mode_select(uint8_t mode)
         x86_video_log_event(5, mode, video_mode);   /* refused; old mode stays */
         return 0;
     }
-    if (d == cur_desc && mode == video_mode)
+    /* ...except a 256-colour mode, which is set again IN FULL: the registers
+       are what a title left them, and a BIOS mode set promises its own. After
+       Pinball Fantasies' hand-built 640x480x16 menu its table program sets
+       13h, which was already "up": the card stayed planar at 640 and the table
+       came out black with only the ball on it (console, 2026-11-24). */
+    if (d == cur_desc && mode == video_mode && d->kind != VM_VGA8)
         return 1;
+    /* BIT 7 OF AL: "do not clear the display". Between two 16-colour planar
+       modes that is the same card with the same contents at another pitch --
+       so nothing is disarmed, released or re-placed, which is what clears it.
+       Lemmings loads its skill panel into video memory and then sets 8Dh for
+       the level (and 90h for the menu): cleared, the panel's icons were black
+       (console, 2026-11-24). */
+    if (mode_keep && d->kind == VM_EGA4 && cur_desc->kind == VM_EGA4
+        && x86_vga_planar_active()) {
+        x86_video_log_event(1, d->cols, mode);
+        cur_desc = d;
+        video_mode = mode;
+        x86_vga_crtc_preset(mode);
+        x86_video_refresh_palette();
+        return 1;
+    }
     /* 0Dh <-> 0Eh is the same card at another pitch: arming is idempotent,
        so drop it first or the new mode inherits the old one's planes. */
     if (d->kind == VM_EGA4 && cur_desc->kind == VM_EGA4)
         x86_vga_planar_arm(0);
 
     planar_storage_follow(d->kind);
+    if (mode == 0x12 && !x86_vga_modey_flat) {
+        /* The claim did not fund the flat card after all: refuse, with the
+           storage back where the mode we are staying in wants it. */
+        planar_storage_follow(cur_desc->kind);
+        x86_video_log_event(5, mode, video_mode);
+        return 0;
+    }
     /* Disarm FIRST, unconditionally: leaving Mode Y armed into a text mode set
        would put every 0xB8000-adjacent store through the adapter. Then arm 0Dh
        -- and if the adapter cannot take it even now, refuse rather than adopt a
@@ -1990,6 +2143,20 @@ static void dac_load_ega200(void)
     }
 }
 
+/* Mode 10h's DAC: the 64 colours of an EGA on its own monitor -- bits 0-2 are
+   blue, green, red at two thirds, bits 3-5 the same at one third. */
+static void dac_load_ega64(void)
+{
+    if (!vga_dac)
+        return;
+    for (unsigned i = 0; i < 64; i++) {
+        uint8_t *e = vga_dac + i * 3u;
+        e[0] = (uint8_t)(((i >> 2) & 1u) * 0x2Au + ((i >> 5) & 1u) * 0x15u);
+        e[1] = (uint8_t)(((i >> 1) & 1u) * 0x2Au + ((i >> 4) & 1u) * 0x15u);
+        e[2] = (uint8_t)((i & 1u) * 0x2Au + ((i >> 3) & 1u) * 0x15u);
+    }
+}
+
 /*
  * INT 10h AH=00. The mode set half: adopt the mode AND clear the display, which
  * is what the call promises and what mode_select() deliberately does not do.
@@ -2006,8 +2173,16 @@ void x86_video_set_mode(uint8_t mode)
     x86_video_log_event(6, mode, video_mode);
     if (!mode_select(mode))
         return;
-    if (cur_desc->kind == VM_EGA4 || mode == 0x12)
+    if (mode == 0x10)
+        dac_load_ega64();
+    else if (cur_desc->kind == VM_EGA4 || mode == 0x12)
         dac_load_ega200();              /* the BIOS reloads it; see above */
+    if (mode_keep) {
+        /* The palette and the registers are set as usual; the memory is not
+           touched. Only the planar-to-planar case above really keeps it. */
+        x86_video_refresh_palette();
+        return;
+    }
     if (mode == 0x12)
         x86_vga_modey_clear();          /* the whole card, not just page 0 */
     cur_row = cur_col = 0;
@@ -2130,12 +2305,73 @@ uint16_t x86_video_read_cell(void)
  * an open defect). Ours are three C functions over one cursor, so covering
  * them costs nothing but doing it.
  */
-static void gfx_putchar(uint8_t ch, uint8_t colour, unsigned col, unsigned row)
+/*
+ * EGA 0Dh text. A glyph goes into the PLANES, through the card's own write
+ * path, as the EGA BIOS does it: write mode 0, no set/reset, bit mask FFh,
+ * the cell cleared in all four planes, then the glyph's bits stored with the
+ * map mask = the colour. Every register touched is put back, so the guest's
+ * next store sees the card as it left it.
+ *
+ * gfx_putchar() wrote these into the CGA buffer, which 0Dh does not show:
+ * Rockford, which took CGA mode 4 until INT 10h AH=1Bh started answering VGA
+ * (ff85aae), now takes 0Dh, and its "Do you have a joystick? Press Y or N"
+ * became an empty frame (2026-12-14). Page 0 only, like the rest of the
+ * character path (x86_bios.c, AH=05h).
+ */
+static uint8_t ega_idx_rd(unsigned port, unsigned i)
+{
+    x86_port_write(port, i, 1);
+    return (uint8_t)x86_port_read(port + 1u, 1);
+}
+X86_UC_TEXT(ega_putchar) static void ega_putchar(const unsigned char *g,
+                                                 uint8_t colour, unsigned col,
+                                                 unsigned row)
+{
+    const uint8_t seq_i = (uint8_t)x86_port_read(0x3C4, 1);
+    const uint8_t gc_i  = (uint8_t)x86_port_read(0x3CE, 1);
+    const uint8_t mask  = ega_idx_rd(0x3C4, 2);
+    uint8_t gc[9];
+    unsigned fg = colour & 0x0Fu;
+
+    for (unsigned i = 0; i < 9; i++)
+        gc[i] = ega_idx_rd(0x3CE, i);
+    if (!fg)
+        fg = 15;                    /* colour 0 means visible: see above */
+    x86_port_write(0x3CE, 0x0001, 2);   /* set/reset enable off  */
+    x86_port_write(0x3CE, 0x0003, 2);   /* replace, no rotate    */
+    x86_port_write(0x3CE, 0x0005, 2);   /* write mode 0          */
+    x86_port_write(0x3CE, 0xFF08, 2);   /* bit mask: all eight   */
+    for (unsigned pass = 0; pass < 2; pass++) {
+        x86_port_write(0x3C4, 0x0002u | ((pass ? fg : 0x0Fu) << 8), 2);
+        for (unsigned line = 0; line < CELL_H; line++) {
+            unsigned bits = pass ? g[line] : 0, b = 0;
+            for (unsigned p = 0; p < 8; p++)
+                if (bits & (1u << p))
+                    b |= 0x80u >> p;
+            x86_vga_planar_store((row * CELL_H + line) * EGA_ROWBYTES + col, b, 1);
+        }
+    }
+    x86_port_write(0x3C4, 0x0002u | (mask << 8), 2);
+    for (unsigned i = 0; i < 9; i++)
+        x86_port_write(0x3CE, i | ((unsigned)gc[i] << 8), 2);
+    x86_port_write(0x3C4, seq_i, 1);
+    x86_port_write(0x3CE, gc_i, 1);
+}
+
+X86_UC_TEXT(gfx_putchar) static void gfx_putchar(uint8_t ch, uint8_t colour,
+                                                 unsigned col, unsigned row)
 {
     const unsigned char *g = x86_font8x8()[ch];
     unsigned wide = (cur_desc->kind == VM_CGA2);
 
-    if (row >= TEXT_ROWS || col >= cur_desc->cols || !cga_storage_ok())
+    if (row >= TEXT_ROWS || col >= cur_desc->cols)
+        return;
+    if (cur_desc->kind == VM_EGA4) {
+        if (x86_vga_ega_planes())
+            ega_putchar(g, colour, col, row);
+        return;
+    }
+    if (!cga_storage_ok())
         return;
 
     if (wide) {
@@ -2177,7 +2413,7 @@ static void gfx_putchar(uint8_t ch, uint8_t colour, unsigned col, unsigned row)
 /* Scroll a graphics screen: a text "row" is EIGHT SCANLINES of pixels here, not
    160 bytes of cells. Both banks move, so this walks scanlines rather than
    memmoving the buffer. */
-static void gfx_scroll(uint8_t lines)
+X86_UC_TEXT(gfx_scroll) static void gfx_scroll(uint8_t lines)
 {
     unsigned shift = lines * CELL_H;
 
@@ -2325,6 +2561,16 @@ void x86_video_putpixel(uint16_t x, uint16_t y, uint8_t colour)
     unsigned shift = 6 - 2 * (x & 3);
     cga_vram[off] = (uint8_t)((cga_vram[off] & ~(3u << shift))
                               | ((colour & 3u) << shift));
+}
+
+/* INT 10h AH=0Dh in mode 4/5: the 2-bit pixel at x, y. */
+uint8_t x86_video_getpixel(uint16_t x, uint16_t y)
+{
+    if (x >= CGA_WIDTH || y >= CGA_HEIGHT || !cga_storage_ok())
+        return 0;
+    uint32_t off = ((y & 1) ? CGA_PLANE_ODD : 0) + (y >> 1) * CGA_ROW_BYTES
+                 + (x >> 2);
+    return (uint8_t)((cga_vram[off] >> (6 - 2 * (x & 3))) & 3u);
 }
 
 /* INT 10h AH=0Bh: BH=0 sets the background/border, BH=1 the palette. Both land
@@ -2550,4 +2796,12 @@ void x86_video_render(uint8_t *dst, uint32_t stride)
     X86_VPROF_BEGIN(rn);
     video_render_body(dst, stride);
     X86_VPROF_END(rn, render);
+}
+
+/* INT 10h AH=00 with AL bit 7: the mode set that does not clear. */
+void x86_video_set_mode_ex(uint8_t mode, int keep)
+{
+    mode_keep = keep ? 1u : 0u;
+    x86_video_set_mode(mode);
+    mode_keep = 0;
 }

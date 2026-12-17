@@ -18,8 +18,13 @@
 
 #include "cutils.h"
 #include "x86_cpu.h"
+#include "x86_mod.h"
 #include "x86_probe.h"
 #include "x86_xms.h"
+#include "x86_modules.h"
+
+uint8_t x86_mod_xms = 1, x86_mod_fpu = 1, x86_mod_sb = 1, x86_mod_ems = 1, x86_mod_cd = 1;
+#include "x86_cd.h"
 #include "x86_ems.h"
 #include "x86_mouse.h"
 #include "font8x8.h"
@@ -37,6 +42,81 @@
 void x86_set_ax(uint16_t v) { GR(0) = (GR(0) & 0xFFFF0000u) | v; }
 void x86_set_bx(uint16_t v) { GR(3) = (GR(3) & 0xFFFF0000u) | v; }
 void x86_set_cx(uint16_t v) { GR(1) = (GR(1) & 0xFFFF0000u) | v; }
+
+/*
+ * `[dos] mscdex = true` (X86_SET_MSCDEX): MSCDEX is "there", with one drive,
+ * D:, and no disc behind it -- the CD module (x86_cd.c) is not loaded, so it
+ * costs the title none of its memory. Pinball Mania asks AX=1500h and nothing
+ * else; the Pinball Fantasies Deluxe menu around it also sends device
+ * requests (AX=1510h) and REPEATS one that comes back with the error bit, so
+ * every request is "done", with nothing filled in, except a READ, which is
+ * "drive not ready". Cold: in RAM_UC.
+ */
+#define MSCDEX_STUB_LETTER 3u                       /* D: */
+X86_UC_BSS(x86_mscdex_stub_on) uint8_t x86_mscdex_stub_on;   /* set from the .cfg (src/main.c) */
+X86_UC_TEXT(mscdex_stub) static int mscdex_stub(void)
+{
+    const uint8_t al = (uint8_t)GR(0);
+    const uint16_t cx = (uint16_t)GR(1);
+    const uint32_t es_bx = cpu_state_ptr->segs[0].base + (uint16_t)GR(3);
+
+    switch (al) {
+    case 0x00:                                      /* installed: one drive, D: */
+        x86_set_bx(1);
+        x86_set_cx(MSCDEX_STUB_LETTER);
+        break;
+    case 0x0B:                                      /* is CX a CD drive? */
+        x86_set_ax(cx == MSCDEX_STUB_LETTER ? 0x5AD8u : 0u);
+        x86_set_bx(0xADADu);
+        break;
+    case 0x0C:                                      /* version 2.21 */
+        x86_set_bx(0x0215u);
+        break;
+    case 0x0D: {                                    /* drive letters */
+        const uint8_t d = MSCDEX_STUB_LETTER;
+        x86_guest_copy_in(es_bx, &d, 1);
+        break;
+    }
+    case 0x10: {                                    /* device request */
+        uint8_t h[0x14];
+        memset(h, 0, sizeof(h));
+        x86_guest_copy_out(h, es_bx, sizeof(h));
+        const uint8_t cmd = h[2];
+        const uint16_t st = cx != MSCDEX_STUB_LETTER ? 0x810Fu        /* invalid drive */
+                          : (cmd == 128u || cmd == 130u) ? 0x8102u   /* READ: not ready */
+                          : 0x0100u;                                 /* done */
+        /* IOCTL input: the disc has ONE track. "Tracks 0 to 0" is not an
+           empty disc to the Deluxe menu: it counts the table down from 0, and
+           255 eight-byte entries went over its own data, its stack and the
+           next MCB -- every later EXEC and AH=48h then failed with error 8
+           (console, 2026-12-08). Track 1 at 00:02:00, data; lead-out at 04:00:00. */
+        if (st == 0x0100u && cmd == 3u) {
+            const uint32_t xfer = ((uint32_t)(h[0x10] | (h[0x11] << 8)) << 4)
+                                + (uint16_t)(h[0x0E] | (h[0x0F] << 8));
+            uint8_t cb[8];
+            memset(cb, 0, sizeof(cb));
+            x86_guest_copy_out(cb, xfer, 1);
+            if (cb[0] == 10u) {                     /* audio disk info */
+                cb[1] = 1; cb[2] = 1;
+                cb[5] = 4;                          /* lead-out: frame cb[3], s cb[4], min cb[5] */
+                x86_guest_copy_in(xfer, cb, 7);
+            } else if (cb[0] == 11u) {              /* audio track info */
+                cb[3] = 2;                          /* 00:02:00: frame cb[2], s cb[3], min cb[4] */
+                cb[6] = 0x40;                       /* data track */
+                x86_guest_copy_in(xfer + 2u, cb + 2, 5);
+            }
+        }
+        const uint8_t s2[2] = { (uint8_t)st, (uint8_t)(st >> 8) };
+        x86_guest_copy_in(es_bx + 3u, s2, 2);
+        break;
+    }
+    default:                                        /* everything else: no such drive */
+        x86_set_ax(0x000Fu);
+        x86_hle_set_cf(1);
+        break;
+    }
+    return 1;
+}
 void x86_set_dx(uint16_t v) { GR(2) = (GR(2) & 0xFFFF0000u) | v; }
 void x86_set_al(uint8_t v)  { GR(0) = (GR(0) & 0xFFFFFF00u) | v; }
 void x86_set_ah(uint8_t v)  { GR(0) = (GR(0) & 0xFFFF00FFu) | ((uint32_t)v << 8); }
@@ -143,6 +223,7 @@ _Static_assert(X86_EMS_HDR_LIN + 0x12u <= X86_EMS_ENTRY_LIN,
    rather than asking, so they have to exist as memory. */
 #define BIOS_ROM_LIN  0xFF000u
 #define BIOS_FONT_LIN 0xFF000u   /* F000:F000 -- the 8x8 glyphs live here */
+#define BIOS_CGA_FONT_OFF 0xA6Eu     /* F000:FA6E, the CGA 8x8 font (lower 128) */
 #define BIOS_DATE_OFF 0xFF5u         /* F000:FFF5, "MM/DD/YY" */
 #define BIOS_MODEL_OFF 0xFFEu        /* F000:FFFE, model byte */
 
@@ -170,10 +251,48 @@ _Static_assert(X86_EMS_HDR_LIN + 0x12u <= X86_EMS_ENTRY_LIN,
  */
 #define MOUSE_SEL_EV    0xFAu
 #define MOUSE_SEL_DONE  0xF9u
+#define MOUSE_SEL_PMEV  0xF8u
+#define MOUSE_SEL_PMDONE 0xF7u
 #define MOUSE_VEC       0x74u
 #define MOUSE_PTR_OFF   0x0070u
 #define MOUSE_STUB_OFF  0x0074u
+/* INT 08h's end of interrupt, AFTER the user tick: 0F 0B F6 / IRET at
+   0060:00E0. See hle_user_tick(). */
+#define TICK_EOI_SEL    0xF6u
+#define TICK_EOI_OFF    0x00E0u
+/* INT 21h console input through a hooked INT 16h: x86_hle_con_int16(). */
+#define CON16_GETC_SEL  0xF5u
+#define CON16_STAT_SEL  0xF4u
+#define CON16_GETC_OFF  0x0090u
+#define CON16_STAT_OFF  0x0094u
 static uint16_t ms_mask, ms_pend;
+
+/*
+ * A HANDLER IN PROTECTED MODE (Dark Forces).
+ *
+ * A DOS/4GW program calls INT 33h AX=000Ch from protected mode and DOS/4GW
+ * reflects it to us UNTRANSLATED: ES is the program's code SELECTOR (0150h)
+ * and EDX a 32-bit offset (0089C6B8h) -- measured on the console. Called as a
+ * real-mode far pointer that ran 14 KB of DOS/4GW data and died: every click.
+ * A driver that lives with an extender calls such a handler in protected
+ * mode, and so do we, through a stub in the BIOS page entered as if by an
+ * interrupt (EFLAGS, CS, EIP pushed; IF cleared), in the handler's own 32-bit
+ * code segment:
+ *
+ *   F000:F820  pushad / push ds / push es
+ *              0F 0B F8   MOUSE_SEL_PMEV: AX..DI = the event, DS = ES = SS
+ *              call far [abs32 -> F840]     the handler, sel:off32 at +20h
+ *              pop es / pop ds / popad
+ *              0F 0B F7   MOUSE_SEL_PMDONE: the next event may go
+ *              iretd
+ *
+ * "From protected mode" is EDX above 0FFFFh once the guest has taken a
+ * protected-mode interrupt: a real-mode offset is 16-bit, and the second test
+ * keeps a 16-bit program with junk in EDX's top half on the old path.
+ */
+#define PMS_LIN 0xFF820u
+static uint8_t  ms_pm;
+static uint16_t ms_pm_sel;
 X86_UC_BSS(ms_raised) volatile uint32_t x86_mouse_ev_raised;   /* INT 74h raised */
 X86_UC_BSS(ms_done) volatile uint32_t x86_mouse_ev_done;       /* handler returned */
 static uint8_t  ms_busy, ms_last_b;
@@ -181,8 +300,25 @@ static uint16_t ms_last_x, ms_last_y;
 _Static_assert(MOUSE_STUB_OFF + 18u <= X86_XMS_ENTRY_OFF,
                "the mouse event stub must end before the XMS entry");
 
-static void mouse_handler_call(uint16_t ax)
+X86_UC_TEXT(mouse_handler_call) static void mouse_handler_call(uint16_t ax)
 {
+    if (ax == 0x0014u && !(cpu_state_ptr->regs[2] > 0xFFFFu && x86_pmode_gates)) {
+        /* EXCHANGE handlers (real mode): install CX, ES:DX as AX=000Ch does,
+           and hand back the old ones in the same registers -- a program
+           restores them on exit, so a garbage answer would install garbage. */
+        uint8_t *op = (uint8_t *)x86_guest_ptr(((uint32_t)STUB_SEG << 4) + MOUSE_PTR_OFF, 4);
+        uint16_t o_mask = ms_pm ? 0u : ms_mask, o_off = 0, o_seg = 0;
+        if (o_mask && op) {
+            o_off = (uint16_t)(op[0] | (op[1] << 8));
+            o_seg = (uint16_t)(op[2] | (op[3] << 8));
+        }
+        mouse_handler_call(0x000Cu);
+        x86_set_cx(o_mask);
+        x86_set_dx(o_off);
+        cpu_state_ptr->segs[0].sel  = o_seg;
+        cpu_state_ptr->segs[0].base = (uint32_t)o_seg << 4;
+        return;
+    }
     if (ax == 0x0000u || ax == 0x0021u) {       /* a reset drops the handler */
         ms_mask = 0;
         ms_busy = 0;
@@ -195,12 +331,77 @@ static void mouse_handler_call(uint16_t ax)
     uint16_t off = (uint16_t)cpu_state_ptr->regs[2], seg = cpu_state_ptr->segs[0].sel;
     ms_mask = (off | seg) ? (uint16_t)cpu_state_ptr->regs[1] : 0u;
     ms_busy = 0;
+    ms_pm = (cpu_state_ptr->regs[2] > 0xFFFFu) && x86_pmode_gates != 0;
+    if (ms_pm) {
+        uint8_t ptr[6] = { (uint8_t)cpu_state_ptr->regs[2], (uint8_t)(cpu_state_ptr->regs[2] >> 8),
+                           (uint8_t)(cpu_state_ptr->regs[2] >> 16), (uint8_t)(cpu_state_ptr->regs[2] >> 24),
+                           (uint8_t)seg, (uint8_t)(seg >> 8) };
+        x86_guest_copy_in(PMS_LIN + 0x20u, ptr, sizeof(ptr));
+        ms_pm_sel = seg;
+        return;
+    }
     if (!p || !ivt)
         return;
     p[0] = (uint8_t)off; p[1] = (uint8_t)(off >> 8);
     p[2] = (uint8_t)seg; p[3] = (uint8_t)(seg >> 8);
     ivt[0] = (uint8_t)MOUSE_STUB_OFF; ivt[1] = 0;
     ivt[2] = (uint8_t)STUB_SEG; ivt[3] = (uint8_t)(STUB_SEG >> 8);
+}
+
+/* Enter the stub as an interrupt would: only in protected mode, IF set, a
+   32-bit stack and code segment, and not inside a REP batch. 1 if entered. */
+X86_UC_TEXT(mouse_pm_enter) static int mouse_pm_enter(void)
+{
+    static const uint8_t stub[0x20] = {
+        0x60, 0x1E, 0x06, 0x0F, 0x0B, MOUSE_SEL_PMEV,
+        0xFF, 0x1D, 0, 0, 0, 0,                 /* call far [abs32], filled in */
+        0x07, 0x1F, 0x61, 0x0F, 0x0B, MOUSE_SEL_PMDONE, 0xCF,
+    };
+    X86CPUState *c = cpu_state_ptr;
+    uint8_t fr[12], st[0x20];
+    uint16_t sel = ms_pm_sel;
+    X86CPUSeg cs = c->segs[X86_CPU_SEG_CS];
+    uint32_t cpl = c->cpl, eip = c->eip, esp = c->regs[4];
+    if (!(c->cr0 & 1u) || !(c->eflags & (1u << 9)) || c->rep_active
+        || !(c->segs[X86_CPU_SEG_SS].flags & X86_DESC_D_FLAG))
+        return 0;
+    if (x86_pmode_load_seg(c, X86_CPU_SEG_CS, sel) != 0
+        || !(c->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
+        goto undo;
+    uint32_t base = c->segs[X86_CPU_SEG_CS].base, ptr = PMS_LIN + 0x20u - base;
+    memcpy(st, stub, sizeof(st));
+    memcpy(st + 8, &ptr, 4);
+    memcpy(fr, &eip, 4);
+    uint32_t v = cs.sel & 0xFFFFu; memcpy(fr + 4, &v, 4);
+    memcpy(fr + 8, &c->eflags, 4);
+    if (x86_guest_copy_in(PMS_LIN, st, sizeof(st)) != sizeof(st)
+        || x86_guest_copy_in(c->segs[X86_CPU_SEG_SS].base + esp - 12u, fr, 12) != 12)
+        goto undo;
+    c->regs[4] = esp - 12u;
+    c->eip = PMS_LIN - base;
+    c->eflags &= ~((1u << 9) | (1u << 8));         /* IF, TF: as at IRQ 12 */
+    x86_pmode_sync_mode(c);
+    return 1;
+undo:
+    c->segs[X86_CPU_SEG_CS] = cs;
+    c->cpl = cpl;
+    x86_pmode_sync_mode(c);
+    ms_pm = 0;                         /* the handler cannot be reached */
+    return 0;
+}
+
+/* Inside the stub: the driver's registers, as AX=0003h would give them. */
+static void mouse_pm_regs(void)
+{
+    X86CPUState *c = cpu_state_ptr;
+    uint32_t ds = c->segs[X86_CPU_SEG_SS].sel & 0xFFFFu;
+    c->regs[0] = ms_pend;
+    c->regs[3] = ms_last_b;
+    c->regs[1] = ms_last_x;
+    c->regs[2] = ms_last_y;
+    c->regs[6] = c->regs[7] = 0;
+    x86_pmode_load_seg(c, X86_CPU_SEG_DS, ds);
+    x86_pmode_load_seg(c, X86_CPU_SEG_ES, ds);
 }
 
 /* Once per frame, after input: raise INT 74h if the pointer moved or a button
@@ -225,11 +426,16 @@ void x86_mouse_events(void)
     ev &= ms_mask;
     if (!ev || cpu_state_ptr->hard_int_pending)
         return;              /* nothing wanted yet, or the slot is taken */
+    if (ms_pm) {
+        if (!mouse_pm_enter())
+            return;          /* not now: the event is re-read next frame */
+    }
     ms_last_x = x; ms_last_y = y; ms_last_b = (uint8_t)b;
     ms_pend = ev;
     ms_busy = 1;
     x86_mouse_ev_raised++;
-    cpu_state_ptr->hard_int_pending = MOUSE_VEC;
+    if (!ms_pm)
+        cpu_state_ptr->hard_int_pending = MOUSE_VEC;
     x86_pit_counter_forced(1);
 }
 
@@ -249,6 +455,10 @@ X86_UC_TEXT(x86_hle_install) int x86_hle_install(const uint8_t *vectors, unsigne
        the guest executes its own zeroed memory. A stray INT should be a no-op,
        not a wander. */
     stubs[IRET_OFF] = 0xCF;
+    stubs[TICK_EOI_OFF + 0] = 0x0F;
+    stubs[TICK_EOI_OFF + 1] = 0x0B;
+    stubs[TICK_EOI_OFF + 2] = TICK_EOI_SEL;
+    stubs[TICK_EOI_OFF + 3] = 0xCF;
     for (unsigned v = 0; v < 256; v++) {
         ivt[v * 4 + 0] = (uint8_t)IRET_OFF;
         ivt[v * 4 + 1] = (uint8_t)(IRET_OFF >> 8);
@@ -270,6 +480,18 @@ X86_UC_TEXT(x86_hle_install) int x86_hle_install(const uint8_t *vectors, unsigne
         ivt[v * 4 + 2] = (uint8_t)STUB_SEG;
         ivt[v * 4 + 3] = (uint8_t)(STUB_SEG >> 8);
     }
+
+    /* INT 1Fh and INT 43h are not handlers but POINTERS TO FONTS: the upper
+       128 glyphs of the 8x8 graphics font, and the whole graphics font. A
+       program that draws text itself reads its glyphs through them, so the
+       default IRET stub above handed it 0060:00FC -- the stub's CF and the
+       zeros after it -- and every letter came out blank. Both point into the
+       BIOS page (x86_bios_rom_install): 43h at the CGA font's fixed F000:FA6E,
+       1Fh at the second half of the F000:F000 copy. */
+    ivt[0x1F * 4 + 0] = 0x00; ivt[0x1F * 4 + 1] = 0xF4;     /* F000:F400 */
+    ivt[0x1F * 4 + 2] = 0x00; ivt[0x1F * 4 + 3] = 0xF0;
+    ivt[0x43 * 4 + 0] = 0x6E; ivt[0x43 * 4 + 1] = 0xFA;     /* F000:FA6E */
+    ivt[0x43 * 4 + 2] = 0x00; ivt[0x43 * 4 + 3] = 0xF0;
 
     /* NO MOUSE MEANS NO DRIVER IN THE VECTOR. With `mouse` off the INT 33h
        stub returned with the registers untouched, but the vector still
@@ -305,6 +527,14 @@ X86_UC_TEXT(x86_hle_install) int x86_hle_install(const uint8_t *vectors, unsigne
             0x07, 0x1F, 0x61, 0xCF                  /* pop es, ds, popa, iret */
         };
         memcpy(stubs + MOUSE_STUB_OFF, ms, sizeof(ms));
+    }
+    {
+        static const uint8_t con[14] = {
+            0x0F, 0x0B, CON16_GETC_SEL, 0xCF,       /* 0090: key -> AL, IRET */
+            0xB0, 0xFF, 0x75, 0x02, 0xB0, 0x00,     /* 0094: AL = ZF ? 0 : FFh */
+            0x0F, 0x0B, CON16_STAT_SEL, 0xCF
+        };
+        memcpy(stubs + CON16_GETC_OFF, con, sizeof(con));
         ms_mask = 0;
         ms_busy = 0;
     }
@@ -334,9 +564,27 @@ int x86_bios_rom_install(void)
        the glyphs are. INT 10h AH=11h AL=30h hands
        a program a pointer to it, and a program that asks then READS through
        that pointer -- so it has to be real memory with the real glyphs, not a
-       plausible-looking address. 2 KB of the page we already map. */
-    memcpy(rom, font8x8_basic, 128 * 8);
-    memset(rom + 128 * 8, 0, 128 * 8);
+       plausible-looking address. 2 KB of the page we already map.
+       And the first 128 again at F000:FA6E, the CGA font's FIXED address in
+       every PC BIOS: Pinball Fantasies reads its menu text from there with no
+       call at all ("F1 - PARTYLAND", the hi-score lists), and the 0xFF filler
+       drew every letter as a solid block -- the empty black bars.
+       A BIOS font has the leftmost pixel in bit 7; font8x8.h has it in bit 0
+       (the OSK's order), so each row is bit-reversed on the way in. */
+    for (unsigned i = 0; i < 256u * 8u; i++) {
+        const uint8_t b = (uint8_t)(__builtin_arm_rbit(font8x8_basic[i >> 3][i & 7u]) >> 24);
+        rom[i] = b;
+        if (i < 128u * 8u)
+            rom[BIOS_CGA_FONT_OFF + i] = b;
+    }
+
+    /* INT 10h AH=1Bh's static functionality table, at F000:FF00 (free: the
+       fonts end at FE6E, the PM mouse stub is F820). Modes 00-07, 0D-0F,
+       10-13; 200/350/400 lines; 8 char blocks, 2 active. */
+    static const uint8_t vga_static[16] = {
+        0xFF, 0xE0, 0x0F, 0, 0, 0, 0, 0x07, 0x08, 0x02, 0xFF, 0x0E, 0, 0, 0, 0
+    };
+    memcpy(rom + 0xF00, vga_static, sizeof(vga_static));
 
     memcpy(rom + BIOS_DATE_OFF, "01/01/90", 8);
     rom[BIOS_MODEL_OFF] = 0xFC;      /* AT-class machine */
@@ -379,6 +627,118 @@ static void hle_retry(void)
     cpu_state_ptr->eflags |= 0x200u;
 }
 
+/*
+ * INT 1Ch, THE USER TIMER TICK. The BIOS INT 08h handler ends with `INT 1Ch`,
+ * and that vector exists for one purpose: a program hooks it to be called
+ * 18.2 times a second without taking IRQ 0 over. Livingstone Supongo (Opera
+ * Soft, 1987) counts its frames there -- `cmp byte [7FB2],3 / jb $-5` with the
+ * hook doing the INC -- and sat on its first screen for good, because this stub
+ * returned without making the call (console, 2026-12-04).
+ *
+ * Made the way the BIOS makes it: FLAGS, CS, IP pushed and control passed to
+ * the vector, the return address being the TICK_EOI_OFF stub, which sends the
+ * BIOS's end of interrupt and IRETs -- the AT BIOS's order, so the user tick
+ * runs with IRQ 0 in service. Returns 1 when the call was made. Nothing is done
+ * while the vector is still ours -- the bare IRET -- or in protected mode,
+ * where the IVT is not what an interrupt goes through.
+ */
+static int hle_user_tick(void)
+{
+    X86CPUState *c = cpu_state_ptr;
+    const uint8_t *iv = (const uint8_t *)x86_guest_ptr(0x1Cu * 4u, 4);
+    uint32_t off, seg, sp, i;
+    uint16_t w[3], *fl;
+
+    if (!iv || (c->cr0 & 1u))
+        return 0;
+    off = (uint32_t)iv[0] | ((uint32_t)iv[1] << 8);
+    seg = (uint32_t)iv[2] | ((uint32_t)iv[3] << 8);
+    if (seg == STUB_SEG && off == IRET_OFF)
+        return 0;
+    fl = guest_flags_on_stack();
+    w[0] = (uint16_t)TICK_EOI_OFF;                        /* EOI, then IRET */
+    w[1] = (uint16_t)c->segs[X86_CPU_SEG_CS].sel;
+    w[2] = (uint16_t)((fl ? *fl : 0x0002u) & ~0x0300u);   /* IF, TF off: as inside INT 08h */
+    sp = c->regs[4] & 0xFFFFu;
+    for (i = 3; i-- > 0u; ) {
+        uint8_t *p;
+        sp = (sp - 2u) & 0xFFFFu;
+        p = (uint8_t *)x86_guest_ptr(c->segs[2].base + sp, 2);
+        if (!p)
+            return 0;                   /* no stack to call on: SP is not moved */
+        p[0] = (uint8_t)w[i]; p[1] = (uint8_t)(w[i] >> 8);
+    }
+    c->regs[4] = (c->regs[4] & 0xFFFF0000u) | sp;
+    c->segs[X86_CPU_SEG_CS].sel = (uint16_t)seg;
+    c->segs[X86_CPU_SEG_CS].base = seg << 4;
+    c->segs[X86_CPU_SEG_CS].limit = 0xFFFF;
+    c->eip = off;
+    return 1;
+}
+
+/*
+ * DOS CONSOLE INPUT THROUGH A HOOKED INT 16h.
+ *
+ * A real DOS reads the keyboard for INT 21h AH=01/07/08/0Bh through the CON
+ * driver, and CON asks INT 16h -- whatever INT 16h is at the time. We answered
+ * from the BIOS ring directly, which is the same thing only while INT 16h is
+ * ours. California Games (Epyx, 1988) takes INT 09h over, buffers keys in its
+ * own ring, hooks INT 16h to serve that ring, and reads the player's name with
+ * the C runtime's getch() -- AH=08h. The BIOS ring never filled, and ENTER NAME
+ * swallowed every key (console, 2026-12-14).
+ *
+ * So when the vector is not ours, the service CALLS it, the way hle_user_tick()
+ * calls INT 1Ch: FLAGS, CS, IP pushed, AH = 00h (read) or 01h (status), and a
+ * return into one of two stubs here that turn the INT 16h answer into the DOS
+ * one before the stub's IRET pops the caller's own frame:
+ *
+ *   0060:0090  0F 0B F5 / IRET                    a key in AX -> AL (+ pending scan)
+ *   0060:0094  B0 FF / 75 02 / B0 00 / 0F 0B F4 / IRET   ZF -> AL = 00h / FFh
+ *
+ * Real mode only; in protected mode the IVT is not what an INT goes through.
+ */
+_Static_assert(MOUSE_STUB_OFF + 18u <= CON16_GETC_OFF,
+               "the console stubs must sit above the mouse event stub");
+_Static_assert(CON16_STAT_OFF + 10u <= X86_XMS_ENTRY_OFF,
+               "the console stubs must end before the XMS entry");
+static uint8_t con16_func;
+
+int x86_hle_con_int16(uint8_t func)
+{
+    X86CPUState *c = cpu_state_ptr;
+    const uint8_t *iv = (const uint8_t *)x86_guest_ptr(0x16u * 4u, 4);
+    uint32_t off, seg, sp, i;
+    uint16_t w[3], *fl;
+
+    if (!iv || (c->cr0 & 1u))
+        return 0;
+    off = (uint32_t)iv[0] | ((uint32_t)iv[1] << 8);
+    seg = (uint32_t)iv[2] | ((uint32_t)iv[3] << 8);
+    if (seg == STUB_SEG)
+        return 0;                       /* still ours: the BIOS ring is the answer */
+    fl = guest_flags_on_stack();
+    w[0] = (uint16_t)(func == 0x0Bu ? CON16_STAT_OFF : CON16_GETC_OFF);
+    w[1] = (uint16_t)STUB_SEG;
+    w[2] = (uint16_t)((fl ? *fl : 0x0002u) & ~0x0300u);  /* as an INT leaves them */
+    sp = c->regs[4] & 0xFFFFu;
+    for (i = 3; i-- > 0u; ) {
+        uint8_t *p;
+        sp = (sp - 2u) & 0xFFFFu;
+        p = (uint8_t *)x86_guest_ptr(c->segs[2].base + sp, 2);
+        if (!p)
+            return 0;                   /* no stack to call on: SP is not moved */
+        p[0] = (uint8_t)w[i]; p[1] = (uint8_t)(w[i] >> 8);
+    }
+    c->regs[4] = (c->regs[4] & 0xFFFF0000u) | sp;
+    con16_func = func;
+    x86_set_ah(func == 0x0Bu ? 0x01u : 0x00u);
+    c->segs[X86_CPU_SEG_CS].sel = (uint16_t)seg;
+    c->segs[X86_CPU_SEG_CS].base = seg << 4;
+    c->segs[X86_CPU_SEG_CS].limit = 0xFFFF;
+    c->eip = off;
+    return 1;
+}
+
 int x86_hle_dispatch(uint8_t vector)
 {
     /* Diagnostic: the last 32 services requested, as (vector << 8) | AH, with
@@ -403,21 +763,49 @@ int x86_hle_dispatch(uint8_t vector)
         return x86_bios_time(AH);
     case 0x08:
         EVR('H', cpu_state_ptr->hard_int_pending, 0);
-        x86_pic_eoi_nonspecific();       /* the BIOS handler's OUT 20h,20h */
-        /* Nothing to do. The BDA tick count is advanced by the frame loop,
-           not here: a guest that hooks INT 08h never reaches this stub, and
-           the count has to keep moving anyway. */
+        /* The BDA tick count is advanced by the frame loop, not here: a guest
+           that hooks INT 08h never reaches this stub, and the count has to
+           keep moving anyway.
+         *
+         * The EOI comes AFTER INT 1Ch, as in the PC/AT BIOS: a user tick runs
+         * with IRQ 0 still in service, so no tick can land inside it. Sent
+         * first, Simon the Sorcerer 2's long 1Ch hook (reflected to protected
+         * mode by its extender) let the next tick in right after it returned,
+         * its calibration loop never saw the counter value it waits for, and
+         * the game sat on a black screen. */
+        if (!hle_user_tick())
+            x86_pic_eoi_nonspecific();   /* the BIOS handler's OUT 20h,20h */
+        return 1;
+    case CON16_GETC_SEL:                 /* a hooked INT 16h answered AH=00h */
+        x86_dos_con_key((uint16_t)cpu_state_ptr->regs[0], con16_func);
+        return 1;
+    case CON16_STAT_SEL:                 /* ... or AH=01h: AL is already set */
+        x86_set_ah(0x0Bu);
+        return 1;
+    case TICK_EOI_SEL:                   /* INT 1Ch returned: now the EOI */
+        x86_pic_eoi_nonspecific();
         return 1;
     case 0x09:
         return x86_bios_kbd_irq();
     case 0x21:
         return x86_dos_int21(AH);
     case 0x2F:
-        /* The multiplex interrupt. Only AX=43xx is answered; every other
+        /* The multiplex interrupt. AX=43xx is XMS; the few others that need
+           an answer are the MUX module; every other
            subfunction comes back with the guest's registers untouched, which is
            exactly what the bare IRET this replaces did. Do not widen this arm
-           without deciding what "absent" means for the subfunction you add. */
-        return x86_xms_int2f();
+           without deciding what "absent" means for the subfunction you add.
+           AH=15h is MSCDEX, there only while a CD image is mounted: absent, the
+           registers come back untouched -- BX=0 after AX=1500h, "no CD". */
+        if ((uint8_t)(cpu_state_ptr->regs[0] >> 8) == 0x15u)
+            return x86_cd_letter ? x86_cd_int2f()
+                 : x86_mscdex_stub_on ? mscdex_stub() : 1;
+        if ((uint8_t)(cpu_state_ptr->regs[0] >> 8) == 0x43u)
+            return x86_mod_xms ? x86_xms_int2f() : 1;
+        /* A few others need an answer: the MUX module (mods/mux.c). */
+        (void)x86_mod_call(0x2F, (uint8_t)(cpu_state_ptr->regs[0] >> 8),
+                           (uint8_t)cpu_state_ptr->regs[0]);
+        return 1;
     case 0x33:
         /* The mouse driver (x86_mouse.h). Opt-in per title: with the .cfg not
            asking, it returns without touching a register -- the bare IRET this
@@ -434,6 +822,10 @@ int x86_hle_dispatch(uint8_t vector)
         cpu_state_ptr->regs[6] &= 0xFFFF0000u;          /* SI, DI: mickeys */
         cpu_state_ptr->regs[7] &= 0xFFFF0000u;
         return 1;
+    case MOUSE_SEL_PMEV:
+        mouse_pm_regs();
+        return 1;
+    case MOUSE_SEL_PMDONE:
     case MOUSE_SEL_DONE:
         ms_busy = 0;
         x86_mouse_ev_done++;
@@ -442,16 +834,20 @@ int x86_hle_dispatch(uint8_t vector)
         /* Expanded memory. Reached through the stub at 0064:0020, which the
            IVT points at only while EMS has backing -- so this arm is not
            reachable at all on a machine with no pagefile. */
-        return x86_ems_int67();
+        return x86_mod_ems ? x86_ems_int67() : 1;   /* module gone: a stale
+                                                       vector does nothing */
     case X86_HLE_SEL_XMS:
         /* Not a vector: the XMS control function, entered by CALL FAR through
            the stub at 0060:00C0. Its stub ends RETF, so nothing here may touch
            the stacked FLAGS -- there is none. */
-        return x86_xms_control();
+        return x86_mod_xms ? x86_xms_control() : 1;
     case 0x20:
         return x86_dos_terminate();
     case 0x27:
         return x86_dos_int27();
+    case 0x29:                      /* fast console output: AL, like AH=02h */
+        x86_video_teletype(AL);
+        return 1;
     default:
         /* Loud, not silent. A service we never implemented that returns as
            though it worked is indistinguishable from one that does, and the

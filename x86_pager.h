@@ -139,7 +139,7 @@ typedef int (*x86_pg_write_fn)(uint32_t slot, const void *src);
 /* Frames the pager can ever hold (x86_pager.c's arrays), and one 32-bit
    content hash per frame after the three per-page arrays -- see
    x86_pager.c, "A FILE PAGE THAT DID NOT CHANGE". */
-#define X86_PG_MAX_FRAMES 160u   /* the pool is 160 frames at most (656,640 B); every frame here is 8 B of DTCM */
+#define X86_PG_MAX_FRAMES 210u   /* the pool is 160 frames at most (656,640 B) + 18 lent from fb2 + ~22 from the arena loan; every frame here is 8 B of DTCM, and pg_frame[] is a byte (0xFF = none) */
 /* ... and the frame -> page and free-list arrays (two uint16 per frame), plus
    four bytes of alignment slack. */
 #define X86_PG_TABLE_BYTES (3u * X86_PG_PAGES + 8u * X86_PG_MAX_FRAMES + 4u)
@@ -151,6 +151,24 @@ int  x86_pager_add_frames(void *base, uint32_t bytes);
 /* Drop every frame and every page's state. */
 void x86_pager_reset(void);
 void x86_pager_set_backing(x86_pg_read_fn rd, x86_pg_write_fn wr);
+
+/* DIRECT PAGES (x86_pager.c): a FILE page read in place from memory-mapped
+   flash, with no frame. `fn` answers with where the page's bytes are, or NULL. */
+#ifndef X86_PG_DIRECT
+#define X86_PG_DIRECT 1
+#endif
+typedef const uint8_t *(*x86_pg_direct_fn)(uint32_t page);
+void x86_pager_set_direct(x86_pg_direct_fn fn);
+/* Unchanged pages below `page` are not evicted ahead of their age (the
+   clean-first bias in evict_one): they come back from the pagefile, not from
+   the flash. 0, the default, keeps the bias on every page. */
+void x86_pager_set_clean_first(uint32_t page);
+int x86_pager_is_direct(uint32_t page);
+void x86_pager_direct_drop(uint32_t page);
+void x86_pager_direct_drop_all(void);
+uint32_t x86_pager_direct_hit(uint32_t bad, int write);
+extern volatile uint32_t x86_pg_direct_on, x86_pg_direct_promote, x86_pg_direct_maps,
+                         x86_pg_direct_reads, x86_pg_direct_promoted, x86_pg_direct_bumped;
 /* Tell the pager which guest pages it owns. Pages outside this window are left
    exactly as they are -- VRAM, the mode 13h aperture, the open-bus filler and
    the BIOS id page are fixed mappings and must never be paged. */
@@ -307,6 +325,17 @@ uint32_t x86_pager_donate_upto(uint32_t max_bytes, uint32_t min_bytes);
 /* Take the donated extent back. No-op (and counted) if the arena still has a
    claim inside it -- the frames stay lent until the display lets go. */
 int x86_pager_reclaim_from_arena(void);
+/* LENT FRAMES: memory that is not ours to keep (the LCD's second framebuffer,
+   src/main.c single_fb). lend() adds it as frames -- the first call takes new
+   indices, later ones put the same indices back; unlend() evicts whatever the
+   guest put there and takes the extent out again. 0 on success. */
+int x86_pager_lend(void *base, uint32_t bytes);
+int x86_pager_unlend(void);
+/* The same for slot 1, the arena's loan (x86_arena.h), and slot 2, the module
+   slot (x86_mod.c, frames from an 8-byte boundary); slot 0 is the above. */
+int x86_pager_lend_slot(unsigned slot, void *base, uint32_t bytes);
+int x86_pager_unlend_slot(unsigned slot);
+extern volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
 
 /* ---- the donation POLICY -------------------------------------------------
  *
@@ -381,6 +410,8 @@ extern volatile uint32_t x86_pg_fill_nor;       /* filled from NOR            */
 extern volatile uint32_t x86_pg_fill_file;      /* read back from the pagefile */
 extern volatile uint32_t x86_pg_evictions;
 extern volatile uint32_t x86_pg_drop_clean;     /* evicted with NO SD write   */
+extern volatile uint32_t x86_pg_clean_pick;     /* evictions redirected to an unchanged page */
+extern volatile uint32_t x86_pg_clean_miss;     /* pages the clean-first hash found changed */
 extern volatile uint32_t x86_pg_drop_same;      /* FILE page unchanged since its fill:
                                                    dropped, its slot still valid */
 extern volatile uint32_t x86_pg_wb_zero;        /* dirty, but became all-zero */

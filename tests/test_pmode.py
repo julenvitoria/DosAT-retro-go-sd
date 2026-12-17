@@ -4,9 +4,10 @@ Tier-1 checks for PROTECTED MODE: the descriptor walk.
 
 Scope is deliberately narrow and matches what is built. LGDT/LIDT/LLDT, the
 descriptor fetch, the type/DPL/present rules, the per-segment descriptor cache,
-and the CR0.PE transition in both directions. FAR TRANSFERS, CALL GATES, IRET
-ACROSS PRIVILEGE AND PAGING ARE NOT BUILT AND ARE NOT TESTED HERE -- a test
-that passes over unbuilt code is worse than no test.
+and the CR0.PE transition in both directions, interrupt gates and IRET, and
+virtual-8086 mode (entered by IRETD, left by an INT). CALL GATES AND PAGING
+ARE NOT BUILT AND ARE NOT TESTED HERE -- a test that passes over unbuilt code
+is worse than no test.
 
 Every arm runs GUEST CODE. The walk is reachable from exactly one place --
 L(SET_SREG) in cpu_exec_handlers.S -- so calling x86_pmode_load_seg() from the
@@ -403,6 +404,23 @@ def main(args):
             ("  ... ESP kept its top half",          r[165], 0x12000),
             ("  ... and popped what it pushed",      r[166], 0x12345678),
             ("  ... through all of ESP",             r[167], 0x5678),
+
+            # ---- V86 mode: IRETD in, an INT out ---------------------------
+            ("IRETD into V86, INT out, ran to HLT",  r[168], HALT),
+            ("  ... V86 stored through DS<<4",       r[169], 0x5A),
+            ("  ... one V86 entry",                  r[170], 1),
+            ("  ... IOPL 0: #GP(0)",                 r[171], 0),
+            ("  ... EIP ON the INT",                 r[172], 5),
+            ("  ... the V86 CS",                     r[173], 0x3400),
+            ("  ... VM set in the pushed EFLAGS",    r[174], 1),
+            ("  ... V86 SS:ESP in the frame",        r[175], 0x34200100),
+            ("  ... V86 DS in the frame",            r[176], 0x3410),
+            ("  ... on the TSS ring-0 stack",        r[177], 0x127D8),
+            ("  ... DS nulled, V86 off, CPL 0",      r[178], 0),
+            ("  ... PE back on",                     r[179], 1),
+            ("IOPL 3: INT through a DPL-0 gate",     r[180], HALT),
+            ("  ... #GP with the IDT error code",    r[181], 0x10A),
+            ("  ... EIP ON the INT",                 r[182], 5),
         ]
 
         bad = 0

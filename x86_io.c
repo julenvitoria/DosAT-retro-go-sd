@@ -394,6 +394,32 @@ static void pit_ch2_gate(unsigned on)
 static uint8_t pic_ocw3_read = 2;   /* 2 = IRR, 3 = ISR */
 static uint8_t pic_imr = 0xB8;      /* the mask a booted PC/AT BIOS leaves  */
 static uint8_t pic_imr2 = 0xFF;     /* the SLAVE's, stored and read back    */
+/* The two 8259s' VECTOR BASES (ICW2). The rest of the core raises IRQs by
+   their AT vectors (08h-0Fh, 70h-77h); .handle_pit_or_irq moves them by
+   cpu->pic_delta at delivery, so a guest that reprograms the PICs -- a DOS
+   extender entering protected mode, where 08h-0Fh are CPU exceptions -- gets
+   its IRQs where it put them. pic_icw counts the ICW2..ICW4 writes still owed
+   after an ICW1, during which the data port is NOT the mask. */
+static uint8_t pic_icw[2], pic_icw1[2];
+static const uint8_t pic_at_base[2] = { 0x08, 0x70 };
+
+/* One write to a PIC's DATA port while its initialisation is in progress. */
+static void pic_icw_write(unsigned n, uint32_t value)
+{
+    unsigned left = pic_icw[n];
+    unsigned need3 = !(pic_icw1[n] & 2u), need4 = pic_icw1[n] & 1u;
+    unsigned total = 1u + need3 + need4, k = total - left;   /* 0 = ICW2 */
+    if (k == 0)
+        cpu_state_ptr->pic_delta[n] = (uint8_t)((value & 0xF8u) - pic_at_base[n]);
+    pic_icw[n] = (uint8_t)(left - 1u);
+}
+
+/* INT 15h AH=89h programs the PICs the way the BIOS would. */
+void x86_pic_set_bases(uint8_t master, uint8_t slave)
+{
+    cpu_state_ptr->pic_delta[0] = (uint8_t)((master & 0xF8u) - pic_at_base[0]);
+    cpu_state_ptr->pic_delta[1] = (uint8_t)((slave & 0xF8u) - pic_at_base[1]);
+}
 /* The 8259's in-service register. Levels 0 (timer), 1 (keyboard) and 5 (Sound
    Blaster) are tracked. A non-specific EOI clears the HIGHEST-PRIORITY set bit
    -- the lowest-numbered one -- exactly as the chip does, so a timer handler's
@@ -416,6 +442,10 @@ int  x86_pic_in_service(unsigned level)       { return (pic_isr >> level) & 1u; 
    dispatcher with the ISR reading 0, was taken for a CPU exception with an
    error code, and its frame was unwound four bytes off: #GP at the IRETD
    (Doom, I_StartupTimer, gwemu 2026-11-07). */
+/* Set by an EOI that found NO level taken while channel 0 is a one-shot, and
+   cleared by the next channel 0 load: no IRQ 0 in between. See below. */
+uint8_t x86_oneshot_block;
+
 X86_UC_TEXT(x86_pic_eoi_nonspecific) void x86_pic_eoi_nonspecific(void)
 {
     uint8_t eff = pic_isr;
@@ -424,6 +454,27 @@ X86_UC_TEXT(x86_pic_eoi_nonspecific) void x86_pic_eoi_nonspecific(void)
     case 0x09u: eff &= (uint8_t)~0x02u; break;
     case 0x0Du: eff &= (uint8_t)~0x20u; break;
     default: break;
+    }
+    /* AN EOI WITH NOTHING IN SERVICE IS A HANDLER SOMEBODY CALLED. Pinball
+       Fantasies' driver watches for its raster IRQ 0: when the retrace has
+       come and INT 08h has not run, its main loop issues `int 8` itself
+       (driver:02D7). The handler sends its EOI first and re-enables
+       interrupts -- and our real IRQ 0 for the same event, armed a few
+       hundred instructions late, was taken right there, inside it: the
+       handler ran twice for one event, its pointer left the event table and
+       the next interrupt called a null handler (console, 2026-11-24: the
+       pointer sampled at every entry read 6F09, 6F09, 6F1B on all four dead
+       launches). A real 8259 has the same race and a real PC never loses it,
+       because there the IRQ is microseconds late, not hundreds of
+       instructions. So: the one-shot the game has just serviced by hand is
+       not delivered as well; the handler's own load starts the next. */
+    if (!eff && x86_pit_ch_mode[0] == 0u) {
+        x86_oneshot_block = 1;
+        if (cpu_state_ptr->hard_int_pending == 0x08u) {
+            cpu_state_ptr->hard_int_pending = 0;
+            pic_isr &= (uint8_t)~0x01u;
+            pit_irq_armed = 0;
+        }
     }
     pic_isr &= (uint8_t)~(eff & (uint8_t)(0u - eff));
 }
@@ -465,11 +516,22 @@ volatile uint32_t x86_spk_log_idx = 0;
  * scripts/probe.py --io-log
  */
 #ifndef X86_IO_LOG_SLOTS
-#define X86_IO_LOG_SLOTS 2    /* 32 -> 16 (2026-10-24): RAM_EMU for the PIT phase; 16 -> 8 (2026-11-03): the SB ring; 8 -> 4 -> 2 (2026-11-04): the AHB reserve, the partial disk cache */
+/* 32 -> 16 (2026-10-24): RAM_EMU for the PIT phase; 16 -> 8 (2026-11-03): the
+   SB ring; 8 -> 4 -> 2 (2026-11-04): the AHB reserve, the partial disk cache;
+   2 -> 0 (2026-12-03): OFF by default. Two runs had stopped being a
+   diagnostic, and the 132 bytes it cost on every IN and OUT paid for
+   `[video] vga_stride`. A diagnostic build turns it on:
+   make -f Makefile.core pack EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512 */
+#define X86_IO_LOG_SLOTS 0
 #endif
+#if X86_IO_LOG_SLOTS
 volatile uint32_t x86_io_log[X86_IO_LOG_SLOTS * 2];
 /* The ring's length, published so the decoder follows a diagnostic build
    (EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512) instead of assuming 16. */
+/* Nothing in the core reads it, so --gc-sections dropped it and the decoder
+   fell back to 16 -- reading 14 slots of whatever follows a 2-slot ring, which
+   is the garbage --io-log printed. `.keep.*` is KEEP()t in dos_core.ld. */
+__attribute__((used, section(".keep.x86_io_log_slots")))
 const uint32_t x86_io_log_slots = X86_IO_LOG_SLOTS;
 volatile uint32_t x86_io_log_idx = 0;
 volatile uint32_t x86_io_log_total = 0;
@@ -490,6 +552,9 @@ static void io_log(unsigned dir, uint32_t port, uint32_t value)
     x86_io_log[slot * 2 + 1] = value & 0xFFFu;
     x86_io_log_idx++;
 }
+#else
+#define io_log(dir, port, value) ((void)0)
+#endif
 
 
 /* ---------------------------------------------------------------------------
@@ -525,6 +590,14 @@ static uint32_t vga_frame_ticks = VGA_FRAME_TICKS_70;
 #define VGA_FRAME_TICKS     vga_frame_ticks
 #define VGA_VRETRACE_TICKS  (VGA_FRAME_TICKS / 16u)
 
+/* Lines of guest time since 0x3DA last read "in vertical retrace": on the same
+   clock the hblank bit runs on, so it is what a guest counting hblanks counts. */
+X86_UC_BSS(vga_retrace_seen) static uint32_t vga_retrace_seen;
+X86_UC_TEXT(x86_vga_lines_since_retrace) uint32_t x86_vga_lines_since_retrace(void)
+{
+    return (uint32_t)(x86_pit_ticks() - vga_retrace_seen) / 38u;   /* VGA_LINE_TICKS */
+}
+
 X86_UC_TEXT(x86_vga_set_hz) void x86_vga_set_hz(unsigned hz)
 {
     if (hz < 50u || hz > 75u)
@@ -536,11 +609,20 @@ X86_UC_TEXT(x86_vga_set_hz) void x86_vga_set_hz(unsigned hz)
    the next vertical retrace, 1..VGA_FRAME_TICKS, and the frame length. The
    frame loop sizes a paced slice to land there, so every iteration closes on
    the same beam phase however its slices were cut short. Syncs pit_rt. */
+/* `vsync_lock = 3`: aim this many 64ths of a frame BEFORE the end of the
+   retrace. A title that erases and redraws its sprites in place right after
+   the retrace (Pinball Fantasies: its stores fall in 60..14 and 26..36 of 64,
+   none in 38..59) is otherwise painted at the one moment its ball is gone --
+   the owner's photo of the left flipper, 2026-11-30. */
+X86_UC_BSS(x86_vga_lock_early) uint8_t x86_vga_lock_early;
+
+
 uint32_t x86_vga_ticks_to_frame_end(uint32_t *frame)
 {
     x86_pit_sync();
     *frame = VGA_FRAME_TICKS;
-    return VGA_FRAME_TICKS - pit_rt % VGA_FRAME_TICKS;
+    return VGA_FRAME_TICKS
+         - (pit_rt + x86_vga_lock_early * (VGA_FRAME_TICKS / 64u)) % VGA_FRAME_TICKS;
 }
 
 /*
@@ -636,7 +718,13 @@ void x86_idle_spin(uint32_t lin)
        staged it (granule offset > 0xFF0): keep all seven bytes below that. */
     if ((lin & 0xFFFu) > 0xFEBu)
         return;
-    const uint8_t *p = (const uint8_t *)x86_fold_ptr(lin, cpu_state_ptr->code_k);
+    /* The caller has already turned R10 into the linear EIP (code_k is 0 by
+       then), so fold `lin` here. Plain RAM or a flash page read in place; an
+       unmapped page or the aperture is simply not this loop. */
+    uint32_t hp = lin + guest_page_table_ptr[(lin >> FOLD_SHIFT) & 0xFFFu];
+    if (hp >= 0x80000000u && (hp < 0x90000000u || hp >= 0xA0000000u))
+        return;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)hp;
     if (!(((p[0] == 0xF6u && p[1] == 0x06u) || (p[0] == 0x80u && p[1] == 0x3Eu))
           && (p[5] == 0x74u || p[5] == 0x75u) && p[6] == 0xF9u))
         return;
@@ -753,7 +841,16 @@ unsigned x86_vga_guest_rows(void)
     unsigned ov = vga_regs.crtc[0x07];
     unsigned vde = vga_regs.crtc[0x12] | ((ov >> 1) & 1u) << 8
                  | ((ov >> 6) & 1u) << 9;
-    return (vde + 1u) / vga_scan_per_row();
+    /* Vertical Blank Start (0x15, bit 8 in 0x07 bit 3, bit 9 in 0x09 bit 5)
+       ahead of the display end blanks the rest: The Incredible Machine keeps
+       mode 12h's 480 lines and sets it to 399, a 640x400 picture with its
+       second page at 0x8200 -- painted under the first one until this. */
+    unsigned vbs = vga_regs.crtc[0x15] | ((ov >> 3) & 1u) << 8
+                 | ((vga_regs.crtc[0x09] >> 5) & 1u) << 9;
+    unsigned lines = vde + 1u;
+    if (vbs && vbs < lines)
+        lines = vbs;
+    return lines / vga_scan_per_row();
 }
 
 /* Rows the PANEL gives the picture: all 240 for a picture of 240 rows or
@@ -774,17 +871,75 @@ unsigned x86_vga_split_row(void)
     return row < rows ? row : 0xFFFFu;
 }
 
+/* THE UNCHAINED CARD IS SHOWING 16 COLOURS, NOT 256: Graphics Mode bit 6 (the
+   256-colour shift) is clear. Mode 12h by the BIOS leaves it clear; so does a
+   title that builds 640x480x16 out of mode 13h by hand (and clears the
+   Attribute Controller's 8-bit-colour bit with it). Pinball Fantasies
+   does exactly that when a key cuts its logos short -- it never asks for 12h
+   on that path -- and the menu was drawn as Mode X: dots on black (owner's
+   photo, 2026-11-24). Mode X keeps the bit set, as the 13h preset leaves it. */
+X86_UC_TEXT(x86_vga_planar16) int x86_vga_planar16(void)
+{
+    /* BOTH bits, the Attribute Controller's 8-bit-colour one as well: Mode X
+       code that sets a write mode with `mov ax,0105h` drops Graphics Mode
+       bit 6 in passing (tests/test_video.py's Mode Y guest does, and a real
+       VGA forgives it for as long as nothing is scanned out that way), but
+       nobody running 256 colours clears the attribute bit. */
+    return x86_vga_is_unchained() && !(vga_regs.gc[5] & 0x40u)
+        && !(vga_regs.attr[0x10] & 0x40u);
+}
+
 /* Scanlines per row of the picture: 2 when the CRTC doubles (bit 7 of the
    Maximum Scan Line register, or a cell two scanlines high). */
 unsigned x86_vga_scan_per_row(void) { return vga_scan_per_row(); }
 
 
+/*
+ * COLOUR SELECT MOVED MID-FRAME: two sixteen-colour banks in one picture.
+ * Pinball Fantasies' table menu (640x480x16) sets bank 1 at the retrace and
+ * bank 0 at line 231 of 449, from its raster IRQ 0, every frame: each of the
+ * two tables shown has its own colours. The paint reads the register once, so
+ * the whole menu took whichever bank was in at that moment and flipped between
+ * the two. `cs_age` counts paints since a mid-frame write; eight without one
+ * and the register alone rules again.
+ */
+X86_UC_BSS(cs_split) static uint8_t cs_top, cs_bot, cs_age;
+X86_UC_BSS(cs_split) static uint16_t cs_line;
+
+X86_UC_TEXT(cs_split_note) static void cs_split_note(uint8_t v)
+{
+    uint32_t line;
+
+    x86_pit_sync();
+    line = (pit_rt % VGA_FRAME_TICKS) / VGA_LINE_TICKS;
+    if (line >= 400u || line < 8u) {
+        cs_top = v;
+    } else {
+        cs_bot = v;
+        cs_line = (uint16_t)line;
+        cs_age = 9;
+    }
+}
+
+/* For one paint of `rows` rows: the first row of the second bank (or `rows`)
+   and the Colour Select values of the two parts. */
+X86_UC_TEXT(x86_vga_cs_split) unsigned x86_vga_cs_split(unsigned rows, unsigned *top, unsigned *bot)
+{
+    *top = *bot = vga_regs.attr[0x14];
+    if (!cs_age)
+        return rows;
+    cs_age--;
+    *top = cs_top;
+    *bot = cs_bot;
+    return (unsigned)cs_line * VGA_LINE_TICKS * rows / VGA_FRAME_TICKS;
+}
+
 /* Pixel value n of a 16-colour mode as a DAC index: the attribute palette,
    with Colour Select supplying bits 7-6 always and bits 5-4 when the Mode
    Control register says so (bit 7). */
-unsigned x86_vga_attr16(unsigned n)
+unsigned x86_vga_attr16(unsigned n, unsigned cs)
 {
-    unsigned v = vga_regs.attr[n & 15u] & 0x3Fu, cs = vga_regs.attr[0x14];
+    unsigned v = vga_regs.attr[n & 15u] & 0x3Fu;
 
     if (vga_regs.attr[0x10] & 0x80u)
         v = (v & 0x0Fu) | ((cs & 3u) << 4);
@@ -813,7 +968,8 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
 {
     vga_regs.crtc[0x0C] = 0;
     vga_regs.crtc[0x0D] = 0;
-    vga_regs.crtc[0x13] = (mode == 0x13 || mode == 0x0E || mode == 0x12) ? 0x28 : 0x14;
+    vga_regs.crtc[0x13] = (mode == 0x13 || mode == 0x0E || mode == 0x12
+                           || mode == 0x10) ? 0x28 : 0x14;
     /* The vertical registers the Mode X geometry reads (x86_vga_modex_rows,
        x86_vga_split_row), at a VGA BIOS's values: 400 scanlines, every row
        twice (0Dh: 0xC0 doubles too), Line Compare 0x3FF = no split. Left at
@@ -822,12 +978,20 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
     vga_regs.crtc[0x09] = (mode == 0x13) ? 0x41 : 0xC0;
     vga_regs.crtc[0x12] = 0x8F;
     vga_regs.crtc[0x18] = 0xFF;
+    vga_regs.crtc[0x15] = 0x96;          /* Vertical Blank Start 0x196 */
+    if (mode == 0x10) {
+        /* 350 scanlines, one per row (Vertical Display End 0x15D). */
+        vga_regs.crtc[0x09] = 0x40;
+        vga_regs.crtc[0x12] = 0x5D;
+        vga_regs.crtc[0x15] = 0x63;      /* 0x163 */
+    }
     if (mode == 0x12) {
         /* 480 scanlines, one per row, as the VGA BIOS sets them. blit_vga12
            reads the doubling bit: a title that turns it on wants 640x240. */
         vga_regs.crtc[0x07] = 0x3E;
         vga_regs.crtc[0x09] = 0x40;
         vga_regs.crtc[0x12] = 0xDF;
+        vga_regs.crtc[0x15] = 0xE7;      /* 0x1E7 */
     }
     /* Identity attribute palette. Pixel value n -> DAC entry n, which in a VGA
        DAC IS the sixteen EGA colours -- IBM's 00 01 02 03 04 05 14 07 38.. are
@@ -837,6 +1001,28 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
        mode 13h. */
     for (unsigned i = 0; i < 16; i++)
         vga_regs.attr[i] = (uint8_t)i;
+    if (mode == 0x0D || mode == 0x0E) {
+        /* ...and the 200-line 16-colour modes get IBM's too: 00-07, 10h-17h.
+           Against dac_load_ega200() that is the SAME sixteen colours the
+           identity gave (bit 3 and bit 4 both count as intensity there), so
+           an EGA title sees no change; but a VGA title that leaves the
+           palette alone and programs the DAC writes entries 10h-17h for its
+           bright colours, and with the identity those went unread: Lemmings'
+           levels came out green and purple (console, 2026-11-24). */
+        for (unsigned i = 8; i < 16; i++)
+            vga_regs.attr[i] = (uint8_t)(0x08u + i);
+    }
+    if (mode == 0x10) {
+        /* ...EXCEPT mode 10h, which gets IBM's numbers and the 64-colour EGA
+           DAC to go with them (x86_video.c, dac_load_ega64): 00-05, 14h, 07,
+           38h-3Fh. A VGA title in this mode leaves the palette registers
+           alone and programs THOSE DAC entries -- Lemmings does -- so with an
+           identity palette colours 6 and 8-15 read entries nobody wrote and
+           its wooden signs came out blue, yellow and magenta. */
+        vga_regs.attr[6] = 0x14;
+        for (unsigned i = 8; i < 16; i++)
+            vga_regs.attr[i] = (uint8_t)(0x30u + i);
+    }
     vga_regs.attr[0x13] = 0;            /* no pel panning until asked */
 
     /* THE REST OF WHAT A VGA BIOS LEAVES, BECAUSE TITLES READ IT BACK. The
@@ -933,6 +1119,8 @@ static void pit_write_control(uint8_t v)
 /* Channel 0's data port. Same three access modes as channel 2 and for the same
    reasons; the divisor it leaves behind is read by the frame loop, which is
    where the guest's tick rate actually comes from. */
+uint32_t x86_pit_cut_left;          /* see the load below, and src/main.c */
+
 static void pit_write_ch0(uint8_t v)
 {
     int loaded = 1;                  /* the count is complete after this byte */
@@ -955,6 +1143,7 @@ static void pit_write_ch0(uint8_t v)
         break;
     }
     if (loaded) {
+        x86_oneshot_block = 0;
         pit_ch_loaded(0);
         /* A loaded count RESTARTS the period -- even the same divisor -- and
            ends the sub-slice so the frame loop can re-plan the rest of the
@@ -964,6 +1153,12 @@ static void pit_write_ch0(uint8_t v)
            INT 08h reloads the count at each vertical retrace so that the next
            tick lands just before the next one. */
         x86_pit0_restarts++;
+        /* What the run still had to go, for the frame loop's books (src/main.c,
+           "WHAT RAN, NOT WHAT WAS PLANNED"). The first cut of a run is the
+           one that counts; a second load before the exit changes nothing. */
+        x86_pit_sync();
+        if (!x86_pit_cut_left)
+            x86_pit_cut_left = cpu_state_ptr->pit_counter;
         x86_pit_counter_forced(1);
     }
     x86_pit0_writes++;
@@ -1495,6 +1690,12 @@ static uint8_t kbd_read_data(void)
  * transfer could be started and never finish; it can finish now, so it is set.
  */
 #define SB_BASE       0x220u
+/* The Sound Blaster is an optional module (x86_modules.h): its code goes to
+   the tail of the image and is handed to the guest when the title's .cfg says
+   `sbtype = none`. Every way in is behind x86_sb_enabled, which is forced to 0
+   when the module is gone (x86_mod_sb). noinline so none of it is copied into
+   a caller that stays. */
+#define X86_SB_TEXT(name) __attribute__((section(".mods_sb." #name), noinline))
 #define OPL_T1_STEP   96u    /* 80 us at 1.193182 MHz -- 95.45, rounded  */
 #define OPL_T2_STEP   382u   /* 320 us                                   */
 
@@ -1722,9 +1923,38 @@ static int dma_page_decode(uint32_t port, unsigned *ch)
    spent talking to this card. See the ISA BUS TIME block above -- the delay a
    detection routine spends is nearly all bus, and none of it is visible in an
    instruction count. */
+/*
+ * AT MAX, THE CARD'S CLOCK IS A PERIOD MACHINE'S. Unthrottled, guest time is
+ * instructions at the nominal 5,500 kips -- a fast 486 -- and an AdLib probe
+ * that waits with a bare instruction loop instead of port reads then times
+ * out exactly as it did on a fast 486. LEMMINGS starts timer 1 at FFh (80 us,
+ * 96 ticks), runs `MOV CX,300 / LOOP $` and reads the status once: 78 ticks,
+ * "no AdLib", PC speaker only -- on the console, which really runs ~3,000
+ * kips and would have taken ~100 us. So at Max the FM timers alone are
+ * charged at OPL_MAX_KIPS = 3,000 (the console's real rate, and DOSBox's
+ * `cycles=auto` for real-mode titles): every instruction adds the difference
+ * between 1193/3000 and 1193/5500 ticks on top of the machine clock. Waits
+ * the HLE answers (INT 15h AH=86h, Monkey Island) still arrive through
+ * pit_now. Paced, the declared speed is the truth and nothing is added.
+ */
+#define OPL_MAX_KIPS 3000u
 static uint32_t opl_now(void)
 {
-    return x86_pit_ticks() + x86_io_isa_ticks;
+    static uint32_t extra, extra_frac, last_insns;
+    uint32_t now = x86_pit_ticks();               /* syncs x86_pit_insns */
+    uint32_t d = x86_pit_insns - last_insns;
+    last_insns = x86_pit_insns;
+    if (!x86_pit_kips && d) {
+        /* Millionths of a tick per instruction: 397,727 - 216,942. */
+        const uint32_t per = (uint32_t)((uint64_t)PIT_HZ * 1000u / OPL_MAX_KIPS
+                                      - (uint64_t)PIT_HZ * 1000u / PIT_NOMINAL_KIPS);
+        if (d > 1000000u)
+            d = 1000000u;
+        uint64_t f = (uint64_t)extra_frac + (uint64_t)d * per;
+        extra += (uint32_t)(f / 1000000u);
+        extra_frac = (uint32_t)(f % 1000000u);
+    }
+    return now + extra + x86_io_isa_ticks;
 }
 
 /* One 8-bit ISA cycle, charged on every access to an FM port -- index write,
@@ -1867,7 +2097,7 @@ static uint8_t sb_irq_kind;       /* mixer 0x82: b0 = 8-bit, b1 = 16-bit   */
 static uint8_t sb_irq_pending_line(void) { return sb_irq_line; }
 static uint8_t pic_isr_bits(void)        { return pic_isr; }
 
-static void sb_irq_assert(void)
+X86_SB_TEXT(sb_irq_assert) static void sb_irq_assert(void)
 {
     sb_irq_kind |= (uint8_t)(sbp.bits16 ? 0x02u : 0x01u);
     sb_irq_line = 1;
@@ -1886,7 +2116,7 @@ static void sb_irq_assert(void)
  * unenforced because they are unmasked in 0xB8 anyway and because changing
  * their delivery is a separate piece of work with its own evidence.
  */
-int x86_sb_raise_irq(X86CPUState *cpu)
+X86_SB_TEXT(x86_sb_raise_irq) int x86_sb_raise_irq(X86CPUState *cpu)
 {
     if (!sb_irq_line)
         return 0;
@@ -1937,7 +2167,7 @@ int x86_sb_raise_irq(X86CPUState *cpu)
 static const uint8_t *sb_win_p;
 static uint32_t sb_win_lin, sb_win_end;
 
-static const uint8_t *sb_map(uint32_t lin)
+X86_SB_TEXT(sb_map) static const uint8_t *sb_map(uint32_t lin)
 {
     if (sb_win_end && lin >= sb_win_lin && lin < sb_win_end)
         return sb_win_p + (lin - sb_win_lin);
@@ -1954,10 +2184,10 @@ static const uint8_t *sb_map(uint32_t lin)
     return p;
 }
 
-static void sb_win_drop(void) { sb_win_end = 0; }
+X86_SB_TEXT(sb_win_drop) static void sb_win_drop(void) { sb_win_end = 0; }
 
 /* One DMA unit: a byte on an 8-bit channel, a word on a 16-bit one. */
-static uint32_t sb_dma_unit(void)
+X86_SB_TEXT(sb_dma_unit) static uint32_t sb_dma_unit(void)
 {
     dma_chan_t *c = &dma_ch[sbp.bits16 ? sbp.dma16 : sbp.dma8];
     if (c->masked)
@@ -2066,7 +2296,7 @@ static const uint8_t adpcm2_adjust[24] = {
     252, 0, 252, 0
 };
 
-static uint8_t adpcm_step_one(uint8_t code, const int8_t *scale,
+X86_SB_TEXT(adpcm_step_one) static uint8_t adpcm_step_one(uint8_t code, const int8_t *scale,
                               const uint8_t *adjust, unsigned top)
 {
     int idx = (int)code + (int)sbp.adpcm_step;
@@ -2081,7 +2311,7 @@ static uint8_t adpcm_step_one(uint8_t code, const int8_t *scale,
 }
 
 /* One DMA byte -> 2, 3 or 4 decoded unsigned-8 samples in sbp.adpcm_out. */
-static void adpcm_expand(uint8_t b)
+X86_SB_TEXT(adpcm_expand) static void adpcm_expand(uint8_t b)
 {
     switch (sbp.adpcm_fmt) {
     case 4:
@@ -2115,7 +2345,7 @@ static void adpcm_expand(uint8_t b)
     sbp.adpcm_i = 0;
 }
 
-static int32_t sb_decode(uint32_t u)
+X86_SB_TEXT(sb_decode) static int32_t sb_decode(uint32_t u)
 {
     if (sbp.bits16)
         return sbp.sign ? (int32_t)(int16_t)(uint16_t)u
@@ -2128,7 +2358,7 @@ static int32_t sb_decode(uint32_t u)
    sample frame, for ADPCM it is a DMA BYTE -- the 2.x ADPCM commands carry
    their length in bytes, not in decoded samples, so a decoder that ticked per
    OUTPUT sample would interrupt two to four times too early. */
-static void sb_block_tick(void)
+X86_SB_TEXT(sb_block_tick) static void sb_block_tick(void)
 {
     if (sbp.blk_left && --sbp.blk_left == 0u) {
         x86_sb_blocks++;
@@ -2141,7 +2371,7 @@ static void sb_block_tick(void)
 }
 
 /* Advance the source by one SAMPLE FRAME. Returns 0 when the source is dry. */
-static int sb_next_sample(void)
+X86_SB_TEXT(sb_next_sample) static int sb_next_sample(void)
 {
     if (!sbp.active)
         return 0;
@@ -2226,7 +2456,7 @@ volatile uint32_t x86_sb_dac_writes;    /* 10h samples accepted (free-running) *
 static uint8_t *sb_dac_buf;
 static uint32_t sb_dac_read;            /* render position, same counter base */
 
-static void sb_dac_put(uint8_t v)
+X86_SB_TEXT(sb_dac_put) static void sb_dac_put(uint8_t v)
 {
     if (!sb_dac_buf && x86_io_alloc)
         sb_dac_buf = (uint8_t *)x86_io_alloc(SB_DAC_FIFO);
@@ -2262,7 +2492,7 @@ static uint32_t sb_dac_pos;             /* fraction into the current sample, 0.1
 static uint32_t sb_dac_idle;
 static uint32_t sb_dac_wins;            /* windows since the stream started */
 
-static void sb_dac_render(int16_t *dst, unsigned frames, int16_t amplitude)
+X86_SB_TEXT(sb_dac_render) static void sb_dac_render(int16_t *dst, unsigned frames, int16_t amplitude)
 {
     uint32_t wr = x86_sb_dac_writes;
     uint32_t arr = wr - sb_dac_seen, fill = wr - sb_dac_read;
@@ -2370,7 +2600,7 @@ static uint32_t sb_ring_w, sb_ring_r;
 static int32_t  sb_prev;                /* the sample before sbp.last */
 static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp in */
 
-unsigned x86_sb_render_mix(int16_t *dst, unsigned frames, unsigned sample_rate,
+X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned frames, unsigned sample_rate,
                            int16_t amplitude)
 {
     sb_dac_render(dst, frames, amplitude);
@@ -2433,13 +2663,13 @@ done:
     return n;
 }
 
-int x86_sb_playing(void) { return sbp.active && !sbp.paused; }
+X86_SB_TEXT(x86_sb_playing) int x86_sb_playing(void) { return sbp.active && !sbp.paused; }
 
-static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
+X86_SB_TEXT(sb_start_fmt) static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
                          uint8_t sign, uint8_t silent, uint32_t samples,
                          uint8_t adpcm_fmt, uint8_t ref);
 
-static void sb_start(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
+X86_SB_TEXT(sb_start) static void sb_start(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
                      uint8_t sign, uint8_t silent, uint32_t samples)
 {
     sb_start_fmt(bits16, autoinit, stereo, sign, silent, samples, 0, 0);
@@ -2447,7 +2677,7 @@ static void sb_start(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
 
 /* The full form. adpcm_fmt is 0 / 2 / 3 / 4 and `ref` says the first byte of
    the transfer is the absolute reference sample. */
-static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
+X86_SB_TEXT(sb_start_fmt) static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
                          uint8_t sign, uint8_t silent, uint32_t samples,
                          uint8_t adpcm_fmt, uint8_t ref)
 {
@@ -2501,7 +2731,7 @@ static void sb_start_fmt(uint8_t bits16, uint8_t autoinit, uint8_t stereo,
     }
 }
 
-static void sb_stop(void)
+X86_SB_TEXT(sb_stop) static void sb_stop(void)
 {
     sbp.active = 0;
     sbp.paused = 0;
@@ -2527,7 +2757,7 @@ static void sb_stop(void)
 static uint8_t mixer_idx;
 static uint8_t mixer_regs[0x40];
 
-static void mixer_reset(void)
+X86_SB_TEXT(mixer_reset) static void mixer_reset(void)
 {
     memset(mixer_regs, 0, sizeof(mixer_regs));
     mixer_regs[0x04] = 0xCC;          /* voice  L/R, legacy pair            */
@@ -2549,7 +2779,7 @@ static void mixer_reset(void)
     sbp.dma16 = 5;
 }
 
-static uint32_t mixer_read(void)
+X86_SB_TEXT(mixer_read) static uint32_t mixer_read(void)
 {
     switch (mixer_idx) {
     case 0x80: return 0x02u;                       /* IRQ 5                 */
@@ -2566,7 +2796,7 @@ static uint32_t mixer_read(void)
     }
 }
 
-static void mixer_write(uint8_t v)
+X86_SB_TEXT(mixer_write) static void mixer_write(uint8_t v)
 {
     switch (mixer_idx) {
     case 0x00: mixer_reset(); return;
@@ -2590,7 +2820,7 @@ static void mixer_write(uint8_t v)
     }
 }
 
-static void dsp_push(uint8_t v)
+X86_SB_TEXT(dsp_push) static void dsp_push(uint8_t v)
 {
     uint8_t next = (uint8_t)((dsp.out_tail + 1u) & 7u);
     if (next == dsp.out_head)
@@ -2599,7 +2829,7 @@ static void dsp_push(uint8_t v)
     dsp.out_tail = next;
 }
 
-static uint32_t dsp_read_data(void)
+X86_SB_TEXT(dsp_read_data) static uint32_t dsp_read_data(void)
 {
     if (dsp.out_head == dsp.out_tail) {
         x86_sb_reads_empty++;
@@ -2622,7 +2852,7 @@ static uint32_t dsp_read_data(void)
  * driver does after detection. The version constant and this table have to move
  * together, and they did.
  */
-static uint8_t dsp_cmd_args(uint8_t c)
+X86_SB_TEXT(dsp_cmd_args) static uint8_t dsp_cmd_args(uint8_t c)
 {
     if (c >= 0xB0u && c <= 0xCFu)
         return 3;                     /* SB16: mode byte, then length-1 LE */
@@ -2648,12 +2878,12 @@ static uint8_t dsp_cmd_args(uint8_t c)
 
 /* The 8-bit block length, in SAMPLES, from a 2.x transfer command's arguments
    -- or, for an auto-init command that carries none, from the 0x48 block. */
-static uint32_t dsp_len(void)
+X86_SB_TEXT(dsp_len) static uint32_t dsp_len(void)
 {
     return (uint32_t)dsp.args[0] | ((uint32_t)dsp.args[1] << 8);
 }
 
-static void dsp_exec(uint8_t c)
+X86_SB_TEXT(dsp_exec) static void dsp_exec(uint8_t c)
 {
     /*
      * The SB16 generic block. One command byte encodes the whole transfer:
@@ -2868,7 +3098,7 @@ static void dsp_exec(uint8_t c)
     }
 }
 
-static void dsp_write_cmd(uint8_t v)
+X86_SB_TEXT(dsp_write_cmd) static void dsp_write_cmd(uint8_t v)
 {
     if (dsp.args_left) {
         unsigned i = (unsigned)(dsp.nargs - dsp.args_left);
@@ -2894,7 +3124,7 @@ static void dsp_write_cmd(uint8_t v)
     }
 }
 
-static void dsp_write_reset(uint8_t v)
+X86_SB_TEXT(dsp_write_reset) static void dsp_write_reset(uint8_t v)
 {
     if (v & 1u) {
         dsp.reset_armed = 1;
@@ -3239,8 +3469,10 @@ static uint32_t port_read_inner(uint32_t port)
             if (x86_retrace_skip)
                 retrace_skip_run();
             uint32_t t = x86_pit_ticks();       /* also syncs pit_rt */
-            if (pit_rt % VGA_FRAME_TICKS >= VGA_FRAME_TICKS - VGA_VRETRACE_TICKS)
+            if (pit_rt % VGA_FRAME_TICKS >= VGA_FRAME_TICKS - VGA_VRETRACE_TICKS) {
+                vga_retrace_seen = t;
                 return 0x08u | 0x01u;           /* vertical retrace */
+            }
             if (t % VGA_LINE_TICKS >= VGA_LINE_TICKS - VGA_HBLANK_TICKS)
                 v |= 0x01u;                     /* horizontal retrace */
             return v;
@@ -3368,6 +3600,11 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         spk_lv_put((uint8_t)value);
         break;
     case 0x20:
+        if (value & 0x10u) {            /* ICW1: initialisation begins */
+            pic_icw1[0] = (uint8_t)value;
+            pic_icw[0] = (uint8_t)(1u + !(value & 2u) + (value & 1u));
+            break;
+        }
         /* OCW3: bit 3 set with bit 4 clear selects which register the NEXT read
            of this port returns, and reading the IRR is how the Zen Timer
            detects overflow.
@@ -3401,11 +3638,23 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         }
         break;
     case 0xA0:                       /* the slave 8259: EOI accepted, inert */
+        if (value & 0x10u) {
+            pic_icw1[1] = (uint8_t)value;
+            pic_icw[1] = (uint8_t)(1u + !(value & 2u) + (value & 1u));
+        }
         break;
     case 0xA1:
+        if (pic_icw[1]) {
+            pic_icw_write(1, value);
+            break;
+        }
         pic_imr2 = (uint8_t)value;   /* stored and read back, not enforced  */
         break;
     case 0x21:                       /* IMR: stored and read back, not enforced */
+        if (pic_icw[0]) {
+            pic_icw_write(0, value);
+            break;
+        }
         pic_imr = (uint8_t)value;
         /* WHAT THE GUEST EVER UNMASKED. x86_pic_imr_now is the live value;
            x86_pic_imr_ever is every value ANDed together, so a zero bit there
@@ -3546,6 +3795,8 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         else
             vga_regs.attr[vga_regs.attr_idx & (VGA_ATTR_REGS - 1)] =
                 (uint8_t)value;
+        if (vga_regs.attr_flipflop && (vga_regs.attr_idx & 31u) == 0x14u)
+            cs_split_note((uint8_t)value);
         vga_regs.attr_flipflop ^= 1u;
         break;
     case 0x3C2:

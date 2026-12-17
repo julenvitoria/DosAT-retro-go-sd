@@ -125,7 +125,7 @@
      * cpu->vga_latch is a HOST POINTER now, not a window offset: subtracting
      * the base needs a base, and that subtraction belongs on the cold side.
      * ---------------------------------------------------------------- */
-    .macro MEM_TRAP ptr, wr, latch=0
+    .macro MEM_TRAP ptr, wr, latch=0, fast=0, b8=0
         BMI 99f
 98:
         .pushsection .itcram_hot.norslow, "ax", %progbits
@@ -136,16 +136,31 @@
         STR \ptr, [R8, #CPU_VGA_LATCH]
     .endif
         B 98b
-1:      PUSH {R0-R3, R12, LR}
+1:
+    .if \fast
+        /* A flash-tier page read IN PLACE: 0x9xxxxxxx is memory. The load
+           re-issues against it with no helper at all. */
+        CMP \ptr, #0x90000000
+        BHS 98b
+    .endif
+        PUSH {R0-R3, R12, LR}
         MOV R0, \ptr                  @ PUSH stores, it does not clobber
     .if \wr
       .if \latch
+       .if \b8
+        BL x86_nor_slow_rmwb         @ ...one BYTE: the flat card borrows one
+       .else
         BL x86_nor_slow_rmw          @ reads through the pointer too
+       .endif
       .else
         BL x86_nor_slow_w
       .endif
     .else
+     .if \b8
+        BL x86_nor_slow_rb           @ one BYTE: the flat card's cell itself
+     .else
         BL x86_nor_slow_r
+     .endif
     .endif
         POP {R0-R3, R12, LR}
         LDR \ptr, [R8, #CPU_NOR_PTR]
@@ -157,6 +172,26 @@
 
     .macro MEM_TRAP_R ptr
         MEM_TRAP \ptr, 0, 1
+    .endm
+
+    /* A hot READ site: flash-tier pages are read in place, no helper. Eight
+       bytes of ITCM a site, which is why it is not every read site. */
+    .macro MEM_TRAP_RF ptr
+        MEM_TRAP \ptr, 0, 1, 1
+    .endm
+
+    /* The same three for a site that accesses ONE BYTE through the pointer
+       (an LDRB, or LDRB + VGA_ST_B). Identical code; only the C helper they
+       reach differs, and only on the flat card, where a byte does not need the
+       eight-byte read stage (x86_vga_slow_access, modes 3 and 4). */
+    .macro MEM_TRAP_R8 ptr
+        MEM_TRAP \ptr, 0, 1, 0, 1
+    .endm
+    .macro MEM_TRAP_RF8 ptr
+        MEM_TRAP \ptr, 0, 1, 1, 1
+    .endm
+    .macro MEM_TRAP_RMW8 ptr
+        MEM_TRAP \ptr, 1, 1, 0, 1
     .endm
 
     .macro MEM_TRAP_W ptr
@@ -221,13 +256,43 @@
      * independent axes -- `66` alone (32-bit operand, 16-bit address, the
      * commonest 386 idiom in DOS code) then decodes the wrong grammar, and a
      * `67` prefix is ignored outright. The mode record's decoder pointer is
-     * the one that tracks 0x67. Costs one load and a BLX over the direct BL.
+     * the one that tracks 0x67 -- now read as bit 12 of R2 (ADDRSIZE_XOR),
+     * which selects between two DIRECT BLs (see the macro).
      * R2 must still be the live mode record at the call site (see the Reserved
      * Register Contract), and the decoder clobbers R2-R5 and R12.
      * ------------------------------------------------------------------ */
+    /* The register file's offset in the CPU context, added to an index*4. It
+       is ZERO now (regs[] is the first member of X86CPUState, 2026-12-05), so
+       this emits nothing: one instruction saved per register operand. Kept as
+       a macro so the layout can move again without hunting for literal 8s. */
+    .macro REGS_BIAS r
+    .if CPU_REGS
+        ADD.W \r, \r, #CPU_REGS
+    .endif
+    .endm
+    /* The ModRM decoder is called with a DIRECT BL, picked by the address
+       size, which is bit 12 of the mode record (records are 2048 apart from
+       an 8 KB-aligned base, the 32-bit-address pair is the upper two, and
+       67h's EOR with ADDRSIZE_XOR flips exactly that bit). It used to be
+       `LDR R12,[R2,#REC_MODRM_FN] / BLX R12`: a register branch, which the
+       M7 does not predict, on ~40% of all instructions (Doom, console
+       2026-12-10: the decoder pieces were 12% of PC samples). Host flags are
+       dead here -- the decoder clobbers them anyway. REC_MODRM_FN stays in
+       the record for C and for anything that wants the pointer. */
     .macro MODRM_CALL
-        LDR.W R12, [R2, #REC_MODRM_FN]
-        BLX R12
+        /* LAYOUT IS A CONTRACT: the 16-bit decoder returns 6 bytes past its
+           BL (cpu_exec_handlers.S, end of L(MODRM_SEG)), i.e. straight to
+           .Lmodrm_done. Keep B.N (2) + BL (4) between them. */
+        TST.W R2, #ADDRSIZE_XOR
+        BNE.N .Lmodrm32_\@
+        BL decode_modrm_addr16
+        B.N .Lmodrm_done_\@           @ never runs: the decoder returns past it
+.Lmodrm32_\@:
+        BL decode_modrm_addr32
+.Lmodrm_done_\@:
+        .if (.Lmodrm_done_\@ - .Lmodrm32_\@) != 4
+        .error "MODRM_CALL: the 32-bit BL must be 4 bytes"
+        .endif
     .endm
     .macro SEAM_CHECK dest_ptr, vaddr, bytes=4
 #if X86_SEAM_FIX
@@ -284,9 +349,33 @@
      * and readable. Every byte a site fetches is in that granule by
      * construction, so a second trap could only ever repeat an answer.
      * ---------------------------------------------------------------- */
+    /* R10 IS THE HOST POINTER OF THE NEXT INSTRUCTION BYTE (2026-12-05), not
+       the linear EIP. The invariant, at every instant:
+
+           linear EIP == R10 - cpu->code_k
+
+       A sequential fetch is then a load through R10 with no fold at all, and
+       the dispatch folds only when R10 reaches cpu->code_end (the host address
+       of granule offset 0xFF1, or 0 to force it). Whoever needs the linear EIP
+       asks for it (EIP_GET), and whoever is about to treat R10 as linear --
+       every control transfer -- converts it IN PLACE first (EIP_LIN), which
+       zeroes code_k so the invariant still holds and zeroes code_end so the
+       next dispatch folds the new address. A site that ASSIGNS a fresh linear
+       EIP to R10 leaves through .fetch_new_eip, which does the same zeroing.
+       C code that changes a fold entry calls x86_code_invalidate(). */
     .macro CODE_PTR dest_ptr
-        LDR.W \dest_ptr, [R8, #CPU_CODE_K]
-        ADD \dest_ptr, \dest_ptr, R10
+        MOV \dest_ptr, R10
+    .endm
+    .macro EIP_GET dst
+        LDR.W \dst, [R8, #CPU_CODE_K]
+        SUB.W \dst, R10, \dst
+    .endm
+    .macro EIP_LIN t
+        LDR.W \t, [R8, #CPU_CODE_K]
+        SUB.W R10, R10, \t
+        MOV.W \t, #0
+        STR.W \t, [R8, #CPU_CODE_K]
+        STR.W \t, [R8, #CPU_CODE_END]
     .endm
 
     /* The dispatch site's read trap. Identical to MEM_TRAP_R except that it
@@ -310,7 +399,7 @@
         B 88b
 1:      PUSH {R0-R3, R12, LR}
         MOV R0, \ptr
-        BL x86_nor_slow_r
+        BL x86_nor_slow_x
         POP {R0-R3, R12, LR}
         LDR \ptr, [R8, #CPU_NOR_PTR]
         CMP \ptr, #0
@@ -355,7 +444,7 @@
         UBFX \dest_ptr, \vaddr, #12, #12
         LDR \dest_ptr, [R9, \dest_ptr, LSL #2]
         ADDS \dest_ptr, \dest_ptr, \vaddr
-        MEM_TRAP_RMW \dest_ptr
+        MEM_TRAP_RMW8 \dest_ptr
     .endm
 
     /* ONE-BYTE variants. A single byte cannot straddle a 4 KB boundary, so the
@@ -371,7 +460,7 @@
         UBFX \dest_ptr, \vaddr, #12, #12
         LDR \dest_ptr, [R9, \dest_ptr, LSL #2]
         ADDS \dest_ptr, \dest_ptr, \vaddr
-        MEM_TRAP_R \dest_ptr
+        MEM_TRAP_R8 \dest_ptr
     .endm
 
     .macro MEM_GET_PTR_WB dest_ptr, vaddr
@@ -469,6 +558,96 @@
     .macro VGA_ST_B src, ptr, t
         VGA_ST STRB, 1, \src, \ptr, \t
     .endm
+
+    /* MOVSB's store: the same hook, plus the SOURCE linear address in R2, so
+       that under a REP whose source is the aperture too the rest of the batch
+       is copied in one call (x86_vga_planar_movsb). \src must be R3. */
+    .macro VGA_ST_MOVSB src, ptr, t, slin
+        LDR \t, [R8, #CPU_VGA_BASE]
+        SUBS \t, \ptr, \t
+        CMP \t, #0x10000
+        BLO 99f
+        STRB \src, [\ptr]
+98:
+        .pushsection .itcram_hot.norslow, "ax", %progbits
+99:     PUSH {R0-R3, R12, LR}
+        MOV R1, \src                 @ value, read first: it is R3
+        MOV R0, \t                   @ window offset
+        MOV R2, \slin                @ source linear address
+        MOV R3, R11                  @ DF (bit 10)
+        BL x86_vga_planar_movsb
+        POP {R0-R3, R12, LR}
+        B 98b
+        .popsection
+    .endm
+    /* The same for a WORD: two cells, the second 4 bytes on -- unless the
+       first is the last of its 16 K chunk, which is the hook's. \src is
+       shifted once the store is taken here, so it must be DEAD after the
+       site. */
+    .macro VGA_ST_H_FAST src, ptr, t
+        LDR \t, [R8, #CPU_VGA_BASE]
+        SUBS \t, \ptr, \t
+        CMP \t, #0x10000
+        BLO 99f
+        STRH \src, [\ptr]
+98:
+        .pushsection .itcram_hot.norslow, "ax", %progbits
+99:     MVNS.W \ptr, \t, LSL #18       @ zero: offset 0x3FFF of its chunk
+        BEQ 97f
+        LSRS \ptr, \t, #14
+        ADD.W \ptr, R8, \ptr, LSL #2
+        LDR.W \ptr, [\ptr, #CPU_VGA_FAST]
+        CBZ \ptr, 97f
+        ADD.W \ptr, \ptr, \t, LSL #2
+        LDR.W \t, [R8, #(CPU_VGA_FAST + 16)]
+        STRB \src, [\ptr]
+        STRB.W \src, [\ptr, \t]
+        LSRS \src, \src, #8
+        STRB \src, [\ptr, #4]
+        ADD \ptr, \ptr, \t
+        STRB \src, [\ptr, #4]
+        B 98b
+97:     PUSH {R0-R3, R12, LR}
+        MOV R3, \src
+        MOV R0, \t                @ window offset, 0..0xFFFF
+        MOV R1, R3                @ value
+        MOV R2, #2
+        BL x86_vga_planar_store
+        POP {R0-R3, R12, LR}
+        B 98b
+        .popsection
+    .endm
+    /* The byte store with the Mode Y flat card's one-plane case inline: see
+       cpu->vga_fast (x86_cpu.h) and modey_fast_update(). \ptr is dead once
+       the window offset is in \t, so it is the scratch; \t is untouched
+       until the entry has been found non-zero, because the hook wants it. */
+    .macro VGA_ST_B_FAST src, ptr, t
+        LDR \t, [R8, #CPU_VGA_BASE]
+        SUBS \t, \ptr, \t
+        CMP \t, #0x10000
+        BLO 99f
+        STRB \src, [\ptr]
+98:
+        .pushsection .itcram_hot.norslow, "ax", %progbits
+99:     LSRS \ptr, \t, #14
+        ADD.W \ptr, R8, \ptr, LSL #2
+        LDR.W \ptr, [\ptr, #CPU_VGA_FAST]
+        CBZ \ptr, 97f
+        ADD.W \ptr, \ptr, \t, LSL #2   @ the first plane's byte of the cell
+        STRB \src, [\ptr]
+        LDR.W \t, [R8, #(CPU_VGA_FAST + 16)]
+        STRB.W \src, [\ptr, \t]        @ the second plane's, or the same again
+        B 98b
+97:     PUSH {R0-R3, R12, LR}
+        MOV R3, \src
+        MOV R0, \t                @ window offset, 0..0xFFFF
+        MOV R1, R3                @ value
+        MOV R2, #1
+        BL x86_vga_planar_store
+        POP {R0-R3, R12, LR}
+        B 98b
+        .popsection
+    .endm
     .macro VGA_ST_H src, ptr, t
         VGA_ST STRH, 2, \src, \ptr, \t
     .endm
@@ -525,6 +704,27 @@
         LDR  \c, [\b, #8]
         ADD  \c, \c, #1
         STR  \c, [\b, #8]
+        /* Cycle HISTOGRAM of one watched slot (x86_prof_hist[0], set from the
+           probe): bins of 4 cycles, the last one open. A mean cannot tell a
+           handler that is uniformly slow from one that is fast with a tail of
+           cache misses; the shape can. \a still holds the delta. */
+        LDR  \b, [\base]                 @ the slot that just ended
+        MOVW \c, #:lower16:x86_prof_hist
+        MOVT \c, #:upper16:x86_prof_hist
+        LDR  \base, [\c]
+        CMP  \b, \base
+        BNE  97f
+        LSR  \a, \a, #2
+        CMP  \a, #126
+        IT   HI
+        MOVHI \a, #126
+        ADD  \c, \c, \a, LSL #2
+        LDR  \b, [\c, #4]
+        ADD  \b, \b, #1
+        STR  \b, [\c, #4]
+97:     MOVW \base, #:lower16:x86_profile_ptr
+        MOVT \base, #:upper16:x86_profile_ptr
+        LDR  \base, [\base]
         ADD  \a, \idx, #\bias
         STR  \a, [\base]                 @ this dispatch's slot
         MOVW \c, #:lower16:DWT_CYCCNT_ADDR
@@ -595,8 +795,14 @@ x86_cpu_interp_asm:
     // Load cached x86 state
     LDR R10, [R8, #EIP_OFFSET]
     LDR R11, [R8, #EFLAGS_OFFSET]
+    MVN  R12, R11, LSR #2          @ PF_FROM_R11 (the macro is defined below)
+    AND  R12, R12, #1
+    STRB.W R12, [R8, #CPU_PF_SRC]
     LDR R12, [R8, #SEG_CS_BASE] // CS.base
     ADD R10, R10, R12
+    MOV.W R12, #0                  @ R10 is linear: k = 0, and fold at once
+    STR.W R12, [R8, #CPU_CODE_K]
+    STR.W R12, [R8, #CPU_CODE_END]
 
     // Pick the DEFAULT mode record from CS.D. Both axes follow D: a 32-bit code
     // segment defaults to 32-bit operands and 32-bit addressing, a 16-bit one
@@ -612,6 +818,12 @@ x86_cpu_interp_asm:
     ADDNE R12, R12, #ADDRSIZE_XOR  // ...and address size 32
     STR R12, [R8, #TABLE_BASE_OFFSET]
 
+.fetch_new_eip:
+    /* R10 has just been ASSIGNED a linear EIP (RET, IRET, a far transfer, an
+       interrupt): k = 0 keeps the invariant, code_end = 0 folds it below. */
+    MOV.W R1, #0
+    STR.W R1, [R8, #CPU_CODE_K]
+    STR.W R1, [R8, #CPU_CODE_END]
 .fetch_decode_loop:
     /* THE SEAM FLUSH. The instruction that just retired may have stored through
      * a granule boundary, and those bytes are sitting in the low granule's
@@ -624,14 +836,10 @@ x86_cpu_interp_asm:
      * lives in the CPU context for exactly that -- a global would need a
      * literal pool inside .itcram_hot. It is placed above the PIT load so the
      * load-use shadow is not lengthened. */
-#if X86_SEAM_FIX
-    LDR R1, [R8, #CPU_SEAM_N]
-    CBZ R1, 95f
-    PUSH {R0-R3, R12, LR}
-    BL x86_seam_flush
-    POP {R0-R3, R12, LR}
-95:
-#endif
+    /* (2026-12-05) NOT HERE ANY MORE: x86_seam.c zeroes cpu->code_end when it
+       parks bytes in the slack, so the very next dispatch takes .code_refold,
+       and the flush is there -- and at .handle_pit_or_irq, which is reached
+       from the test just below, before the fold. */
     // Decrement PIT cycle counter and check for hardware interrupts
     LDR R1, [R8, #CPU_PIT_COUNTER] // pit_counter
     // R6 carries a POINTER to the active segment's descriptor, not a base
@@ -886,48 +1094,16 @@ x86_cpu_interp_asm:
     // LDRH/ADR/ADD/ORR/BX -- 4 fewer instructions on EVERY dispatched x86
     // instruction -- and dissolves the +/-64KB anchor constraint that forced
     // every handler to sit near .fetch_decode_loop.
-    UBFX R0, R10, #12, #12
-    LDR.W R0, [R9, R0, LSL #2]
-    /* THREAD THE FOLD. R0 is still the raw k here -- one granule's worth of
-       host offset -- and every later fetch of this instruction wants exactly
-       it. Stored before the ADDS so no register has to be recovered; the trap
-       stub below re-derives it in the rare case the fold missed and the pager
-       installed a different frame. */
-    STR.W R0, [R8, #CPU_CODE_K]
-    ADDS R0, R0, R10
-    MEM_TRAP_R_CODE R0, R10
-    /* ...AND PROVE IT COVERS THE WHOLE INSTRUCTION.
-     *
-     * k is per granule. An x86 instruction is at most fifteen bytes, so the
-     * threaded k is sound for every byte of it iff the opcode sits at granule
-     * offset 0xFF0 or below. That is the ONE thing standing between this
-     * optimisation and reading a stranger's page once every 273 instruction
-     * addresses -- the granule seam, on the instruction stream instead of the
-     * operand.
-     *
-     * Two instructions, in SEAM_CHECK's shape and for its reason: 0xFF0 is not
-     * a Thumb-2 modified immediate but 0x00F00000 is, so shifting the offset to
-     * the top of a scratch register and testing the carry out of a CMN needs no
-     * literal pool inside ITCM.
-     *
-     *     LSLS  R12, R10, #20        ; granule offset, at the top of R12
-     *     CMN   R12, #0x00F00000     ; carry out iff offset >= 0xFF1
-     *
-     * The branch is NOT taken 4,081 times in 4,096 and both instructions are
-     * independent of the LDRB -> LDR PC chain below, so they slot into its
-     * load-use shadow. R12 is scratch and dead here.
-     *
-     * X86_CODE_THREAD_UNSAFE=1 removes the proof and keeps the threading. That
-     * is the NEGATIVE CONTROL for tests/test_seam.py --code-negative: it is the
-     * defect this whole block exists to prevent, and a test that cannot fail
-     * against it is not testing the straddle. */
-#if !X86_CODE_THREAD_UNSAFE
-    LSLS R12, R10, #20
-    CMN R12, #0x00F00000
-    BCS .code_reloc
-#endif
-    LDRB R0, [R0]
-    ADD R10, R10, #1
+    /* Sequential fetch: no fold. code_end is the host address just past the
+       last offset an instruction may START at in this granule (0xFF0), so one
+       compare proves both "still this granule" and "the whole instruction is
+       covered by this pointer"; 0 after anything that moved the EIP or the
+       fold table. The fold itself is .code_refold, out of line. */
+    LDR.W R0, [R8, #CPU_CODE_END]
+    CMP R10, R0
+    BHS .code_refold
+.dispatch_go:
+    LDRB R0, [R10], #1
 #if X86_PROFILE
     /* R1/R3/R4/R12 are all dead here: R1 last held the PIT counter, R0 is the
        opcode a handler receives, R2 the mode record. Nothing else is touched. */
@@ -982,6 +1158,43 @@ x86_cpu_interp_asm:
     .macro EIP_ADV_V
         ADD.W R10, R10, #4            @ v-size immediate consumed
     .endm
+    /* A v-size immediate, fetched and stepped over in one load. */
+    .macro FETCH_V dest
+        LDR \dest, [R10], #4
+    .endm
+    .macro FETCH_SV dest
+        LDR \dest, [R10], #4
+    .endm
+    /* A JUMP THAT STAYS IN THE GRANULE needs no fold: \cand is the target's
+       host pointer (R10 + rel, or linear target + code_k). Taken only when it
+       is at granule offset <= 0xFF0 of the granule code_end describes, so the
+       dispatch's own proof holds for it; code_end == 0 makes the window test
+       fail by construction (the "start" is then 0xFFFFF00F and no host pointer
+       is within 0xFF0 of it). Falls through, R10 untouched, when the jump
+       leaves the granule. 32-BIT PASS ONLY: a 16-bit IP wraps inside the
+       segment, and a granule that holds the segment's first or last byte can
+       hold both sides of that wrap. */
+    .macro JUMP_HOST cand, t0
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \cand, \t0
+        CMP.W \t0, #0xFF0
+        ITT LS
+        MOVLS R10, \cand
+        BLS.W .fetch_decode_loop
+    .endm
+    .macro JUMP_NEAR rel, t0, t1
+        ADD.W \t1, R10, \rel
+        JUMP_HOST \t1, \t0
+    .endm
+    /* \lin is a linear target; clobbers it. */
+    .macro JUMP_LIN lin, t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        ADD.W \lin, \lin, \t0
+        JUMP_HOST \lin, \t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        SUB.W \lin, \lin, \t0
+    .endm
     /* Signed v-size immediate: branch displacements are signed, so the 16-bit
        form must sign-extend. LD_V uses LDRH and would turn every backward
        jump into a forward one. */
@@ -1035,6 +1248,11 @@ x86_cpu_interp_asm:
     .purgem LDREG_V
     .purgem STREG_V
     .purgem EIP_ADV_V
+    .purgem FETCH_V
+    .purgem FETCH_SV
+    .purgem JUMP_HOST
+    .purgem JUMP_NEAR
+    .purgem JUMP_LIN
     .purgem LDS_V
     .purgem EIP_WRAP
     .purgem SP_DEC
@@ -1068,6 +1286,48 @@ x86_cpu_interp_asm:
     .endm
     .macro EIP_ADV_V
         ADD.W R10, R10, #2
+    .endm
+    .macro FETCH_V dest
+        LDRH \dest, [R10], #2
+    .endm
+    .macro FETCH_SV dest
+        LDRSH \dest, [R10], #2
+    .endm
+    .macro JUMP_HOST cand, t0
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \cand, \t0
+        CMP.W \t0, #0xFF0
+        ITT LS
+        MOVLS R10, \cand
+        BLS.W .fetch_decode_loop
+    .endm
+    /* The 16-bit pass: the same window, AND the target's IP must still be
+       inside the 64 KB segment -- a granule that holds the segment's first or
+       last byte holds both sides of the wrap. code_ip0 is where IP 0 would be
+       under this k, so (cand - code_ip0) >> 16 is zero exactly when it is. */
+    .macro JUMP_NEAR rel, t0, t1
+        LDR.W \t0, [R8, #CPU_CODE_END]
+        ADD.W \t1, R10, \rel
+        SUBW  \t0, \t0, #0xFF1
+        SUB.W \t0, \t1, \t0
+        CMP.W \t0, #0xFF0
+        BHI 93f
+        LDR.W \t0, [R8, #CPU_CODE_IP0]
+        SUB.W \t0, \t1, \t0
+        LSRS  \t0, \t0, #16
+        ITT EQ
+        MOVEQ R10, \t1
+        BEQ.W .fetch_decode_loop
+93:
+    .endm
+    /* \lin is a linear target; clobbers it. */
+    .macro JUMP_LIN lin, t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        ADD.W \lin, \lin, \t0
+        JUMP_HOST \lin, \t0
+        LDR.W \t0, [R8, #CPU_CODE_K]
+        SUB.W \lin, \lin, \t0
     .endm
     .macro LDS_V dest, ptr
         LDRSH \dest, [\ptr]
@@ -1126,6 +1386,14 @@ x86_cpu_interp_asm:
 // existing HANDLE_INTERRUPT reads 8-byte protected-mode gates and pushes 32-bit
 // frames unconditionally, which is wrong for real mode.
 .handle_pit_or_irq:
+#if X86_SEAM_FIX
+    LDR.W R1, [R8, #CPU_SEAM_N]    @ an interrupt's pushes come before the fold
+    CBZ R1, 95f
+    PUSH {R0-R3, R12, LR}
+    BL x86_seam_flush
+    POP {R0-R3, R12, LR}
+95:
+#endif
     LDR R1, [R8, #CPU_PIT_RELOAD]
     STR R1, [R8, #CPU_PIT_COUNTER]
 
@@ -1151,6 +1419,21 @@ x86_cpu_interp_asm:
     MOV R0, #0
     STR R0, [R8, #CPU_HARD_INT_PENDING]
     MOV R4, R1
+    /* AT vector -> the vector the guest programmed into the PIC (ICW2):
+       pic_delta, 0 unless a guest moved the bases (x86_io.c). 70h-77h is the
+       slave and EVERYTHING else the master: the host raises only IRQ vectors
+       (08h-0Fh, 70h-77h), so that is exact, and it is ten bytes shorter than
+       two range checks -- ITCM is full. Not a bigger table in X86CPUState
+       either: DTCM had 8 bytes left, and growing the struct pushed the VGA
+       aperture out of DTCM (Populous then never left text mode). */
+    SUB.W R3, R4, #0x70
+    CMP R3, #8
+    ITE LO
+    LDRBLO.W R12, [R8, #CPU_PIC_DELTA + 1]
+    LDRBHS.W R12, [R8, #CPU_PIC_DELTA]
+    ADD R4, R4, R12
+    UXTB R4, R4
+    MOV.W R0, #0x100               @ "an IRQ" to x86_v86_int: no opcode
     B.W HANDLE_INTERRUPT_16
 
 .exit_timer:
@@ -1175,21 +1458,99 @@ x86_cpu_interp_asm:
  * the segment descriptor -- both reserved, both preserved across the call by
  * the PUSH; R1, R3, R4 and R12 are dead here and are saved only to keep the
  * frame eight-byte aligned and the AAPCS clobber set covered. */
+.code_refold:
+#if X86_SEAM_FIX
+    LDR.W R0, [R8, #CPU_SEAM_N]    @ THE SEAM FLUSH (see .fetch_decode_loop)
+    CBZ R0, 95f
+    PUSH {R0-R3, R12, LR}
+    BL x86_seam_flush
+    POP {R0-R3, R12, LR}
+95:
+#endif
+    LDR.W R0, [R8, #CPU_CODE_K]
+    SUB.W R10, R10, R0             @ the linear EIP
+    UBFX R0, R10, #12, #12
+    LDR.W R0, [R9, R0, LSL #2]
+    STR.W R0, [R8, #CPU_CODE_K]
+    ADDS R0, R0, R10
+    MEM_TRAP_R_CODE R0, R10
+#if !X86_CODE_THREAD_UNSAFE
+    LSLS R12, R10, #20
+    CMN R12, #0x00F00000
+    BCS .code_reloc
+#endif
+    /* code_end = host address of granule offset 0xFF1. */
+    UBFX R12, R10, #0, #12
+    SUB.W R12, R0, R12
+    ADDW R12, R12, #0xFF1
+    STR.W R12, [R8, #CPU_CODE_END]
+    LDR.W R12, [R8, #SEG_CS_BASE]
+    SUB.W R12, R10, R12            @ IP
+    SUB.W R12, R0, R12             @ where IP 0 would be, as a host address
+    STR.W R12, [R8, #CPU_CODE_IP0]
+    MOV R10, R0
+    B .dispatch_go
+
 .code_reloc:
+    /* R10 is LINEAR here (from .code_refold). The staged copy is good for this
+       one instruction: code_k is re-pointed at it by x86_code_reloc(), R10
+       becomes the pointer into it, and code_end = 0 makes the next dispatch
+       fold again from R10 - code_k. */
     PUSH {R1-R4, R12, LR}
     MOV R0, R10
     BL x86_code_reloc
     POP {R1-R4, R12, LR}
-    LDRB R0, [R0]
-    ADD R10, R10, #1
-#if X86_PROFILE
-    PROF_DISPATCH R0, R12, R1, R3, R4
-#endif
-    LDR.W PC, [R2, R0, LSL #2]
+    MOV R10, R0
+    MOV.W R0, #0
+    STR.W R0, [R8, #CPU_CODE_END]
+    B .dispatch_go
 
 .mem_fault:
     MOV R0, #X86_EXIT_MEM_FAULT
     STR R0, [R8, #CPU_EXIT_REASON]
+    B .save_state_and_exit
+
+.far_mark_sub:
+    /* The restart state of a far transfer (RETF, RETF imm16, JMP/CALL
+       ptr16:v), recorded before it pops or pushes: the opcode's LINEAR
+       address and ESP. Read only if its CS load faults (x86_pmode_far_fault). Once,
+       not per operand-size pass: ITCM is full. */
+    LDR.W R12, [R8, #CPU_CODE_K]   @ LINEAR, not the host pointer: a pager
+    SUB.W R12, R10, R12            @ fault in the CALL's own push can move
+    SUB.W R12, R12, #1             @ the code frame and re-point code_k
+    STR.W R12, [R8, #CPU_SREG_IP]
+    LDR.W R12, [R8, #REG_ESP]
+    STR.W R12, [R8, #CPU_SREG_ESP]
+    BX LR
+
+/* A far transfer's CS load faulted in protected mode: deliver it, or exit. */
+.pm_far_fault:
+    PF_TO_R11 R3
+    STR.W R11, [R8, #EFLAGS_OFFSET]
+    MOV R0, R8
+    BL x86_pmode_far_fault
+    CMP R0, #1
+    BNE.N .raise_gp_from_pmode_err
+    /* FALL THROUGH */
+
+/* Every protected-mode fault the interpreter DELIVERED (POP/MOV Sreg, LES
+   and kin, far transfers, the privileged one-byte instructions) resumes here:
+   the host SP back to the prologue's (the handler may have been deep in its
+   own pushes), the flags and EIP the gate walk left, and a fresh fold. */
+.pm_fault_resume:
+    LDR.W SP, [R8, #CPU_HOST_SP]
+    LDR.W R11, [R8, #EFLAGS_OFFSET]
+    PF_FROM_R11 R3
+    LDR.W R10, [R8, #EIP_OFFSET]
+    LDR.W R3, [R8, #SEG_CS_BASE]
+    ADD.W R10, R10, R3
+    B.W .fetch_new_eip
+
+.raise_gp_from_pmode_err:
+    MOV.W R0, #X86_EXIT_GPF
+    STR.W R0, [R8, #CPU_EXIT_REASON]
+    LDR.W R0, [R8, #CPU_PMODE_ERR]
+    STR.W R0, [R8, #CPU_EXIT_INFO]
     B .save_state_and_exit
 
 .raise_gp_fault:
@@ -1244,9 +1605,12 @@ x86_cpu_interp_asm:
     POP {R0-R3, R12, LR}
 94:
 #endif
+    LDR.W R12, [R8, #CPU_CODE_K]
+    SUB R10, R10, R12              @ host pointer -> linear EIP
     LDR R12, [R8, #SEG_CS_BASE] // CS.base
     SUB R10, R10, R12
     STR R10, [R8, #EIP_OFFSET]
+    PF_TO_R11 R12
     STR R11, [R8, #EFLAGS_OFFSET]
     POP {R4-R11, PC}
 

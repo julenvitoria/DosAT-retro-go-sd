@@ -108,7 +108,11 @@ class HardwareProbeSDCardManager(SDCardManager):
             self.gnw.sd_write_file(remote, f.read())
 
     def mkdir(self, remote_path):
-        # gnwmanager creates parents on write; nothing to do.
+        # Nothing to do, and nothing we CAN do: the on-device helper writes,
+        # reads, lists and deletes files but cannot create a directory, and a
+        # write into a missing one fails with BAD_SD_OPEN. /roms/<sys> and
+        # /data/... exist on any card retro-go has run on; /cores/dosat/ is
+        # made by the core itself at its first launch (src/main.c).
         pass
 
     def remove(self, remote_path):
@@ -156,8 +160,29 @@ def push_tree(manager, local_dir):
             manager.push_file(os.path.join(root, name), remote)
 
 
+def module_files(core_bin, core_name="dosat"):
+    """The loadable modules built with `core_bin` (x86_mod.h): the <NAME>.BIN
+    files in the folder named like the core, beside it (make pack writes
+    dosat/ next to dosat.bin). Empty if there is none."""
+    d = os.path.join(os.path.dirname(os.path.abspath(core_bin)), core_name)
+    if not os.path.isdir(d):
+        return []
+    return sorted(os.path.join(d, f) for f in os.listdir(d)
+                  if f.upper().endswith(".BIN"))
+
+
+def push_modules(manager, core_bin, core_name="dosat"):
+    """-> /cores/<core_name>/. A module from another build is refused by the
+    core (its build id), so the folder always travels with its core."""
+    files = module_files(core_bin, core_name)
+    if files:
+        manager.mkdir(f"cores/{core_name}")
+    for f in files:
+        manager.push_file(f, f"cores/{core_name}/{os.path.basename(f)}")
+
+
 # Where DosAT looks for a title's .cfg: X86_CFG_DIR in src/main.c.
-CFG_DIR = "cores/dosat"
+CFG_DIR = "data/dos/dosat"
 
 
 def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
@@ -168,7 +193,7 @@ def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
                  fonts the launcher renders empty frames and nothing else.
     core_bin     packed core -> /cores/<core_name>.bin (creates the system tab)
     rom          guest .dsk -> /roms/<rom_dir>/, with .dosmeta/.jpg sidecars;
-                 its .cfg -> /cores/dosat/
+                 its .cfg -> /data/dos/dosat/
     config       /CONFIG -- preselects the ROM and disables idle standby
     """
     if content_dir:
@@ -176,11 +201,12 @@ def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
 
     # cores/ and roms/ are build products in sd_content; a clean firmware build
     # removes them, so create rather than assume.
-    for d in ("cores", CFG_DIR, "roms", f"roms/{rom_dir}"):
+    for d in ("cores", "data", "data/dos", CFG_DIR, "roms", f"roms/{rom_dir}"):
         manager.mkdir(d)
 
     if core_bin:
         manager.push_file(core_bin, f"cores/{core_name}.bin")
+        push_modules(manager, core_bin, core_name)
 
     # `rom` may be one path or many: a card for interactive use wants the whole
     # library, an automated capture wants exactly one title.
@@ -189,9 +215,10 @@ def compose(manager, core_bin=None, core_name="dosat", rom=None, rom_dir="dos",
         base = os.path.splitext(one)[0]
         manager.push_file(one, f"roms/{rom_dir}/{os.path.basename(one)}")
         if sidecars:
-            for ext in (".cfg", ".dosmeta", ".jpg"):
+            # .iso/.cue/.bin: a CD image the .cfg names (`[cd] image`).
+            for ext in (".cfg", ".dosmeta", ".jpg", ".iso", ".cue", ".bin"):
                 if os.path.exists(base + ext):
-                    # the core reads a title's .cfg from /cores/dosat/
+                    # the core reads a title's .cfg from /data/dos/dosat/
                     where = CFG_DIR if ext == ".cfg" else f"roms/{rom_dir}"
                     manager.push_file(base + ext,
                                       f"{where}/{os.path.basename(base)}{ext}")

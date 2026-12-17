@@ -41,9 +41,15 @@ Ocupa dos filas arriba y dos abajo; el juego no se mueve.
 
 ## Cambiar de disco
 
-La tecla verde **`A:`** del teclado en pantalla abre la lista de `.dsk` de la
-carpeta: arriba/abajo elige, **A** lo carga en lugar del disco actual, **B**
-vuelve. Sirve para los juegos de varios disquetes.
+La tecla verde **`A:`** del teclado en pantalla abre la lista de discos:
+arriba/abajo elige, **A** lo pone en lugar del actual, **B** vuelve. Sirve para
+los juegos e instaladores de varios disquetes.
+
+- Juegos en carpeta: los disquetes son carpetas (`DISCOS\DISCO1`,
+  `DISCOS\DISCO2`…) y la lista son las que están al lado de la que monta
+  `mount a` (ver [discos.md](discos.md)).
+- Núcleo de `.dsk` (hasta la versión 0.2.2): la lista son los `.dsk` de la
+  carpeta.
 
 ## Ratón
 
@@ -53,5 +59,11 @@ vuelve al teclado.
 
 Para jugar todo el rato con ratón es más cómodo ponerlo en el `.cfg`
 (`mouse = on` en `[gamepad]`): la cruceta mueve el puntero sin abrir nada.
+El modo ratón del teclado en pantalla solo funciona si el `.cfg` pone
+`mouse = on` (sin eso el juego no ve ningún ratón). Para un juego que se juega
+con la cruceta y usa el ratón solo en los menús, pon `mouse = on` y asigna
+también la cruceta (`up = up`, `down = down`, `left = left`, `right = right`):
+la cruceta sigue siendo las flechas y el ratón se usa desde el teclado en
+pantalla.
 
 Más detalle: [input/03-onscreen-keyboard.md](input/03-onscreen-keyboard.md).

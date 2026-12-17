@@ -257,6 +257,13 @@ def parse_group_chains(paths):
             for cmp_m in re.finditer(
                     r"CMP\s+R\d+,\s*#(\d+)\s*\n\s*BEQ[^\n]*L\((\w+)\)", body):
                 regs[int(cmp_m.group(1))] = cmp_m.group(2)
+            # CMP #n / BLS: every /reg from 0 to n goes there (unsigned lower
+            # or same). Grp3 sends /0 and /1 -- TEST and its undocumented
+            # alias -- to TEST this way, one compare instead of two.
+            for cmp_m in re.finditer(
+                    r"CMP\s+R\d+,\s*#(\d+)\s*\n\s*BLS[^\n]*L\((\w+)\)", body):
+                for r in range(int(cmp_m.group(1)) + 1):
+                    regs.setdefault(r, cmp_m.group(2))
             # A TBB on the sub-op (GRP5 since 2026-11-24): the table follows the
             # dispatch label as `.byte (L(target) - L(table)) / 2`, one per
             # /reg in order. An arm named *_UD is the #UD exit, i.e. absent.

@@ -32,6 +32,55 @@ To circumvent this, we will use **High-Level Emulation (HLE) for disk I/O**.
 Because guest disk I/O is routed through our HLE layer, we can strictly control SD card bandwidth. 
 We will implement an I/O arbiter that prioritizes reads/writes to our **Backend Pagefile** (used for COW memory swapping) over standard guest file I/O. This ensures that memory page faults are resolved with minimum latency, preventing CPU starvation.
 
+### The CD-ROM drive (x86_cd.c, 2026-12-02)
+Same HLE idea, one level up: no ATAPI, no MSCDEX driver code, no CDFS
+redirector. A title whose `.cfg` names `[cd] image` (or a DOSBox
+`imgmount d X -t iso` line) gets drive **D:** answered directly:
+
+- **MSCDEX** is INT 2Fh AH=15h (x86_hle.c routes it; absent unless mounted,
+  so `AX=1500h` leaves BX=0 on every other title). 00/01/02-05/08/0B/0C/0D
+  and the 10h device requests a game actually sends: IOCTL input 0/1/4/6/7/8/
+  9/0Ah/0Bh/0Ch/0Fh, READ LONG (HSG or Red Book), seek/play/stop/resume as
+  silent successes. The device header `MSCD001` sits at F000:F800, the BIOS
+  page's free stretch, with RETF entries.
+- **INT 21h** goes through `x86_cd_int21()` first; anything not on D: (another
+  letter, or no letter while C: is current) falls through to the hard-disk
+  path unchanged. The CD keeps its own CWD and its own "current drive" flag
+  (0Eh/19h); handles share the hard disk's 16 slots (kind 2, the file's
+  extent in the slot's FIL storage) so a C runtime's 20-entry handle table is
+  never overrun. Everything that writes answers 5, access denied.
+- **The image** is read through one callback, a byte range of the file:
+  `.iso` (2,048), raw `.bin` MODE1 (2,352 / +16) or MODE2 XA (2,352 / +24),
+  whichever has `CD001` at sector 16; a `.cue` names the `.bin`. On the core
+  it is the firmware's stdio, one handle held open, and a read at the position
+  the last one ended skips the fseek -- which matters, because the firmware's
+  fseek walks the cluster chain from the file start (FF_USE_FASTSEEK 0) and a
+  disc image is hundreds of MB. `cd_seeks` / `cd_us_seek` / `cd_us_read`
+  measure it on the console.
+- **Memory**: the module (code + a 2 KB sector buffer) is the LAST optional
+  module (x86_modules.h): a title with no `[cd]` gives its ~6.5 KB to the
+  guest, so nothing else pays for it. CD AUDIO is not played, and a program
+  cannot be EXEC'd from D: (mz_open is FatFs-only): stage 2, if a title needs
+  either.
+- Tests: `tests/test_cd.py` (tier 1, three layouts + a blank-image control),
+  `tests/test_cd_retrogo.py [--cue]` (tier 2, the real core reading the image
+  off the card).
+
+### The mouse handler of a protected-mode program (x86_hle.c, 2026-12-02)
+INT 33h AX=000Ch registers a handler the driver CALLS on every event. A
+DOS/4GW program (Dark Forces) registers it from protected mode, and DOS/4GW
+1.95 in raw mode reflects the call to us UNTRANSLATED: ES is a code selector
+(0150h) and EDX a 32-bit offset (0089C6B8h), measured on the console. Called
+as a real-mode far pointer it ran into DOS/4GW's data and halted the guest on
+every click. So when EDX is above 0FFFFh (and the guest has taken a
+protected-mode interrupt), the driver calls the handler in protected mode:
+the frame loop enters a stub at F000:F820 as an interrupt would (EFLAGS, CS,
+EIP pushed on the guest's 32-bit stack, IF cleared), in the handler's own code
+segment; the stub saves the registers, takes the event through hypercall F8h,
+`call far`s the handler through the pointer at F000:F840, restores, signals
+F7h and IRETDs. Nothing is entered while the guest is in real mode, has IF
+clear, or is inside a REP batch: the event waits for a later frame.
+
 ## 4. Speaker and Sound Blaster
 
 ### 4a. What our titles ACTUALLY probe — measured, not assumed
@@ -237,7 +286,12 @@ observed for timer 1: **56 ticks against the 96 needed**, on hardware.
 
 **The fix is to charge the bus.** `x86_io.c` gives the FM card its own clock --
 machine ticks plus one PIT tick per access to an FM port (`X86_ISA_IO_TICKS`,
-`x86_io_isa_ticks`). Measured on silicon, WOLF3D:
+`x86_io_isa_ticks`). At Max the FM clock also runs at a period machine's
+3,000 kips (`OPL_MAX_KIPS`) instead of the nominal 5,500, since 2026-12-10:
+LEMMINGS' probe waits with `MOV CX,300 / LOOP $` and no port access, which on
+the nominal clock is 78 of the 96 ticks timer 1 needs -- "no AdLib", PC
+speaker only, the game's classic failure on fast PCs. Console: menu shows the
+music note, keyons rise in play, 2.83 M insns/s. Measured on silicon, WOLF3D:
 
 | | `X86_ISA_IO_TICKS=0` | `=1` (shipping) |
 |---|---|---|

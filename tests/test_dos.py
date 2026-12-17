@@ -184,6 +184,11 @@ def arena_hardening(b, syms, ram):
              f"the live block at 0x{r[20]:04x}")
     if r[24] == 0:
         fail("the chain is malformed after the owner-0 allocation")
+    kept = b.read_uint32(syms["dos_r"] + 4 * 25)
+    if kept != 11:
+        fail(f"shrinking a block to 0 paragraphs kept {kept}/11 of the bytes "
+             f"after the new header's 5; DOS writes only type, owner and size, "
+             f"and the rest can be a live PSP's terminate address")
 
     # The DOS/4GW loop, and what it costs. Not a timing measurement: MCB header
     # reads, each one an x86_guest_ptr() call, which is where the emulator was
@@ -235,6 +240,7 @@ DOSF_RES_NAMES = (
     "findfirst split-DTA AX", "findfirst split-DTA FLAGS",
     "findnext split-DTA AX", "findnext split-DTA FLAGS",
     "seek device AX", "seek device DX", "seek device FLAGS",
+    "open NUL AX", "open NUL FLAGS",
 )
 
 
@@ -262,7 +268,7 @@ def file_test(b, syms):
         print("FAIL: the file arm never completed")
         return False
 
-    r = [b.read_uint32(syms["dosfile_r"] + 4 * i) for i in range(38)]
+    r = [b.read_uint32(syms["dosfile_r"] + 4 * i) for i in range(40)]
     mount, exit_reason = r[36], r[37]
     print(f"\nf_mount on the test image  {mount} (0 = FR_OK)")
     print(f"guest exit reason          {exit_reason} (1 = HLT/unimplemented)")
@@ -376,10 +382,92 @@ def file_test(b, syms):
              f"DX:AX = 0x{r[29]:04x}:0x{r[28]:04x} CF={r[30] & CF}; DOS "
              f"succeeds with 0:0. Failing it makes a retry loop immortal")
 
+    if (r[32] & CF) or r[31] != 0x00F2:
+        fail(f"opening 'NUL' returned AX=0x{r[31]:04x} CF={r[32] & CF}; a "
+             f"device open hands back its device handle (0x00F2)")
+
+    fcb_al = [r[38] & 0xFF, r[38] >> 8, r[39] & 0xFF, r[39] >> 8]
+    if fcb_al != [0, 0, 0xFF, 0xFF]:
+        fail(f"FCB FindFirst/FindNext returned AL={['%02x' % a for a in fcb_al]}; "
+             f"expected 00 00 ff (two .INI then none) and ff for NOPE.INI. "
+             f"MicroProse's loader checks its files this way")
+
+    if not (r[34] & CF) or r[33] != 2:
+        fail(f"opening 'COMSPR.INI' (absent) returned AX=0x{r[33]:04x} "
+             f"CF={r[34] & CF}; expected CF=1 AX=2. A name that only STARTS "
+             f"like COMx is a file, not the device (Pool of Radiance)")
+
     if (r[23] & CF) or r[22] < 5:
         fail(f"opening 'test.ini' in lower case returned AX=0x{r[22]:04x} "
              f"CF={r[23] & CF}; FAT names are case-insensitive")
 
+    return ok
+
+
+
+FCB_RES_NAMES = (
+    "open AL", "seq read AL", "random read (partial) AL", "block read AL",
+    "block read CX", "random record after", "file size AL", "size lo",
+    "size hi", "close AL", "open missing AL", "create AL", "seq write AL",
+    "new file size", "read back AL", "delete AL", "open deleted AL",
+)
+FCB_EXPECT = (0, 0, 3, 0, 2, 3, 0, len(TEST_INI) & 0xFFFF, len(TEST_INI) >> 16,
+              0, 0xFF, 0, 0, 128, 0, 0, 0xFF)
+
+
+def fcb_test(b, syms):
+    """FCB file I/O (AH=0Fh/10h/13h-16h/21h/23h/27h) from guest code.
+
+    Stunt Driver reads its data this way; every call used to answer "invalid
+    function". Return codes and record arithmetic follow MS-DOS 2.0 FCB.ASM:
+    AL=0 whole record, 1 EOF, 3 partial record zero-padded, FFh not found."""
+    from scripts.common.fat12 import build_image
+
+    ram = syms["test_ram"]
+    img = build_image([("TEST.INI", TEST_INI),
+                       ("DATA.INI", DATA_INI),
+                       ("OTHER.TXT", OTHER_TXT)])
+    b.write_memory(syms["dosfile_img"], img)
+    b.write_uint32(syms["run_dosfile_flag"], 2)
+    for _ in range(400):
+        if b.read_uint32(syms["run_dosfile_flag"]) == 0:
+            break
+        time.sleep(0.05)
+    else:
+        print("FAIL: the FCB arm never completed")
+        return False
+
+    r = [b.read_uint32(syms["dosfile_r"] + 4 * i) for i in range(40)]
+    print(f"\nFCB arm: f_mount {r[36]}, guest exit reason {r[37]}")
+    ok = True
+
+    def fail(msg):
+        nonlocal ok
+        print("FAIL: " + msg)
+        ok = False
+
+    for i, (name, want) in enumerate(zip(FCB_RES_NAMES, FCB_EXPECT)):
+        print(f"  {name:<26} 0x{r[i]:04x}")
+        if r[i] != want:
+            fail(f"{name}: got 0x{r[i]:x}, expected 0x{want:x}")
+    if r[20] != 128:
+        fail(f"open left record size {r[20]} in the FCB; DOS sets 128")
+    if r[21] != len(TEST_INI):
+        fail(f"open left file size {r[21]} in the FCB, expected {len(TEST_INI)}")
+
+    checks = (
+        (0x5000, TEST_INI[0:128], "sequential read of record 0"),
+        (0x5100, TEST_INI[640:700] + bytes(68),
+         "random read of the partial last record (zero-padded)"),
+        (0x5200, TEST_INI[128:384], "block read of records 1-2"),
+        (0x4A00, TEST_INI[128:256], "NEW.DAT read back after the FCB write"),
+    )
+    for addr, want, what in checks:
+        got = bytes(b.read_memory(ram + addr, len(want)))
+        if got != want:
+            first = next(i for i in range(len(want)) if got[i] != want[i])
+            fail(f"{what}: byte {first} is 0x{got[first]:02x}, "
+                 f"expected 0x{want[first]:02x}")
     return ok
 
 
@@ -711,8 +799,10 @@ def exec_test(b, syms):
     if mem_top <= load_seg:
         print(f"FAIL: PSP mem_top 0x{mem_top:04x} is not above the image")
         ok = False
-    if tail != EXEC_CMDTAIL:
-        print(f"FAIL: command tail is {tail!r}, expected {EXEC_CMDTAIL!r}")
+    # COMMAND.COM keeps the separator: "PROG -x" leaves " -x" at PSP:81h.
+    # F1 Grand Prix's PLAYSCR.EXE copies its argument from PSP:82h blind.
+    if tail != b" " + EXEC_CMDTAIL:
+        print(f"FAIL: command tail is {tail!r}, expected {b' ' + EXEC_CMDTAIL!r}")
         ok = False
     # An environment segment, if one is handed out, must not overlap the
     # program. This is the exact shape of the reverted change's failure.
@@ -1429,8 +1519,22 @@ def main(args):
                 off = ivt[v * 4] | (ivt[v * 4 + 1] << 8)
                 seg = ivt[v * 4 + 2] | (ivt[v * 4 + 3] << 8)
                 lin = seg * 16 + off
-                if lin >= arena_lin:
+                # INT 1Fh and 43h are not handlers but FONT POINTERS, into the
+                # BIOS page at F000 -- ROM, which no program is handed. The
+                # rule is about memory DOS allocates, so the BIOS page (and
+                # only it) is exempt.
+                if lin >= arena_lin and not 0xF0000 <= lin < 0x100000:
                     bad.append((v, seg, off, lin))
+            # ...and those two must point AT the font: a program that draws its
+            # own text reads the glyphs through them (Pinball Fantasies' lists
+            # came out blank while they held the IRET stub).
+            for v, want in ((0x43, (0xF000, 0xFA6E)), (0x1F, (0xF000, 0xF400))):
+                got = (ivt[v * 4 + 2] | (ivt[v * 4 + 3] << 8),
+                       ivt[v * 4] | (ivt[v * 4 + 1] << 8))
+                if got != want:
+                    print(f"FAIL: INT {v:02X}h -> {got[0]:04x}:{got[1]:04x}, "
+                          f"want the BIOS font at {want[0]:04x}:{want[1]:04x}")
+                    ok = False
             if bad:
                 v, seg, off, lin = bad[0]
                 print(f"FAIL: {len(bad)} IVT entries point into the DOS arena, "
@@ -1439,9 +1543,12 @@ def main(args):
                 ok = False
             else:
                 print(f"\nall 256 IVT entries land below the arena "
-                      f"(0x{arena_lin:05x})")
+                      f"(0x{arena_lin:05x}) or in the BIOS page")
 
         if not file_test(b, syms):
+            ok = False
+
+        if not fcb_test(b, syms):
             ok = False
 
         if not sysvars_test(b, syms):

@@ -134,6 +134,19 @@ int main(void)
     check(n_emitted == 0, "neither a held click nor a held direction repeats");
     parse("[gamepad]\nmouse = off\n", &r);
     check(!x86_pad_mouse_on && x86_pad_keys[4][0] == 0x39, "mouse = off: defaults untouched");
+    check(!x86_pad_mouse_driver, "mouse = off: no driver");
+
+    /* mouse = on WITH a bound d-pad: the driver is there, the d-pad stays
+       keys (the pointer comes from the OSK's mouse mode), A/B keep theirs */
+    parse("[gamepad]\nmouse = on\nup = up\ndown = down\nleft = left\nright = right\nb = ctrl\na = space\n", &r);
+    check(x86_pad_mouse_driver && !x86_pad_mouse_on, "mouse + bound d-pad: driver on, d-pad not the pointer");
+    check(x86_pad_keys[5][0] == 0x1D && x86_pad_keys[4][0] == 0x39, "mouse + bound d-pad: A/B keep their keys");
+    n_emitted = 0;
+    x86_pad_button(0, 1, emit);
+    x86_pad_button(0, 0, emit);
+    check(n_emitted == 4, "mouse + bound d-pad: UP sends its grey-key make and break");
+    parse("[gamepad]\nmouse = on\n", &r);
+    check(x86_pad_mouse_driver && x86_pad_mouse_on, "mouse = on alone: driver and d-pad pointer");
 
     /* x86_cfg.c skips [gamepad]: its keys are not "unknown" there */
     {

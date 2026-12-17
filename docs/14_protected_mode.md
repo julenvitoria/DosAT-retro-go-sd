@@ -23,7 +23,16 @@ descriptor-reading opcodes and the TS clear.
 **task switching**, task gates, `IRET` across privilege, paging, and per-access
 **segment limit enforcement**. Each is REFUSED rather than approximated: an
 `INT` or `IRET` that would change ring comes back as `#GP` and exits loudly.
-V86 is not needed at all: INT 21h is HLE'd. The TASK REGISTER now exists —
+**V86 mode IS built (2026-12-11)**, for one title: FrontLine Design's
+SETSOUND.EXE (Pinball Fantasies Deluxe, F3) is a mini extender that enters it
+by `IRETD` with VM set and calls DOS from there. It runs AS REAL MODE --
+`CR0.PE` held clear, CPL 3, `cpu->v86` set -- so no real-mode handler knows;
+only the entry (`x86_pmode_iret` -> `iret_to_v86`) and the exit (any INT, IRQ
+or exception -> `x86_v86_int`: IOPL-sensitive INT n is `#GP(0)` on the
+instruction, a DPL<3 gate is `#GP` with the IDT error code) do. It needed
+three neighbours: INT 15h AH=89h, `POPFD` dropping VM/RF, and the PIC's ICW2
+(`cpu->pic_delta`), because SETSOUND moves IRQ 0 off 08h. Graded by
+`test_pmode` r[168..182]. The TASK REGISTER now exists —
 `LTR` loads it and `STR` reads it — and **that is not the same thing as a task
 switch**; see §9.
 

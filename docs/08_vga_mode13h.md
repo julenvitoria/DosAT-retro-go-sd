@@ -555,6 +555,139 @@ afterwards (the last three by the owner).
 **Cost.** RAM_EMU crossed the `0x24062000` step: the guest pool is 156 frames,
 not 157. ITCM had 24 B and RAM_UC 16 B, so there was nowhere else to put it.
 
+## 7. Four Mode Y pages, not three (Dark Forces) -- 2026-12-03
+
+**Symptom, on the console since the title first reached a level:** the panel
+goes black for 0.4-1 s every three seconds or so, and the two status gauges
+wink by themselves. Not the palette (no DAC write, no CLUT push in 40 s), not
+the pager's policy, not the arena's loan, and present with one framebuffer or
+two. `probe.py --panel` caught it: the buffer the LTDC scans is 100% one value
+for exactly one guest page flip in four, while the guest runs normally.
+
+**Cause.** Dark Forces is a Mode Y title (`x86_vga_modey_armed` = 1) whose
+display start cycles 0x0000, 0x4000, 0x8000, 0xC000: FOUR pages of 16,000
+offsets at a stride of 16,384. The model here is three pages plus an
+off-screen cache from 0xC300 (§4). So the fourth page's rows were stored in the
+cache -- which the blit will not show, painting black so a mis-learned layout
+is visible -- and its first 768 offsets, below the cache's base, had no storage
+at all (`x86_vga_modey_lost_tail`): the gauges.
+
+**What did not fix it.** `[video] vga_pages = 2`: three real pages are still
+three (35 blank samples of 150, and 34 pager frames gone). `vga_pages = 3`, the
+flat card, is the right SHAPE -- four 16,384 chunks -- but costs 50 frames and
+the title stops while loading its mission (`X86_EXIT_MEM_FAULT` at linear
+0x8D415E; the flat card serves every aperture access through the fold trap,
+and something in that path this title needs is missing. NOT chased.)
+
+**The fix (`MODEY_PAGE4`, `x86_video_planar.c`).** When the learned stride is
+exactly `X86_MODEY_PLANE` and the title has programmed a display start of
+0xC000, the fourth chunk is a page that shares page 1's storage, exactly as
+page 2 shares page 0's when it was not funded. Two buffers under four page
+numbers is sound for a title that never draws into the page it is showing: 0
+and 2 are never up together, nor 1 and 3. It costs no memory. The flag is per
+arming and is dropped if a smaller stride is learned; a title that only CACHES
+at those offsets never programs that display start, so its cache stays one.
+
+| DARKF in a level, console, `--panel` at 6 samples/s | blank samples | pager frames |
+|---|---|---|
+| before | 35-58 of 150-240 (one flip in four) | 187 |
+| `vga_pages = 2` | 35 of 150 | 153 |
+| `vga_pages = 3` | title halts loading the mission | 137 |
+| `MODEY_PAGE4` | 0 of 190, twice (34 flips each) | 187 |
+
+`tests/test_video.py`'s Mode Y page arm asserts it (8 checks, with the
+not-yet-shown and the re-armed cases as its negative controls). WOLF3D in play
+is unchanged (2.48 M insns/s, stride 16,640).
+
+## 8. Doom's status bar, and `vga_stride` -- 2026-12-03
+
+**Symptom (owner's photo):** stripes and missing background across Doom's
+status bar, present since the title first ran. Numbers and face are right.
+
+**What was measured, in order.** All of Doom's lost plane stores (1,816,
+`x86_vga_modey_lost_tail`) happen BEFORE its first page flip, while the stride
+is still the assumed 16,640 (Doom's is 16,384). Opening the automap repaints
+the whole bar and it comes out PERFECT and stays so (the owner's idea, from
+the published source: `st_firsttime` is set again by the automap) -- so the
+fault is the full repaint made before the stride is known. Assuming 16,384
+from the start (`[video] vga_stride = 16384`) cut the losses to 768, all at
+0xC000-0xC2FF, and the bar was still wrong: Doom keeps something at the start
+of the FOURTH 16 K chunk, which the three-page model has no storage for (the
+cache starts at 0xC300). A logging hook in `planar_byte()` saw no stores there
+because they go through the store leaf -- a probe on one store path is not a
+probe on all of them.
+
+**What fixed it.** Pages of exactly 16,384 offsets ARE the flat card's chunks
+(§ on `vga_pages = 3`), so `vga_stride = 16384` now also selects the flat
+layout -- with the off-screen cache as chunk 3 when there is no page 3, which
+costs no memory over `vga_pages = 2`. Console, Doom in play: the bar whole
+without touching the automap, 153 frames, 1.12-1.29 M insns/s against
+1.28-1.42 M without the line (different sessions; the flat card reads through
+the slow path, `x86_vga_readfix_reads`). Dark Forces does not need it (its
+picture is right with `MODEY_PAGE4`; the line only moved its losses from 3,096
+to 1,768) and keeps its four-page layout.
+
+**What it really was, and what it costs now -- 2026-12-04.** The flat card
+fixed the bar because of its READ fix-up, not its layout. Doom reads its
+screen back plane by plane for the melt between levels (`I_ReadScreen`), and
+the bar's background is repainted from that read-back: without the fix-up the
+read returns interleaved storage, so the background came back as garbage
+(which is also why the automap, a full repaint from Doom's own buffer, cured
+it). But the fix-up makes EVERY aperture access a fold miss through C: on the
+console a Doom pixel store (`88`) was 398 cycles, 16% of the guest's cycles
+(`X86_PROFILE` with the pager's time parked, `build/run/doomab/prof2-doom.txt`).
+So `vga_stride = 16384` now selects the flat LAYOUT only
+(`x86_video_modey_layout_flat()` returns 2): stores keep the fold trap and the
+store leaf (`modey_flat_run`), and the fix-up turns itself on when the title
+writes Read Map Select -- nobody reads a plane without choosing it -- and off
+after 4,096 stores with no read between (`x86_vga_readfix_enters`).
+`vga_pages = 3` keeps the fix-up always on, as before. Console, Doom E1M1
+walking, same session: 1.68 -> 1.90 M insns/s, bar whole, 35 enters in a
+level's start; WOLF3D 2.34 vs 2.32 M (noise).
+
+**Rejected on the way:** shifting pages 1 and 2 when the stride is learned
+(`modey_restride`, 4dfb835, reverted): striped the whole picture on the
+console though its tier-1 check passed; a debug build with it out of ITCM
+gave a black bar once and stripes the next run.
+
+**Not done:** choosing 16,384 automatically for titles in protected mode
+(Doom, Dark Forces) and 16,640 for real-mode ones (WOLF3D, Keen). Plausible,
+untested; Heretic and Duke Nukem 3D would be the test titles.
+
+## 9. The Mode Y store, inline (`vga_fast`) -- 2026-12-04
+
+Doom in low detail writes every column twice over: `mov [edi],al` and
+`mov [edi],ax` with a map mask of ONE or TWO planes. Each went through the
+fold trap and the C hook (171 cyc against 55 for ordinary memory).
+
+`cpu->vga_fast[5]` (end of `X86CPUState`, DTCM) is a table the two hot
+handlers read directly: entries 0-3 are one per 16 K chunk of the aperture
+and hold "byte of cell 0 on the first enabled plane, minus 4 x chunk base",
+so the store is `[entry + 4*offset]`; entry 4 is the distance to the second
+enabled plane (0 when one plane is enabled, which makes the second `STRB` a
+harmless rewrite). An entry of 0 means "take the hook". The stub is in
+`cpu_exec.S` (`VGA_ST_B_FAST`, `VGA_ST_H_FAST`) and is used by `88` and by
+the 16-bit pass of `89` only; the word form declines at a chunk edge.
+
+`modey_fast_update()` (`x86_video_planar.c`) is the ONE writer. It fills the
+table only when all of these hold, and zeroes it otherwise: Mode Y armed,
+the class is `PL_PLANE`, no read fix, flat pages, map mask of 1 or 2 planes.
+It is called from every place one of those can change (`planar_reclass`,
+`set_pages`, `set_page3`, `set_flat`, `hook_set`, the read-fix assignment).
+**A new condition that makes the hook do more than a plain byte store must
+be added there, or the inline path silently skips it.**
+
+The inline path does not bump `x86_vga_planar_stores` -- with it on, that
+counter standing still is the proof the stores are inline.
+
+Tier 3, owner's console, Doom E1M1 walking (captures in gameplay): 2.16-2.24
+-> 2.39 / 2.51 / 2.55 M insns/s. WOLF3D 2.27-2.30 (was 2.33) and Dark Forces
+1.73-1.75 (was 1.80): both are mode 13h there and inside run-to-run noise.
+Titles with `vga_pages=3` keep the read fix on and so never take the path.
+
+Cost: the dead second copy of `88` (it is width-agnostic) was removed to pay
+for the stub; ITCM 65,384 B. RAM_EMU +40 B (the table's writer).
+
 ## Mode 12h (640x480, 16 colours) -- 2026-11-21
 
 Pinball Fantasies sets it for its title and its table menu. Refused, the title
@@ -590,6 +723,33 @@ It is not a new adapter, it is the unchained card with another shifter:
 
 Not done: read mode 1 on the flat card, BIOS text/pixel services in 12h.
 
+### 12h without asking for it, and a mode set that is "already up" (2026-11-24)
+
+- A title can reach 640x480x16 with no `INT 10h AX=0012h`: Pinball Fantasies,
+  when a key cuts its logos short, programs the registers itself from mode
+  13h. The renderer therefore does not key on the BIOS mode number alone:
+  `x86_vga_planar16()` is "unchained, Graphics Mode bit 6 clear AND Attribute
+  Mode Control bit 6 clear". Both bits, because Mode X code that writes
+  `mov ax,0105h` drops the first in passing (`tests/test_video.py`'s Mode Y
+  guest does) and nobody running 256 colours clears the second.
+- 12h asked for from TEXT mode is accepted when the title's `.cfg` will fund
+  the flat card (`x86_video_modey_layout_flat()`), not only when it is
+  already flat; `mode_select()` refuses afterwards if the claim failed.
+- A BIOS set of a 256-colour mode that is already the current one is carried
+  out IN FULL (disarm, CRTC/sequencer/GC preset). It used to adopt nothing,
+  and a table program setting 13h after that hand-built menu inherited a
+  planar 640 card: a black table.
+- `blit_vga12` lives in RAM_UC (`X86_UC_TEXT`); RAM_EMU had no room left.
+
+### Two colour banks in one 640x480 picture (2026-11-25)
+
+Pinball Fantasies' table menu sets Colour Select (attribute 14h) to 1 at the
+retrace and to 0 at line 231 of 449, from its raster IRQ 0: each table shown has
+its own sixteen colours. `blit_vga12` read the register once, so the menu
+flipped between the banks. `cs_split_note()` files the beam line of each write;
+the paint changes its table at that row. Eight paints without a mid-frame write
+and the register alone rules again.
+
 ### A picture taller than the panel (2026-11-23)
 
 Pinball Fantasies' tables are unchained 320x350 (Vertical Display End 0x15D, no
@@ -600,3 +760,42 @@ height; at 240 or more the panel gives it all 240 rows (`x86_vga_modex_rows`)
 and `vga13_blit` drops rows to fit. When the split leaves a short strip below
 it, the strip keeps every row -- dots with rows missing are not digits -- and
 the part above takes the squash alone (317 -> 207).
+
+## Mode 10h (640x350, 16 colours) and "do not clear" -- 2026-11-24, branch `lemmings`
+
+Lemmings draws its logo and main menu in 10h and its levels in 0Dh, and sets
+both with AL bit 7 (`90h`, `8Dh`).
+
+- 10h is a row of `vmodes[]` on the VIRTUAL EGA card (`VM_EGA4`), at 0Eh's
+  pitch: 80 bytes a row, 28,000 a plane. `blit_ega16_wide` halves the columns
+  as it does for 0Eh and squashes the 350 rows onto the panel's 240, the way
+  the tall Mode X picture is squashed. No band: the picture fills the panel.
+  CRTC preset as a VGA BIOS leaves it (09=40 12=5D 13=28).
+- The default ATTRIBUTE palette is the BIOS's, not the identity: 00-05,14h,07,
+  38h-3Fh in 10h, with the 64-colour EGA DAC behind it (`dac_load_ega64()`),
+  and 00-07,10h-17h in 0Dh/0Eh. A VGA title leaves that palette alone and
+  programs the DAC entries it points at -- Lemmings writes entries 10h-17h, and
+  with the identity palette half its colours never reached the screen.
+  `ega_sync_palette` compares the sixteen resolved colours; the DAC shadow it
+  used covered entries 0-15 only.
+- AL bit 7 between two 16-colour planar modes keeps the card: nothing is
+  disarmed, released, re-placed or cleared (`x86_video_set_mode_ex(mode, keep)`,
+  `mode_select`). Lemmings loads its skill panel into video memory in one mode
+  and shows it in the other; cleared, the panel's icons were black. From or to
+  any other kind of mode the bit is still ignored and the memory cleared.
+
+Not done: 10h's read mode 1, and the bit for text and 256-colour modes.
+
+### Two palettes in one frame (2026-11-25)
+
+Lemmings' level briefing waits for the retrace to end, loads one palette,
+counts 60 horizontal blanks and loads another: the level preview on top in one
+set of sixteen colours, the text below in the other. One palette a frame showed
+whichever was loaded last -- right or a pink-and-white noise, by chance.
+`ega_split_note()` runs at each DAC index write in mode 10h and measures how
+many lines of guest time have passed since `0x3DA` last read "in retrace"
+(`x86_vga_lines_since_retrace`, the clock the hblank bit runs on, so it counts
+what the guest counts). Three frames of a pair arm it, eight painted frames
+without one drop it; the panel's rows past the line use CLUT entries 16-31. The
+on-screen keyboard's fixed colours live there too and are off while it is armed.
+Console: line 59 found for the game's 60, three captures identical.

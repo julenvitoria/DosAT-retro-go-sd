@@ -11,6 +11,7 @@
 #include "cutils.h"
 #include "x86_cpu.h"
 #include "x86_mouse.h"
+#include "x86_mod.h"
 
 uint8_t x86_mouse_enabled;
 volatile uint32_t x86_mouse_calls;
@@ -154,13 +155,29 @@ int x86_mouse_int33(void)
         mick_x = mick_y = 0;
         break;
     case 0x15: x86_set_bx(16); break;                  /* state buffer size  */
-    case 0x1B: x86_set_bx(50); x86_set_cx(50); x86_set_dx(50); break;
     case 0x24: x86_set_bx(0x0626); x86_set_cx(0x0400); break;  /* v6.26, PS/2 */
     default:
-        /* cursor shapes (09h/0Ah), handlers (0Ch/14h/18h), ratios (0Fh/13h/
-           1Ah), light pen: accepted, nothing to report. x86_mouse.h says why
-           handlers are never called. */
+        /* The rarer reports (state save/restore, pages, driver information,
+           coordinate limits, sensitivity, language) are the MOUSE2 module
+           (mods/mouse2.c). The rest -- cursor shapes (09h/0Ah), ratios
+           (0Fh/13h), light pen -- are accepted with nothing to report, which
+           is all DOSBox-X does with them; handlers (0Ch/14h) are x86_hle.c's. */
+        if (AX < 0x100u)
+            (void)x86_mod_call(0x33, AX, 0);
         break;
     }
     return 1;
 }
+
+/* EXPORTS FOR THE MOUSE2 MODULE: aliases of the driver's own state. */
+extern int16_t x86_mouse_mx __attribute__((alias("mx")));
+extern int16_t x86_mouse_my __attribute__((alias("my")));
+extern int16_t x86_mouse_xmin __attribute__((alias("xmin")));
+extern int16_t x86_mouse_xmax __attribute__((alias("xmax")));
+extern int16_t x86_mouse_ymin __attribute__((alias("ymin")));
+extern int16_t x86_mouse_ymax __attribute__((alias("ymax")));
+extern int16_t x86_mouse_shown __attribute__((alias("shown")));
+extern uint8_t x86_mouse_btns __attribute__((alias("buttons")));
+extern uint8_t x86_mouse_inuse __attribute__((alias("in_use")));
+extern int16_t x86_mouse_mick_x __attribute__((alias("mick_x")));
+extern int16_t x86_mouse_mick_y __attribute__((alias("mick_y")));

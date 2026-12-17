@@ -61,7 +61,7 @@
 
 #define X86_ARENA_PAGE     4096u
 #define X86_ARENA_REGIONS  4u     /* disjoint AXI extents the arena may use */
-#define X86_ARENA_CLAIMS   6u     /* one per consumer; see the ids below */
+#define X86_ARENA_CLAIMS   6u     /* one per consumer; see the ids below (the LOAN is not one) */
 #define X86_ARENA_BLOCKS   8u     /* blocks in a single claim (EGA needs 4) */
 
 /* Claim ids. One per consumer, fixed rather than allocated, so a leaked claim
@@ -130,6 +130,26 @@ int x86_arena_held(uint32_t id);
 /* Would this claim succeed, without making it? For the mode table, which has
    to decide whether to adopt a mode before it commits to it. */
 int x86_arena_would_fit(uint32_t id, uint32_t count, uint32_t block_bytes);
+
+/*
+ * THE LOAN (2026-12-02): the top of region 0 that the current mode does not
+ * use, lent to the PAGER as guest frames. Dark Forces, a 256-colour title,
+ * holds only the 64 KB mode 13h block out of ~36 pages, and a level thrashes
+ * the card for want of memory -- 18 more frames cut its card time by 40%.
+ *
+ * x86_arena_loan_take(pages) marks the top `pages` of region 0 as lent, if
+ * every one is free, and returns their base (NULL otherwise). The region is
+ * always the SAME pages, so the pager can put the same frame indices back.
+ * Every claim and dry run first calls the reclaim hook while a loan is out:
+ * the owner (src/main.c) evicts the guest's pages from those frames and
+ * returns the loan, so no claim ever fails or sees less because of it.
+ */
+void *x86_arena_loan_take(uint32_t pages);
+void  x86_arena_loan_return(void);
+void  x86_arena_set_loan_reclaim(void (*fn)(void));
+uint32_t x86_arena_loan_max(void);      /* region 0 pages above one 64 KB block */
+extern volatile uint32_t x86_arena_loaned;      /* pages out on loan now */
+extern volatile uint32_t x86_arena_loan_reclaims;
 
 /* ---- pinning, consulted by the pager's victim picker -------------------- */
 

@@ -63,13 +63,15 @@
  * `x86_x87_escapes` -- which keeps that counter's old meaning exactly ("an ESC
  * the interpreter did not execute"):
  *
- *   - transcendentals: FSIN, FCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1,
- *     FSCALE (1-2 static sites each in DF.EXE, all in phase-ambiguous
+ *   - FYL2X, FYL2XP1 (F2XM1, FSCALE and FPREM are built -- DOS Rally; FSQRT, FSIN, FCOS, FSINCOS, FPTAN and
+ *     FPATAN ARE built -- x87_sqrt, x87_sincos, x87_atan2; Dark Forces takes
+ *     every wall's length and angle with them)
+ *     ( (1-2 static sites each in DF.EXE, all in phase-ambiguous
  *     regions);
- *   - FPREM / FPREM1;
+ *   - FPREM1;
  *   - BCD: FBLD, FBSTP;
  *   - FSAVE / FRSTOR / FLDENV / FNSTENV (the 94/108-byte environment images);
- *   - m80 extended load and store, for the precision reason above;
+ *   - (m80 load and store ARE built, rounded to double -- DOS Rally);
  *   - the IEEE exception machinery beyond the status-word bits FNSTSW needs:
  *     no exception masking, no #MF, no denormal/precision reporting. The
  *     invalid-operation flag IS raised for stack faults and for compares
@@ -110,6 +112,26 @@ static uint8_t  x87_top;                /* kept out of sw; folded in on read */
 /* Instructions EXECUTED here. The companion to x86_x87_escapes, which keeps
    its old meaning: an ESC the interpreter did NOT execute. */
 volatile uint32_t x86_x87_ops = 0;
+
+/* WHICH escapes were not executed, not only how many: the first eight
+   distinct ones as (opcode << 8 | modrm), with a count each. A memory form is
+   logged with its /r field only (mod and r/m zeroed), so one instruction is
+   one entry whatever it addressed. Dark Forces could not walk for want of
+   FSQRT while x86_x87_escapes said 3,307 and nothing said of what. */
+volatile uint16_t x86_x87_esc_op[8];
+volatile uint32_t x86_x87_esc_n[8];
+
+static int x87_escape(uint32_t op, uint32_t modrm, int is_mem)
+{
+    uint16_t key = (uint16_t)(((0xD8u | (op & 7u)) << 8) | (is_mem ? (modrm & 0x38u) : (modrm & 0xFFu)));
+    unsigned i;
+    x86_x87_escapes++;
+    for (i = 0; i < 8; i++) {
+        if (x86_x87_esc_n[i] == 0) x86_x87_esc_op[i] = key;
+        if (x86_x87_esc_op[i] == key) { x86_x87_esc_n[i]++; break; }
+    }
+    return 1;
+}
 
 /* Status-word condition-code bits. These are the whole point of the file: the
    FNSTSW AX / SAHF idiom moves C0 -> CF, C2 -> PF and C3 -> ZF, which is how
@@ -314,6 +336,99 @@ static void store_int(void *p, unsigned bytes, double v)
 /* The eight arithmetic sub-opcodes, shared by every escape that has them.
    `rev` swaps the operands, which is how the DC/DE register forms encode
    FSUB/FSUBR and FDIV/FDIVR the other way round from the D8/DC memory forms. */
+/* sqrt of a non-negative double. The core is built for the FPv5-D16 and this
+ * is one VSQRT.F64, correctly rounded. The tier-1 test core is built WITHOUT
+ * an FPU, where it is Newton's iteration from an exponent-halving seed --
+ * exact for the perfect squares the fuzz grades, within an ULP otherwise, and
+ * never what a console runs. */
+static double x87_sqrt(double a)
+{
+#if defined(__ARM_FP) && (__ARM_FP & 8)
+    double r;
+    __asm__ volatile ("vsqrt.f64 %P0, %P1" : "=w"(r) : "w"(a));
+    return r;
+#else
+    union { double d; uint64_t u; } v;
+    double r;
+    int i;
+    if (a == 0.0 || a != a || a > 1.7e308) return a;
+    v.d = a;
+    v.u = (v.u >> 1) + (0x3FF0000000000000ull >> 1);
+    r = v.d;
+    for (i = 0; i < 6; i++) r = 0.5 * (r + a / r);
+    return r;
+#endif
+}
+
+/* ---- sine, cosine, arctangent ---------------------------------------------
+ *
+ * Written out here rather than pulled from libm: newlib's sin/cos/atan2 with
+ * their reduction tables are several KB of RAM_EMU, i.e. pager frames taken
+ * from every title, for the one title that issues them. Dark Forces takes each
+ * wall's ANGLE with FPATAN while a level loads (1,280 in level 1) and turns
+ * the result into a 14-bit angle, so what it needs is ~1e-5 rad; these are
+ * good to about 1e-15 over the arguments a game produces. NOT the 387's
+ * 66-bit pi: an argument of 1e15 radians reduces differently on silicon.
+ */
+#define X87_PI    3.14159265358979323846
+#define X87_PI_2  1.57079632679489661923
+
+/* atan on [0, tan(pi/8)], the odd Maclaurin series: z = t*t <= 0.1716, so 22
+   terms end below 1e-18. */
+static double x87_atan_small(double t)
+{
+    double z = t * t, r = 0.0;
+    int k;
+    for (k = 21; k >= 0; k--) {
+        double c = 1.0 / (double)(2 * k + 1);
+        r = r * z + ((k & 1) ? -c : c);
+    }
+    return r * t;
+}
+
+static double x87_atan2(double y, double x)
+{
+    double ay = y < 0.0 ? -y : y, ax = x < 0.0 ? -x : x, t, r;
+    if (y != y || x != x) return y + x;
+    if (ay == 0.0 && ax == 0.0) r = 0.0;
+    else {
+        int swap = ay > ax;
+        t = swap ? ax / ay : ay / ax;                  /* 0..1            */
+        if (t > 0.41421356237309504880)                /* > tan(pi/8)     */
+            r = X87_PI / 4 + x87_atan_small((t - 1.0) / (t + 1.0));
+        else
+            r = x87_atan_small(t);
+        if (swap) r = X87_PI_2 - r;
+    }
+    if (x < 0.0 || (x == 0.0 && (1.0 / x) < 0.0)) r = X87_PI - r;
+    return y < 0.0 || (y == 0.0 && (1.0 / y) < 0.0) ? -r : r;
+}
+
+/* sin and cos of x, |x| < 2^63 (the 387's own limit; the caller sets C2
+   beyond it). Reduced by the nearest multiple of pi/2, with pi/2 split in two
+   so the subtraction keeps its low bits, then the Maclaurin series on
+   [-pi/4, pi/4]. */
+static void x87_sincos(double x, double *sn, double *cs)
+{
+    const double BIG = 4503599627370496.0;             /* 2^52: see x87_round_int */
+    double q = x * 0.63661977236758134308;             /* x * 2/pi        */
+    double n = q < 0.0 ? (q - BIG) + BIG : (q + BIG) - BIG;
+    double r = (x - n * 1.57079632673412561417) - n * 6.07710050650619224932e-11;
+    double h = n * 0.25;
+    double quad = n - 4.0 * (h < 0.0 ? (h - BIG) + BIG : (h + BIG) - BIG);  /* -2..2 */
+    double z = r * r, s = 1.0, c = 1.0, t;
+    int k;
+    for (k = 11; k >= 1; k--) {                        /* Maclaurin, nested */
+        s = 1.0 - z * s / (double)((2 * k) * (2 * k + 1));
+        c = 1.0 - z * c / (double)((2 * k - 1) * (2 * k));
+    }
+    s *= r;
+    if (quad == 1.0)       { t = s; s = c;  c = -t; }
+    else if (quad == -1.0) { t = s; s = -c; c = t;  }
+    else if (quad != 0.0)  { s = -s; c = -c; }
+    *sn = s; *cs = c;
+}
+
 static double x87_arith(unsigned sub, double a, double b)
 {
     switch (sub) {
@@ -366,6 +481,135 @@ uint16_t x86_x87_peek_cw(void)       { return x87_cw; }
  * no-coprocessor behaviour preserved for exactly the opcodes listed at the top
  * of this file).
  */
+
+/* 2^e for e in [-1022, 1023], straight from the exponent field. */
+static double x87_mk2(int e)
+{
+    uint64_t b = (uint64_t)(e + 1023) << 52;
+    double d;
+    memcpy(&d, &b, 8);
+    return d;
+}
+
+static int x87_exp_of(double v)                         /* unbiased, normals */
+{
+    uint64_t b;
+    memcpy(&b, &v, 8);
+    return (int)((b >> 52) & 0x7FFu) - 1023;
+}
+
+/* v * 2^n, in steps the exponent field can hold. FSCALE. */
+static double x87_scale(double v, double n)
+{
+    const double BIG = 4503599627370496.0;             /* 2^52 */
+    double m = n < 0.0 ? -n : n;
+    if (m < BIG) {                                     /* truncate toward 0 */
+        double r = (m + BIG) - BIG;
+        if (r > m) r -= 1.0;
+        m = r;
+    }
+    if (m > 4000.0) m = 4000.0;
+    int k = (int)m;
+    if (n < 0.0) k = -k;
+    while (k > 1000)  { v *= x87_mk2(1000);  k -= 1000; }
+    while (k < -1000) { v *= x87_mk2(-1000); k += 1000; }
+    return v * x87_mk2(k);
+}
+
+/* 2^x - 1 for |x| <= 1. F2XM1. The series of e^y - 1 at y = x ln 2 (|y| <=
+   0.694): 25 terms leave the error below the double's own. */
+static double x87_f2xm1(double x)
+{
+    double y = x * 0.69314718055994530942;
+    double term = y, sum = y;
+    for (int k = 2; k <= 25; k++) {
+        term *= y / (double)k;
+        sum += term;
+    }
+    return sum;
+}
+
+/* FPREM: ST0 - Q*ST1 with Q = trunc(ST0/ST1), by long division on the
+   exponents so each subtraction is exact (Sterbenz) whatever Q is. Reports
+   Q's low three bits in C0/C3/C1 and the reduction as complete (C2 = 0).
+   Watcom's fmod() and its sin/cos argument reduction loop on it -- DOS Rally
+   (2026-12-10) executed 160,000 of these as no-ops before anything drew. */
+static void x87_fprem(double *a, double b)
+{
+    double r = *a < 0.0 ? -*a : *a;
+    double d = b < 0.0 ? -b : b;
+    unsigned q = 0;
+
+    x87_sw &= (uint16_t)~SW_CC;
+    if (d == 0.0 || r != r || d != d || r > 1.7e308) {
+        x87_sw |= SW_IE | SW_ES;
+        *a = 0.0 / 0.0;
+        return;
+    }
+    if (d > 1.7e308)                                   /* x rem inf = x */
+        return;
+    while (r >= d) {
+        int k = x87_exp_of(r) - x87_exp_of(d);
+        double t = d * x87_mk2(k > 1023 ? 1023 : k);
+        if (t > r) { t *= 0.5; k--; }
+        r -= t;
+        if (k < 3) q += 1u << k;
+    }
+    *a = *a < 0.0 ? -r : r;
+    if (q & 4) x87_sw |= SW_C0;
+    if (q & 1) x87_sw |= SW_C3;
+    if (q & 2) x87_sw |= SW_C1;
+}
+
+
+/* m80 <-> double. The 64-bit significand is rounded to the double's 53 on a
+   load, so a value that round-trips through memory as m80 is exact only to the
+   precision this core computes in anyway (see the header). Watcom spills
+   long-lived temporaries as m80 -- DOS Rally, 2026-12-10, 650 of them. */
+static double x87_load80(const uint8_t *p)
+{
+    uint32_t lo, hi;
+    uint16_t se;
+    memcpy(&lo, p, 4); memcpy(&hi, p + 4, 4); memcpy(&se, p + 8, 2);
+    int e = se & 0x7FFF;
+    double v;
+    if (e == 0x7FFF)
+        v = ((hi & 0x7FFFFFFFu) | lo) ? 0.0 / 0.0 : 1.0 / 0.0;
+    else if (!(hi | lo))
+        v = 0.0;
+    else
+        v = x87_scale((double)hi * 4294967296.0 + (double)lo,
+                      (double)(e - 16383 - 63));
+    return (se & 0x8000u) ? -v : v;
+}
+
+static void x87_store80(uint8_t *p, double v)
+{
+    uint64_t b;
+    uint32_t lo = 0, hi = 0;
+    uint16_t se;
+    memcpy(&b, &v, 8);
+    se = (b >> 63) ? 0x8000u : 0u;
+    int e = (int)((b >> 52) & 0x7FFu);
+    uint64_t m = b & 0xFFFFFFFFFFFFFull;
+    if (e == 0x7FF) {                                  /* inf / NaN */
+        se |= 0x7FFF;
+        hi = 0x80000000u | (m ? 0x40000000u : 0u);
+    } else if (e || m) {
+        int ex = e - 1023;
+        if (!e) {                                      /* denormal: normalise */
+            ex = -1022;
+            while (!(m & 0x10000000000000ull)) { m <<= 1; ex--; }
+        } else {
+            m |= 0x10000000000000ull;
+        }
+        m <<= 11;
+        hi = (uint32_t)(m >> 32); lo = (uint32_t)m;
+        se |= (uint16_t)(ex + 16383);
+    }
+    memcpy(p, &lo, 4); memcpy(p + 4, &hi, 4); memcpy(p + 8, &se, 2);
+}
+
 int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
 {
     unsigned sub = (modrm >> 3) & 7;
@@ -424,7 +668,9 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
             case 0: x87_push((double)load_i32(mem)); return 0;  /* FILD m32  */
             case 2: store_int(mem, 4, *st_ref(0)); return 0;    /* FIST m32  */
             case 3: store_int(mem, 4, *st_ref(0)); x87_pop(); return 0;
-            default: break;                        /* /5, /7 are m80        */
+            case 5: x87_push(x87_load80(mem)); return 0;        /* FLD m80   */
+            case 7: x87_store80(mem, *st_ref(0)); x87_pop(); return 0; /* FSTP m80 */
+            default: break;
             }
             break;
 
@@ -453,8 +699,7 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
             }
             break;
         }
-        x86_x87_escapes++;
-        return 1;
+        return x87_escape(op, modrm, 1);
     }
 
     /* ---- register forms (mod == 3) ---------------------------------- */
@@ -531,10 +776,72 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
             }
             break;
         case 6:
+            if (rm == 0) {                                     /* F2XM1     */
+                a = *st_ref(0);
+                if (a >= -1.0 && a <= 1.0) {
+                    *st_ref(0) = x87_f2xm1(a);
+                    x87_set_tag(0, *st_ref(0));
+                }
+                return 0;
+            }
+            if (rm == 3) {                                     /* FPATAN    */
+                a = x87_atan2(*st_ref(1), *st_ref(0));
+                x87_pop();
+                *st_ref(0) = a;
+                x87_set_tag(0, a);
+                return 0;
+            }
+            if (rm == 2) {                                     /* FPTAN     */
+                a = *st_ref(0);
+                if (a < 9.2e18 && a > -9.2e18) {
+                    x87_sincos(a, &a, &b);
+                    *st_ref(0) = a / b;
+                    x87_set_tag(0, *st_ref(0));
+                    x87_push(1.0);
+                    x87_sw &= (uint16_t)~SW_C2;
+                } else x87_sw |= SW_C2;
+                return 0;
+            }
             if (rm == 6) { x87_top = (uint8_t)((x87_top - 1) & 7); return 0; } /* FDECSTP */
             if (rm == 7) { x87_top = (uint8_t)((x87_top + 1) & 7); return 0; } /* FINCSTP */
             break;
         case 7:
+            if (rm >= 6 || rm == 3) {                          /* FSIN FCOS FSINCOS */
+                a = *st_ref(0);
+                if (a < 9.2e18 && a > -9.2e18) {
+                    double sn, cs;
+                    x87_sincos(a, &sn, &cs);
+                    *st_ref(0) = (rm == 7) ? cs : sn;
+                    x87_set_tag(0, *st_ref(0));
+                    if (rm == 3) x87_push(cs);
+                    x87_sw &= (uint16_t)~SW_C2;
+                } else x87_sw |= SW_C2;                        /* out of range: untouched */
+                return 0;
+            }
+            if (rm == 2) {                                     /* FSQRT     */
+                /* One VSQRT.F64 on the FPv5-D16, no libm. Dark Forces' level
+                 * loader takes each wall's LENGTH with it; while this was an
+                 * uncounted-by-anyone escape the length stayed dx*dx+dz*dz,
+                 * every wall direction came out 1/length long, and the
+                 * collision response refused every step the player took.
+                 * A negative operand gives the default NaN, as on a 387. */
+                a = *st_ref(0);
+                if (a < 0.0) { x87_sw |= SW_IE; a = 0.0 / 0.0; x87_sw &= (uint16_t)~SW_C1; }
+                else b = x87_sqrt(a);
+                *st_ref(0) = (a != a) ? a : b;
+                x87_set_tag(0, *st_ref(0));
+                return 0;
+            }
+            if (rm == 0) {                                     /* FPREM     */
+                x87_fprem(st_ref(0), *st_ref(1));
+                x87_set_tag(0, *st_ref(0));
+                return 0;
+            }
+            if (rm == 5) {                                     /* FSCALE    */
+                *st_ref(0) = x87_scale(*st_ref(0), *st_ref(1));
+                x87_set_tag(0, *st_ref(0));
+                return 0;
+            }
             if (rm == 4) {                                     /* FRNDINT   */
                 *st_ref(0) = x87_round_int(*st_ref(0));
                 x87_set_tag(0, *st_ref(0));
@@ -550,6 +857,8 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
             x87_sw &= (uint16_t)~(SW_IE | SW_ES | 0x3F);
             return 0;
         }
+        if (sub == 4 && (rm == 0 || rm == 1 || rm == 4)) /* FNENI FNDISI FNSETPM: */
+            return 0;                              /* nothing on a 387   */
         if (sub == 4 && rm == 3) {                 /* FNINIT             */
             x86_x87_init();
             return 0;
@@ -581,7 +890,6 @@ int x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem)
         break;
     }
 
-    x86_x87_escapes++;
-    return 1;
+    return x87_escape(op, modrm, 0);
 }
 

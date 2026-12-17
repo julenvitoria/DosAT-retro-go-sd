@@ -16,39 +16,67 @@ rewritten in assembly for the console.
 
 ## On the SD card
 
-```
-/cores/dosat.bin           <- the core
-/roms/dos/MONKEY.dsk       <- each game, as a .dsk disk image
-/cores/dosat/MONKEY.cfg    <- its configuration (optional), same name
-```
-
-## Making a game's `.dsk`
-
-A `.dsk` is a disk image with the game's files inside.
-
-**The easy way: [DOS G&W Imager](https://julenvitoria.github.io/dos-gnw-imager/)**, a web page that makes the `.dsk` and
-its `.cfg` from the game's folder or `.zip`. Nothing to install, and the files
-never leave your browser.
-
-From the command line, with the game's folder on your computer:
+Each game is a folder holding its files as they are, with no disk image.
 
 ```
-python3 scripts/make_dsk.py --src MONKEY --out MONKEY.dsk --autoexec MONKEY
+/cores/dosat.bin       <- the core
+/cores/dosat/          <- its modules (*.BIN): they always go with that dosat.bin
+/roms/dos/MONKEY.dos   <- what shows in the list: it IS the game's configuration
+/dos/MONKEY/           <- the game's files: its C: drive
+/data/dos/dosat/       <- what the core writes (no need to touch it)
 ```
 
-`--autoexec` is the program that starts the game. A floppy image (`.img`) also
-works: just rename it to `.dsk`.
+- **Adding a game**: copy its folder to `/dos/MONKEY/` and create
+  `/roms/dos/MONKEY.dos`. The two names must match: the `.dos`'s is what shows
+  in the list and the name of the folder the game sees as `C:`.
+- **Each game sees only its own folder**: it cannot touch another game's
+  folder or the rest of the card.
+- **The `.dos` is the `.cfg`**: the text of
+  [Configuring a game](#configuring-a-game-cfg), with a `.dos` extension. An
+  empty `.dos` is fine too: default buttons and the folder's `AUTOEXEC.BAT`.
+  If `/dos/MONKEY/` does not exist, the core creates it empty.
+- **DOS names**: inside the folder, files need 8.3 names (`MONKEY.EXE`,
+  `000.LFL`), as on a PC of the time.
+- **What the game writes** (its saves, its settings) stays in `/dos/MONKEY/`,
+  where it can be copied to the PC or edited.
+- **What the core writes** goes to `/data/dos/dosat/`: `MONKEY.ftd`,
+  `MONKEY.dosset` (menu settings), and `x86page.swp` and `x86xms.swp`
+  (memory that does not fit in the console).
 
-Large games, CD games, multi-floppy games or games with an installer:
-[**docs/discos.en.md**](docs/discos.en.md).
+Preparing a game step by step, and big games, CD games, several floppies or an
+installer: [**docs/discos.en.md**](docs/discos.en.md).
+
+## Games as `.dsk`
+
+Up to version 0.2.2 DosAT used `.dsk` disk images (the ones
+[DOS G&W Imager](https://julenvitoria.github.io/dos-gnw-imager/) makes). This
+core no longer opens them. To turn a `.dsk` into a folder, on the PC:
+
+```
+python3 scripts/dsk2dir.py SD MONKEY.dsk --cfg-dir FOLDER_WITH_THE_CFGS
+```
+
+It leaves `SD/dos/MONKEY/` and `SD/roms/dos/MONKEY.dos` (with `MONKEY.cfg`
+inside, if it is in `FOLDER_WITH_THE_CFGS`): copy `SD` to the root of the
+card. By hand it is the same: the `.dsk`'s files to `/dos/MONKEY/` and its
+`.cfg`, renamed to `MONKEY.dos`, to `/roms/dos/`.
+
+The `.dsk` core lives on in the
+[`nucleo-dsk`](https://github.com/julenvitoria/DosAT-retro-go-sd/tree/nucleo-dsk)
+branch and in [version 0.2.2](https://github.com/julenvitoria/DosAT-retro-go-sd/releases/tag/v0.2.2).
 
 ## Configuring a game (`.cfg`)
+
+> **A `.cfg` from elsewhere (DOS G&W Imager, another player) is a starting
+> point.** Every game is different: try it on the console and make the final
+> adjustments yourself (above all `cycles` and the buttons) by editing the
+> `.dos` with any text editor.
 
 The `.cfg` is optional and uses the DOSBox format. A complete example with the
 most used options:
 
 ```ini
-; /cores/dosat/MONKEY.cfg
+; /roms/dos/MONKEY.dos
 
 [cpu]
 cycles = max          ; speed: max, or 330 (PC XT) … 4500 (386DX at 25 MHz)
@@ -69,11 +97,23 @@ select = esc          ; SELECT: Esc key
 time   = f5           ; TIME: F5 (in Monkey Island, save game)
 ```
 
-- If the game is in a folder of the `.dsk`, put `cd \FOLDER` first in
-  `[autoexec]`. Without `[autoexec]` the `.dsk`'s `AUTOEXEC.BAT` is used.
+- If the game is in a subfolder, put `cd \FOLDER` first in `[autoexec]`.
+  Without `[autoexec]` the game folder's `AUTOEXEC.BAT` is used.
 - Without `[gamepad]` the default buttons apply: D-pad = arrows, A = Space,
   B = Enter, TIME = Esc.
 - A button can send up to 3 keys at once: `a = ctrl+x`.
+- **Heavy DOS/4GW games** (Doom, Dark Forces): add `vsync_lock = 2` under
+  `[video]`, which lends them the panel's second buffer as memory (18 more
+  pages). For **Doom** add `vga_stride = 16384` as well: without it the status
+  bar shows stripes or no background at the start of every level (it costs
+  about 10% of speed).
+
+  ```ini
+  [video]
+  vga_pages  = 2
+  vsync_lock = 2
+  vga_stride = 16384    ; Doom only
+  ```
 - **Every option**, CPU profiles, sound and the games' own options:
   [**docs/cfg.en.md**](docs/cfg.en.md).
 - **Key names**, and how to find out which keys a game uses:
@@ -102,12 +142,12 @@ saves, retro-go lets you choose between **Resume** and starting over.
   they use a lot of extended memory.
 - **It takes a few seconds** to save and to load: all of that goes to and
   from the SD card.
-- **A save only works with the same `dosat.bin` and the same `.cfg`.** After
+- **A save only works with the same `dosat.bin` and the same `.dos`.** After
   updating the core, or changing something that reserves memory
   (`vga_pages`, the sound cards…), older saves are refused: nothing is loaded
   and the game carries on as it was.
 - **The game's disk is not rolled back.** Whatever the game wrote to its
-  `.dsk` (its own saved games, high scores, settings) stays as it is. The
+  folder (its own saved games, high scores, settings) stays as it is. The
   safest thing is to use either retro-go's saves or the game's own, not both.
 - **It does not work with "Cold RAM->NOR"** turned on in the menu (it is off
   by default).
@@ -116,4 +156,4 @@ saves, retro-go lets you choose between **Resume** and starting over.
 
 - [docs/desarrollo.en.md](docs/desarrollo.en.md): building the core, the
   repository's branches and the technical documentation.
-- MIT licence, like the original TinyEMU ([MIT-LICENSE.txt](MIT-LICENSE.txt)).
+- GPL v2 licence ([COPYING](COPYING)), the same as retro-go, so that DOSBox code can be used. The parts inherited from the original TinyEMU keep their MIT licence ([MIT-LICENSE.txt](MIT-LICENSE.txt)), which is GPL-compatible.

@@ -7,6 +7,8 @@ OCTOSPI hid behind a "benchmark did not complete" for the life of the project.
 tests/main.c now latches the fault; this decodes it.
 """
 
+from .elf import nearest_symbol
+
 # ARMv7-M CFSR: MMFSR[7:0] | BFSR[15:8] | UFSR[31:16]
 _MMFSR = [(0x01, "IACCVIOL"), (0x02, "DACCVIOL"), (0x08, "MUNSTKERR"),
           (0x10, "MSTKERR"), (0x20, "MLSPERR"), (0x80, "MMARVALID")]
@@ -49,6 +51,3 @@ def check_fault(backend, syms, verbose=True):
         print(f"  LR     : 0x{lr:08x} ({nearest_symbol(syms, lr)})")
     return True
 
-
-# nearest_symbol lives in elf.py -- one implementation, used by both the fault
-# reporter and the target layer.

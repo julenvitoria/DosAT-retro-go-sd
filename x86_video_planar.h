@@ -40,6 +40,7 @@ unsigned       x86_vga_pel_panning(void);   /* ATC index 0x13, low 3 bits     */
    0xFFFF for none. Unchained 256-colour only. */
 unsigned       x86_vga_modex_rows(void);
 unsigned       x86_vga_guest_rows(void);
+int            x86_vga_planar16(void);
 unsigned       x86_vga_split_row(void);
 const uint8_t *x86_vga_attr_palette(void);  /* ATC 0x00-0x0F, 16 entries      */
 uint8_t *x86_vga_attr_regs(void);           /* the same, writable (INT 10h)    */
@@ -146,6 +147,7 @@ void x86_video_page_flip(void);
 /* Extra Mode Y pages to fund (0..2). Weak in x86_video.c (the build's
    X86_MODEY_EXTRA_PAGES); src/main.c returns the title's [video] vga_pages. */
 unsigned x86_video_modey_extra_pages(void);
+uint32_t x86_video_modey_page0(void);
 /* 1 when the .cfg named it: the policy's shrink arm leaves those pages alone. */
 int x86_video_modey_pages_pinned(void);
 /* `[video] vga_pages = 3`: one flat 64 K-offset card (Epic Pinball's scroll)
@@ -205,6 +207,8 @@ extern volatile uint32_t x86_vga_fold_trap_armed;
 extern volatile uint32_t x86_vga_fold_trap_refused;
 
 void x86_vga_planar_stos(uint32_t off, uint32_t val, uint32_t size, uint32_t flags);
+void x86_vga_planar_movsb(uint32_t off, uint32_t val, uint32_t src_lin, uint32_t flags);
+extern volatile uint32_t x86_vga_movsb_runs, x86_vga_movsb_elems;
 extern volatile uint32_t x86_vga_planar_stores;   /* stores that took the hook */
 /* Stores by write class: the CPU byte straight into the enabled planes, the
    write-mode-1 latched page copy, and everything else. The mix is what says

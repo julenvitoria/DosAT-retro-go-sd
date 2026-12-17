@@ -38,9 +38,9 @@ def run_benchmark(args):
         # reset bus-faults on silicon while passing under gwemu, which models
         # extflash as plain RAM. Only ask for it where extflash is known good.
         if args.target != "qemu":
-            print("NOTE: extflash requires OCTOSPI configuration that this "
-                  "firmware does not perform; the guest load will fault on "
-                  "hardware. See docs/04.")
+            print("NOTE: the harness only switches OCTOSPI to memory-mapped "
+                  "mode the way gwemu needs (one CR store); on hardware the "
+                  "guest load still faults. See docs/04.")
         backend.write_uint32(syms["load_guest_flag"], 1)
 
         deadline = 50
@@ -54,57 +54,22 @@ def run_benchmark(args):
         if load_status == 0x1337:
             print("MZ Executable loaded successfully!")
         else:
-            print(f"Failed to load MZ. Status: 0x{load_status:08X}")
+            print(f"FAIL: MZ load. Status: 0x{load_status:08X}")
             return False
 
 
-        print("Starting game loop...")
-        run_benchmark_flag_addr = syms.get("run_benchmark_flag")
-        backend.write_uint32(run_benchmark_flag_addr, 2)
-        
-        print("Game running... monitoring...")
-        dtcm_addr = syms.get("cpu_state_dtcm")
-        debug_log_idx_addr = syms.get("debug_log_idx")
-        debug_log_addr = syms.get("debug_log")
-        
-        last_idx = 0
-        
-        for _ in range(10): # Monitor for 10 seconds
-            time.sleep(1)
-            eip = backend.read_uint32(dtcm_addr)
-            idx = backend.read_uint32(debug_log_idx_addr)
-            exit_reason = backend.read_uint32(dtcm_addr + 2196)
-            
-            print(f"EIP: 0x{eip:08X} | Logged INTs: {idx} | Exit Reason: {exit_reason}")
-            
-            # Dump memory around EIP
-            if eip > 0:
-                cs_base = backend.read_uint32(dtcm_addr + 48 + 1*12 + 4) # segs[1].base
-                test_ram_addr = syms.get("test_ram")
-                if test_ram_addr:
-                    linear_addr = cs_base + eip
-                    print(f"CS.base = 0x{cs_base:08X}, Linear EIP = 0x{linear_addr:08X}")
-                    try:
-                        bytes_at_eip = backend.read_memory(test_ram_addr + linear_addr - 16, 32)
-                        print("Bytes around EIP:")
-                        print(" ".join(f"{b:02X}" for b in bytes_at_eip))
-                        
-                        bytes_at_cs0 = backend.read_memory(test_ram_addr + cs_base, 16)
-                        print("Bytes at CS:0000:")
-                        print(" ".join(f"{b:02X}" for b in bytes_at_cs0))
-                    except Exception as e:
-                        print("Could not read memory:", e)
-            
-            if idx > last_idx:
-                for i in range(last_idx, min(idx, 256)):
-                    val = backend.read_uint32(debug_log_addr + i * 4)
-                    int_num = (val >> 16) & 0xFF
-                    ah = (val >> 8) & 0xFF
-                    al = val & 0xFF
-                    print(f"  INT {int_num:02X}h, AH={ah:02X}h, AL={al:02X}h")
-                last_idx = idx
-        
-        backend.halt() 
+        # NOTHING IS RUN HERE ANY MORE. This test used to set the game going
+        # with run_benchmark_flag = 2 and print EIP for ten seconds, asserting
+        # nothing. That loop (tests/main.c) starts the image bare -- no DOS, no
+        # HLE stubs, IVT all zero -- so the first INT the program makes jumps
+        # to 0000:0000 and the CPU runs zeros: the 'bytes at EIP 00 00 ...'
+        # it printed for months. Playing a title is tier 2/3's job
+        # (test_core_retrogo, scripts/console_play.py); the MZ image itself is
+        # checked byte for byte by test_dos's x86_dos_exec() arm. What only
+        # this test covers is the path above: FatFs on the extflash vdisk,
+        # through OCTOSPI memory-mapped mode, to a loaded .EXE.
+        print("PASS: CAT.EXE read from the extflash disk and loaded")
+        return True
     except KeyboardInterrupt:
         print("Benchmark aborted.")
     finally:
@@ -114,4 +79,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run CPU Benchmark")
     add_runner_args(parser)
     args = parser.parse_args()
-    run_benchmark(args)
+    sys.exit(0 if run_benchmark(args) else 1)

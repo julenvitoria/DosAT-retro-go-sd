@@ -109,21 +109,39 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "vga_hz",       70, 50, 75 },
 
     /* vsync_lock: one guest frame per panel frame (paced cycles only). */
-    { "vsync_lock",   0, 0, 1 },
+    { "vsync_lock",   0, 0, 4 },
 
     /* retrace_skip: the 0x3DA retrace spin costs no host time (paced only). */
     { "retrace_skip", 0, 0, 1 },
 
-    /* oplrate, Hz. Default 49716 is the chip's own rate, today's sound. The
-       range takes what a dosbox.conf carries (8000..49716); the consumer maps
-       it to full or half (x86_opl_set_rate). */
-    { "oplrate",      49716, 8000, 49716 },
+    /* oplrate, Hz. DEFAULT 22050 = HALF the chip rate since 2026-12-06 (owner:
+       "cámbialo a media frecuencia de manera predeterminada"): the FM synth at
+       the chip's own 49,716 Hz was 13.6% of the wall in Doom E1M1 and every
+       title that wanted the speed had to carry the line. A .cfg that wants the
+       full sound says `oplrate = 49716`. The range takes what a dosbox.conf
+       carries (8000..49716); the consumer maps it to full or half
+       (x86_opl_set_rate). */
+    { "oplrate",      22050, 8000, 49716 },
+
+    /* fpu: the x87 is there (1) or D8-DF step over (0). */
+    { "fpu",          1, 0, 1 },
+    /* X86_SET_VGA_STRIDE */
+    { "vga_stride",   0, 0, 20480 },
+    /* X86_SET_MSCDEX: a CD-less MSCDEX answer (x86_hle.c) */
+    { "mscdex",       0, 0, 1 },
+    /* X86_SET_CONV_KB: top of the DOS arena (x86_dos_arena_limit) */
+    { "conv_kb",      640, 64, 640 },
+    /* X86_SET_EMS_VERSION: 32 or 40, as BCD digits (x86_ems_set_version) */
+    { "ems_version",  32, 32, 40 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and
    have no wire representation at all (x86_settings.h says why). */
 static const char *const x86_setting_str_name_tbl[X86_STR_COUNT] = {
-    "entry", "args", "cwd", "pre",
+    "entry", "args", "cwd", "pre", "cd_image", "cycles_for",
+#if X86_FOLDER
+    "floppy",
+#endif
 };
 
 /*

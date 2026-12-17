@@ -16,6 +16,7 @@ address, which a `if (!ptr) fail` check reported as success.
 Works against any Target, so gwemu and silicon are the same call.
 """
 
+import os
 import time
 
 from .elf import get_symbols, nearest_symbol
@@ -111,7 +112,7 @@ def parse_watch(spec):
 
 
 def parse_deref(spec):
-    """'cpu_state_ptr+8=EAX' -> ('cpu_state_ptr', 8, 'EAX')"""
+    """'cpu_state_ptr+0=EAX' -> ('cpu_state_ptr', 8, 'EAX')"""
     label = None
     if "=" in spec:
         spec, label = spec.split("=", 1)
@@ -382,8 +383,15 @@ def dump_io_log(target, syms, out=print):
     base = syms["x86_io_log"]
     # X86_IO_LOG_SLOTS (x86_io.c): read from the build when it publishes it,
     # so a diagnostic build with a longer ring decodes all of it.
-    slots = (b.read_uint32(syms["x86_io_log_slots"])
-             if "x86_io_log_slots" in syms else 16)
+    if "x86_io_log_slots" not in syms:
+        # Guessing the ring length is how this printed 14 runs of unrelated
+        # memory for a 2-slot ring. Show only the newest run, which exists in
+        # any build, and say why.
+        out("  io log: x86_io_log_slots missing from this ELF -- ring length "
+            "unknown, showing the newest run only")
+        slots = 1
+    else:
+        slots = b.read_uint32(syms["x86_io_log_slots"])
     out(f"  port accesses: {total} total, last {min(n, slots)} runs "
         f"(oldest first)")
     first = max(0, n - slots)
@@ -417,6 +425,31 @@ def parse_guest(spec):
     return addr, int(len_s or "64", 0), (label or f"guest:{addr:#x}")
 
 
+PG_STRIDE = 4096 + 8        # x86_pager.c X86_PG_STRIDE: a frame and its seam slack
+PG_NO_FRAME = 0xFF
+
+
+def _pager_frame_host(backend, syms, page):
+    """Host address of a resident pager page through pg_frame[] and the
+    extent table, the way frame_addr() finds it; None when it has no frame
+    (or the ELF has no pager)."""
+    need = ("pg_frame", "extents", "extent_count")
+    if any(n not in syms for n in need) or page >= 0x10000:
+        return None
+    pgf = backend.read_uint32(syms["pg_frame"])
+    if not pgf:
+        return None
+    f = backend.read_memory(pgf + page, 1)[0]
+    if f == PG_NO_FRAME:
+        return None
+    for e in range(backend.read_uint32(syms["extent_count"])):
+        base, first, count = (backend.read_uint32(syms["extents"] + 12 * e + 4 * i)
+                              for i in range(3))
+        if first <= f < first + count:
+            return base + (f - first) * PG_STRIDE
+    return None
+
+
 def guest_read(backend, syms, lin, nbytes):
     """Read guest LINEAR memory through the fold table. Returns bytes, with
     0xFF for any page that is unmapped (FOLD_INVALID) -- which is exactly what
@@ -431,10 +464,23 @@ def guest_read(backend, syms, lin, nbytes):
         page, off = a // GUEST_PAGE_SIZE, a % GUEST_PAGE_SIZE
         n = min(GUEST_PAGE_SIZE - off, nbytes - len(out))
         k = backend.read_uint32(base + 4 * page)
-        if k & FOLD_INVALID:
-            out += b"\xff" * n
+        host = (a + k) & 0xFFFFFFFF
+        if 0x90000000 <= host < 0xA0000000:
+            # A page served straight from the memory-mapped external flash
+            # (the flash tier / NOR snapshot). Bit 31 makes the interpreter
+            # trap on it, but the bytes are there and are what the guest
+            # reads -- a hot loader loop read back as 0xFF until this.
+            out += backend.read_memory(host, n)
+        elif k & FOLD_INVALID:
+            # Unmapped is not absent: x86_pager_age() unmaps every RESIDENT
+            # page each ageing pass so its next touch is seen, and the frame
+            # keeps the bytes. Read those from the frame; only a page with no
+            # frame reads 0xFF, as the guest would see it.
+            host = _pager_frame_host(backend, syms, page)
+            out += (backend.read_memory(host + off, n) if host is not None
+                    else b"\xff" * n)
         else:
-            out += backend.read_memory((a + k) & 0xFFFFFFFF, n)
+            out += backend.read_memory(host, n)
     return bytes(out)
 
 
@@ -466,6 +512,105 @@ def dump_guest(target, syms, specs, out=print):
             hexs = " ".join(f"{b:02x}" for b in row)
             txt = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
             out(f"    {lin + i:06x}  {hexs:<47}  |{txt}|")
+
+
+EXIT_NAMES = {0: "none", 1: "TERMINATE (INT 21h 4Ch)", 2: "HLE_INT",
+              3: "TIMER (normal)", 4: "UNIMPLEMENTED (opcode in info)",
+              5: "MEM_FAULT", 6: "HALT (HLT, idle)", 13: "GPF"}
+
+
+def cpu_offsets(path=None):
+    """X86CPUState offsets from the generated x86_offsets.inc (offset.c),
+    so the dump follows the struct instead of a copy of it. It must be the
+    tree the ELF was built from."""
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "..", "x86_offsets.inc")
+    offs = {}
+    with open(path) as f:
+        for line in f:
+            parts = line.replace(",", " ").split()
+            if len(parts) == 3 and parts[0] == ".equ":
+                offs[parts[1]] = int(parts[2], 0)
+    return offs
+
+
+def dump_cpu(target, syms, out=print):
+    """The guest CPU at this instant: why it last left the interpreter
+    (exit_reason, exit_info -- the OPCODE for an unimplemented one), CS:EIP,
+    the registers, and the code bytes around EIP. What a latched
+    guest_halted needs before anyone guesses."""
+    b = target.backend
+    ptr = syms.get("cpu_state_ptr")
+    if ptr is None:
+        out("  cpu: cpu_state_ptr not in this ELF")
+        return
+    o = cpu_offsets()
+    st = b.read_uint32(ptr)
+    if not (0x20000000 <= st < 0x20020000 or 0x24000000 <= st < 0x24200000):
+        # Before the core runs, its RAM still holds whatever was there.
+        out(f"  cpu: cpu_state_ptr = {st:#x}, not RAM: the core is not running")
+        return
+    rd = lambda k: b.read_uint32(st + o[k])
+    reason, info = rd("CPU_EXIT_REASON"), rd("CPU_EXIT_INFO")
+    eip = rd("CPU_EIP")
+    cs = rd("SEG_CS_SEL") & 0xFFFF
+    csb = rd("SEG_CS_BASE")
+    out(f"  cpu: exit_reason {reason} ({EXIT_NAMES.get(reason, '?')}), "
+        f"exit_info {info:#x}")
+    out(f"  cpu: CS:EIP {cs:04x}:{eip:08x}  (linear {csb + eip:#x}), "
+        f"EFLAGS {rd('CPU_EFLAGS'):#x}")
+    regs = " ".join(f"{r[4:]}={rd(r):08x}" for r in
+                    ("REG_EAX", "REG_EBX", "REG_ECX", "REG_EDX",
+                     "REG_ESI", "REG_EDI", "REG_EBP", "REG_ESP"))
+    out(f"  cpu: {regs}")
+    segs = " ".join(f"{n}={rd('SEG_' + n + '_SEL') & 0xFFFF:04x}"
+                    for n in ("DS", "ES", "SS", "FS", "GS"))
+    out(f"  cpu: {segs}")
+    lin = (csb + eip - 8) & 0xFFFFFFFF
+    try:
+        code = guest_read(b, syms, lin, 24)
+        out("  cpu: code at EIP-8: " + " ".join(f"{x:02x}" for x in code[:8])
+            + " | " + " ".join(f"{x:02x}" for x in code[8:]))
+    except KeyError as e:
+        out(f"  cpu: code: {e}")
+    # The STACK: what called the code at EIP. A wild jump into unmapped
+    # memory (0xFF all the way) is read from here, not from EIP.
+    sp_lin = (rd("SEG_SS_BASE") + rd("REG_ESP")) & 0xFFFFFFFF
+    try:
+        st16 = guest_read(b, syms, sp_lin, 32)
+        out(f"  cpu: stack at {sp_lin:#x}: " + " ".join(
+            f"{st16[i] | st16[i + 1] << 8:04x}" for i in range(0, 32, 2)))
+    except KeyError as e:
+        out(f"  cpu: stack: {e}")
+    # WHERE THE TIMER AND KEYBOARD IRQS GO: the gates the guest's IDT holds
+    # for IRQ 0 and IRQ 1 (its 8259 base moved by pic_delta) and each
+    # handler's first bytes -- what a stopped guest clock or a game deaf to
+    # its keys is read from. Protected mode only: a real-mode vector is in
+    # the IVT, which --guest-save already shows.
+    if rd("CPU_CR0") & 1:
+        delta = b.read_uint32(st + o["CPU_PIC_DELTA"]) & 0xFF
+        idt = rd("CPU_IDTR_BASE")
+        out(f"  cpu: IDT {idt:#x} limit {rd('CPU_IDTR_LIMIT') & 0xFFFF:#x}, "
+            f"8259 delta {delta:#x}")
+        out(f"  cpu: GDT {rd('CPU_GDT_BASE'):#x} limit {rd('CPU_GDT_LIMIT') & 0xFFFF:#x}, "
+            f"LDT {rd('CPU_LDT_SEL') & 0xFFFF:04x} at {rd('CPU_LDT_BASE'):#x} "
+            f"limit {rd('CPU_LDT_LIMIT'):#x}")
+        for irq in (0, 1):
+            vec = (8 + irq + delta) & 0xFF
+            try:
+                g = guest_read(b, syms, (idt + vec * 8) & 0xFFFFFFFF, 8)
+                sel = g[2] | g[3] << 8
+                off = g[0] | g[1] << 8 | g[6] << 16 | g[7] << 24
+                out(f"  cpu: IRQ {irq} = INT {vec:02x}h, gate {sel:04x}:{off:08x} "
+                    f"type {g[5]:#04x}")
+                tbl = rd("CPU_LDT_BASE") if sel & 4 else rd("CPU_GDT_BASE")
+                dsc = guest_read(b, syms, (tbl + (sel & ~7)) & 0xFFFFFFFF, 8)
+                base = dsc[2] | dsc[3] << 8 | dsc[4] << 16 | dsc[7] << 24
+                h = guest_read(b, syms, (base + off) & 0xFFFFFFFF, 48)
+                out(f"  cpu: handler at linear {base + off:#x}: "
+                    + " ".join(f"{x:02x}" for x in h))
+            except KeyError as e:
+                out(f"  cpu: IRQ {irq} gate: {e}")
 
 
 def sample(target, syms, watches=(), derefs=(), count=10, interval=1.0,

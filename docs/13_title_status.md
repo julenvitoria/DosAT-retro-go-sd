@@ -142,7 +142,8 @@ means the owner played it himself.
 | Ironman | "Are you using a joystick (Y/N)" | plays (owner); the launch sequence needs N, then 3 for AdLib |
 | Doom | its demo, in < 4 min | ~0.2 fps, ~80 faults a second: RAM-bound (docs/12 §9b) |
 | Dark Forces | past "Mouse driver not installed, press any key", into the intro | intro picture striped (its .cfg has no `vga_pages`); loads 67% faster than before |
-| Pinball Fantasies | intro, menu, Partyland | **FIXED 2026-11-21**, two causes, neither memory: the logos need the flat card (`vga_pages = 3`, `examples/cfg/PINFANT.cfg`), and the title and the table menu are in mode 12h, which was refused -- now a mode ([`docs/08`](08_vga_mode13h.md), "Mode 12h"). Console: logos, title, menu and the Partyland table drawn right. **2026-11-23: playable about three launches in four, with `[cpu] cycles = 2200`** (12 of 16 on the console with `ONESHOT_MIN_INSNS`; 1 of 6 without). Fixed that day: the title ignored START for a minute (12h paint cost, 34 -> 55 fps); the 350-row table showed only its top 220 rows (now squashed to the panel, score board readable); the plunger is Down ARROW and the game takes it only as `E0 50`, which the pad did not send (`X86_PAD_EXT`). WHY `cycles`: at Max the vertical retrace runs on the real-time clock and the hsync edges and mode 0 one-shots on the nominal one, so the game's raster calibration counts 88 lines a frame instead of ~447, files its second raster event (the one that starts a game, line 174) beyond the end marker, and F1 is taken but never acted on. Paced, the clocks agree and the game starts, the view follows the ball, the board scores. WHAT IS LEFT: paced, about half the launches derail when buttons are pressed during the intro -- the INT 08h chain calls a NULL handler (`call far [si-4]` at driver:1DCA, caught with `X86_TRACE_LOWEIP`), i.e. its pointer went past the end marker, which a second IRQ 0 inside the handler's retrace wait would do. A floor of 48 instructions before a mode 0 load is answered (the handler loads the count and only then advances its pointer) took that from 1 launch in 6 to 12 in 16; the other four die elsewhere and are not explained. Refusing a second IRQ 0 per mode 0 load, with and without retrying a collided one, was tried and did not add anything (`build/run/patches/pinfant-oneshot-TRIAL-main.c.patch`); `retrace_skip = 1` and `vsync_lock = 1` make it worse. The "WARNING: Protected mode..." text seen on the dead screen is stale text RAM, not a message |
+| Pinball Fantasies | intro, menu, Partyland | **FIXED 2026-11-21**, two causes, neither memory: the logos need the flat card (`vga_pages = 3`, `examples/cfg/PINFANT.cfg`), and the title and the table menu are in mode 12h, which was refused -- now a mode ([`docs/08`](08_vga_mode13h.md), "Mode 12h"). Console: logos, title, menu and the Partyland table drawn right. **PLAYABLE (2026-11-24), with `[cpu] cycles = 2200`: 32 launches in a row reached the table on the console, 8 of them at `vga_hz = 60`, which had failed 8 in 8.** What was fixed, in order: the title ignored START for a minute (12h paint cost, 34 -> 55 fps); the 350-row table showed only its top 220 rows (now squashed, score board readable); the plunger is Down ARROW and the game takes it only as `E0 50` (`X86_PAD_EXT`); and the launches that derailed. WHY `cycles`: at Max the vertical retrace runs on the real-time clock and hsync / mode 0 on the nominal one, so the raster calibration counts 88 lines a frame instead of ~447 and files the event that starts a game past the end marker; paced, the clocks agree. THE DERAILMENT: the driver watches for its raster IRQ 0 and, when the retrace has come and INT 08h has not run, its main loop issues `int 8` itself (driver:02D7; ~600 instructions of margin). Our real IRQ 0 for the same event, armed and a little late, was taken inside that hand-called handler the moment it re-enabled interrupts: the handler ran twice for one event (event pointer sampled at entry: 6F09, 6F09, 6F1B on every dead launch), the pointer left the table and the next interrupt called a null handler. Fix: an EOI that finds no level in service, with channel 0 a one-shot, means the handler was called by hand -- the pending IRQ 0 is withdrawn and none is delivered until the next load (`x86_oneshot_block`). Tried on the way and NOT kept, each measured: a 48-instruction floor on a mode 0 load (1/6 -> 12/16, by accident of timing; 12/12 without it once the cause was fixed), refusing a second IRQ 0 per load, IRQ 0 outranking a pending IRQ 1/5 in the slot (4/8), `cycles = 1200` (derails on the table), `vga_hz = 60` alone (0/8), `retrace_skip`, `vsync_lock`. THREE MORE, found by the owner playing it (2026-11-24, same day): (1) IT RAN AT 43% SPEED -- 1.07 M insns/s for `cycles` 2500 and 60 IRQ 0 a second where the game needs 140: the frame loop charged a whole planned run when a channel 0 load had cut it short (`src/main.c`, 'WHAT RAN, NOT WHAT WAS PLANNED'), and this game loads from its INT 08h on every tick. Logos 15 s each -> 6 s, as on a PC (owner's recording). (2) A key during the logos takes a path that never asks the BIOS for 12h: the game goes 13h -> 03h -> 12h -> 13h at start-up (12h was REFUSED from text mode because the flat card is only claimed in a 256-colour mode) and later builds 640x480x16 by register; the menu came out as dots on black. `x86_vga_planar16()` now reads the mode off Graphics Mode bit 6 AND Attribute Mode bit 6. (3) After that menu the table program's `mode 13h` was 'already up' and adopted nothing: the card stayed planar at 640 and the table was black. A 256-colour mode is now set again in full. Console: 14 launches in 14 by the owner's two routes (intro left to run; UP pressed in the logos). Known: the 640x480 title/hi-score screens drop the panel to ~30 fps for a few seconds now that the game runs at full speed. Not verified: the other three tables, a long game, sound by ear. BALL STUTTER (owner, 2026-11-25): at 2500 kips the console is short of host time with a ball in play (43-53 fps, port reads 75-89 K/s in the dips against 26-39). The exact `cycles = 1600` (`vsync_lock = 2`) holds 58-60 with the same 140 IRQ 0 a second; the real lock (`1`) is far worse (28-45). Known: at 1800 two launches in ~18 hung in the table menu (cs:ip 0003:3EAB, a derailment), none in 11 at 1600 and 8 at 2500. THE MENU COLOURS: it moves Colour Select (attribute 14h) at the retrace and at line 231, every frame; `x86_vga_cs_split()`. The "WARNING: Protected mode..." text on a dead screen is stale text RAM |
+| Pinball Illusions | intro, credits, table menu, Law 'n Justice, a game | **PLAYABLE 2026-12-13** (folder core, console): intro, credits and table menu as on DOSBox-X; Law 'n Justice played with a ball, a combo and a game over, 44-47 fps and 1.6-1.7 M insns/s with the ball in play (62 fps in the attract mode; 500-600 evictions per 41 s -- the pager is short of frames). Its extender (pMAX) moves the 8259 to INT 80h. THE BLACK SCREEN AFTER THE INTRO: the IRQ 0 handler sends its EOI first; with channel 0 a one-shot an EOI that found nothing in service set `x86_oneshot_block`, and this game never loads channel 0 again until its handler has run -- its main loop waits for the counter that handler advances, and the clock stopped for good. A real one-shot still fires once, so the block is now BOUNDED: 4 frames with no load and the tick goes in (`ONESHOT_BLOCK_FRAMES`, `x86_oneshot_forced`; Pinball Fantasies 69.4-69.9 fps with the bound never taken). The PLUNGER is ENTER (a held E0 50 / Ctrl / Space do nothing; its own arrows move a debug camera). Not verified: the other three tables, sound by ear. |
 
 ## The non-regression baseline
 
@@ -969,9 +970,9 @@ every handler, and that is not a line count.
 `x86_cpu.h` already reserves 2 KB of `tlb_*` arrays that **nothing references**;
 that is the intended backing.
 
-**V86 is NOT needed.** It exists to run real-mode DOS under a supervisor, and
-our INT 21h never reaches guest code. tiny386 carries 18 `VM`-flag sites we
-would not have.
+**V86 was built anyway (2026-12-11), for SETSOUND.EXE** (Pinball Fantasies
+Deluxe's sound setup): see `docs/14` §1. No game needs it; DOS/4GW titles
+never enter it (Dark Forces: 0 V86 entries).
 
 **Do not start without a title that needs it AND fits in 640 KB.** DF does not
 fit, and nothing else in `roms/dos` sets `CR0` at all.
@@ -1077,3 +1078,86 @@ Kept because each carries a MEASURED cause worth not re-deriving.
 | ~~Dark Forces and Mortal Kombat stop at the HMA~~ **FIXED: THE HMA IS BACKED WHEN A20 IS OPEN.** The sixteen pages at 1 MB are ordinary demand-paged guest pages through the pager's SECOND WINDOW (the one EMS uses); masking A20 drops the window and the ALIAS is what the guest sees, and the pager may not write those fold entries while it is masked. Evictable, NOT pinned. **MK's A20 wrap test now PASSES** (0 -> **42,188** insns, `x86_a20_changes=3`, `x86_pg_unmapped` 1 -> 0); **Dark Forces is past the memory hunt** (`guest_exit_reason` 5 -> 4, 102,517 insns, 30 file calls, loading its data). **`CR0=0` on both: STILL REAL MODE, so the descriptor walk is STILL unexercised by any title -- tested, not assumed.** `INT 15h AH=88h` now answers **64 KB**, which is exactly what is backed. COST: `__CORE_ITCM_CODE_END__` unchanged at **0xD2D8**, `__CORE_BSS_END__` +264 B, and those 264 B cross a 4 KB claim boundary -- `guest_ram_pages` **158**, `_pages_short` **2** (stock master: 159/1). One frame for sixteen on demand. Both titles now end identically on `X86_EXIT_UNIMPLEMENTED` `exit_info=0x0F` at `0081:032F`, as does Epic Pinball | [`docs/13`](docs/13_title_status.md) |
 | ~~Three titles die at the identical address~~ **RETRACTED — IT WAS OUR INSTRUMENT, AND LMSW WAS THE BUG BEHIND IT.** `.op_0f_0F` loads the second opcode byte into R1 and `.exit_loop` reports R0, which still held `0x0F` — so EVERY unimplemented two-byte opcode reported `exit_info=0x0F`, and the reported `CS` was never read from the CPU at all. Three titles, three DIFFERENT opcodes: Dark Forces and Mortal Kombat on **`0F 01 F0` = LMSW AX**, Epic Pinball on **`0F AF` = IMUL Gv,Ev**. Both implemented; `test_opcodes` **295/295** with 8 new arms, all 8 **seen to fail** backed out. **EXEC is exonerated** — the relocation factor and `dos_load_mz()` were never in the path | [`docs/13`](docs/13_title_status.md) |
 
+
+## Four 1983-88 CGA titles, and three things the BIOS did not do (2026-12-04)
+
+Goody, Livingstone Supongo, La Abadia del Crimen (Opera Soft) and Big Top
+(1983), from the owner's `.dsk`s; cfgs in `examples/cfg/`. Goody ran as it
+was. The other three each stopped on a different piece of the BIOS:
+
+- **INT 08h did not make the `INT 1Ch` call.** Livingstone counts frames in a
+  1Ch hook (`cmp byte [7FB2],3 / jb $-5`) and sat on its first screen.
+  `hle_user_tick()` (`x86_hle.c`) now pushes the frame and enters the vector
+  when it is not our bare IRET; real mode only.
+- **The lock bits at 0040:0017 were ignored and overwritten.** Big Top writes
+  60h there and accepts only AL='4' with AH=4Bh (keypad with Num Lock): every
+  move was "WRONG KEY". `x86_bios_kbd_irq()` now reads Num/Caps Lock from the
+  BDA (Shift inverts), keeps them when a modifier changes, and does not give a
+  digit to an E0 (grey) key.
+- **INT 16h AH=01h left IF as the caller had it.** The Abadia's loader starts
+  with CLI and polls AH=01h for F1/F2; the real handler STIs first. Peek now
+  sets IF for the stub's IRET, as the wait already did.
+
+Console: all four reach play and take input (captures in build/run/nuevos4).
+Big Top needs a fixed `cycles` (400). Alley Cat, Prince, Keen 4, Monkey VGA,
+Duke Nukem 1/2 and Lemmings start as before. Tests 30/30.
+
+## Pinball Fantasies Deluxe — the intermittent halt was a one-shot landing in its own reload (2026-12-14)
+
+`PINBALLD` (cd `\21STCENT`, `pfd`) froze now and then after a stall: the
+picture stopped, or the next key did nothing. Caught on the console with
+`watch_memory.py` (`dos_exec_depth`, the guest stack) and a ring of the last
+tick arms, under 300 ms CPU halts every 2 s to stand in for slow SD writes.
+
+- The sound driver (a TSR; INT 08h is its code segment, its data that + 1F0h)
+  runs a table of timer events. Its INT 08h reads the event pointer `[6F63]`,
+  reloads PIT channel 0 in **mode 0** with a count that subtracts how late it
+  is, and only then advances the pointer by 9 and wraps it at the table end.
+- Its INT 66h AL=08h poll issues `int 8` **by hand** when the IRQ is late
+  (driver 02D7). After a stall the count it reloads is tiny, and our one-shot
+  landed a few instructions later -- inside that same handler, between the
+  reload and the advance. Both passes moved the pointer, the wrap test never
+  saw the end, and the next event was a `call far 0000:0000`: the vector table
+  ran as code, ending `PINBALL.EXE` through a PSP's `INT 20h` (pfd then starts
+  it again over a stale INT 9) or on an unimplemented opcode.
+- A real PIT fires that short count within a microsecond, a few instructions;
+  the guest here runs far slower against the PIT, so the gap is wide. Fix:
+  `ONESHOT_MIN_INSNS` (64) -- the first tick after a mode 0 load never comes
+  sooner (`src/main.c`, the mid-frame re-plan).
+- The stack that looked overflowed (chained `pusha` frames, SP odd) was the
+  vector table's own bytes run as code, not nesting. A first draft that held
+  real-mode ticks while a handler ran was measured, did not fix it, and was
+  dropped.
+- Menu -> table is NORMAL: the menu `PINBALL.EXE` exits with 4C00h and pfd
+  starts it again for the table, reloading the driver.
+- Measured (stress harness above, a table plus flippers each run): without
+  the floor 1 failure in 14 here (and about 1 in 6 in earlier runs of the same
+  kind); with it 0 in 45. Pinball Fantasies, Pinball Dreams 1 and 2 and
+  Wolfenstein 3D measure the same in play with and without it. With the floor
+  the events arrive as hardware ticks (~9,400 a run, the driver's 140/s)
+  instead of half of them through the driver's hand-made `int 8`.
+
+## The folder core's title sweep, and the 12-12 batch on it (2026-12-14)
+
+Console, folder core at c752134, every `.dos` on the card launched and
+captured after 30-40 s (`console_play.py sweep`): the 33 titles of the card
+all boot to their usual screen, none halted, no seam refusal, no I/O error.
+The batch converted from `.dsk` with `dsk2dir.py`:
+
+- **Master of Orion** stopped with "requires at least 120,000 bytes of hard
+  drive space": INT 21h AH=36h on the folder core's card-sized volume made
+  AX*BX*CX pass 2^31. Clamped at 2 GB like real DOS (c752134); reaches the
+  intro (`ems_version = 40`).
+- **Blake Stone**: the demo plays. **Curse of Enchantia**: title screen.
+  **Aces Over Europe**: the intro over clouds (`vga_pages = 3`).
+  **California Games**: the EGA option (6) now draws the main menu and the
+  name entry, no stripes (`conv_kb = 600`). **4D Boxing**: the boxer select.
+- 4D Boxing counts **two seam refusals** (reason 3, a fixed mapping): word
+  stores at 0xAFFFC/0xAFFFE in mode 13h whose top bytes belong at 0xB0000.
+  They are harmless: the aperture is in DTCM at 0x20009FE0, allocated 32 B
+  over for alignment, and the spill lands in that pad (`core_dtcm_next` =
+  0x20019FF8), while 0xB0000 is not displayed in mode 13h.
+- **Gabriel Knight** stops at boot now and then with SCI's "Fatal: Not an
+  object: $6eb / Script 64908/$4b" -- 1 in 20 launches on c15, and seen on
+  c10 too, before the one-shot floor: not new. It boots through ~90,000
+  pager evictions in its first 50 s; unexplained.

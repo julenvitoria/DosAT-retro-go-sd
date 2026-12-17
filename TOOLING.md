@@ -37,10 +37,6 @@ python3 scripts/build_retrogo.py --extflash-offset-mb 4
 python3 scripts/build_retrogo.py --bank 2             # productive dual-boot
 ```
 
-Since `v2.0.0-rc2` the firmware has C++ (`Core/Src/heap.cpp`), and the
-Debian `arm-none-eabi-g++` ships without libstdc++'s headers (`cstddef: No such
-file`): build with Arm's toolchain, `--define GCC_PATH=/root/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi/bin`.
-
 Defaults to retro-go's release parameters with `INTFLASH_BANK=1` (boots
 directly) and a 64 MB part. Give `--extflash-part-mb` and `--extflash-offset-mb`;
 the size is derived. Builds `gwemu_release`, so emulator and device media match.
@@ -71,7 +67,7 @@ change**, and read what it prints even when it passes.
 | gated | against |
 |---|---|
 | `__CORE_ITCM_CODE_END__` | `itcm_code_end_max` in `tests/budgets.json` |
-| `__CORE_BSS_END__` | `core_bss_end_max` — RAM_EMU overshoot is SILENT (`guest_ram` NULL, `core_ready` 0, a black frame loop). Three instrumented builds have died of it |
+| `__CORE_BSS_END__` | `core_bss_end_max` — RAM_EMU overshoot is SILENT (`guest_ram` NULL, `core_ready` 0, a black frame loop). Three instrumented builds have died of it. Measured at `__MOD_CD_START__`: the pool start of every title that keeps all modules but has no `[cd] image`. The CD module (x86_cd.h) is reported on its own line as what a CD title pays on top |
 | pager frames implied by `__CORE_BSS_END__` | `frames_implied_min` |
 | `docs/07`'s generated block | `gen_opcode_coverage.py --check`, so the table cannot rot again |
 | `docs/07`/`STATUS`/`PLAN`/`CLAUDE` PROSE | same `--check`: a hand-written "`8D` is unimplemented" next to a generated "reached" now FAILS |
@@ -182,6 +178,20 @@ the loop it is in (`--guest-save` it, `ndisasm -b16 -o <lin>`); a sample that
 lands in firmware code shows a stale value. That is how Pinball Fantasies'
 raster calibration (0x3CFAA..0x3CFE5, `cmp bp,[0x45e]`) was found.
 
+A page the guest is served STRAIGHT FROM THE EXTERNAL FLASH (host address in
+`0x90000000..0x9FFFFFFF`: the flash tier) is read from there. Until 2026-12-04
+such a page came back as `0xFF`, because bit 31 of the folded address was read
+as "unmapped" -- and the hot loop of Dark Forces' mission load lives in one.
+
+`--guest-poke LINADDR=VALUE` writes a uint32 into guest LINEAR memory before
+sampling (refused if the page is not mapped), to see what a game does with
+another value of one of its own variables. A variable the game rewrites every
+frame just comes back -- that is an answer too.
+
+`--watch SYM+OFF` reads a uint32 inside a structure that has a single symbol:
+`--watch vga_regs+12` is the CRTC display start (bytes 0x0C high, 0x0D low),
+which is how a scrolling title's rows per second are measured.
+
 `--guest-watch LINADDR[=LABEL]` reads a uint32 of guest LINEAR memory at
 every sample, next to the `--watch` globals: a game's own counters become a
 rate. Ironman keeps a frame counter at 05F7:06B7 (`--guest-watch
@@ -215,7 +225,7 @@ python3 scripts/probe.py --retrogo --wait-magic \
 python3 scripts/probe.py --retrogo --wait-magic \
     --bytes-save '*vga_dac:768:build/artifacts/ours_dac.bin'
 python3 scripts/probe.py --retrogo --wait-magic \
-    --watch core_ready,core_dtcm_ok,benchmark_insns --deref cpu_state_ptr+8=EAX
+    --watch core_ready,core_dtcm_ok,benchmark_insns --deref cpu_state_ptr+0=EAX
 python3 scripts/probe.py --dump x86_cs_log:16x4=CSLOG  # needs X86_CS_LOG=1
 python3 scripts/probe.py --dump 0x2408bf48:16x4=STACK  # or a raw address
 python3 scripts/probe.py --target hardware --watch run_flag,benchmark_cycles
@@ -244,9 +254,13 @@ Since demand paging landed, `guest_ram` is a frame POOL, not a flat image of the
 low megabyte: `*guest_ram+0x400` reads the pool's first page, so the BDA comes
 back as zeros and a code dump comes back as an unrelated page — a wrong answer
 that looks exactly like a correct one. Both options walk `guest_page_table_ptr`
-(host = lin + k, one entry per 4 KB page) and render a page whose entry is
-`FOLD_INVALID` as `0xFF`, which is what the guest would fetch there, so a dump
-never silently invents zeros for memory that is not mapped.
+(host = lin + k, one entry per 4 KB page). An entry that is `FOLD_INVALID` but
+whose page is still RESIDENT is read from its frame (`pg_frame[]` and the extent
+table): the pager's ageing pass unmaps every resident page twice a second so
+its next touch is seen, and before this a halted guest dumped as 157 pages of
+`0xFF`. Only a page with no frame renders as `0xFF`, which is what the guest
+would fetch there, so a dump never silently invents zeros for memory that is
+not mapped.
 
 #### Driving the reference PC (`scripts/ref_dos.py`)
 
@@ -414,7 +428,7 @@ the linear EIPs that led there**. Read the whole block with
 | `X86_TRACE_ODDSP` | turns the trap on at all (required by the others) |
 | `X86_TRACE_ODDREG R` | first boundary where guest register `R` is ODD; default `REG_ESP`. A 16-bit DOS guest moves SP by two for its whole life, so an odd SP is a defect at the instant it happens |
 | `X86_TRACE_LOWEIP N` | first instruction with linear EIP below `N`. "The guest is running the IVT as code" — fires EARLIER in a derailment than any register predicate, so reach for it first |
-| `X86_TRACE_EIPLO A` + `X86_TRACE_EIPHI B` | first instruction with linear EIP in `[A, B)` — "the guest is executing DATA". `EIPREG` on the address a derailed guest finally dies at shows only the sled it slid down; this fires on the first step into the region, so the ring holds the transfer that got it there. A trace build overflows ITCM by ~120 B: add `-DX86_DIAG_CGA_COLD` (moves `cga_mode4_blit` out for the diagnosis, never ship it) |
+| `X86_TRACE_EIPLO A` + `X86_TRACE_EIPHI B` | first instruction with linear EIP in `[A, B)` — "the guest is executing DATA". `EIPREG` on the address a derailed guest finally dies at shows only the sled it slid down; this fires on the first step into the region, so the ring holds the transfer that got it there. (A trace build used to overflow ITCM by ~120 B and needed `-DX86_DIAG_CGA_COLD`; since `cga_mode4_blit` moved to RAM_UC on 2026-12-13 it fits as it is.) |
 | `X86_TRACE_LOWSP N` | first boundary with SP below `N`, for a push/pop imbalance whose single leak is invisible and whose drift is not |
 | `X86_TRACE_MEMEQ A` + `X86_TRACE_MEMVAL V` | first boundary at which the guest 16-bit word at linear `A` equals `V` — a store watch. A hardware watchpoint cannot do this job here: the host address of a guest page is only known once its fold entry is live, and a guest that halts a second after it starts leaves no window in which a host-side tool can resolve and arm one (`watch_memory.py` armed on a stale entry and pointed at 0x02255706, which is not a host address at all). This fires on the instruction AFTER the store, and the ring names the writer |
 | `X86_TRACE_ATEIP A` (+ `X86_TRACE_ATREG R`) | changes what the RING holds: register `R` (default `REG_ESP`) sampled at exactly one guest EIP, one entry per pass. The ring INDEX at `[7]` is then a hit count, which answers "was this instruction ever executed at all" — a 0 there is how the only writer of a variable was shown never to run. A slow stack leak cannot be found with a threshold — the drift is smaller than normal frame churn, so any bound low enough to miss a legitimate `sub sp,N` prologue is already past the start. Sampling the same instruction every iteration makes the per-iteration delta the reading |
@@ -525,9 +539,10 @@ loop and say nothing. Read `x86_frame_phase` instead.
 | `x86_dos_load_bytes` / `x86_dos_load_short` / `x86_dos_load_shorts` | **Whether the MZ loader actually got the whole program in.** `x86_guest_copy_in()` stops at the first page the pager cannot resolve and returns how far it got, so an image can land PARTIALLY -- and the loader used to just stop, returning success, leaving the tail of the program as whatever those pages already held. The guest then dies much later and somewhere else, executing `0xFF`, which is the hardest failure in `x86_dos.c` to diagnose from the outside. `_bytes` is how much of the LAST image reached guest memory, `_short` how much did not, `_shorts` how many loads came up short. **Read these before blaming an opcode for an `exit_reason=4` at an address full of `0xFF`** -- that is exactly the check that proved Dark Forces' DOS4GW load was COMPLETE (61,604 B, short 0) and moved the diagnosis off memory entirely |
 | `x86_dos_overlays` / `x86_dos_overlay_seg` / `x86_dos_overlay_reloc` | `AH=4Bh AL=03h` (LOAD OVERLAY). An overlay is not a process -- nothing is allocated and nothing will terminate -- so the `x86_dos_exec*` counters cannot describe it. `_seg` and `_reloc` are the TWO WORDS of the AL=03h parameter block as the core read them: the load segment and the relocation factor, which are separate and need not be equal. Dark Forces passes them equal (both 0x81) |
 | `x86_dos_sysvars_calls` / `x86_dos_parse_calls` | `AH=52h` (list of lists) and `AH=29h` (parse filename into FCB). Call counts ONLY, and deliberately so: the SysVars block is ordinary guest memory reached through the fold table, so **which OFFSETS a title reads cannot be seen without faulting the granule**, and the pager has no read-side mechanism for that -- the seam machinery is write-side and code-side. Knowing which fields matter is worth more than implementing all of them, so if a title ever needs that answer the way to get it is to put the block on its own granule and fault it, which is a pager change. What the counts DO settle is whether the call happened at all: Dark Forces reads 2 and 2 |
-| `x86_dos_file_log` / `x86_dos_path_log` | The **first 16** file-family INT 21h calls, four words each -- `(func << 8) \| AL`, `(CF << 16) \| AX`, `BX`, `CX:DX` -- plus the last four paths. Read it with **`probe.py --dos-log`**, which decodes it to one line per call. It **SATURATES rather than wrapping**, and that is the point: a guest stuck in a loop overwrote a 32-slot ring with the loop body in milliseconds, so the call that ISSUED the handle the loop was failing on was always gone -- WOLF3D's 32 identical AH=42h slots said nothing, and with 96 saturating slots the answer was in entry 2. The old two-word form also could not say WHICH handle, which is the only question a failing seek raises. `x86_dos_file_calls` counts every call whether recorded or not; write 0 to `x86_dos_file_log_idx` to re-arm for a later phase. `x86_hle_log` cannot answer a file question at all: a guest polling the keyboard fills all 16 of its slots between one open and the next. **The MEMORY calls `48h`/`49h`/`4Ah` also take a slot** -- an arena that refuses an allocation is unreadable as a bare count, which is exactly how Dark Forces' 15 `4Ah` calls sat unexplained -- but they are NOT counted in `x86_dos_file_calls`, and for them slot+3 is `(ES << 16) \| DX`, since ES is the block for `49h`/`4Ah` and DX means nothing there. `--dos-log` prints those as `BX=... paras ES=...` |
+| `cpu_state_ptr` (the guest CPU) | **`probe.py --cpu`**: the last `exit_reason` and `exit_info` (the OPCODE when the reason is 4, unimplemented), CS:EIP with its linear address, the registers and segment selectors, and the 24 code bytes from EIP-8 read through the fold table. In protected mode also the IDT, GDT and LDT, and the IRQ 0 and IRQ 1 gates (through the guest's moved 8259 base) with each handler's first 48 bytes -- what a stopped guest clock or a game deaf to its keys is read from. What a latched `guest_halted` needs before anyone guesses. Offsets come from the generated `x86_offsets.inc`, so it must be the tree the ELF was built from; before the core runs it says so instead of printing the uninitialised RAM there. |
+| `x86_dos_file_log` / `x86_dos_path_log` | The **first 7** (16 until 2026-12-02: the other 144 B of RAM_UC went to the mouse driver's protected-mode call and `mouse = on` with a bound d-pad) file-family INT 21h calls, four words each -- `(func << 8) \| AL`, `(CF << 16) \| AX`, `BX`, `CX:DX` -- plus the last four paths. Read it with **`probe.py --dos-log`**, which decodes it to one line per call. It **SATURATES rather than wrapping**, and that is the point: a guest stuck in a loop overwrote a 32-slot ring with the loop body in milliseconds, so the call that ISSUED the handle the loop was failing on was always gone -- WOLF3D's 32 identical AH=42h slots said nothing, and with 96 saturating slots the answer was in entry 2. The old two-word form also could not say WHICH handle, which is the only question a failing seek raises. `x86_dos_file_calls` counts every call whether recorded or not; write 0 to `x86_dos_file_log_idx` to re-arm for a later phase. `x86_hle_log` cannot answer a file question at all: a guest polling the keyboard fills all 16 of its slots between one open and the next. **The MEMORY calls `48h`/`49h`/`4Ah` also take a slot** -- an arena that refuses an allocation is unreadable as a bare count, which is exactly how Dark Forces' 15 `4Ah` calls sat unexplained -- but they are NOT counted in `x86_dos_file_calls`, and for them slot+3 is `(ES << 16) \| DX`, since ES is the block for `49h`/`4Ah` and DX means nothing there. `--dos-log` prints those as `BX=... paras ES=...` |
 | `x86_opl_t1_gap` | **the AdLib probe's delay, in PIT ticks** -- the longest wait ever observed for OPL timer 1, read against the 96 that preset FFh needs. It is what separates "the card refused" from "the guest's wait was too short for our clock", and it is what named the Sound Blaster non-detection (`docs/03` §4e). `x86_io_isa_ticks` beside it is the ISA bus time charged to FM-port accesses; 0 means the negative control is built |
-| `x86_io_log` | Every port access, **coalesced by (direction, port)** into 16 runs (32 until 2026-10-24), decoded by **`probe.py --io-log`**. A diagnostic build can lengthen it (`make -f Makefile.core pack EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512`); the decoder reads the length from `x86_io_log_slots`. Coalescing is what makes it useful: a mode-13h palette upload is 768 consecutive writes to 0x3C9 and would flush every other port out of a raw ring. What it shows is the SHAPE of a guest's hardware conversation -- which register files it programs, in what order -- and that named WOLF3D's wall in one run: `OUT 3D4,0F / OUT 3D5,66 / IN 3D5` reading back 0xFF, i.e. a CRTC write-then-read-back probe against a register file that did not exist. It also caught the FIX overshooting -- answering the 0x3B4/0x3B5 mono alias too made the guest conclude MONO and poll 0x3BA 32,000 times |
+| `x86_io_log` | **OFF by default since 2026-12-03** (its 132 bytes on every IN/OUT paid for `[video] vga_stride`); build with `EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512` to use it, and `probe.py --io-log` says "symbols not in this build" otherwise. Every port access, **coalesced by (direction, port)** into **2** runs by default until then (32 until 2026-10-24, then 16, 8, 4, 2 as RAM_EMU was needed), decoded by **`probe.py --io-log`**. A diagnostic build can lengthen it (`make -f Makefile.core pack EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512`); the decoder reads the length from `x86_io_log_slots`, which `dos_core.ld` KEEPs (`.keep.*`) -- `--gc-sections` used to drop it and the decoder then assumed 16 and printed 14 runs of unrelated memory. Without the symbol it now shows only the newest run. Coalescing is what makes it useful: a mode-13h palette upload is 768 consecutive writes to 0x3C9 and would flush every other port out of a raw ring. What it shows is the SHAPE of a guest's hardware conversation -- which register files it programs, in what order -- and that named WOLF3D's wall in one run: `OUT 3D4,0F / OUT 3D5,66 / IN 3D5` reading back 0xFF, i.e. a CRTC write-then-read-back probe against a register file that did not exist. It also caught the FIX overshooting -- answering the 0x3B4/0x3B5 mono alias too made the guest conclude MONO and poll 0x3BA 32,000 times |
 | `x86_vga_planar_stores` / `_cls_plane` / `_cls_copy` / `_cls_general` | Guest stores that took the planar hook, split by WRITE CLASS -- the class is decided at `OUT` time, not per store. `_plane` is the CPU byte straight into the enabled planes (write mode 0, no Set/Reset, Bit Mask 0xFF, no rotate, no ALU); `_copy` is the write-mode-1 latched page copy; `_general` is everything else and is the only class still paying the full pipeline. **The MIX is the number that says whether a fast path is earning its risk**, and `_general` is the one to watch: WOLF3D in Mode Y gameplay reads 0 there, so the fast paths cover its whole frame. The class counters count PER BYTE while `_stores` counts per store, so a guest doing word stores makes them exceed it -- that is not a discrepancy. Read the set with `probe.py --watch planar` |
 | `x86_vga_planar_leaf_checked` / `_leaf_bad` / `_fill_runs` / `_fill_elems` | **diagnostic build only** (`EXTRA_CFLAGS=-DX86_PLANAR_LEAF_CHECK=1`): every cell the Mode Y store leaf and the `REP STOS` run fill resolve is compared with `vga_cell()`, the reference for where a plane byte lives. `_leaf_bad` must stay 0; `_fill_runs`/`_fill_elems` say the fill actually ran. `-DX86_PLANAR_FILL_NEGCTL=1` turns the fill off (back to one store call per element) for an A/B |
 | `x86_disk_reads` / `x86_disk_backend_reads` | guest-side `disk_read()` calls and how many of them reached the SD card. The RATIO is the sector cache's whole point, it is exact under gwemu, and it is the number to quote — TOPBENCH boots on 115 / 7 |
@@ -596,6 +611,7 @@ x86_arena_refusals,x86_arena_deficit,x86_pinned_pages,x86_a20_state
 | `x86_arena_refusals` / `_claims_ok` | claims refused outright and claims satisfied. A claim is **all or nothing**: the previous port measured a partial EGA card as producing worse output than no EGA (8 KB/plane truncates cleanly; 16 KB and 32 KB alias the floating pages onto each other and fill the screen with noise that reads as a rendering defect). A rising `_refusals` with a black screen is the system working |
 | `x86_pinned_pages` | guest pages the pager may never evict. 24 with CGA VRAM and the 13h aperture mapped (8 + 16); a 0 here while a mode is up means the display's storage is evictable, which is a defect the picture would show a frame later |
 | `x86_livemap_hits` | evictions vetoed because a host pointer into the page might still be live. `cow_lost == 0` does NOT cover this -- the previous project measured 5 such evictions producing 26,329 wrong bytes with that invariant green throughout |
+| `x86_x87_esc_op[8]` / `x86_x87_esc_n[8]` | WHICH escapes were not executed: the first eight distinct ones as `opcode << 8 | modrm` (a memory form keeps only its /r field) with a count each. `probe.py --bytes x86_x87_esc_op:16 --bytes x86_x87_esc_n:32`. Dark Forces could not walk for want of FSQRT while the total said 3,307 and nothing said of what; level 1 now reads all zeros |
 | `x86_x87_escapes` | x87 ESCAPE opcodes (D8-DF) the interpreter did NOT execute. The x87 core (`x86_x87.c`) covers what the shipped library demands and no more, so this counts the REST: transcendentals, `FPREM`, BCD, `FSAVE`/`FRSTOR`/`FLDENV`/`FNSTENV`, m80 loads and stores, and `FCMOVcc`. **Non-zero after a Dark Forces run means one of those was reached and the arithmetic downstream of it is wrong** -- the full in/out list is [`docs/07`](docs/07_opcode_coverage.md) "x87 -- what is built". It was previously the count of every ignored ESC, back when nothing was implemented |
 | `x86_x87_ops` | x87 instructions the core DID execute. The companion to the above: a runtime's `FNINIT` probe costs a handful, a title actually computing in floating point runs millions |
 | `x86_a20_state` / `x86_a20_changes` | the A20 gate, and how many times a guest has actually MOVED it (a probe that writes an already-open gate is not a transition). While it is masked the HMA aliases the bottom of memory; while it is open there is memory above 1 MB at all |
@@ -694,6 +710,10 @@ free at that claim with the accumulator in, and a 160-frame pool wants **656,640
   unchanged: 160 pages, `guest_ram_pages_short=0`, 659,456 B free.
   **`guest_ram_pages_short` is the counter to read after adding ANY RAM_EMU
   storage** — one frame per 4,104 B comes straight out of the guest.
+  What a frame is WORTH is measured, not assumed: `EXTRA_CFLAGS=-DX86_POOL_CAP=144`
+  holds the pool at 144 frames on purpose. Pinball Illusions in play: 47.8-48.2 fps
+  at 151 frames, 48.4-48.7 at 144 (console, 2026-12-13) -- the shipping trees
+  (151-152 frames since December) are not paging-bound there.
 * **`X86_PROBE_ENTS`** (`Makefile.core`, default 128) is the other lever: 64
   saves exactly the 1,280 B and buys the frame back, at 64 keys against the 60 a
   real title used.
@@ -812,6 +832,28 @@ watchpoint on a completion flag into a clean snapshot of what a load produced.
 Caveat: a stop can repeat on the same access without advancing. Treat repeated
 identical hits as one event, not as several.
 
+**On silicon** (`--target hardware --no-flash`, attached to what runs) the
+watchpoint is a DWT comparator set with OpenOCD's `wp` and polled with
+`curstate`: `--length` must be a power of two and the address aligned to it --
+`--align` rounds the resolved address down. `--break` stops on EXECUTION of
+`--addr` instead (an FPB breakpoint, `bp ... hw`): put it on a C function the
+interpreter calls on an event (`x86_div_fault_eip`) and r0 is its argument.
+`--timeline` plays keys through the same probe connection (two connections at
+once are not allowed), `--delay` waits before arming (a guest page has no frame
+until the guest runs), and `--rounds N --halt-ms M` halts the target every
+`--timeout` seconds while it waits -- the perturbation a probe sample makes,
+for faults the probe provokes. Each hit prints r0-r12, LR, 24 words of the ARM
+stack (a `memcpy` keeps its caller's r4-r7 there), the guest's selectors and
+eight words of its own stack. A `guest:` address whose page is unmapped by
+ageing resolves through its frame, and a hit says when the page has moved to
+another frame since arming. Found the PINBALLD halt: a write watch on the
+code page named an EXEC, a watch on `dos_exec_depth` named the INT 20h behind
+it, and a watch on the guest stack showed what ran before (2026-12-13; the
+cause is in `docs/13`). A `dos_exec_depth` watch over a whole launch is also a
+cheap pass/fail for a title that dies by ending its own program: count the
+hits whose LR is `x86_dos_terminate` (an INT 20h) -- the total of hits is
++-1, a write can slip past between two of them.
+
 ### `hit_histogram.py` — which arm of a handler does the guest actually take
 
 ```bash
@@ -842,6 +884,14 @@ python3 scripts/trace_diff.py --dsk references/.../TOPBENCH.dsk --args=-l --bise
 python3 scripts/trace_diff.py --dsk ... --args=-l --shift 0 --skip 43648
 python3 scripts/trace_diff.py --dsk ... --args=-l --shift 0 --skip 1032768 --reg CX
 ```
+
+**2026-12-04: the sampler no longer fits ITCM beside everything else** (24 B
+free). Run it as `EXTRA_CFLAGS=-DEGA16_HOT= python3 scripts/trace_diff.py ...`
+(takes the 0Dh row blit out of ITCM for that build) and pass `--firmware-dir`.
+`X86_CS_LOG=1` does not fit at all, so the script runs without it and says so.
+It also assumes the first sample is the program's entry: with the DOS shell in
+front (ours starts at 0x100) the two traces do not line up -- seen on Duke
+Nukem 1's `DN1.EXE`, NOT fixed.
 
 Rebuilds the core with the sampler in `cpu_exec.S` switched on (parameters in
 `x86_trace.inc`, rewritten by this script and restored on exit), runs it under
@@ -1046,6 +1096,105 @@ render, a defect one pixel outside a mask, and a golden with no attestation. It
 needs no target and runs in under a second, and it also re-checks the shipped
 goldens' hashes.
 
+`ab` is the same capture under **two cores**, for any `.dsk`, with no golden
+involved: "did this change move any picture, across the whole library?"
+
+```bash
+python3 scripts/golden_screens.py ab --all-roms references/.../roms/dos \
+    --core-bin dosat.bin --core-elf build/core/dos_core.elf \
+    --core-bin-b OLD/dosat.bin --core-elf-b OLD/build/core/dos_core.elf
+python3 scripts/golden_screens.py ab --rom .../WOLF3D.dsk --insns 250000000 ...
+```
+
+It gates nothing. Each title is booted once per core with
+`timelines/ab-boot.tl` (the two A presses, no `quit`), captured at `--insns` (default 40 M), and the two
+pictures go to `build/artifacts/ab/<TITLE>.{a,b}.png` with the pixel difference
+and the witness counters that differ. **Read a difference before believing
+it**: the boot timeline's second A press reaches the guest or not depending on
+how fast it booted, so one core can be a prompt further on than the other
+(Alley Cat: title screen against "use a joystick?", 77% "different"), and an
+animated screen differs on guest time alone. Identical pictures are the strong
+result; different ones are a list to look at.
+
+Three things it does that the gate does not, each learned on the first run over
+25 titles (2026-11-19):
+
+- **A title that never reaches `--insns` is captured where the time ran out**
+  and marked `PARKED at A/B insns`. A game waiting at a prompt executes almost
+  nothing, and a parked screen is the easy one to compare. `check` still
+  refuses a short capture: a golden's capture point is not negotiable.
+- **AN IDENTICAL BLACK SCREEN PROVES NOTHING.** Doom, Doom II, Dark Forces and
+  Dune II compared 0.000% at the default `--run-timeout` because both cores
+  were still black; with `--run-timeout 240` three reach their text start-up
+  screen. Look at an "identical" picture once before counting it.
+- The SD image grows to the next power of two that holds a CD-sized `.dsk`
+  (gwemu will not start on any other size), and one title failing is a row in
+  the table, not the end of the run.
+
+It needs `gwemu` and the `mtools` binaries on `PATH` (it builds one SD image per title and core).
+
+### `dosbox_coverage.py` — which DOS/BIOS functions DOSBox-X has and we do not
+
+```bash
+python3 scripts/dosbox_coverage.py --dbx build/run/dosbox-x-src/dbx
+```
+
+Reads source only, ours and a DOSBox-X checkout (a sparse clone of
+`src/dos` and `src/ints` is enough), and prints per service (INT 21h and its
+IOCTL, INT 10h/15h/16h/1Ah/33h/67h, XMS) the subfunctions DOSBox-X answers
+and we do not. Switches are found by function name, not line number; the
+modules' share is read from their own dispatch (`MOD_TABLE`), since a key
+now names a run of functions.
+[`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md) is the annotated,
+prioritised reading of its output; re-run it after each batch.
+
+### `mod_pack.py` — the loadable modules (`/cores/dosat/*.BIN`)
+
+```bash
+make -f Makefile.core pack        # builds dosat.bin AND dosat/<NAME>.BIN beside it
+python3 tests/test_mod.py         # tier 1: the loader (good file, 4 refusals)
+python3 tests/test_mod_retrogo.py # tier 2: DOS21.BIN read off the gwemu SD
+```
+
+Rare DOS/BIOS functions live in `mods/*.c`, not in the core, and load from
+the card the first time a guest calls one (design: `x86_mod.h`). Today:
+DOS21 (INT 21h/IOCTL, DOSBox-X audit, incl. 03h-05h and 26h), FCB (the
+CP/M file calls, incl. the 17h rename), EMS40 (EMS 4.0 51h-54h, 58h, 59h),
+VBIOS (INT 10h 0Dh, 101Bh, 1Ch video state), MOUSE2 (INT 33h
+11h, 16h/17h, 1Ah-20h, 22h/23h, 25h-27h, 2Ah, 31h), MUX (INT 2Fh 1680h,
+4A01h/4A02h), SYS15 (INT 15h 84h, 8Ah, 4Fh). All of them share the 8,208 B
+slot at once and fill 8,200 B of it (2026-12-13): the next module growth
+needs a bigger slot, i.e. a pager frame less once a module loads. The key table is core rodata,
+4 bytes a key: every key costs the guest that, so a run of functions is ONE
+key, `X86_MOD_KEY_RANGE(v, ah_lo, ah_hi)` (every AL of those AH). A range
+names only what the module answers: one that caught a probe the module
+refuses (DOS4GW's VCPI check INT 67h DEh, a VESA check) would load it and
+take the slot's two frames from the game for nothing. An exact key wins
+over another module's range; two ranges may not overlap (the build fails). They are laid END
+TO END in the slot, each linked at its own offset, so all can be resident
+together; the build fails when they stop fitting. Make runs this script
+twice: `table` writes the key table the core links (which module
+answers which vector/AH/AL, from the sources' `X86_MOD_KEY` lines) with the
+**build id**, a CRC of every other core object and the linker script; `pack`
+`link` links every module against the core ELF (`--just-symbols`), first
+at the slot to learn its size, then at its own offset, and writes the
+32-byte header plus image. **A module fits
+only the core it was built with**; the core refuses any other (refusal 4).
+`sdcard.py` and `deploy_device.py` push the `dosat/` folder that sits next
+to the core they are given, so copy the folder with the core when you keep a
+build (`build/run/X/dosat.bin` + `build/run/X/dosat/`).
+**Over the probe the folder must already exist** (gnwmanager cannot create
+a directory: BAD_SD_OPEN). The core creates `/cores/dosat` when it starts, so
+on a card that never had modules: deploy, launch any title once, deploy again.
+Checked on the console 2026-12-13: without the folder the guest gets "invalid
+function" (refusal 2, read); with it, one load answers both calls.
+
+A module that names a core helper the core itself no longer calls fails to
+link (`--gc-sections` dropped it): export it in `x86_dos_mod.h` and list it
+in `dos_mod_keep` (x86_dos.c). The tier-1 harness links every module in
+statically (`x86_mod_static_entry`), so `test_dosbox_p1.py` still covers the
+calls DOS21 answers.
+
 ### `profile_opcodes.py` — which x86 opcodes burn the cycles
 
 ```bash
@@ -1075,6 +1224,21 @@ plumbing is checked, not by trusting the cycles.
 the fetch/dispatch tail, the hottest and most register-starved code in the
 project, and it costs ~65 cycles per dispatch on top of a ~50-cycle instruction.
 Flags are not dependencies: build clean or you are profiling the previous core.
+
+**What a pager frame is worth: `EXTRA_CFLAGS=-DX86_DBG_FRAMES_LESS=N`** hands the
+pager N frames fewer, measurement only. Dark Forces level 1 (console,
+2026-12-04, DARKCD, standing in the level): 153 -> 137 frames = evictions
+480 -> 858 /s, 2.29 -> 2.02 M insns/s. With `X86_PG_PROF` the same scene costs
+~58 k cycles a fault (fill from flash 39 k, evict 15 k, hash 7 k).
+
+**A title that pages: add `EXTRA_CFLAGS=-DX86_PG_PROF=1`** (2026-12-04). The
+profiler charges the delta between two dispatches to the first, so a page fill
+(90-220 k cycles) lands on whichever opcode faulted: Doom's `MOV Gv,Ev` read
+239 cycles and was really 49. With `X86_PG_PROF` the pager moves the open
+slot's start past each fill, and counts the fault path on its own, readable
+with `probe.py --watch`: `x86_pgp_n` fills, `x86_pgp_fault` / `_evict` /
+`_fill` / `_hash` in cycles >> 6. It works without `X86_PROFILE` too, for the
+counters alone. Off by default.
 
 Three things the tool says in its own output, because none of them is optional:
 
@@ -1175,7 +1339,8 @@ as writing no flags. It emits, per slot: reached vs `.exit_loop`, the handler
 symbol, dual vs AGN, the reachable flag macros, and mechanical `REVIEW:`
 markers (no width primitive, open-coded stack, ModRM decoder called by symbol).
 It also extracts the `CMP`/`BEQ` group dispatch chains, which is what decides
-whether a `/reg` is reachable at all.
+whether a `/reg` is reachable at all -- and reads `CMP #n`/`BLS` as every
+`/reg` from 0 to n (Grp3 sends TEST's `/1` alias to TEST that way).
 
 **It never claims a handler is correct.** Semantic questions — is this flag
 computation right, is the segment base applied in the right place — are not
@@ -1317,6 +1482,17 @@ exists because the shuffle control is blind to byte CLUSTERING, which is how
 for fixed byte sequences (`DF E0 9E` = `FNSTSW AX; SAHF`, `DB E3` = `FNINIT`)
 that are x87 and nothing else. Needed because both statistical controls have
 opposite blind spots on x87 and both are wrong about it.
+
+### `probe.py --zones SECONDS` — where the wall time goes, on a title already running
+
+```bash
+python3 scripts/probe.py --target hardware --no-flash --elf build/run/X/dos_core.elf --samples 1 --zones 30
+```
+
+For an `X86_ZONES=1` build that is ALREADY in the scene to measure (a level
+reached by hand or by a timeline `profile_all.py` does not know): asks the
+target to zero its zone counters, waits, and prints each zone's share of the
+wall. Same instrument and reader as `profile_all.py` (`scripts/common/zones.py`).
 
 ### `profile_all.py` — ONE command, one workload, one full report
 
@@ -1764,6 +1940,30 @@ Python (a port of the public-domain blast.c), each file's size checked.
 MONSTER.SOU a talkie DOS interpreter reads, every line at its original offset;
 needs ffmpeg, and is useless with a floppy EXE, which never opens the file.
 
+### `dsk2dir.py` — a .dsk as a folder (the folder core, `dosat.bin`)
+
+```bash
+python3 scripts/dsk2dir.py OUT A.dsk B.dsk ...            # OUT/dos/A/, OUT/roms/dos/A.dos
+python3 scripts/dsk2dir.py OUT A.dsk --console            # and push it to the console
+```
+
+`make core` (= `make -f Makefile.core pack X86_FOLDER=1`) builds the folder
+core, the product since 2026-12-14: `dosat.bin`, tab "DosAT", modules in
+`/cores/dosat/`. It launches `/roms/dos/<T>.dos` with C: = `/dos/<T>/`
+(`x86_hostfs.c`). The launcher IS the .cfg: the core reads
+`/roms/dos/<T>.dos` as the title's settings and nothing else (`.cfg` files
+in `/data/dos/dosat/` belong to the .dsk core); `--cfg-dir DIR`
+writes `DIR/<T>.cfg` into it. What it writes per title -- `<T>.ftd`,
+`<T>.dosset`, `x86page.swp`, `x86xms.swp` -- goes to `/data/dos/dosat/`
+(`X86_DATA_DIR`, beside the `.dsk` core's .cfg files), so `/roms/dos` holds only the
+launchers and `/dos` only the games' folders. The
+probe cannot create directories, so for
+`--console` launch the `.dos` once first: the core creates a missing
+`/dos/<T>/` (empty C:). A title with subdirectories then gets an
+AUTOEXEC.BAT of `MD` lines (the core carries `MD` out, also when the .cfg's
+`[autoexec]` names the program): launch it once more and run `--console`
+again. Anything already in `/dos/<T>/` is overwritten file by file.
+
 ### `sdcard.py` — compose the SD card
 
 `create_image()` formats the partition with plain `mformat -F` and, only if that
@@ -1779,8 +1979,10 @@ python3 scripts/sdcard.py --probe                      # device, over the probe
 
 Same content, three destinations. Lays down `sd_content` (fonts/lang/bios),
 `/cores/<name>.bin`, `/roms/<dir>/<rom>.dsk` + sidecars (a title's `.cfg` goes
-to `/cores/dosat/`, where the core reads it), and a `/CONFIG` that
-preselects the ROM and disables idle standby.
+to `/data/dos/dosat/`, where the core reads it; a `.iso`/`.cue`/`.bin` of the same
+name -- its CD image -- goes beside the `.dsk`), and a `/CONFIG` that
+preselects the ROM and disables idle standby. The loadable modules in the `dosat/` folder
+beside `--core` go to `/cores/dosat/` (see `mod_pack.py`).
 
 ### `verify_placement.py` — check the target matches the build
 
@@ -1810,12 +2012,29 @@ python3 scripts/deploy_device.py                  # firmware + core
 python3 scripts/deploy_device.py --no-firmware    # core only (the inner loop)
 ```
 
+**The console runs the FOLDER core: build it with `make -f Makefile.core pack
+X86_FOLDER=1`.** The plain `pack` is the `.dsk` build the test tiers boot; it
+registers as "DosAT dsk" and opens no `.dos`, so `deploy_device.py` refuses it
+(the system name in the packed header says which build it is) unless
+`--allow-dsk-core`. `--preselect NAME` refuses a file that is not in
+`/roms/dos` and leaves `/CONFIG` alone: a missing title preselects nothing, the
+launcher stays on whatever tab it showed (another core's), and a timeline's
+presses act there -- 2026-12-14, a GameMaker title and a blue screen.
+`--preselect` and `--restore-config` imply `--no-firmware --no-core` before
+any file check, so they work from a checkout with no firmware build.
+
 Flashes `gw_retro_go_intflash.bin` to internal flash and pushes
-`/cores/dosat.bin` over the probe. **It never touches `/CONFIG`, `/roms` or
+`/cores/dosat.bin` over the probe, and the `dosat/` module folder beside it to
+`/cores/dosat/` (a core refuses modules from another build). **It never touches `/CONFIG`, `/roms` or
 `sd_content`** — which is why this exists instead of `sdcard.py --probe`:
 compose rewrites `/CONFIG`, silently resetting the overclock level and
 preselected title the owner set through the launcher, and it would push the
 whole ROM library over SWD.
+
+**The default `--core-name` is `dosat`.** It used to be `dos`, and the firmware
+registers every `/cores/*.bin`: a stray `/cores/dos.bin` claims the DOS system
+too and silently wins over `dosat.bin`, so the ELF you probe with stops
+matching the core that runs.
 
 **Do not call `gnw.erase()` before `gnw.flash()`.** `flash()` ->
 `program(erase=True)` already erases each sector as it writes. A separate
@@ -1949,12 +2168,23 @@ with retro-go spinning in `show_corrupted_installation_screen()`.
 ## Harnesses (`tests/`)
 
 ```bash
+python3 scripts/run_tests.py             # ALL of them, sequentially: PASS/FAIL,
+                                         # rc, time and last line each; logs in
+                                         # build/run/tests/<stamp>/; exit 1 on any
+                                         # failure. Sets GUEST_DSK (ALLEYCAT.dsk)
+                                         # and puts ~/gwemu/build and mtools on
+                                         # PATH -- no setup by hand
+python3 scripts/run_tests.py seam paging # only names containing these
 python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
                                          # 16-bit, 66/67, interrupts, speaker
 python3 tests/test_alu_fuzz.py           # DIFFERENTIAL fuzz vs Unicorn, 16-bit
 python3 tests/test_alu_fuzz.py --cases 20000 --seed 7
 python3 tests/test_alu_fuzz.py --group grp2
-python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes
+python3 tests/test_alu_fuzz.py --group x87   # x87 condition codes, FSQRT, FPATAN/FSIN/FCOS (to 1e-12)
+python3 tests/test_alu_fuzz.py --group wide  # the 32-bit operand forms (66 prefix): what a DOS/4GW title uses
+python3 tests/test_alu_fuzz.py --group widemem     # the same with a MEMORY operand (d16, [BX+d8], 67 [EBX], SIB)
+python3 tests/test_alu_fuzz.py --group flagcc      # SETcc / Jcc straight after each kind of 32-bit instruction
+python3 tests/test_alu_fuzz.py --group carrychain  # CF handed on to RCL/RCR/ADC/SBB (CMP; RCL -- Dark Forces' atan2)
 
 ### `tests/test_alu_fuzz.py` — the arithmetic, graded against Unicorn
 
@@ -2090,6 +2320,68 @@ python3 tests/test_dos.py --negative     # 13 controls: rollback, largest,
                                          # x86_dos_execs stays 0 and the arena
                                          # is untouched -- an overlay is not a
                                          # process and allocates nothing.
+python3 tests/test_cd.py                 # THE CD DRIVE (x86_cd.c), tier 1. An
+                                         # ISO 9660 image built by
+                                         # scripts/common/iso9660.py, served as
+                                         # .iso, raw MODE1 .bin and raw MODE2
+                                         # .bin; guest code (tests/guest/
+                                         # cdtest.asm, assembled with nasm)
+                                         # drives MSCDEX (1500/150B/150C/150D/
+                                         # 1508/1510) and INT 21h on D: (open,
+                                         # read across a sector, seek, find,
+                                         # chdir, getcwd, 0Eh/19h, 36h, 4409h,
+                                         # and the refusals: write = 5) with a
+                                         # FAT12 floppy underneath, so C: and
+                                         # D: in one program are told apart.
+                                         # Negative control: a blank image must
+                                         # not mount and MSCDEX must be absent.
+python3 tests/test_keyboard_retrogo.py   # Tier 2: the host TYPES into the
+                                         # core (scripts/common/keyboard.py,
+                                         # what console_play `type` uses):
+                                         # "aZ1!{F1}{UP}{ENTER}" must reach
+                                         # INT 16h in tests/guest/kbdt.asm as
+                                         # seven exact AX values (C0DEh, or
+                                         # BADn + BX = what key n came back as)
+python3 tests/test_cd_retrogo.py [--cue] # Tier 2: the real core under retro-go,
+                                         # a card with CDCOPY.dsk + CDCOPY.cfg
+                                         # (`[cd] image`) + the image as a
+                                         # sidecar (.iso, or .cue + MODE1 .bin
+                                         # with --cue). The guest (tests/guest/
+                                         # cdcopy.asm) parks with AX=C0DEh and
+                                         # BX = the byte sum of what it read
+                                         # from D:; also prints x86_cd_mount_rc,
+                                         # x86_cd_calls/reads and cd_seeks.
+                                         # Scratch in build/run/cdt-*, deleted
+                                         # unless --keep-temp.
+python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
+                                         # release ships. Builds it itself
+                                         # (X86_FOLDER=1, own BUILD_DIR under
+                                         # build/run/foldt-*, so the .dsk build
+                                         # the rest use is untouched), lays a
+                                         # card with /roms/dos/FOLDT.dos and
+                                         # /dos/FOLDT/, and the guest (tests/
+                                         # guest/foldt.asm) reads, creates,
+                                         # reads back, finds *.TXT, MDs and
+                                         # writes in a subfolder, asks 36h,
+                                         # reads D: off C:\CD\FOLDT.ISO (the
+                                         # image IN the title's folder, put in
+                                         # by the .dos's imgmount line); parks
+                                         # with AX=C0DEh or BADxh naming the
+                                         # step. Negative controls: READ.TXT
+                                         # one byte off -> BAD2; the core of
+                                         # 8a3b6dc -> cd_mount_rc -4, BAD8.
+                                         # Second scenario, "installer"
+                                         # (tests/guest/instt.asm): SETUP.COM
+                                         # on a CD image, started from D: with
+                                         # A: = DISCOS\DISCO1 (`mount a`, `d:`):
+                                         # EXECs CHILD.COM off the CD, reads
+                                         # A:, selects A: and back, copies to
+                                         # C:\GAME, finds A:\*.ID. The core of
+                                         # 5203728 never finds SETUP (FAIL).
+                                         # --only folder|installer runs one;
+                                         # prints x86_pg_frames_total (149 for
+                                         # both cores) and, on a failure, the
+                                         # last DOS path and error.
 python3 tests/test_sound.py              # FOUR ARMS, all driven by GUEST code.
                                          # The third is FM SYNTHESIS: guest code
                                          # programs one voice through OUT
@@ -2704,12 +2996,14 @@ written to `/tmp` — it is RAM-backed on this machine.
 
 ```bash
 python3 scripts/build_retrogo.py --clean   # firmware (separate tree)
-make sdcard                                # core -> pack -> SD image
+make sdcard                                # .dsk core -> pack -> SD image
 python3 tests/test_core_retrogo.py
 ```
 
 `make sdcard` chains the core build, so the image can never be assembled around
-a stale core.
+a stale core. It builds the **.dsk** core (`X86_FOLDER=0`): every tier-2 test
+boots `.dsk` titles. The product -- `make core`, the CI, a release -- is the
+folder core (`X86_FOLDER=1`); both are `dosat.bin` (see Makefile.core).
 
 **`gwemu_release` does NOT rebuild the emulator bank images.** Its prep block is
 guarded by `if [ ! -f build/sdcard.img ]` and prints "QEMU images already exist
@@ -2877,6 +3171,22 @@ implements the grammar above, from the source, and `tests/test_timeline.py
 to gameplay: TIME answers the joystick prompt with N, then the skill menu needs
 a LETTER, which is only reachable through the on-screen keyboard.
 
+### A panel that blinks — `probe.py --panel`
+
+```bash
+python3 scripts/probe.py --retrogo --target hardware --no-flash \
+    --elf build/core/dos_core.elf --interval 0.16 --samples 150 --panel \
+    --watch x86_vga_modey_flips,x86_vga_modey_pages
+```
+
+At every sample it reads what the LTDC is SCANNING OUT -- layer 1's registers
+and six rows of its buffer -- and, when the core has one, the same rows of the
+mode 13h aperture, and prints how uniform each is (`uniform=100%` is a blank
+frame). A capture taken afterwards never shows a blink; this does, and says
+which layer went blank. Works on both tiers (run it under gwemu first).
+Found with it, 2026-12-03: Dark Forces blanks one game frame in four because
+it page-flips in Mode Y and had one extra page (`[video] vga_pages`).
+
 ### Playing a title on the console — `console_play.py`
 
 Tier 3 only. Drives the real device over the ST-Link: launch a ROM, press and
@@ -2888,16 +3198,58 @@ the module docstring).
 
 ```sh
 python3 scripts/console_play.py save-config          # FIRST, once per session
-python3 scripts/console_play.py launch KEEN4.dsk     # preselect + reset + wait 16 s; SILENT (--volume 0-9 to hear it)
+python3 scripts/console_play.py launch KEEN4.dos     # preselect + reset + wait 16 s (no extension -> .dos); SILENT and DIM (--volume 0-9 to hear it, --backlight 0-9 to see it)
 python3 scripts/console_play.py step build/core/dos_core.elf build/artifacts/k1.png \
         "1 press start; 4 press a; 7 hold left 2"    # then captures the panel
 python3 scripts/console_play.py shot  build/core/dos_core.elf build/artifacts/k2.png
+python3 scripts/console_play.py type  build/core/dos_core.elf "s" [out.png]
+        # TYPE keys the buttons cannot press (an installer's R/S, a name):
+        # "Prueba{ENTER}", "{F1}{DOWN}"; Shift is automatic; never resets
 python3 scripts/console_play.py watch build/core/dos_core.elf -n 7 -i 10
 python3 scripts/console_play.py death build/core/dos_core.elf   # a STOPPED guest:
         # the CPU's own CS:EIP, SS:SP and exit info (`probe.py --reg r10` is
         # stale once the interpreter has left)
+python3 scripts/console_play.py measure build/core/dos_core.elf play.tl build/artifacts/m.png
+        # counters before/after the tool PLAYS play.tl (or step's inline
+        # events): fps, M insns/s, evictions, seam refusals -- then a capture.
+        # A second line says where the card time went (share of the wall,
+        # frames, evictions unchanged / written / clean-first, XMS KB/s and
+        # ms/KB, seek) when the build has those counters; names an older ELF
+        # lacks are dropped rather than failing the sample. THE way to compare
+        # two cores on Doom or Dark Forces: same walk, 3 x ~45 s each.
+python3 scripts/console_play.py sweep build/core/dos_core.elf KEEN4.dsk RICK.dsk ...
+        # launch each, two samples --gap 6 s apart after --wait 40 s, a capture
+        # each in --outdir: does every title still REACH its first screens?
+        # --keys "0.5 press a; 3 press start; ..." plays those events on every
+        # title after --wait and takes the rate over THEM: without it a title
+        # parked at "Press a key" (WOLF3D's memory screen) is what gets
+        # measured. Look at each capture before quoting its line.
+python3 scripts/console_play.py panel build/core/dos_core.elf build/artifacts/p.png
+        # what L1CFBAR really points at: L8 through the core's palette, or
+        # RGB565 (the launcher). No reset, no wait for the core to draw
+python3 scripts/console_play.py status      # /CONFIG vs the saved original, preselect, off.sav
+python3 scripts/console_play.py boot DOOM.dos ELF [--follow 20] [--pc 1] [--show a,b]
+                                            # time reset -> core_ready -> first guest insn,
+                                            # then follow the guest's own start (no halts)
+python3 scripts/console_play.py offsav      # copy /data/off.sav to build/run/console_play/
+                                            # off.sav.<timestamp>, then remove it
 python3 scripts/console_play.py restore-config       # LAST: verified byte for byte
 ```
+
+- `launch NAME` with no extension adds `.dsk`: `/CONFIG` names the file, and a
+  bare `PINFANT` preselected nothing while the run went on measuring the menu.
+- A rate is only a rate of PLAY when the tool played: `measure` exists because
+  a table measured with the ball standing still read 70 fps and no paging.
+  `sweep` proves a title boots, not that it plays.
+- `panel` decodes with the CORE's palette (the LTDC CLUT RAM cannot be read
+  back): a frame whose colours are wrong only on the panel still looks right
+  here. Judge colour by eye on the device. The 256-entry table is used only
+  in modes 12h/13h; every other mode decodes with `core_clut` and its darkened
+  twins. (`vga_clut256` stays allocated after a 256-colour mode, and reading
+  it in text mode painted Dark Forces' DOS/4GW screen solid black.)
+- `status` and `offsav` start gnwmanager, which RESETS the console -- run them
+  from the launcher. `offsav` is for the firmware's resume file: POWER pressed
+  inside a game writes `/data/off.sav` and every later launch resumes it.
 
 - The ELF must be the one whose `dosat.bin` is on the card
   (`deploy_device.py --no-firmware --core ...`).
@@ -2912,6 +3264,14 @@ python3 scripts/console_play.py restore-config       # LAST: verified byte for b
   keeps ONE backup of `/CONFIG` and a second `--preselect` overwrites it with a
   preselecting copy, and because the owner's `/CONFIG` changes whenever he
   plays. `launch` refuses to run before `save-config`.
+- `--preselect` (so `launch`) PATCHES the card's `/CONFIG`
+  (`retrogo_config.patch`): only the title, volume, backlight and, with
+  `--oc`, the overclock change; the owner's language, theme, font, tab and
+  standby stay. It used to build a blob from defaults, which put his launcher
+  in English until `restore-config` ran -- and left it so when a session
+  skipped the restore. A `/CONFIG` that does not parse still falls back to the
+  defaults. `restore-config` at the end is unchanged (byte for byte).
+- `launch` keeps the card's pre-launch `/CONFIG` as `CONFIG.device-original.card-<stamp>` whenever it differs from the saved original, and never decides whose it is: an earlier version adopted it, and so adopted the `/CONFIG` retro-go rewrites after launching a game. Run `save-config` FIRST in every session; the `.card-*` copies are what undoes a mistake.
 - From a git worktree with no `references/` build of its own, pass
   `--firmware-dir <main checkout>/references/game-and-watch-retro-go-sd/build`
   before the subcommand.
@@ -3000,6 +3360,7 @@ Importable support only — no CLIs.
 | `target.py` | `Image` (what boots) + `GwemuTarget`/`HardwareTarget` (where). One launch path for every tier. Also `timeline_quit_time(path)`: a test that polls longer than the timeline's `quit` outlives gwemu, and the dropped GDB link looks like a target fault. Derive waits from it; never hardcode. |
 | `elf.py` | `get_symbols`, `nearest_symbol` |
 | `sdcard.py` | Three SD destinations (image / probe / mounted) plus `compose()`, which lays out what the firmware needs |
+| `tier2_media.py` | The tier-2 tests' media, found or made: `firmware_dir()` falls back to the MAIN worktree's `references/.../build` when this checkout has none (a git worktree never does), and `ensure_sdcard()` builds `sdcard_retrogo.img` with `scripts/sdcard.py` when it is missing or OLDER than `dosat.bin` -- the stale-image trap of `docs/04`. ROM: `$GUEST_DSK`, else ALLEYCAT.dsk. Used by `test_core_retrogo`, `test_screen`, `test_timeline`, which now run with no arguments (mtools still has to be on `PATH`) |
 | `timeline.py` | The `.tl` grammar (gwemu's, in full) plus the two players: gwemu replays a file itself, hardware gets `ShadowWordPlayer` writing `0x30001FF4` over the probe. `--timeline` therefore means the same thing on both tiers. Reports what was ACTUALLY delivered — lateness per state change and the hold each press got — instead of assuming the file's schedule |
 | `retrogo_build.py` | Firmware build + artifact staging. Builds with `REMOTE_INPUT=1` and CHECKS the built image for it; also re-cuts `qemu_bank{1,2}.bin`, which `gwemu_release` silently does not (see below) |
 | `retrogo_config.py` | `/CONFIG` blob generation |
@@ -3013,7 +3374,9 @@ Importable support only — no CLIs.
 | `probe.py` | Sample PC, globals, pointer derefs and array dumps on a running target; `read_faults` decodes CFSR/HFSR/BFAR |
 | `probe_acc.py` | Host side of the probe accumulator: locate `x86_probe`, ask the target to reset it, read it back, and JOIN runtime evidence with the expectations table into one status per row. The precedence rule is the module's whole correctness argument — **runtime evidence wins**, and the table only classifies calls the target says WERE answered. Layout mirrors `x86_probe.h` |
 | `probe_expect.py` | The curated "what SHOULD we have returned" table — RBIL-shaped (vector, AH, subfunction, what a real BIOS/DOS does) plus what OUR handler does about it. This is the oracle, and the module docstring records why it is a table rather than a port-capable `refdos.py` or a DOSBox capture |
+| `keyboard.py` | `type_text(backend, syms, text)` writes set-1 scancodes (make + break, Shift and E0 around them, `{NAME}` keys) into `x86_io.kbd_queue` with the target halted, waiting for room rather than dropping codes; any backend. Used by `console_play.py type` and `test_keyboard_retrogo.py` |
 | `watchpoint.py` | Z2/Z3 data watchpoints over the GDB remote protocol, and the unsolicited stop reply that follows a resume |
+| `iso9660.py` | `build_iso(files)` builds an ISO 9660 image in memory (level-1 names with `;1`, nested directories, PVD, path tables) and `to_raw(iso, mode)` turns it into raw 2,352-byte MODE1/MODE2 sectors, so `test_cd.py` and `test_cd_retrogo.py` know every byte of the disc without genisoimage |
 | `fat12.py` | Builds a 64 KB FAT12 volume in memory with named files and known contents. A test that asserts on a shipped `.dsk` is asserting on someone else's data; this lets `test_dos.py` write the bytes it then expects to read back |
 | `dosimage.py` | FAT12 reader + MZ loader that mirrors `x86_dos_exec`, so a reference emulator starts from OUR entry state |
 | `refx86.py` | Unicorn run of that image, sampled like the target's own sampler |

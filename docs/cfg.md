@@ -7,12 +7,13 @@
 
 ## Dónde va
 
-En la carpeta `/cores/dosat/`, con el mismo nombre que la imagen:
-`/roms/dos/MONKEY.dsk` → `/cores/dosat/MONKEY.cfg`. Así no sale en el menú de
-juegos, y el otro núcleo (DosXT, `dosxt.bin`, que lee `/cores/dosxt/`) puede tener su
-propio `.cfg` para el mismo juego sin que se mezclen. Un `.cfg` junto a la
-imagen ya no se lee. Todo es opcional: sin `.cfg` el juego arranca con lo
-que diga el `AUTOEXEC.BAT` de su `.dsk` y con los botones por defecto.
+El `.cfg` **es el `.dos`** del juego: `/roms/dos/MONKEY.dos`, el archivo que
+sale en la lista de retro-go y que arranca la carpeta `/dos/MONKEY/` (ver
+[discos.md](discos.md)). Todo es opcional: con un `.dos` vacío el juego arranca
+con lo que diga el `AUTOEXEC.BAT` de su carpeta y con los botones por defecto.
+
+El núcleo de `.dsk` (hasta la versión 0.2.2, rama `nucleo-dsk`) lee el mismo
+texto de `/data/dos/dosat/MONKEY.cfg`, al lado de `/roms/dos/MONKEY.dsk`.
 
 ## Formato
 
@@ -32,8 +33,10 @@ igual.
 
 | Clave | Valores | Qué hace |
 |---|---|---|
-| `cycles` | `max`, o un número | Velocidad de la CPU en miles de instrucciones por segundo, como en DOSBox. Se redondea al perfil más cercano de la tabla de abajo, salvo con `[video] vsync_lock = 1`: entonces se usa el número exacto (por ejemplo `1800`), hasta que elijas otro perfil en el menú. |
+| `cycles` | `max`, o un número | Velocidad de la CPU en miles de instrucciones por segundo, como en DOSBox. Se redondea al perfil más cercano de la tabla de abajo, salvo con `[video] vsync_lock = 1` o `2`: entonces se usa el número exacto (por ejemplo `1800`), hasta que elijas otro perfil en el menú. |
 | `cpu_profile` | `0` … `5` | El perfil por su número, directamente. |
+| `cycles_for` | `PROGRAMA número` | Una segunda velocidad solo para un programa que arranca el propio juego, y para lo que ese programa arranque; al salir de él vuelve la velocidad de antes. El nombre va sin carpeta: `PINBALL.EXE` solo vale para ese, y `PINBALL` vale para cualquier extensión. Para los lanzadores que llevan dos juegos que piden velocidades distintas: en **Pinball Fantasies Deluxe**, `cycles = 3000` y `cycles_for = PINBALL.EXE 2000` dejan Pinball Fantasies (F1, `PINBALL.EXE`) a 2000, como siempre, y Pinball Mania (F2, `PINBALL.COM`) a 3000. |
+| `fpu` | `true` / `false` | El coprocesador matemático (x87). Con `false` el juego no lo tiene, como un 386 sin 387, y su código se devuelve al juego como memoria (ver «Memoria que se puede ganar» más abajo). Solo para juegos que no hacen cuentas con decimales: los que solo comprueban si hay coprocesador lo verán ausente y seguirán. Sin la clave vale `true`. |
 
 Perfiles (los mismos que el menú de retro-go, PAUSE/SET → CPU Speed):
 
@@ -62,8 +65,11 @@ para esos, un perfil lento.
 |---|---|---|
 | `xms` | `true` / `false` | Memoria XMS (4 MB con `true`). |
 | `ems` | `true` / `false` | Memoria EMS (1 MB con `true`). |
+| `mscdex` | `true` / `false` | Con `true`, el juego encuentra el programa del CD (MSCDEX) con una unidad D: vacía, sin poner `[cd]` y sin gastar memoria. Para los juegos que solo comprueban que esté y tienen sus datos en C:, como **Pinball Mania** (F2 en Pinball Fantasies Deluxe). Con `[cd]` a las mesas les faltaba memoria y no arrancaban. |
 | `xms_kb` | KB | XMS con un tamaño concreto. |
 | `ems_kb` | KB, múltiplo de 16 | EMS con un tamaño concreto. |
+| `ems_version` | `32` / `40` | Versión de EMS que se anuncia (3.2 si no se pone). **Master of Orion** necesita `40`, y además `[video] vga_pages = 2` (con la de por defecto la elección de estandarte se pinta encima de la de raza y el mapa de la galaxia sale negro; con `3`, hasta el menú sale en franjas) y `[gamepad] mouse = on` (la partida se maneja con el ratón). |
+| `conv_kb` | `64` a `640` | Memoria convencional, en KB (640 si no se pone). Nuestro DOS deja más memoria libre que un PC de verdad y algún juego lo comprueba al revés. **California Games**: `conv_kb = 600`, o dice "YOU NEED MORE MEMORY". |
 
 ### `[sblaster]`
 
@@ -74,7 +80,7 @@ para **quitarlas**:
 |---|---|---|
 | `oplmode` | `none` para quitarlo; cualquier otra cosa lo deja | El chip FM (OPL): la música AdLib y la parte FM de la Sound Blaster. |
 | `sbtype` | `none` para quitarla; cualquier otra cosa la deja | La Sound Blaster (voces y efectos digitalizados). Sin ella tampoco se anuncia la variable `BLASTER`. |
-| `oplrate` | Hz; menos de 37287 (p. ej. `22050`) = **media frecuencia**; sin poner, `44100`, `48000` o `49716` = completa | A qué frecuencia se sintetiza la música FM. A media frecuencia el juego va más rápido (Wolf3D: +8–11 % de fotogramas en la consola) y la música suena algo más apagada: mismo tono y mismo ritmo, pero sin la octava más aguda. |
+| `oplrate` | Hz; sin poner o menos de 37287 (p. ej. `22050`) = **media frecuencia**; `44100`, `48000` o `49716` = completa | A qué frecuencia se sintetiza la música FM. **Desde el 2026-12-06 lo predeterminado es media frecuencia**: no hace falta poner nada, y quien quiera la música completa en un juego pone `oplrate = 49716`. A media frecuencia el juego va más rápido (Wolf3D: +8–11 % de fotogramas en la consola) y la música suena algo más apagada: mismo tono y mismo ritmo, pero sin la octava más aguda. |
 
 Los nombres son los de DOSBox para que un `.cfg` copiado de allí funcione,
 pero aquí no se elige modelo: `sb16`, `sbpro2`, `opl3`… valen lo mismo que no
@@ -102,9 +108,10 @@ cuelgan o suenan mal con una de ellas.
 
 | Clave | Valores | Qué hace |
 |---|---|---|
-| `vga_pages` | `0` a `3` | Memoria de vídeo extra para los juegos que usan el modo VGA «sin encadenar» (Mode X/Y). Sin la clave vale `1`, que va bien para casi todos. `2` le da tres pantallas completas (Wolfenstein 3D), a cambio de algo de memoria del juego. `3` es para los juegos que **desplazan la pantalla por toda la memoria de vídeo**, como **Epic Pinball**: sin ella la mesa sale doble, con rayas negras o en negro por abajo. |
+| `vga_pages` | `0` a `3` | Memoria de vídeo extra para los juegos que usan el modo VGA «sin encadenar» (Mode X/Y). Sin la clave vale `1`, que va bien para casi todos. `2` le da tres pantallas completas (Wolfenstein 3D), a cambio de algo de memoria del juego. `3` es para los juegos que **desplazan la pantalla por toda la memoria de vídeo**, como **Epic Pinball**: sin ella la mesa sale doble, con rayas negras o en negro por abajo. También **Aces Over Europe**, que cambia entre páginas de 16.384: sin ella el intro y el fondo del menú salen rojos con estrías. |
+| `vga_stride` | `16000` a `20480` | Tamaño de cada página de pantalla en modo VGA «sin encadenar» (Mode X/Y), en posiciones de memoria. El núcleo lo aprende solo al ver al juego cambiar de página dos veces, pero hasta entonces supone el de Wolfenstein 3D (`16640`); lo que el juego pinte antes queda descolocado. Con `16384` además se usa la memoria de vídeo plana (como `vga_pages = 3` pero sin gastar otra página: hace falta `vga_pages = 2`). **Doom**: `vga_stride = 16384` arregla la barra de estado, que si no sale con rayas o sin fondo al empezar cada nivel (desde el 2026-12-04 ya no cuesta velocidad: las lecturas de pantalla lentas solo se activan mientras el juego lee la pantalla). Sin la clave, `16640`. |
 | `vga_hz` | `50` a `75` | Frecuencia del retrazado vertical que ve el juego. Sin la clave vale `70`, como una VGA real. La pantalla va a 60 Hz: con `60`, un juego que dibuja un fotograma por retrazado (Epic Pinball) se mueve más uniforme, pero va un poco más lento. |
-| `vsync_lock` | `0` o `1` | Con `1`, cada refresco de la pantalla lleva exactamente un retrazado del juego, sin desfase: el movimiento queda uniforme del todo. Sin la clave vale `0`. Solo funciona con una velocidad fija en `[cpu] cycles` (no con `max`) y con `vga_hz = 60`. Ejemplo para **Pinball Dreams**: `cycles = 1000`, `vga_hz = 60`, `vsync_lock = 1`. |
+| `vsync_lock` | `0` a `4` | Con `1`, la pantalla de la consola pasa a la frecuencia de `vga_hz` y cada refresco lleva exactamente un fotograma del juego: el movimiento queda uniforme del todo, sin ralentizar el juego. Con `3` igual, pero la imagen se copia un cuarto de fotograma antes del retrazo, para los juegos que borran y redibujan sus objetos justo después del retrazo (con `1` salen a medias o desaparecen); además se pinta siempre al acabar la pantalla, nunca a media imagen aunque el juego la desplace, y el segundo búfer de pantalla se presta al juego como memoria (18 páginas más). Con `4`, igual que `3` pero sin prestar el segundo búfer: para los juegos que cambian la paleta muchas veces por segundo, a los que un solo búfer les cuesta un refresco por cada cambio. Con `2` no se sincroniza nada: se usa el `cycles` exacto si hay uno fijo, y el segundo búfer de pantalla se presta al juego como memoria (18 páginas más), también con `cycles = max`. Es lo que conviene a los juegos que no caben en memoria: **Doom** con `vsync_lock = 2` pasa de 135 a 153 páginas y de ~1,0 a ~1,3 millones de instrucciones por segundo dentro del nivel (consola, 2026-12-03). Los tres necesitan una velocidad fija en `[cpu] cycles` (no `max`), que se usa exacta. Sin la clave vale `0`. **Pinball Fantasies**: `cycles = 1600`, `vga_hz = 70`, `vsync_lock = 3`. **Pinball Dreams**: `cycles = 2600`, `vga_hz = 70`, `vsync_lock = 4`, `retrace_skip = 1` (la mesa avanza a 70 pasos por segundo, velocidad real, consola, 2026-12-08; con `vga_hz = 60` va lento, porque el juego avanza un paso por retrazado; con `1` la bola va a saltitos junto a los flippers). **Pinball Dreams 2**: `cycles = 3600`, `vga_hz = 70`, `vsync_lock = 4`, `retrace_skip = 1` (unos 40 pasos por segundo de 70: con sonido AdLib el juego gasta casi un tercio de la CPU en el sonido y la consola no da para más). Los dos cambian la paleta unas 23 veces por segundo: con `3` el núcleo acaba devolviendo el segundo búfer solo, pero esa devolución en plena partida es un parón de 0,3 s; con `4` no se presta nunca. **Pinball Fantasies Deluxe**: lo mismo que Pinball Fantasies, y `[dos] mscdex = true` para Pinball Mania. Pinball Mania pide más CPU de la que da la consola (unos 3 millones de instrucciones por segundo en la mesa Tarantula): a `cycles = 2000` su reloj va casi a tiempo real pero pinta unos 16 pasos por segundo, a 3000 unos 20, y a 4000 todo el juego va más lento (consola, 2026-12-09); con `[cpu] cycles_for` cada juego lleva su velocidad. |
 | `retrace_skip` | `0` o `1` | Con `1`, cuando el juego se queda en un bucle esperando el retrazado vertical, el núcleo salta esa espera en vez de ejecutarla: al juego le parece que el tiempo ha pasado, pero no gasta CPU. También salta la espera más simple que hay: un bucle que solo comprueba un byte de memoria hasta que una interrupción lo cambie. Sirve para juegos que se pasan buena parte de cada fotograma esperando, como **Pinball Dreams 2**, y permite darles una velocidad más alta en `[cpu] cycles`. Sin la clave vale `0`. Solo funciona con una velocidad fija (no con `max`). |
 
 Si la pones, el núcleo no le quita esa memoria aunque el juego vaya justo de
@@ -129,10 +136,11 @@ su propio DOS, así que de esta sección toma dos cosas:
   sound
   rick2
   ```
-- `mount`, `imgmount`, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
+- `imgmount d JUEGO.iso -t iso` (o `-t cdrom`) pone el CD: ver [`[cd]`](#cd).
+- `mount`, otros `imgmount`, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
   se ignoran sin dar error, para poder pegar un `[autoexec]` de DOSBox.
 
-Sin `[autoexec]` manda el `AUTOEXEC.BAT` del `.dsk`.
+Sin `[autoexec]` manda el `AUTOEXEC.BAT` de la carpeta del juego.
 
 Lo mismo se puede escribir con claves sueltas, en cualquier sección:
 `entry` (el programa), `args` (sus parámetros), `cwd` (la carpeta), `pre`
@@ -140,15 +148,96 @@ Lo mismo se puede escribir con claves sueltas, en cualquier sección:
 `use_cmdtail` (`true`/`false`: si se pasan los parámetros que traiga el
 `AUTOEXEC.BAT` del juego cuando el `.cfg` no pone ninguno).
 
+### `[cd]`
+
+Unidad de CD-ROM. El juego ve una unidad **D:** con el disco puesto, y el
+MSCDEX que la anuncia, igual que en un PC con lector de CD.
+
+| Clave | Valores | Qué hace |
+|---|---|---|
+| `image` | nombre de archivo | La imagen del disco: un `.iso`, o el `.cue` de una pareja `.cue`/`.bin`. Se busca en la carpeta del juego (`C:`, con subcarpetas: `CD/JUEGO.iso`), luego solo el nombre en esa carpeta, y si no está, junto al `.dos` (`/roms/dos/`); con una `/` delante, ruta completa de la tarjeta. |
+
+```ini
+[cd]
+image = MIJUEGO.cue
+```
+
+Vale también la línea de DOSBox en `[autoexec]`, tal cual:
+`imgmount d C:\CD\MIJUEGO.cue -t iso`. La ruta se lee dentro de `C:`, la
+carpeta del juego; si ahí no está (una ruta del PC, como en DOSBox), se busca
+solo el nombre del archivo, en la carpeta del juego y luego en `/roms/dos/`.
+
+- El CD es **de solo lectura**, como uno de verdad.
+- Lo normal es instalar el juego en su carpeta (C:) y dejar en el CD los datos
+  grandes (vídeos, voces, músicas). También se puede arrancar un programa del
+  CD: una línea `d:` antes del programa (ver
+  [Unidades](#unidades-a-y-d-núcleo-de-carpetas)).
+- Las pistas de **audio del CD no suenan** (el juego cree que suenan).
+- Imágenes `.bin` de datos MODE1 o MODE2 (las de PlayStation no, claro).
+- Ocupa unos 6,5 KB de memoria, que **solo pierden los juegos que ponen
+  `[cd]`**: sin la clave, esa memoria es del juego.
+
+### Unidades `A:` y `D:` (núcleo de carpetas)
+
+En `[autoexec]`, con las palabras de DOSBox:
+
+| Línea | Qué hace |
+|---|---|
+| `mount a DISCOS\DISCO1` | La unidad `A:` es esa carpeta, dentro de la del juego. Es la clave `floppy`. La tecla verde **`A:`** del teclado en pantalla cambia `A:` a otra carpeta al lado (`DISCO2`, `DISCO3`…): el «inserte el disco 2» de un instalador. |
+| `d:` / `a:` | El programa arranca en esa unidad: un instalador del CD o de los disquetes. Un `cd` detrás se queda en ella. |
+
+```ini
+[autoexec]
+mount a DISCOS\DISCO1
+a:
+INSTALL
+```
+
+`A:` no tiene directorio actual propio: siempre está en su raíz. Sin
+`mount a`, `A:` es lo mismo que `C:`, como hasta ahora.
+
 ### `[gamepad]`
 
 | Clave | Valores | Qué hace |
 |---|---|---|
 | `up` `down` `left` `right` (o `arriba` `abajo` `izquierda` `derecha`), `a`, `b`, `time`, `start` (o `x`), `select` (o `y`) | nombre de tecla, o hasta 3 con `+` | Qué tecla del PC manda cada botón. `game` no se puede cambiar: abre el teclado en pantalla. Lista de nombres: [`input/06-gamepad-keys.md`](input/06-gamepad-keys.md). |
 | `repeat` | `on` / `off` | Repetición al mantener un botón pulsado (por defecto `on`). |
-| `mouse` | `on` / `off` | Ratón: la cruceta mueve el puntero y A/B son los botones izquierdo y derecho (salvo que los cambies). |
+| `mouse` | `on` / `off` | Ratón: la cruceta mueve el puntero y A/B son los botones izquierdo y derecho (salvo que los cambies). Si además asignas la cruceta (`up`, `down`, `left`, `right`), la cruceta sigue siendo esas teclas y el ratón se maneja desde el teclado en pantalla (GAME dos veces): para juegos que se juegan con teclado y usan el ratón en los menús, como **Dark Forces**. |
 
 **Flechas y teclas grises.** `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `ins` y `del` (y sus nombres en español) se envían como las teclas grises de un teclado de 101 teclas, con su prefijo `E0`, que es lo que algunos juegos exigen (Pinball Fantasies solo tira del muelle así). `kp0`…`kp9` son las mismas teclas del teclado numérico, sin prefijo, por si un juego antiguo las quiere así.
+
+## Memoria que se puede ganar
+
+Partes del núcleo que un juego puede no necesitar. Si su `.cfg` las quita, el
+código de esas partes se le da al juego como memoria (unos 4 KB por página).
+Van en una pila y **solo se libera una si también se liberan todas las de
+detrás**:
+
+| Orden | Parte | Se quita con | Tamaño |
+|---|---|---|---|
+| 5 (siempre fuera si no se pide) | Unidad de CD | no poner `[cd]` | 6,5 KB |
+| 4 | EMS | `[dos] ems = false` | 2 KB |
+| 3 | Sound Blaster | `[sblaster] sbtype = none` | 3,7 KB |
+| 2 | Coprocesador | `[cpu] fpu = false` | 2,7 KB |
+| 1 | XMS | `[dos] xms = false` | 2,2 KB |
+
+Páginas que tiene el juego (medido en el emulador del PC con Alley Cat). La
+memoria del juego empieza en una frontera de 4 KB, así que solo se gana una
+página cuando lo liberado cruza una de esas fronteras:
+
+| Qué quita el `.cfg` | Páginas |
+|---|---|
+| Nada | 157 |
+| `ems = false` | 157 |
+| `ems = false` y `sbtype = none` | 158 |
+| `ems`, `sbtype` y `fpu = false` | 159 |
+| Las cuatro | 160 (los 640 KB enteros) |
+
+Ejemplo: un juego antiguo que no usa ni memoria extra, ni Sound Blaster, ni
+decimales (Alley Cat, Rick Dangerous…) puede llevar las cuatro líneas. Un juego
+que necesita la Sound Blaster (los pinball) solo puede quitar el EMS. Quitar
+algo que el juego sí usa lo deja sin esa parte, igual que en un PC que no la
+tuviera.
 
 ## Opciones de los propios juegos (sonido, vídeo…)
 

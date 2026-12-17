@@ -313,8 +313,8 @@ LIVENESS_WINDOW_S = 1.5
 # not the instruction). cpu_cr0 bit 0 answers "did it enter protected mode"
 # without a build flag.
 CPU_FIELDS = {
-    "cpu_eip":         0,
-    "cpu_esp":        24,
+    "cpu_eip":        32,
+    "cpu_esp":        16,
     "cpu_cs_sel":     60,      # 16-bit
     "cpu_cs_base":    64,
     "cpu_ss_sel":     72,      # 16-bit

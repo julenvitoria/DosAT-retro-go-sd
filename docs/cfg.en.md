@@ -7,11 +7,14 @@
 
 ## Where it goes
 
-Next to the image, with the same name: `/roms/dos/MONKEY.dsk` →
-`/cores/dosat/MONKEY.cfg`, in the core's folder, so it does not show up in the
-game menu and the other core (DosXT, `dosxt.bin`, which reads `/cores/dosxt/`) can keep
-its own `.cfg` for the same game. A `.cfg` next to the image is no longer read. All of it is optional: with no `.cfg` the game starts
-with whatever its `.dsk`'s `AUTOEXEC.BAT` says, and with the default buttons.
+The `.cfg` **is the game's `.dos`**: `/roms/dos/MONKEY.dos`, the file that
+shows in retro-go's list and starts the folder `/dos/MONKEY/` (see
+[discos.en.md](discos.en.md)). All of it is optional: with an empty `.dos` the
+game starts with whatever its folder's `AUTOEXEC.BAT` says, and with the
+default buttons.
+
+The `.dsk` core (up to version 0.2.2, branch `nucleo-dsk`) reads the same text
+from `/data/dos/dosat/MONKEY.cfg`, beside `/roms/dos/MONKEY.dsk`.
 
 ## Format
 
@@ -63,6 +66,8 @@ profile for those.
 | `ems` | `true` / `false` | EMS memory (1 MB with `true`). |
 | `xms_kb` | KB | XMS of a specific size. |
 | `ems_kb` | KB, multiple of 16 | EMS of a specific size. |
+| `ems_version` | `32` / `40` | The EMS version reported (3.2 unset). **Master of Orion** needs `40`, plus `[video] vga_pages = 2` (with the default the banner choice draws over the race choice and the galaxy map is black; with `3` even the menu comes out in stripes) and `[gamepad] mouse = on` (the game is played with the mouse). |
+| `conv_kb` | `64` to `640` | Conventional memory, in KB (640 unset). Our DOS leaves more free memory than a real PC; a few games test that the wrong way round. **California Games**: `conv_kb = 600`, or it says "YOU NEED MORE MEMORY". |
 
 ### `[sblaster]`
 
@@ -72,7 +77,7 @@ The core has two fixed sound cards, and these two keys only **remove** them:
 |---|---|---|
 | `oplmode` | `none` removes it; anything else keeps it | The FM chip (OPL): AdLib music and the Sound Blaster's FM half. |
 | `sbtype` | `none` removes it; anything else keeps it | The Sound Blaster (digitised speech and effects). Without it the `BLASTER` variable is not set either. |
-| `oplrate` | Hz; below 37287 (e.g. `22050`) = **half rate**; unset, `44100`, `48000` or `49716` = full | The rate FM music is synthesised at. At half rate the game runs faster (Wolf3D: +8–11 % frames on the console) and the music sounds slightly duller: same pitch and tempo, without the top octave. |
+| `oplrate` | Hz; unset or below 37287 (e.g. `22050`) = **half rate**; `44100`, `48000` or `49716` = full | The rate FM music is synthesised at. **Half rate is the default since 2026-12-06**: nothing to add, and a title that wants the full sound says `oplrate = 49716`. At half rate the game runs faster (Wolf3D: +8–11 % frames on the console) and the music sounds slightly duller: same pitch and tempo, without the top octave. |
 
 The names are DOSBox's so a `.cfg` copied from there works, but no model is
 chosen here: `sb16`, `sbpro2`, `opl3`… mean the same as leaving the key out.
@@ -100,9 +105,10 @@ sound wrong with one of them.
 
 | Key | Values | What it does |
 |---|---|---|
-| `vga_pages` | `0` to `3` | Extra video memory for games that use the "unchained" VGA mode (Mode X/Y). Without the key it is `1`, which suits almost all of them. `2` gives three whole screens (Wolfenstein 3D), at the cost of some of the game's memory. `3` is for games that **scroll the display through all of video memory**, like **Epic Pinball**: without it the table comes out doubled, with black lines, or black at the bottom. |
+| `vga_pages` | `0` to `3` | Extra video memory for games that use the "unchained" VGA mode (Mode X/Y). Without the key it is `1`, which suits almost all of them. `2` gives three whole screens (Wolfenstein 3D), at the cost of some of the game's memory. `3` is for games that **scroll the display through all of video memory**, like **Epic Pinball**: without it the table comes out doubled, with black lines, or black at the bottom. Also **Aces Over Europe**, which flips between 16,384-offset pages: without it the intro and the menu background come out red with streaks. |
+| `vga_stride` | `16000` to `20480` | The page size, in memory offsets, of an unchained VGA mode (Mode X/Y). The core learns it by itself when the game flips pages twice, but until then it assumes Wolfenstein 3D's (`16640`), and whatever the game draws before that lands out of place. With `16384` the flat video memory is used too (like `vga_pages = 3` but without spending another page: it needs `vga_pages = 2`). **Doom**: `vga_stride = 16384` fixes its status bar, which otherwise shows stripes or no background at the start of every level (since 2026-12-04 it no longer costs speed: the slow screen reads are on only while the game is reading the screen). Unset it is `16640`. |
 | `vga_hz` | `50` to `75` | The vertical retrace rate the game sees. Unset it is `70`, like a real VGA. The panel runs at 60 Hz: with `60`, a game that draws one frame per retrace (Epic Pinball) moves more evenly, but runs a little slower. |
-| `vsync_lock` | `0` or `1` | With `1`, every panel refresh carries exactly one game retrace, with no drift: motion is perfectly even. Unset it is `0`. Only works with a fixed speed in `[cpu] cycles` (not `max`) and `vga_hz = 60`. Example for **Pinball Dreams**: `cycles = 1000`, `vga_hz = 60`, `vsync_lock = 1`. |
+| `vsync_lock` | `0` or `1` | With `1`, every panel refresh carries exactly one game retrace, with no drift: motion is perfectly even. Unset it is `0`. Only works with a fixed speed in `[cpu] cycles` (not `max`) and `vga_hz = 60`. Example for **Pinball Dreams**: `cycles = 1000`, `vga_hz = 60`, `vsync_lock = 1`. With `2` nothing is synchronised, and the panel's second buffer is lent to the game as memory (18 more pages), with `cycles = max` too: for games that do not fit in memory. **Doom** with `vsync_lock = 2` goes from 135 to 153 pages and from ~1.0 to ~1.3 million instructions a second in a level (console, 2026-12-03). (`3` is described in the Spanish page.) |
 | `retrace_skip` | `0` or `1` | With `1`, when the game sits in a loop waiting for the vertical retrace, the core skips the wait instead of running it: the game sees the time pass but spends no CPU. It also skips the simplest wait there is, a loop that only tests a byte of memory until an interrupt changes it. For games that spend much of each frame waiting, such as **Pinball Dreams 2**; it lets you give them a higher `[cpu] cycles`. Unset it is `0`. Only works with a fixed speed (not `max`). |
 
 When it is set, the core does not take that memory back even if the game is
@@ -126,10 +132,11 @@ DOS, so it takes two things from this section:
   sound
   rick2
   ```
-- `mount`, `imgmount`, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
+- `imgmount d GAME.iso -t iso` (or `-t cdrom`) puts the CD in: see [`[cd]`](#cd).
+- `mount`, other `imgmount`s, `echo`, `cls`, `pause`, `exit`, `set`, `keyb`, `c:`…
   are ignored without an error, so a DOSBox `[autoexec]` can be pasted in.
 
-Without `[autoexec]`, the `.dsk`'s `AUTOEXEC.BAT` decides.
+Without `[autoexec]`, the game folder's `AUTOEXEC.BAT` decides.
 
 The same can be written with separate keys, in any section: `entry` (the
 program), `args` (its parameters), `cwd` (the folder), `pre` (with `entry`:
@@ -137,13 +144,60 @@ programs to run first, separated by `;`, e.g. `pre = sound`) and `use_cmdtail`
 (`true`/`false`: whether the parameters in the game's `AUTOEXEC.BAT` are passed
 when the `.cfg` gives none).
 
+### `[cd]`
+
+CD-ROM drive. The game sees a drive **D:** with the disc in it, and the
+MSCDEX that announces it, as on a PC with a CD reader.
+
+| Key | Values | What it does |
+|---|---|---|
+| `image` | file name | The disc image: an `.iso`, or the `.cue` of a `.cue`/`.bin` pair. Looked for in the game's folder (`C:`, subfolders allowed: `CD/GAME.iso`), then the bare name in that folder, and failing that beside the `.dos` (`/roms/dos/`); with a leading `/`, a full path on the card. |
+
+```ini
+[cd]
+image = MYGAME.cue
+```
+
+DOSBox's own line in `[autoexec]` works as it is too:
+`imgmount d C:\CD\MYGAME.cue -t iso`. The path is read inside `C:`, the
+game's folder; if it is not there (a PC path, as in DOSBox), only the file
+name is looked for, in the game's folder and then in `/roms/dos/`.
+
+- The CD is **read-only**, like a real one.
+- The usual way is to install the game in its folder (C:) and leave the big
+  data (videos, voices, music) on the CD. A program on the CD can run too: a
+  `d:` line before it (see [Drives](#drives-a-and-d-folder-core)).
+- **CD audio tracks do not play** (the game believes they do).
+- `.bin` images of MODE1 or MODE2 data tracks.
+- It costs about 6.5 KB of memory, which **only games with `[cd]` lose**:
+  without the key that memory is the game's.
+
+### Drives `A:` and `D:` (folder core)
+
+In `[autoexec]`, in DOSBox's own words:
+
+| Line | What it does |
+|---|---|
+| `mount a DISKS\DISK1` | Drive `A:` is that folder, inside the game's. It is the `floppy` key. The green **`A:`** key of the on-screen keyboard moves `A:` to another folder beside it (`DISK2`, `DISK3`…): an installer's "insert disk 2". |
+| `d:` / `a:` | The program starts on that drive: an installer on the CD or on the floppies. A `cd` after it stays on it. |
+
+```ini
+[autoexec]
+mount a DISKS\DISK1
+a:
+INSTALL
+```
+
+`A:` has no current directory of its own: it is always at its root. Without
+`mount a`, `A:` is the same as `C:`, as before.
+
 ### `[gamepad]`
 
 | Key | Values | What it does |
 |---|---|---|
 | `up` `down` `left` `right` (or `arriba` `abajo` `izquierda` `derecha`), `a`, `b`, `time`, `start` (or `x`), `select` (or `y`) | key name, or up to 3 joined with `+` | Which PC key each button sends. `game` cannot be changed: it opens the on-screen keyboard. List of names: [`input/06-gamepad-keys.en.md`](input/06-gamepad-keys.en.md). |
 | `repeat` | `on` / `off` | Repeat while a button is held (default `on`). |
-| `mouse` | `on` / `off` | Mouse: the d-pad moves the pointer and A/B are the left and right buttons (unless you change them). |
+| `mouse` | `on` / `off` | Mouse: the d-pad moves the pointer and A/B are the left and right buttons (unless you change them). If you also bind the d-pad (`up`, `down`, `left`, `right`), it stays those keys and the mouse is driven from the on-screen keyboard (GAME twice): for games played on the keyboard that use the mouse in their menus, such as **Dark Forces**. |
 
 **Arrows and grey keys.** `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `ins` and `del` are sent as the grey keys of a 101-key keyboard, with their `E0` prefix, which some games insist on (Pinball Fantasies only pulls its plunger that way). `kp0`…`kp9` are the same keys on the numeric pad, without the prefix, for an old game that wants them so.
 

@@ -97,6 +97,51 @@ def build(startup_file="", menu_timeout_s=0, backlight=6, volume=4,
     return blob[:-4] + struct.pack("<I", crc)
 
 
+FORMAT = ("<I12B" f"{STARTUP_FILE_LEN}s" "3H" f"{BROWSE_SUBPATH_LEN}s" "Bx" "I"
+          f"{RESERVED_APP_LEN}s" "I")
+FIELDS = ("magic", "version", "backlight", "start_action", "volume",
+          "font_size", "theme", "colors", "turbo_buttons", "font", "lang",
+          "startup_app", "cpu_oc_level", "startup_file", "main_menu_timeout_s",
+          "selected_tab", "cursor", "browse_subpath", "debug_clock_always_on",
+          "welcome_prompt", "reserved_app", "crc")
+
+
+def parse(blob):
+    """The fields of a /CONFIG blob, or None if it is not one this layout
+    describes (wrong size, magic, version or CRC)."""
+    if len(blob) != CONFIG_SIZE:
+        return None
+    v = dict(zip(FIELDS, struct.unpack(FORMAT, blob)))
+    if v["magic"] != CONFIG_MAGIC or v["version"] != CONFIG_VERSION:
+        return None
+    if zlib.crc32(blob[:-4] + b"\0\0\0\0") & 0xFFFFFFFF != v["crc"]:
+        return None
+    return v
+
+
+def patch(blob, **changes):
+    """The owner's /CONFIG with ONLY `changes` applied (startup_file, volume,
+    backlight, cpu_oc_level...): language, theme, font, tab and standby stay
+    his. A test that rewrote the whole blob from defaults lost them the
+    moment a restore was skipped. None if `blob` does not parse -- the
+    caller then builds one from defaults."""
+    v = parse(blob)
+    if v is None:
+        return None
+    for k, val in changes.items():
+        if k not in FIELDS or k in ("magic", "version", "crc"):
+            raise KeyError(k)
+        v[k] = val
+    if isinstance(v["startup_file"], str):
+        if len(v["startup_file"]) >= STARTUP_FILE_LEN:
+            raise ValueError("startup_file too long")
+        v["startup_file"] = v["startup_file"].encode()
+    v["crc"] = 0
+    out = struct.pack(FORMAT, *(v[k] for k in FIELDS))
+    crc = zlib.crc32(out) & 0xFFFFFFFF
+    return out[:-4] + struct.pack("<I", crc)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)

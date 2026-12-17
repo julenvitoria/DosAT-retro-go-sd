@@ -69,6 +69,8 @@ void x86_osk_draw(uint8_t *fb, uint32_t stride);
 /* Announce something for about a second and a half over the top eight rows, in
    any mode including OFF. */
 void x86_osk_toast(const char *s);
+/* A centred progress box (label <= 24 chars, pct 0..100), in the guest's colours. */
+void x86_osk_progress(uint8_t *fb, uint32_t stride, const char *label, unsigned pct);
 
 /* The disk menu (the "A:" cap). The FRONTEND owns the list -- it is the one
    that can see the SD card -- and src/main.c defines these; x86_osk.c carries

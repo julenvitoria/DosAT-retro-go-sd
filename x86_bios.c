@@ -12,6 +12,7 @@
 
 #include "cutils.h"
 #include "x86_cpu.h"
+#include "x86_mod.h"
 #include "x86_video_planar.h"
 
 #define BDA          0x400u
@@ -71,10 +72,10 @@ uint32_t x86_bios_conv_kb = 640;
  * machine has no extended memory at the exact moment the program is deciding
  * whether to go looking for it. Real BIOSes size it once at POST too.
  *
- * The other half of the interface stays refused, and honestly: AH=87h (move
- * block to extended memory) and AH=89h (switch to protected mode) are not
- * built, so they still answer CF=1/AH=86h. A program told "64 KB, and I cannot
- * move a block into it" is told the truth twice. */
+ * AH=87h (move block to extended memory) stays refused, and honestly: CF=1,
+ * AH=86h. A program told "64 KB, and I cannot move a block into it" is told
+ * the truth twice. AH=89h (switch to protected mode) IS built: see
+ * bios_pm_switch(). */
 #define EXT_MEM_KB   (X86_HMA_PAGES * 4u)   /* 16 pages x 4 KB = 64 KB */
 
 static uint8_t bda_r8(uint32_t lin)
@@ -220,6 +221,15 @@ void x86_bios_init(void)
     bda_w16(BDA + 0x4C, 0x1000);        /* bytes per page */
     bda_w16(BDA + 0x4E, 0);             /* current page start */
     bda_w8(BDA + 0x62, 0);              /* active page */
+    /* The EGA/VGA block, what a VGA BIOS leaves after POST: rows-1, character
+       height, EGA info (256 KB, adapter active), switches, VGA flags. All zero
+       read as "no EGA" to QuickBASIC, whose SCREEN 9 checks 0x487 and died
+       with "Illegal function call" in Sokoban 94. */
+    bda_w8(BDA + 0x84, 24);
+    bda_w16(BDA + 0x85, 16);
+    bda_w8(BDA + 0x87, 0x60);
+    bda_w8(BDA + 0x88, 0x09);
+    bda_w8(BDA + 0x89, 0x11);
     /* Keep the renderer and the BDA agreeing. They did not: the BDA said mode
        3 (text, what a PC boots into) while the renderer stayed on mode 4, so a
        guest that never calls INT 10h AH=00 had its text cells drawn as 2bpp
@@ -289,6 +299,8 @@ uint8_t x86_kbd_ascii(uint8_t sc, int shift)
 
 volatile uint32_t x86_bios_int16_calls = 0;  /* guest polls of INT 16h */
 
+static uint8_t kbd_e0;          /* the last byte from the controller was E0 */
+
 int x86_bios_kbd_irq(void)
 {
     /* The BIOS handler EOIs its level -- the in-service bit is what keeps the
@@ -316,14 +328,39 @@ int x86_bios_kbd_irq(void)
         else
             kbd_flags |= bit;
         /* The BDA copy, which is what INT 16h AH=02 and every program that
-           peeks 0040:0017 reads. */
-        bda_w8(BDA + 0x17, kbd_flags);
+           peeks 0040:0017 reads. The LOCK bits there are the program's as
+           much as ours and are kept: see below. */
+        bda_w8(BDA + 0x17, (uint8_t)((bda_r8(BDA + 0x17) & 0xF0u) | kbd_flags));
         return 1;
     }
 
-    if (sc & 0x80)
+    if (sc == 0xE0u) {               /* a grey key follows: never a keypad digit */
+        kbd_e0 = 1;
+        return 1;
+    }
+    if (sc & 0x80) {
+        kbd_e0 = 0;
         return 1;                    /* break code: nothing to buffer */
-    x86_kb_push(sc, x86_kbd_ascii(sc, (kbd_flags & 0x03) != 0));
+    }
+    {
+        /* NUM LOCK AND CAPS LOCK ARE READ FROM 0040:0017, where a program may
+           have set them itself. Big Top (1983) writes 60h there at start-up and
+           then accepts only AL='4' with AH=4Bh -- the keypad WITH Num Lock --
+           so with the bits ignored every move was "WRONG KEY" (console,
+           2026-12-04). Shift inverts each, as on the real handler. */
+        const uint8_t locks = bda_r8(BDA + 0x17);
+        const int shift = (kbd_flags & 0x03) != 0;
+        uint8_t ch = x86_kbd_ascii(sc, shift);
+        if (make >= 0x47u && make <= 0x53u && !kbd_e0) {
+            if (((locks & 0x20u) != 0) != shift)
+                ch = (uint8_t)"789-456+1230."[make - 0x47u];
+        } else if ((locks & 0x40u) && ch) {
+            if (ch >= 'a' && ch <= 'z') ch = (uint8_t)(ch - 'a' + 'A');
+            else if (ch >= 'A' && ch <= 'Z') ch = (uint8_t)(ch - 'A' + 'a');
+        }
+        kbd_e0 = 0;
+        x86_kb_push(sc, ch);
+    }
     return 1;
 }
 
@@ -337,7 +374,7 @@ int x86_bios_video(uint8_t func)
         /* Bit 7 of AL is "do not clear the display" (EGA and later); the mode
            number is the low seven bits. */
         uint8_t mode = (uint8_t)(cpu_state_ptr->regs[0] & 0x7F);
-        x86_video_set_mode(mode);
+        x86_video_set_mode_ex(mode, (cpu_state_ptr->regs[0] & 0x80) != 0);
         /* Publish what the renderer actually adopted, not what was asked for:
            a mode we cannot render leaves the previous one up, and the BDA has
            to agree with the screen or the next frame's BDA re-read undoes it. */
@@ -370,18 +407,30 @@ int x86_bios_video(uint8_t func)
            and a program that reads through it walked into memory it does not
            own. We do have an 8x8 font and it is mapped at F000:F000. */
         if ((cpu_state_ptr->regs[0] & 0xFF) == 0x30) {
-            cpu_state_ptr->segs[0].sel  = 0xF000;
-            cpu_state_ptr->segs[0].base = 0xF0000u;
+            /* BH=0/1 ask for the INT 1Fh / 43h vectors themselves; every
+               other BH is a ROM font, and the 8x8 one is the one we have. */
+            unsigned bh = (cpu_state_ptr->regs[3] >> 8) & 0xFF;
+            uint16_t seg = 0xF000, off = 0xF000;
+            if (bh <= 1u) {
+                uint32_t v = bda_r32(bh ? 0x43u * 4u : 0x1Fu * 4u);
+                off = (uint16_t)v;
+                seg = (uint16_t)(v >> 16);
+            }
+            cpu_state_ptr->segs[0].sel  = seg;
+            cpu_state_ptr->segs[0].base = (uint32_t)seg << 4;
             cpu_state_ptr->segs[0].limit = 0xFFFF;
-            cpu_state_ptr->regs[5] = 0xF000;        /* BP: F000:F000 */
+            cpu_state_ptr->regs[5] = off;           /* ES:BP */
             x86_set_cx(8);                          /* bytes per character */
             cpu_state_ptr->regs[2] =
                 (cpu_state_ptr->regs[2] & 0xFFFFFF00u) | 24;   /* DL = rows-1 */
             return 1;
         }
-        x86_hle_unhandled_vector = 0x10;
-        x86_hle_unhandled_func = func;
-        return 0;
+        /* The font LOADS (AL=00h-04h, 10h-14h, 20h-24h). The text renderer
+           draws with its own cell (x86_video.c), so a font handed to it would
+           not be shown; the call is accepted rather than left with the
+           caller's registers, which is what DOSBox-X's answer amounts to
+           for a program that only wants it to succeed. */
+        return 1;
     case 0x08:                      /* read char + attribute at cursor */
         /* Unimplemented, this returned nothing and left AX holding whatever
            the caller had -- and a program that probes the display this way
@@ -453,8 +502,28 @@ int x86_bios_video(uint8_t func)
         return 1;
     }
     case 0x01:                      /* set cursor shape: nothing to model */
-    case 0x05:                      /* set active page: single page only */
         return 1;
+    case 0x05: {                    /* set active page */
+        /* The PLANAR graphics modes only: there the page is nothing but the
+           CRTC display start, which the renderer already follows, and a game
+           that draws into page 1 and flips with this call shows nothing at
+           all when it is ignored -- California Games' EGA option draws at
+           A000:2000 (2026-12-12). Text keeps one page: the cursor, the
+           teletype and the text renderer all model page 0 only. */
+        unsigned page = cpu_state_ptr->regs[0] & 0xFFu;
+        unsigned mode = bda_r8(BDA_MODE) & 0x7Fu;
+        unsigned size = mode == 0x0D ? 0x2000u : mode == 0x0E ? 0x4000u
+                      : mode == 0x10 ? 0x8000u : 0u;
+        if (!size || page >= 0x10000u / size)
+            return 1;
+        bda_w8(BDA + 0x62, (uint8_t)page);
+        bda_w16(BDA + 0x4E, (uint16_t)(page * size));
+        x86_port_write(0x3D4, 0x0C, 1);
+        x86_port_write(0x3D5, (page * size) >> 8, 1);
+        x86_port_write(0x3D4, 0x0D, 1);
+        x86_port_write(0x3D5, (page * size) & 0xFFu, 1);
+        return 1;
+    }
     /*
      * AH=10h -- VGA palette / DAC. Implemented as calls into the SAME DAC the
      * 0x3C8/0x3C9 ports drive, so there is one palette model and not two that
@@ -464,6 +533,24 @@ int x86_bios_video(uint8_t func)
      */
     case 0x10: {
         unsigned al = cpu_state_ptr->regs[0] & 0xFF;
+        if (al == 0x13)             /* select DAC page: one page here */
+            return 1;
+        if (al == 0x1A) {           /* get DAC page: paging off, page 0 */
+            x86_set_bx(0);
+            return 1;
+        }
+        if (al == 0x18) {           /* set PEL mask */
+            x86_vga_dac_set_mask((uint8_t)cpu_state_ptr->regs[3]);
+            return 1;
+        }
+        if (al == 0x19) {           /* read PEL mask into BL */
+            cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & ~0xFFu) | x86_vga_dac_get_mask();
+            return 1;
+        }
+        if (al == 0x1B) {           /* grey-scale sum: module VBIOS */
+            (void)x86_mod_call(0x10, 0x10, al);
+            return 1;
+        }
         if (al == 0x10) {           /* set one DAC register: BX=index, DH/CH/CL */
             uint8_t rgb[3];
             rgb[0] = (uint8_t)((cpu_state_ptr->regs[2] >> 8) & 0xFF);   /* DH R */
@@ -591,18 +678,27 @@ int x86_bios_video(uint8_t func)
             x86_set_al(0x12);
             return 1;
         }
-        /* AH=12h/BL=10h asks for EGA configuration; a machine without EGA
-           returns BL UNCHANGED, which is precisely "do nothing".
+        /* AH=12h/BL=10h asks for EGA configuration: BH=0 colour, BL=3
+           (256 KB), CH=0 feature bits, CL=9 switches (EGA, enhanced colour).
          *
-         * DO NOT "fix" this by claiming EGA. It was measured under gwemu with
-         * Commander Keen 4, which is EGA-only: answering BX=0003/CX=0009 ("EGA
-         * present, 256 KB") gets the title PAST its video gate -- it reads 200
-         * more sectors of EGAGRAPH.CK4 and then asks for mode 0Dh, which
-         * x86_video REFUSES (mode log tag 5, value 0x0D), after which it runs
-         * forever against a black screen with no way to tell it has failed.
-         * The honest answer stops it at the gate instead. The planar video
-         * this needs is a subsystem, not a BIOS return value -- see STATUS.md.
+         * This used to return BL UNCHANGED -- "no EGA" -- because 0Dh did not
+         * render then and Keen 4, told EGA, ran on against a black screen.
+         * The planar modes render now, and the silence became the wall
+         * instead: QuickBASIC's SCREEN 9 asks only this, and Sokoban 94 died
+         * with "Illegal function call". Titles that ask AX=1A00 first are told
+         * VGA there and never get here.
          */
+        if (bl == 0x10) {
+            cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFF0000u) | 0x0003u;
+            cpu_state_ptr->regs[1] = (cpu_state_ptr->regs[1] & 0xFFFF0000u) | 0x0009u;
+            return 1;
+        }
+        /* The VGA switches (scan lines 30h, palette loading 31h, grey
+           summing 33h, cursor emulation 34h, display switch 35h, screen
+           on/off 36h): AL=12h is "function supported". None changes what we
+           draw. */
+        if (bl >= 0x30 && bl <= 0x36)
+            x86_set_al(0x12);
         return 1;
     }
     case 0x1A:
@@ -661,12 +757,64 @@ int x86_bios_video(uint8_t func)
            with it. */
         cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFF0000u) | 0x0008u;
         return 1;
-    default:
+    case 0x1B: {
+        /*
+         * VGA functionality/state: a 64-byte table at ES:DI, AL=1Bh back.
+         * QuickBASIC's SCREEN 12 asks this and nothing else about VGA; with no
+         * answer it said "Illegal function call" (Sokoban 94). The first dword
+         * points at the static table x86_bios_rom_install planted at
+         * F000:FF00, whose mode bitmap is what a caller actually checks.
+         */
+        if ((cpu_state_ptr->regs[3] & 0xFFFFu) != 0)
+            return 1;                       /* BX=0 is the only defined form */
+        uint32_t t = cpu_state_ptr->segs[0].base + (cpu_state_ptr->regs[7] & 0xFFFFu);
+        uint8_t m = x86_video_mode();
+        uint16_t colors; uint8_t scan, rows = 25;
+        if (m == 0x13)                       { colors = 256; scan = 0; }
+        else if (m == 0x04 || m == 0x05)     { colors = 4;   scan = 0; }
+        else if (m == 0x06 || m == 0x11)     { colors = 2;   scan = m == 0x11 ? 3 : 0; }
+        else if (m == 0x0D || m == 0x0E)     { colors = 16;  scan = 0; }
+        else if (m == 0x0F)                  { colors = 2;   scan = 1; }
+        else if (m == 0x10)                  { colors = 16;  scan = 1; }
+        else if (m == 0x12)                  { colors = 16;  scan = 3; rows = 30; }
+        else                                 { colors = 16;  scan = 2; }
+        for (unsigned i = 0; i < 64; i++)
+            bda_w8(t + i, 0);
+        bda_w16(t + 0x00, 0xFF00);           /* static table: F000:FF00 */
+        bda_w16(t + 0x02, 0xF000);
+        bda_w8(t + 0x04, m);
+        bda_w16(t + 0x05, (uint16_t)x86_video_text_cols());
+        bda_w16(t + 0x07, bda_r16(BDA + 0x4C));
+        bda_w16(t + 0x09, bda_r16(BDA + 0x4E));
+        bda_w16(t + 0x0B, x86_video_get_cursor());
+        bda_w16(t + 0x1B, 0x0607);           /* cursor shape */
+        bda_w8(t + 0x1D, bda_r8(BDA + 0x62));
+        bda_w16(t + 0x1E, 0x3D4);
+        bda_w8(t + 0x22, rows);
+        bda_w16(t + 0x23, scan == 1 ? 14 : 16);
+        bda_w8(t + 0x25, 0x08);              /* VGA, colour analogue */
+        bda_w16(t + 0x27, colors);
+        bda_w8(t + 0x29, m <= 3 ? 8 : 1);    /* pages */
+        bda_w8(t + 0x2A, scan);
+        bda_w8(t + 0x31, 3);                 /* 256 KB */
+        x86_set_al(0x1B);
+        return 1;
+    }
+    default: {
+        /* The rare ones are the VBIOS module (mods/vbios.c). */
+        int mr = x86_mod_call(0x10, func, cpu_state_ptr->regs[0] & 0xFFu);
+        if (mr >= 0)
+            return mr;
         x86_hle_unhandled_vector = 0x10;
         x86_hle_unhandled_func = func;
         return 0;
     }
+    }
 }
+
+/* Kept for the modules: only mods/vbios.c (AH=0Dh) calls it now. */
+__attribute__((used, section(".mod_keep")))
+static const void *const bios_mod_keep[] = { (const void *)x86_video_getpixel };
 
 /* --------------------------------------------------------------------------
  * INT 16h. Reads the same ring our INT 09h handler fills, so a game that
@@ -698,6 +846,14 @@ int x86_bios_keyboard(uint8_t func)
         return 2;
     case 0x01:                      /* peek */
     case 0x11:
+        /* The real handler's first instruction is STI, so a program that
+           polls with interrupts OFF still gets its keys: the keyboard IRQ is
+           taken inside the BIOS. La Abadia del Crimen's loader does CLI as its
+           first instruction and then spins on AH=01h for F1/F2 -- 14 million
+           polls and an empty buffer (console, 2026-12-04). IF is set for the
+           stub's own IRET, which then restores the caller's; the wait
+           (AH=00h) has always done the same through hle_retry(). */
+        cpu_state_ptr->eflags |= 0x200u;
         if (kb_peek(&key)) {
             x86_set_ax(key);
             x86_hle_set_zf(0);
@@ -772,6 +928,63 @@ int x86_bios_memsize(void)
     return 1;
 }
 
+/*
+ * INT 15h AH=89h -- the AT BIOS switches the caller to protected mode.
+ *
+ * FrontLine Design's SETSOUND.EXE (Pinball Fantasies Deluxe, F3) calls it and
+ * does NOT check CF: it goes straight on to load its own selectors, LIDT, LLDT
+ * and LTR. Refused (CF=1, AH=86h, as it was), it ran those in real mode, the
+ * LLDT walked a GDT that was never loaded, and the guest stopped on a #GP
+ * (exit 13, error 0x8964) a few instructions after the INT.
+ *
+ * ES:SI points at the caller's eight-entry GDT: +08h the descriptor of the GDT
+ * itself, +10h the IDT's, then DS (18h), ES (20h), SS (28h) and CS (30h). BH
+ * and BL are the master and slave PIC bases, and they ARE applied: SETSOUND
+ * moves the master off 08h, and leaving IRQ 0 there hands its first timer
+ * tick to its double-fault handler. IF is clear on return, as on a real BIOS. On
+ * return CS:IP is 30h:(the caller's IP from the IRET frame, which is
+ * dropped), AX=0 and every flag is clear. The same as DOSBox's
+ * (src/ints/bios.cpp, case 0x89).
+ */
+void x86_pic_set_bases(uint8_t master, uint8_t slave);
+
+static int bios_pm_switch(void)
+{
+    X86CPUState *c = cpu_state_ptr;
+    uint32_t t = c->segs[X86_CPU_SEG_ES].base + (c->regs[6] & 0xFFFFu);
+    uint32_t sp = c->regs[4] & 0xFFFFu;
+    const uint8_t *g = x86_guest_ptr(t + 0x08u, 6), *i = x86_guest_ptr(t + 0x10u, 6);
+    const uint8_t *r = x86_guest_ptr(c->segs[X86_CPU_SEG_SS].base + sp, 2);
+    if (!g || !i || !r) {
+        x86_set_ah(0x86);
+        x86_hle_set_cf(1);
+        return 1;
+    }
+    uint32_t ret = (uint32_t)r[0] | ((uint32_t)r[1] << 8);
+    c->gdt_limit = (uint32_t)g[0] | ((uint32_t)g[1] << 8);
+    c->gdt_base = (uint32_t)g[2] | ((uint32_t)g[3] << 8) | ((uint32_t)g[4] << 16);
+    c->idtr_limit = (uint16_t)(i[0] | (i[1] << 8));
+    c->idtr_base = (uint32_t)i[2] | ((uint32_t)i[3] << 8) | ((uint32_t)i[4] << 16);
+    c->regs[4] = (c->regs[4] & 0xFFFF0000u) | ((sp + 6u) & 0xFFFFu);
+    c->cr0 |= 1u;
+    c->cpl = 0;
+    x86_pic_set_bases((uint8_t)(c->regs[3] >> 8), (uint8_t)c->regs[3]);
+    if (x86_pmode_load_seg(c, X86_CPU_SEG_DS, 0x18u) != 0
+        || x86_pmode_load_seg(c, X86_CPU_SEG_ES, 0x20u) != 0
+        || x86_pmode_load_seg(c, X86_CPU_SEG_SS, 0x28u) != 0
+        || x86_pmode_load_seg(c, X86_CPU_SEG_CS, 0x30u) != 0) {
+        /* A bad table: the fault is recorded in pmode_excp and the guest
+           stops on it, which is louder than a silent real-mode return. */
+        c->exit_reason = X86_EXIT_GPF;
+        c->exit_info = c->pmode_err;
+    }
+    c->eip = ret;
+    c->eflags = 0x0002u;
+    c->regs[0] &= 0xFFFF0000u;
+    x86_pmode_sync_mode(c);
+    return 1;
+}
+
 int x86_bios_system(uint8_t func)
 {
     switch (func) {
@@ -794,9 +1007,27 @@ int x86_bios_system(uint8_t func)
                            | (cpu_state_ptr->regs[2] & 0xFFFF));
         x86_hle_set_cf(0);
         return 1;
+    case 0x89:                      /* switch to protected mode */
+        return bios_pm_switch();
+    case 0x90:                      /* OS hook: device busy */
+    case 0x91:                      /* OS hook: device post */
+        x86_set_ah(0);
+        x86_hle_set_cf(0);
+        return 1;
+    case 0xE8:                      /* AX=E801h: memory size, two counts */
+        if ((cpu_state_ptr->regs[0] & 0xFF) == 0x01) {
+            /* AX/CX = KB between 1 and 16 MB, BX/DX = 64 KB blocks above:
+               the same memory AH=88h reports, in the other format. */
+            x86_set_ax(EXT_MEM_KB); x86_set_cx(EXT_MEM_KB);
+            x86_set_bx(0); x86_set_dx(0);
+            x86_hle_set_cf(0);
+            return 1;
+        }
+        x86_set_ah(0x86);
+        x86_hle_set_cf(1);
+        return 1;
     case 0xC0:                      /* get system configuration table */
     case 0x87:                      /* move block to extended memory */
-    case 0x89:                      /* switch to protected mode */
     case 0x24:                      /* A20 gate control */
     case 0x83:                      /* event wait */
         /* A PC/XT-class BIOS does not have these, and it says so the way the
@@ -809,6 +1040,9 @@ int x86_bios_system(uint8_t func)
         x86_hle_set_cf(1);
         return 1;
     default:
+        /* The rarer ones (joystick 84h, 8Ah, 4Fh) are the SYS15 module. */
+        if (x86_mod_call(0x15, func, cpu_state_ptr->regs[0] & 0xFFu) >= 0)
+            return 1;
         /* Same answer, but counted, so an unknown INT 15h function is visible
            in x86_hle_log rather than silently absorbed. */
         x86_hle_unhandled_vector = 0x15;
@@ -836,9 +1070,36 @@ int x86_bios_time(uint8_t func)
         bda_w32(BDA_TICKS, ((uint32_t)(cpu_state_ptr->regs[1] & 0xFFFF) << 16)
                            | (cpu_state_ptr->regs[2] & 0xFFFF));
         return 1;
+    case 0x02: {                    /* read RTC time, BCD */
+        /* The same clock INT 21h AH=2Ch reads: the BIOS ticks plus noon. */
+        uint32_t s = bda_r32(BDA_TICKS) * 1099u / 20000u + 12u * 3600u;
+        uint32_t h = (s / 3600u) % 24u, m = (s / 60u) % 60u, sec = s % 60u;
+        x86_set_cx((uint16_t)((((h / 10u) << 4 | h % 10u) << 8) | ((m / 10u) << 4 | m % 10u)));
+        x86_set_dx((uint16_t)((((sec / 10u) << 4 | sec % 10u) << 8)));
+        x86_hle_set_cf(0);
+        return 1;
+    }
+    case 0x04:                      /* read RTC date, BCD */
+        /* 1990-01-01, the date INT 21h AH=2Ah reports. The CENTURY is what
+           matters: Borland's DPMI16BI (Jazz Jackrabbit) reads CH, and when it
+           is neither 19h nor 20h and AH=12h does not fail, it decides the
+           machine is a NEC PC-98, takes its extended memory from 0040:0001
+           and dies with "DPMI error (400A): insufficient extended memory". */
+        x86_set_cx(0x1990);
+        x86_set_dx(0x0101);
+        x86_hle_set_cf(0);
+        return 1;
+    case 0x03:                      /* set RTC time */
+    case 0x05:                      /* set RTC date */
+        x86_hle_set_cf(0);
+        return 1;
     default:
+        /* An AT BIOS answers a function it lacks with CF set. The bare IRET
+           returned the caller's own CF -- and DPMI16BI clears CF before its
+           AH=12h probe precisely to read "no failure" as "this is a PC-98". */
         x86_hle_unhandled_vector = 0x1A;
         x86_hle_unhandled_func = func;
-        return 0;
+        x86_hle_set_cf(1);
+        return 1;
     }
 }

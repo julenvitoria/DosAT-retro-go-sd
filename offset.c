@@ -95,11 +95,20 @@ int main(void)
     EMIT("CPU_NOR_PTR",      offsetof(X86CPUState, nor_ptr));
     EMIT("CPU_VGA_BASE",     offsetof(X86CPUState, vga_base));
     EMIT("CPU_VGA_LATCH",    offsetof(X86CPUState, vga_latch));
+    EMIT("CPU_VGA_FAST",     offsetof(X86CPUState, vga_fast));
     EMIT("CPU_SEAM_N",       offsetof(X86CPUState, seam_n));
     EMIT("CPU_CODE_K",       offsetof(X86CPUState, code_k));
+    EMIT("CPU_CODE_END",     offsetof(X86CPUState, code_end));
+    EMIT("CPU_CODE_IP0",     offsetof(X86CPUState, code_ip0));
     EMIT("CPU_TABLE_BASE",       offsetof(X86CPUState, opcode_table_base));
     EMIT("CPU_SP_WRAP",          offsetof(X86CPUState, sp_wrap));
     EMIT("CPU_IO_EIP",           offsetof(X86CPUState, io_eip));
+    EMIT("CPU_SREG_IP",          offsetof(X86CPUState, sreg_ip));
+    EMIT("CPU_SREG_R6",          offsetof(X86CPUState, sreg_r6));
+    EMIT("CPU_SREG_ESP",         offsetof(X86CPUState, sreg_esp));
+    EMIT("CPU_V86",              offsetof(X86CPUState, v86));
+    EMIT("CPU_PIC_DELTA",        offsetof(X86CPUState, pic_delta));
+    EMIT("CPU_PF_SRC",           offsetof(X86CPUState, pf_src));
     printf("\n    .equ %-24s, %zu\n", "CPU_STATE_SIZE", sizeof(X86CPUState));
 
     /* Device state. Separate struct, but the test harness reads it over the

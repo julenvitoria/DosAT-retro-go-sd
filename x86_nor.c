@@ -166,12 +166,12 @@ static uint8_t *pool_take(void)
  */
 static void fold_repoint(uint32_t idx, uint8_t *host, const uint8_t *was)
 {
-    guest_page_table_ptr[idx] = FOLD_K(host, idx);
+    guest_page_table_ptr[idx] = FOLD_K(host, idx); x86_code_invalidate();
     if (idx >= X86_HMA_PAGES || x86_io.a20_open)
         return;
     uint32_t i = X86_HMA_FIRST_PAGE + idx;
     if (i < FOLD_ENTRIES && guest_page_table_ptr[i] == FOLD_K(was, i))
-        guest_page_table_ptr[i] = FOLD_K(host, i);
+        guest_page_table_ptr[i] = FOLD_K(host, i); x86_code_invalidate();
 }
 
 /*
@@ -296,6 +296,15 @@ static inline uint32_t nor_offset(uint32_t bad)
    fresh AXI page, or 0 if the pool is empty. */
 static uint32_t nor_cow_locked(uint32_t off)
 {
+#if defined(X86_NOR_SNAP) && X86_NOR_SNAP == 0
+    /* The core is built without the snapshot (Makefile.core): nothing ever
+       attaches one, so no access can trap into NOR. The body's 144 bytes are
+       RAM_UC the card path needed (sd_xfer, src/main.c). Tier 1 leaves the
+       macro undefined and keeps the real thing. */
+    (void)off;
+    x86_nor_cow_failures++;
+    return 0;
+#else
     uint32_t pg = off >> FOLD_SHIFT;
     uint32_t idx = nor_first_page + pg;
     uint8_t *nor_page = nor_base + (pg << FOLD_SHIFT);
@@ -317,6 +326,7 @@ static uint32_t nor_cow_locked(uint32_t off)
     x86_nor_pages_nor--;
     x86_nor_pages_axi++;
     return (uint32_t)axi + (off & (PAGE_SIZE - 1u));
+#endif
 }
 
 /*
@@ -362,9 +372,16 @@ void x86_nor_slow_r(uint32_t bad)
         return;
     }
 
+    if (!x86_nor_attached) {            /* a flash-tier page read in place */
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 0);
+        if (!cpu_state_ptr->nor_ptr)
+            x86_nor_unmapped++;
+        return;
+    }
+
     uint32_t off = nor_offset(bad);
 
-    if (!x86_nor_attached || off >= nor_len) {
+    if (off >= nor_len) {
         x86_nor_unmapped++;
         cpu_state_ptr->nor_ptr = 0;
         return;
@@ -374,6 +391,22 @@ void x86_nor_slow_r(uint32_t bad)
        the same address and reads the snapshot. */
     cpu_state_ptr->nor_ptr = bad;
     x86_nor_slow_cycles += DWT_CYCCNT - t0;
+}
+
+/* 1: code on a flash-tier page is brought into a frame at its first fetch.
+   0: it runs in place and counts hits like a data read. From the probe. */
+volatile uint32_t x86_pg_code_promote = 1;
+
+void x86_nor_slow_x(uint32_t bad)
+{
+    uint32_t lin;
+    if (!X86_FOLD_IS_VGA(bad) && !is_fold_miss(bad, &lin) && !x86_nor_attached) {
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, (int)x86_pg_code_promote);
+        if (!cpu_state_ptr->nor_ptr)
+            x86_nor_unmapped++;
+        return;
+    }
+    x86_nor_slow_r(bad);
 }
 
 /*
@@ -403,7 +436,8 @@ uint32_t x86_nor_cow(uint32_t bad)
 
 void x86_nor_slow_w(uint32_t bad);
 
-/* A READ-MODIFY-WRITE site's trap. The same as the write trap except for one
+/* A READ-MODIFY-WRITE site's trap. The same as the write trap except on the
+   video card, where the site READS first (flat card: see below) -- and for one
    case: a stale 0Dh shadow granule, where the site is about to READ through
    the pointer and so must get the latch record its inline stub would have
    made (x86_vga_slow_access, mode 2). */
@@ -411,10 +445,44 @@ void x86_nor_slow_rmw(uint32_t bad)
 {
     uint32_t lin;
 
-    if (x86_vga_ega_stale && is_fold_miss(bad, &lin)
-        && x86_vga_slow_access(lin, 2))
-        return;
+    if ((x86_vga_readfix | x86_vga_ega_stale) && is_fold_miss(bad, &lin)) {
+        if (x86_vga_ega_stale && x86_vga_slow_access(lin, 2))
+            return;
+        /* The flat card (2026-12-07). The site LOADS through this pointer
+           before it stores, so it needs what a read gets: the window address
+           with the plane bytes of Read Map Select put there for the
+           instruction, and the latch. The write trap's plain aperture pointer
+           made `or [di],al` read interleaved storage of other offsets --
+           Pinball Dreams' ball lost its top and the dot-matrix sign its
+           letters. The store still ends in VGA_ST, as x86_vga_slow_access's
+           own header says. */
+        if (x86_vga_readfix && x86_vga_slow_access(lin, 0))
+            return;
+    }
     x86_nor_slow_w(bad);
+}
+
+/* The BYTE forms of the read and read-modify-write traps (MEM_TRAP_R8,
+   _RF8, _RMW8). On the flat card with the read fix armed one byte needs
+   neither the eight-byte stage nor its put-back: a read is handed the plane
+   byte's own cell, a read-modify-write borrows the one aperture byte under it
+   (x86_vga_slow_access, modes 3 and 4). Everything else is the word form. */
+void x86_nor_slow_rb(uint32_t bad)
+{
+    uint32_t lin;
+
+    if (x86_vga_readfix && is_fold_miss(bad, &lin) && x86_vga_slow_access(lin, 3))
+        return;
+    x86_nor_slow_r(bad);
+}
+
+void x86_nor_slow_rmwb(uint32_t bad)
+{
+    uint32_t lin;
+
+    if (x86_vga_readfix && is_fold_miss(bad, &lin) && x86_vga_slow_access(lin, 4))
+        return;
+    x86_nor_slow_rmw(bad);
 }
 
 void x86_nor_slow_w(uint32_t bad)
@@ -440,9 +508,16 @@ void x86_nor_slow_w(uint32_t bad)
         return;
     }
 
+    if (!x86_nor_attached) {            /* a store to one: into a frame first */
+        cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 1);
+        if (!cpu_state_ptr->nor_ptr)
+            x86_nor_unmapped++;
+        return;
+    }
+
     uint32_t off = nor_offset(bad);
 
-    if (!x86_nor_attached || off >= nor_len) {
+    if (off >= nor_len) {
         x86_nor_unmapped++;
         cpu_state_ptr->nor_ptr = 0;
         return;

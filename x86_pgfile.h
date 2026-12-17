@@ -68,6 +68,14 @@
 void     x86_pgf_map_init(uint32_t own_pages, uint32_t aux_first,
                           uint32_t aux_pages);
 void     x86_pgf_map_reset(void);
+/* A further window after the two map_init() names -- the HMA's sixteen pages
+   at 1 MB, which the pager owns while A20 is open (x86_mem_wrap_1mb()) and
+   which, outside the map, were UNPAGEABLE: an evicted dirty HMA page was
+   simply lost. Borland's DPMI16BI keeps its own code there, and Jazz
+   Jackrabbit's host came back as zeroes the first time memory got tight.
+   Refused (the window stays unpageable, and says so through
+   x86_pgf_unpageable) if it would not fit the map. */
+void     x86_pgf_map_add(uint32_t first, uint32_t count);
 /* Where `page`'s copy is, or X86_PGF_NO_SLOT if it has never been written. */
 uint32_t x86_pgf_slot_of(uint32_t page);
 /* The slot the next write of `page` should use. X86_PGF_NO_SLOT if the page is

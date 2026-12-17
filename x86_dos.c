@@ -19,8 +19,17 @@
 #include "cutils.h"
 #include "x86_cpu.h"
 #include "x86_pager.h"       /* X86_PG_SIZE -- the granule XMS moves split on */
+#include "x86_video_planar.h" /* x86_vga_planar_active: AH=3Fh into A000 */
+#include "x86_modules.h"
 #include "x86_ems.h"          /* x86_ems_present() -- gates the EMMXXXX0 open */
+#include "x86_cd.h"           /* drive D: when a title has a CD image */
+#if X86_FOLDER
+#include "x86_hostio.h"       /* A: as a folder inside C: */
+#endif
+#include "x86_xms.h"          /* X86_XMS_ENTRY_OFF -- its RETF is the case map */
 #include "lib/FatFs/ff.h"
+#include "x86_mod.h"          /* rare functions: modules on the card */
+#include "x86_dos_mod.h"      /* what a module may use from here */
 
 /*
  * Perform INT 21h AH=4Bh, or refuse it as an unimplemented function.
@@ -115,7 +124,12 @@ static void mcb_write(uint16_t seg, const mcb_t *m)
     p[2] = (uint8_t)(m->owner >> 8);
     p[3] = (uint8_t)m->size;
     p[4] = (uint8_t)(m->size >> 8);
-    memset(p + 5, 0, 11);
+    /* Bytes 5-15 are left as they are, as DOS leaves them. A split puts the
+       new header wherever the shrunk block now ends, and that can be on top of
+       live data: Infogrames' sound driver (Alone in the Dark) shrinks its own
+       block to ZERO paragraphs before going resident, so the header lands on
+       its PSP -- and clearing these bytes wiped PSP:000Ah, the address its
+       AH=31h returns through, and it returned to 0000:0000. */
 }
 
 void x86_dos_arena_init(void)
@@ -125,6 +139,25 @@ void x86_dos_arena_init(void)
     m.owner = MCB_FREE;
     m.size = (uint16_t)(ARENA_END_SEG - ARENA_FIRST_MCB - 1u);
     mcb_write(ARENA_FIRST_MCB, &m);
+}
+
+/* Cut the arena at `kb` KB: the free block ends there and a block DOS owns
+   covers the rest, as a resident driver at the top of memory would. Called
+   right after x86_dos_arena_init(), before anything is allocated. */
+void x86_dos_arena_limit(unsigned kb)
+{
+    unsigned top = kb * 64u;                    /* the cut, as a segment */
+    if (top >= ARENA_END_SEG || top <= ARENA_FIRST_MCB + 0x100u)
+        return;
+    mcb_t m;
+    m.type = MCB_MEMBER;
+    m.owner = MCB_FREE;
+    m.size = (uint16_t)(top - ARENA_FIRST_MCB - 1u);
+    mcb_write(ARENA_FIRST_MCB, &m);
+    m.type = MCB_LAST;
+    m.owner = MCB_OWNER_DOS;
+    m.size = (uint16_t)(ARENA_END_SEG - top - 1u);
+    mcb_write((uint16_t)top, &m);
 }
 
 /* Merge each run of adjacent free blocks into one. Done before every
@@ -191,6 +224,70 @@ static void mcb_shrink_to(uint16_t seg, mcb_t *m, uint16_t paras)
  * passes them, and tracking the largest while it goes, gets the same answers
  * for a third of the reads and no extra state.
  */
+/* INT 21h AH=58h's allocation strategy, low two bits: 0 first fit, 1 best
+   fit, 2 LAST fit. Only AH=48h honours it -- DOS's own allocations (EXEC, the
+   environment) are first fit whatever a program set, and so are ours.
+ *
+ * Last fit is not cosmetic. Borland's RTM (Jazz Jackrabbit's DOS extender)
+ * shrinks its block to the end of its resident part, sets strategy 2 and asks
+ * for the DPMI host's private data -- expecting it from the TOP of memory,
+ * because the paragraphs it just gave up still hold the module headers
+ * (KERNEL, USER) it copies to extended memory moments later. First fit put
+ * DPMI16BI's data right on top of them; the copy came out zeros, RTM patched
+ * none of its far-function prologues, and the first one faulted on a
+ * real-mode paragraph in DS (#GP 135Ch, "Unhandled exception"). */
+static uint16_t dos_strategy;
+
+static uint16_t mcb_alloc_fit(uint16_t paras, uint16_t owner, uint16_t *largest,
+                              unsigned fit)
+{
+    uint16_t seg = ARENA_FIRST_MCB, best = 0, pick = 0, pick_size = 0;
+    mcb_t m, n;
+    while (mcb_read(seg, &m)) {
+        while (m.owner == MCB_FREE && m.type != MCB_LAST &&
+               mcb_read((uint16_t)(seg + m.size + 1u), &n) &&
+               n.owner == MCB_FREE) {
+            m.size = (uint16_t)(m.size + n.size + 1u);
+            m.type = n.type;
+            mcb_write(seg, &m);
+        }
+        if (m.owner == MCB_FREE) {
+            if (m.size > best)
+                best = m.size;
+            if (m.size >= paras && (fit == 2u || !pick || m.size < pick_size)) {
+                pick = seg;
+                pick_size = m.size;
+            }
+        }
+        if (m.type == MCB_LAST)
+            break;
+        seg = (uint16_t)(seg + m.size + 1u);
+    }
+    if (!pick || !mcb_read(pick, &m)) {
+        if (largest)
+            *largest = best;
+        return 0;
+    }
+    if (fit == 2u && m.size > paras + 1u) {
+        /* From the top: the free block keeps the bottom, a new header goes
+           just under the allocated paragraphs and inherits the chain type. */
+        uint16_t top = (uint16_t)(pick + m.size - paras);
+        mcb_t t;
+        t.type = m.type;
+        t.owner = owner;
+        t.size = paras;
+        mcb_write(top, &t);
+        m.type = MCB_MEMBER;
+        m.size = (uint16_t)(m.size - paras - 1u);
+        mcb_write(pick, &m);
+        return (uint16_t)(top + 1u);
+    }
+    mcb_shrink_to(pick, &m, paras);
+    m.owner = owner;
+    mcb_write(pick, &m);
+    return (uint16_t)(pick + 1u);
+}
+
 static uint16_t mcb_alloc(uint16_t paras, uint16_t owner, uint16_t *largest)
 {
     if (owner == MCB_FREE)
@@ -335,7 +432,7 @@ uint16_t dos_test_walk(void)
  */
 uint8_t x86_dos_cur_drive;     /* INT 21h AH=19h: 0 = A:, 2 = C: */
 static uint16_t psp_seg;
-static uint32_t dta_lin;            /* disk transfer area, default PSP:0080 */
+uint32_t dta_lin;                   /* disk transfer area, default PSP:0080 (x86_cd.c reads it) */
 
 /*
  * Build a PSP.
@@ -345,7 +442,8 @@ static uint32_t dta_lin;            /* disk transfer area, default PSP:0080 */
  * child whose link is wrong resumes the wrong program and one with a zero link
  * resumes segment 0 -- the interrupt vector table. That is the exact shape of
  * the derail Dark Forces produced when its EXEC went unanswered. The root
- * program is its own parent, which is what real DOS records too.
+ * program's parent is a stand-in shell PSP (dos_root_parent): under real DOS
+ * only COMMAND.COM is its own parent.
  * (MS-DOS 2.11 PSP layout; references/dosbox-x src/dos/dos_execute.cpp,
  * DOS_Execute() -> DOS_PSP::SetParent, and src/dos/dos_programs.cpp.)
  *
@@ -416,13 +514,25 @@ uint16_t x86_dos_psp(void) { return psp_seg; }
  * 5 and index the table below.
  */
 #define DOS_MAX_FILES 16
-static FIL dos_files[DOS_MAX_FILES];
-static uint8_t dos_file_used[DOS_MAX_FILES];
+/* Not static: the CD drive's handles live in these slots too, and its glue
+   (x86_cd.c) is module code that only a title with a disc pays for. */
+FIL dos_files[DOS_MAX_FILES];
+uint8_t dos_file_used[DOS_MAX_FILES];
+static uint16_t dos_fcb_slots;          /* bit i: slot i was opened by an FCB call */
+/* A slot is 1 for a FatFs file on the hard disk, 2 for a file on the CD
+   (x86_cd.c), whose state then lives in the FIL's storage. */
+#define DOS_SLOT_FAT 1u
+#define DOS_SLOT_CD  2u
+
 
 static int handle_alloc(void)
 {
     for (int i = 0; i < DOS_MAX_FILES; i++)
-        if (!dos_file_used[i]) { dos_file_used[i] = 1; return i; }
+        if (!dos_file_used[i]) {
+            dos_file_used[i] = 1;
+            dos_fcb_slots &= (uint16_t)~(1u << i);  /* a stale FCB stamp must not reach it */
+            return i;
+        }
     return -1;
 }
 
@@ -431,7 +541,7 @@ static int handle_alloc(void)
 X86_UC_TEXT(x86_dos_ss_sync) void x86_dos_ss_sync(void)
 {
     for (unsigned i = 0; i < DOS_MAX_FILES; i++)
-        if (dos_file_used[i])
+        if (dos_file_used[i] == DOS_SLOT_FAT)
             (void)f_sync(&dos_files[i]);
     x86_vga_ega_ss_save();          /* the virtual card's table rides in the image */
 }
@@ -440,8 +550,10 @@ static FIL *handle_get(uint16_t h)
 {
     if (h < 5 || h - 5 >= DOS_MAX_FILES)
         return NULL;
-    return dos_file_used[h - 5] ? &dos_files[h - 5] : NULL;
+    return dos_file_used[h - 5] == DOS_SLOT_FAT ? &dos_files[h - 5] : NULL;
 }
+
+
 
 /*
  * Character devices.
@@ -458,8 +570,6 @@ static FIL *handle_get(uint16_t h)
  * program printing through the handle API got an "invalid handle" error for
  * every line it wrote.
  */
-enum { DOS_DEV_NONE = 0, DOS_DEV_CON, DOS_DEV_NUL, DOS_DEV_EMS };
-#define DOS_DEV_HANDLE(d)  ((uint16_t)(0x00F0 + (d)))
 
 /* The name of the last file the guest asked us to create or open, for
    diagnosis: an unhandled request is far easier to place with the path in
@@ -503,13 +613,21 @@ static int dos_name_is_device(const char *p)
         }
         full[k] = 0;
         if (k == 8 && !strcmp(full, "EMMXXXX0"))
-            return x86_ems_present() ? DOS_DEV_EMS : DOS_DEV_NONE;
+            return x86_mod_ems && x86_ems_present() ? DOS_DEV_EMS : DOS_DEV_NONE;
     }
 
+    /* The WHOLE stem must be the device name. n holds at most four
+       characters, so without this "COMSPR.DAX" read as COMS and matched
+       COMx below: Pool of Radiance opened its sprite file as the NUL device,
+       read 0 bytes forever and sat on "LOADING... PLEASE WAIT". COMMAND.COM
+       and LPTEST.* were the same trap. And COMx/LPTx take a digit only. */
+    if (s[i] && s[i] != ':' && s[i] != '.')
+        return DOS_DEV_NONE;
     if (!strcmp(n, "CON"))
         return DOS_DEV_CON;
     if (!strcmp(n, "NUL") || !strcmp(n, "PRN") || !strcmp(n, "AUX") ||
-        (i == 4 && (!strncmp(n, "LPT", 3) || !strncmp(n, "COM", 3))))
+        (i == 4 && n[3] >= '1' && n[3] <= '9' &&
+         (!strncmp(n, "LPT", 3) || !strncmp(n, "COM", 3))))
         return DOS_DEV_NUL;
     return DOS_DEV_NONE;
 }
@@ -586,18 +704,93 @@ void x86_dos_set_cwd(const char *dir)
 
 const char *x86_dos_get_cwd(void) { return dos_cwd; }
 
+/* Fold "." and ".." components of a '/'-separated path in place. FatFs is
+   built without relative-path support, so it sees "./X" as a file named "."
+   and fails: Jazz Jackrabbit opens ".\SOUNDCRD.INF" and ".\MDRV000D.MUS",
+   found neither, and asked for SETUP on every start. ".." above the root
+   stays at the root, as DOS does. */
+static void dos_path_fold(char *p)
+{
+    unsigned n = 0;
+    for (const char *q = p; *q; ) {
+        const char *e = q;
+        while (*e && *e != '/')
+            e++;
+        unsigned len = (unsigned)(e - q);
+        if (len == 2 && q[0] == '.' && q[1] == '.') {
+            while (n && p[n - 1] != '/')
+                n--;
+            if (n)
+                n--;                            /* the separator before it */
+        } else if (len && !(len == 1 && q[0] == '.')) {
+            if (n)
+                p[n++] = '/';
+            memmove(p + n, q, len);             /* n <= q - p: never ahead */
+            n += len;
+        }
+        q = *e ? e + 1 : e;
+    }
+    p[n] = 0;
+}
+
+/* One function again in the .dsk build: split in two it cost that build a
+   pager frame (tests/budgets.json). */
+#if X86_FOLDER
+#define DOS_CONV_INLINE
+#else
+#define DOS_CONV_INLINE __attribute__((always_inline)) inline
+#endif
+static DOS_CONV_INLINE void dos_path_conv(const char *raw, char *out, unsigned max);
+static char dos_up(char c);
 static void dos_path_from_guest(uint32_t lin, char *out, unsigned max)
 {
     char raw[64];
     guest_str(lin, raw, sizeof(raw));
+    dos_path_conv(raw, out, max);
+}
 
+/*
+ * A DOS path as the FatFs layer takes it. The .dsk core has one volume, so
+ * every letter means it and the letter is dropped. The folder core keeps two:
+ * a path on the CD comes out "D:/PATH" and one on A: (a folder inside C:,
+ * x86_hostfs.c) "A:/PATH" -- A: has no CWD of its own, it is always its root.
+ * Everything else is C:, relative to dos_cwd.
+ */
+static DOS_CONV_INLINE void dos_path_conv(const char *raw, char *out, unsigned max)
+{
     const char *s = raw;
+#if X86_FOLDER
+    if (x86_cd_letter) {
+        int on = x86_cd_path_str(raw, out + 3, max - 3);
+        if (on) {
+            out[0] = (char)('A' + x86_cd_letter);
+            out[1] = ':';
+            out[2] = '/';
+            if (on < 0)
+                out[3] = 0;
+            return;
+        }
+    }
+    unsigned drv = (s[0] && s[1] == ':') ? (unsigned)(dos_up(s[0]) - 'A')
+                                         : x86_dos_cur_drive;
+    int on_a = drv < 2u && x86_hostfs_a()[0];
+#endif
     if (s[0] && s[1] == ':')                    /* drop any "X:" */
         s += 2;
     int absolute = (*s == '\\' || *s == '/');
     while (*s == '\\' || *s == '/')             /* and any leading separator */
         s++;
 
+#if X86_FOLDER
+    if (on_a) {
+        out[0] = 'A';
+        out[1] = ':';
+        out[2] = '/';
+        out += 3;
+        max -= 3;
+        absolute = 1;
+    }
+#endif
     unsigned i = 0;
     if (!absolute && dos_cwd[0]) {
         while (dos_cwd[i] && i < max - 2) {
@@ -607,18 +800,31 @@ static void dos_path_from_guest(uint32_t lin, char *out, unsigned max)
         if (i < max - 1)
             out[i++] = '/';
     }
-    unsigned j = 0;
+    unsigned j = 0, nlen = 0, elen = 0, in_ext = 0;
     while (s[j] && i < max - 1) {
         char c = (s[j] == '\\') ? '/' : s[j];
         j++;
         /* "C:\DARK\\LFD": DOS treats a run of separators as one, FatFs
            does not and fails the lookup (Dark Forces builds its LFD path by
            appending "\LFD" to a directory that already ends in '\'). */
-        if (c == '/' && i && out[i - 1] == '/')
+        if (c == '/') {
+            if (i && out[i - 1] == '/')
+                continue;
+            nlen = elen = in_ext = 0;
+        } else if (c == '.') {
+            if (nlen && !in_ext) {              /* "." and ".." pass whole */
+                in_ext = 1;
+                elen = 0;
+            }
+        } else if (in_ext ? elen++ >= 3u : nlen++ >= 8u) {
+            /* DOS keeps 8+3 and drops the rest of each field: Grand Prix
+               Circuit opens "Brazilian.PES" and its file is BRAZILIA.PES. */
             continue;
+        }
         out[i++] = c;
     }
     out[i] = 0;
+    dos_path_fold(out);
 }
 
 /* --------------------------------------------------------------------------
@@ -633,7 +839,7 @@ static void dos_path_from_guest(uint32_t lin, char *out, unsigned max)
 static char dos_up(char c) { return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
 
 /* Expand "NAME.EXT" into the 11-character padded field DOS compares in. */
-static void dos_83_field(const char *s, char out[11])
+void dos_83_field(const char *s, char out[11])
 {
     unsigned i = 0;
     memset(out, ' ', 11);
@@ -649,7 +855,7 @@ static void dos_83_field(const char *s, char out[11])
 }
 
 /* Same, but '*' fills the remainder of its own field with '?'. */
-static void dos_83_pattern(const char *s, char out[11])
+void dos_83_pattern(const char *s, char out[11])
 {
     unsigned i = 0;
     memset(out, ' ', 11);
@@ -668,7 +874,7 @@ static void dos_83_pattern(const char *s, char out[11])
     }
 }
 
-static int dos_83_match(const char pat[11], const char name[11])
+int dos_83_match(const char pat[11], const char name[11])
 {
     for (unsigned i = 0; i < 11; i++)
         if (pat[i] != '?' && pat[i] != name[i])
@@ -684,6 +890,18 @@ static char dos_find_pat[11];
 static uint8_t dos_find_attr;
 static uint8_t dos_find_open;
 static uint8_t dos_find_serial;
+/* "." and ".." still to hand out, 2 then 1. A DOS subdirectory always holds
+   both, so "SUB\*.*" with the directory bit never comes back empty there;
+   FatFs never returns them (and exFAT, the folder core's card, has none).
+   Dark Forces' installer tests that a directory exists with exactly that
+   search: told "no files" for the C:\DARK it had just made, it gave up
+   before making C:\DARK\LFD and failed writing MENU.LFD (console,
+   2026-12-14). */
+static uint8_t dos_find_dots;
+/* 0: a 4Eh/4Fh search. Otherwise an FCB one (AH=11h/12h), and how its DTA
+   record starts: 1 for a normal FCB (drive byte), 8 for an extended one (the
+   7-byte FF header, then the drive byte). */
+static uint8_t dos_find_fcb;
 #define DOS_FIND_MAGIC 0xF1
 
 /* Fill the DTA's result half from a directory entry, and return 1. */
@@ -721,6 +939,29 @@ static uint8_t dos_find_serial;
  */
 static int dos_find_report(const FILINFO *fno)
 {
+    if (dos_find_fcb) {
+        /* FCB search: the DTA gets an unopened FCB for the match -- the
+           drive byte and then the 32-byte directory entry as it sits on
+           disk, behind the extended header if the caller used one. */
+        uint8_t out[8 + 32];
+        unsigned o = 0;
+        if (dos_find_fcb == 8) {
+            out[0] = 0xFF;
+            memset(out + 1, 0, 5);
+            out[6] = fno->fattrib;
+            o = 7;
+        }
+        out[o++] = (uint8_t)(x86_dos_cur_drive + 1u);
+        dos_83_field(DOS_SHORT_NAME(fno), (char *)out + o);
+        out[o + 11] = fno->fattrib;
+        memset(out + o + 12, 0, 10);
+        out[o + 22] = (uint8_t)fno->ftime; out[o + 23] = (uint8_t)(fno->ftime >> 8);
+        out[o + 24] = (uint8_t)fno->fdate; out[o + 25] = (uint8_t)(fno->fdate >> 8);
+        out[o + 26] = out[o + 27] = 0;          /* first cluster: not ours */
+        out[o + 28] = (uint8_t)fno->fsize;       out[o + 29] = (uint8_t)(fno->fsize >> 8);
+        out[o + 30] = (uint8_t)(fno->fsize >> 16); out[o + 31] = (uint8_t)(fno->fsize >> 24);
+        return x86_guest_copy_in(dta_lin, out, o + 32) == o + 32;
+    }
     uint8_t hdr[2] = { DOS_FIND_MAGIC, dos_find_serial };
     uint8_t rec[22];
 
@@ -747,6 +988,17 @@ static int dos_find_report(const FILINFO *fno)
 static int dos_find_step(void)
 {
     FILINFO fno;
+    while (dos_find_dots) {
+        char field[11];
+        memset(&fno, 0, sizeof(fno));
+        memset(field, ' ', sizeof(field));
+        fno.fattrib = AM_DIR;
+        fno.fname[0] = field[0] = '.';
+        if (dos_find_dots-- == 1)
+            fno.fname[1] = field[1] = '.';
+        if ((dos_find_attr & AM_DIR) && dos_83_match(dos_find_pat, field))
+            return dos_find_report(&fno);
+    }
     for (;;) {
         if (f_readdir(&dos_find_dir, &fno) != FR_OK || fno.fname[0] == 0)
             return 0;
@@ -1212,13 +1464,86 @@ static uint16_t dos_env_build(const char *path, uint16_t owner);
      python3 scripts/probe.py --watch x86_dos_env_seg */
 volatile uint32_t x86_dos_env_seg = 0;
 
-/* The FIRST program. Its parent is itself, as it is under real DOS -- there is
-   no process above it to resume, and AH=4Ch at depth zero really does stop the
-   machine. */
+/*
+ * The ROOT program's parent: a COMMAND.COM that is not there.
+ *
+ * Under real DOS only the shell is its own parent; a program typed at the
+ * prompt has PSP:0016 = COMMAND.COM's PSP, whose own PSP:0016 points back at
+ * itself. The root program here used to be its own parent, and that is
+ * observable: Borland's RTM (Jazz Jackrabbit's RTM.000, every BP7/BC 3.1
+ * 16-bit DPMI title) is EXEC'd by the program's stub, reads its parent's parent
+ * and, finding parent == parent's parent, concludes it was typed at the prompt
+ * -- prints "This loader is invoked and required by Borland tools" and exits 0
+ * instead of going resident, so the stub reports "Loader error (0000)".
+ *
+ * So the root program gets a parent: a PSP header at segment 0x0057 (linear
+ * 0x570), in the free bytes between the AH=52h SysVars block (0x500..0x56F)
+ * and the HLE stubs (0x600). Only the header is real -- INT 20h at +0, the
+ * memory top, the self-pointing parent link and the master environment -- and
+ * it ends below the stubs; nobody reads a shell's command tail. Placing it in
+ * the DOS area rather than the arena leaves every program's load address where
+ * it was. Termination does not look at this link: the depth counter decides
+ * whether AH=4Ch resumes a parent or stops the machine (dos_terminate).
+ */
+#define SHELL_PSP_SEG   0x0057u
+#define SHELL_PSP_BYTES 0x0060u      /* the header through the FCB area */
+
+static void psp_w16(uint8_t *p, unsigned off, uint16_t v)
+{
+    p[off] = (uint8_t)v;
+    p[off + 1] = (uint8_t)(v >> 8);
+}
+
+static void dos_root_parent(uint16_t psp)
+{
+    uint8_t *sh = x86_guest_ptr(SEG(SHELL_PSP_SEG), SHELL_PSP_BYTES);
+    if (sh) {
+        memset(sh, 0, SHELL_PSP_BYTES);
+        sh[0x00] = 0xCD; sh[0x01] = 0x20;            /* INT 20h */
+        psp_w16(sh, 0x02, 0xA000u);                  /* memory top */
+        psp_w16(sh, 0x16, SHELL_PSP_SEG);            /* its own parent */
+        psp_w16(sh, 0x2C, (uint16_t)x86_dos_env_seg);/* master environment */
+        memset(sh + 0x18, 0xFF, 20);                 /* no open handles */
+        psp_w16(sh, 0x32, 20);                       /* JFT size ... */
+        psp_w16(sh, 0x34, 0x18);                     /* ... and where it is */
+        psp_w16(sh, 0x36, SHELL_PSP_SEG);
+    }
+    uint8_t *q = x86_guest_ptr(SEG(psp) + 0x16u, 2);
+    if (q) {
+        q[0] = (uint8_t)SHELL_PSP_SEG;
+        q[1] = (uint8_t)(SHELL_PSP_SEG >> 8);
+    }
+}
+
+/* A ROOT program's tail, as COMMAND.COM would have built it. The arguments
+   arrive here bare ("test.scr xintro.bin 0+"), but on DOS the tail at PSP:81h
+   is everything after the program name INCLUDING the separator, so it starts
+   with a space. Programs that skip that byte unread exist: F1 Grand Prix's
+   PLAYSCR.EXE copies its first argument from PSP:82h, so with no leading space
+   it opened "est.scr", failed, and took an error path that returns through
+   0000:0000. An EXEC'd child is not touched -- its caller built its own tail. */
+static unsigned root_tail(char *buf, unsigned max, const char *cmdline)
+{
+    unsigned n = cmdline ? (unsigned)strlen(cmdline) : 0;
+    if (!n) {
+        buf[0] = 0;
+        return 0;
+    }
+    if (n > max - 2u)
+        n = max - 2u;
+    buf[0] = ' ';
+    memcpy(buf + 1, cmdline, n);
+    buf[n + 1] = 0;
+    return n + 1u;
+}
+
+/* The FIRST program. Its parent is the shell above, and AH=4Ch at depth zero
+   really does stop the machine. */
 int x86_dos_exec(const char *path, const char *cmdline)
 {
     dos_prog_t p;
-    unsigned n = cmdline ? (unsigned)strlen(cmdline) : 0;
+    char tail[128];
+    unsigned n = root_tail(tail, sizeof(tail), cmdline);
     uint16_t psp_guess = 0;
 
     /* The parent link has to name the block the loader is about to hand out,
@@ -1247,15 +1572,13 @@ int x86_dos_exec(const char *path, const char *cmdline)
      * A failure is not fatal: an environment is optional under DOS and a
      * program with none behaves exactly as it did before this.
      */
+    dos_strategy = 0;               /* a new machine starts at first fit */
     x86_dos_env_seg = dos_env_build(path, MCB_OWNER_DOS);
 
-    if (dos_load_mz(path, cmdline, n, psp_guess, (uint16_t)x86_dos_env_seg,
+    if (dos_load_mz(path, tail, n, psp_guess, (uint16_t)x86_dos_env_seg,
                     NULL, &p) != 0)
         return -1;
-    {
-        uint8_t *q = x86_guest_ptr(SEG(p.psp) + 0x16u, 2);
-        if (q) { q[0] = (uint8_t)p.psp; q[1] = (uint8_t)(p.psp >> 8); }
-    }
+    dos_root_parent(p.psp);
     dos_prog_enter(&p);
     return 0;
 }
@@ -1357,11 +1680,22 @@ static uint16_t dos_file_mask(void)
 }
 #endif
 
+static void alias_reset(void);
+/* AH=0Ah buffered input. The call blocks until Enter, which here means it is
+   retried (return 2) slice after slice; the line typed so far lives between
+   the retries, and a program that ends mid-line takes it with it. */
+/* The buffer itself is in the module (mods/dos21.c); its state is here so a
+   program that ends mid-line cannot leave half a line for the next one. */
+static uint8_t dos_line_len, dos_line_on;
+
 static void dos_close_all(void)
 {
+    alias_reset();
+    dos_line_on = 0;
     for (int i = 0; i < DOS_MAX_FILES; i++)
         if (dos_file_used[i]) {
-            f_close(&dos_files[i]);
+            if (dos_file_used[i] == DOS_SLOT_FAT)
+                f_close(&dos_files[i]);
             dos_file_used[i] = 0;
         }
 }
@@ -1376,6 +1710,12 @@ static void dos_close_all(void)
  */
 static int (*dos_chain_next)(void);
 void x86_dos_set_chain(int (*fn)(void)) { dos_chain_next = fn; }
+
+static void (*dos_exec_hook)(const char *path, unsigned depth);
+void x86_dos_set_exec_hook(void (*fn)(const char *path, unsigned depth))
+{
+    dos_exec_hook = fn;
+}
 volatile uint32_t x86_dos_tsrs;          /* AH=31h calls honoured */
 
 static int dos_terminate(uint16_t code, int keep);
@@ -1386,6 +1726,8 @@ static int dos_terminate(uint16_t code, int keep)
     if (dos_exec_depth) {
         /* A CHILD is exiting. Give the parent its machine back. */
         dos_exec_frame_t *fr = &dos_exec_stack[--dos_exec_depth];
+        if (dos_exec_hook)
+            dos_exec_hook(NULL, dos_exec_depth);
 
         /* Close what the CHILD opened and nothing else. The parent's handles
            are still its own, and closing them here is the failure that would
@@ -1393,7 +1735,8 @@ static int dos_terminate(uint16_t code, int keep)
            after the EXEC. */
         for (int i = 0; i < DOS_MAX_FILES; i++)
             if (dos_file_used[i] && !(fr->files & (1u << i))) {
-                f_close(&dos_files[i]);
+                if (dos_file_used[i] == DOS_SLOT_FAT)
+                    f_close(&dos_files[i]);
                 dos_file_used[i] = 0;
             }
 
@@ -1430,6 +1773,38 @@ static int dos_terminate(uint16_t code, int keep)
         return 1;                       /* keep running: as the parent */
     }
 
+    /* A process whose PSP was made by AH=55h and switched to with AH=50h --
+       a loader's own child, not one of our EXECs. DOS ends it the way it ends
+       any process: INT 22h/23h/24h come back from its PSP, the parent becomes
+       current, its blocks are freed, and control goes to the terminate
+       address at PSP:000Ah. Infogrames' TATOU.COM (Alone in the Dark) runs
+       its menu and the game this way and gets back at CS:08DB; without this
+       the menu's AH=4Ch fell through into its C runtime's next bytes and
+       printed "Divide error" forever. The root program (parent = the shell)
+       still ends the session below. */
+    {
+        uint8_t p[0x18];
+        if (x86_guest_copy_out(p, SEG(psp_seg), sizeof(p)) == sizeof(p)) {
+            uint16_t parent = (uint16_t)(p[0x16] | (p[0x17] << 8));
+            uint16_t t_ip = (uint16_t)(p[0x0A] | (p[0x0B] << 8));
+            uint16_t t_cs = (uint16_t)(p[0x0C] | (p[0x0D] << 8));
+            if (parent != SHELL_PSP_SEG && parent != psp_seg && parent &&
+                (t_ip || t_cs)) {
+                (void)x86_guest_copy_in(0x88u, p + 0x0A, 12);  /* INT 22h-24h */
+                if (!keep)
+                    mcb_free_owner(psp_seg);
+                psp_seg = parent;
+                dos_ret_code = code;
+                uint8_t fr[4] = { (uint8_t)t_ip, (uint8_t)(t_ip >> 8),
+                                  (uint8_t)t_cs, (uint8_t)(t_cs >> 8) };
+                (void)x86_guest_copy_in(cpu_state_ptr->segs[2].base +
+                                        (cpu_state_ptr->regs[4] & 0xFFFFu),
+                                        fr, 4);   /* the stub's IRET goes there */
+                return 1;
+            }
+        }
+    }
+
     /* Real DOS closes the process's handles on exit, and it matters here:
        FatFs is built FF_FS_TINY, so the last sector of a file the guest wrote
        is still sitting in the filesystem window until something flushes it. */
@@ -1454,12 +1829,14 @@ static int dos_terminate(uint16_t code, int keep)
 int x86_dos_exec_next(const char *path, const char *cmdline)
 {
     dos_prog_t p;
+    char tail[128];
+    unsigned n = root_tail(tail, sizeof(tail), cmdline);
+    dos_strategy = 0;
     x86_dos_env_seg = dos_env_build(path, MCB_OWNER_DOS);
-    if (dos_load_mz(path, cmdline, (unsigned)strlen(cmdline), 0,
+    if (dos_load_mz(path, tail, n, 0,
                     (uint16_t)x86_dos_env_seg, NULL, &p) != 0)
         return -1;
-    uint8_t *q = x86_guest_ptr(SEG(p.psp) + 0x16u, 2);
-    if (q) { q[0] = (uint8_t)p.psp; q[1] = (uint8_t)(p.psp >> 8); }
+    dos_root_parent(p.psp);
     uint16_t sp = (uint16_t)(p.sp - 6u);
     uint8_t frame[6] = {
         (uint8_t)p.ip, (uint8_t)(p.ip >> 8),
@@ -1534,7 +1911,12 @@ static uint16_t dos_env_build(const char *path, uint16_t owner)
     memcpy(env, base, n);
     env[n++] = 0;                       /* end of the strings */
     env[n++] = 1; env[n++] = 0;         /* one trailing item follows */
-    env[n++] = 'C'; env[n++] = ':'; env[n++] = '\\';
+#if X86_FOLDER
+    if (path[1] != ':')                 /* "D:/INSTALL.EXE" names its drive */
+#endif
+    {
+        env[n++] = 'C'; env[n++] = ':'; env[n++] = '\\';
+    }
     /* `path` is a FatFs path, with '/' separators. The program's own path is
        DOS's and must say '\': a title that finds its home directory by
        cutting argv[0] at the last backslash got "C:\" out of "C:\DARK/DARK.EXE"
@@ -1549,6 +1931,56 @@ static uint16_t dos_env_build(const char *path, uint16_t owner)
     if (!seg)
         return 0;
     x86_guest_copy_in(SEG(seg), env, n);
+    return seg;
+}
+
+/*
+ * EXEC's child environment: a COPY of SRC's strings (the block the caller
+ * passed, or the parent's) with the CHILD's own path after them -- what DOS
+ * does on every EXEC. Handing the child the parent's block as it stood was
+ * wrong in one field that matters: the trailing program path still named the
+ * PARENT. DOS/4GW finds its own image through that path, so started from
+ * RALLY.EXE's stub it re-opened RALLY.EXE as its kernel and printed
+ * "DOS/16M error [23] not a DOS/16M executable" forever (DOS Rally, 2026-12-10).
+ */
+static uint16_t dos_env_copy(uint16_t src, const char *path, uint16_t owner)
+{
+    uint32_t lin = SEG(src);
+    unsigned len = 0;                           /* strings + the final NUL */
+    for (;;) {
+        uint8_t *b = x86_guest_ptr(lin + len, 2);
+        if (!b || len >= 0x7FF0u)
+            return dos_env_build(path, owner);
+        if (b[0] == 0 && (len == 0 || b[1] == 0)) {
+            len += (len == 0) ? 1u : 2u;
+            break;
+        }
+        len++;
+    }
+    uint8_t tail[3 + 80];
+    unsigned t = 0;
+    tail[t++] = 1; tail[t++] = 0;
+#if X86_FOLDER
+    if (path[1] != ':')                 /* "D:/SETUP.EXE" names its drive */
+#endif
+    {
+        tail[t++] = 'C'; tail[t++] = ':'; tail[t++] = '\\';
+    }
+    for (unsigned i = 0; path[i] && t < sizeof(tail) - 1; i++)
+        tail[t++] = (uint8_t)(path[i] == '/' ? '\\' : dos_up(path[i]));
+    tail[t++] = 0;
+
+    uint16_t largest = 0;
+    uint16_t seg = mcb_alloc(PARA(len + t), owner, &largest);
+    if (!seg)
+        return 0;
+    uint8_t chunk[64];
+    for (unsigned o = 0; o < len; o += sizeof(chunk)) {
+        unsigned c = len - o < sizeof(chunk) ? len - o : sizeof(chunk);
+        (void)x86_guest_copy_out(chunk, lin + o, c);
+        x86_guest_copy_in(SEG(seg) + o, chunk, c);
+    }
+    x86_guest_copy_in(SEG(seg) + len, tail, t);
     return seg;
 }
 
@@ -1640,6 +2072,70 @@ static int dos_exec_overlay(const char *path)
     return 1;
 }
 #endif /* X86_DOS_EXEC */
+
+#if X86_FOLDER && X86_DOS_EXEC
+/*
+ * THERE IS NO COMMAND.COM, so an EXEC of it is answered here. A C runtime's
+ * system() and its spawn of a .BAT run COMSPEC with "/C program args": run
+ * the program itself, with the rest as its tail. Without /C it is a shell
+ * the caller wanted to drop the user into; it "exits" at once, code 0.
+ * Gunship 2000's installer ends with such a call and printed "installation
+ * failed" when it found no COMMAND.COM, in its folder or on the PATH, after
+ * installing every file (console, 2026-12-14).
+ * 0 = not COMMAND.COM, 1 = path/tail rewritten, 2 = nothing to run.
+ */
+X86_UC_TEXT(dos_comspec) static int dos_comspec(char *path, unsigned pmax,
+                                                uint8_t *tail, unsigned *tail_len)
+{
+    static const char cc[] = "COMMAND.COM";
+    const char *b = path;
+    for (const char *q = path; *q; q++)
+        if (*q == '/' || *q == '\\' || *q == ':')
+            b = q + 1;
+    for (unsigned i = 0; i < sizeof cc; i++) {
+        char c = b[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 32);
+        if (c != cc[i])
+            return 0;
+    }
+    unsigned i = 0, n = *tail_len, k = 0;
+    while (i < n && tail[i] == ' ')
+        i++;
+    if (i + 1 >= n || tail[i] != '/' || (tail[i + 1] | 32) != 'c')
+        return 2;
+    for (i += 2; i < n && tail[i] == ' '; i++)
+        ;
+    char name[64];
+    while (i < n && tail[i] != ' ' && tail[i] != '\r' && k < sizeof name - 5)
+        name[k++] = (char)tail[i++];
+    name[k] = 0;
+    if (!k)
+        return 2;
+    memmove(tail, tail + i, n - i);
+    *tail_len = n - i;
+    int dot = 0;
+    for (unsigned j = 0; j < k; j++)
+        if (name[j] == '.')
+            dot = 1;
+        else if (name[j] == '\\' || name[j] == '/')
+            dot = 0;
+    if (dot) {
+        x86_dos_path_conv(name, path, pmax);
+        return 1;
+    }
+    /* COMMAND.COM's own order for a bare name: .COM, then .EXE. */
+    static const char ext[2][5] = { ".COM", ".EXE" };
+    FILINFO fno;
+    for (unsigned e = 0; e < 2; e++) {
+        memcpy(name + k, ext[e], 5);
+        x86_dos_path_conv(name, path, pmax);
+        if (f_stat(path, &fno) == FR_OK)
+            return 1;
+    }
+    return 1;                       /* not found: the load says 2, as DOS */
+}
+#endif
 
 static int dos_exec_child(void)
 {
@@ -1743,6 +2239,18 @@ static int dos_exec_child(void)
             tail_len = 0;
     }
 
+#if X86_FOLDER
+    int cs = dos_comspec(path, sizeof(path), tail, &tail_len);
+    if (cs == 2) {                  /* a bare shell: it "ran", and exited 0 */
+        dos_ret_code = 0;
+        x86_set_ax(0);
+        ok_clear_cf();
+        return 1;
+    }
+    if (cs)
+        strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
+#endif
+
     uint8_t fcbs[32];
     memset(fcbs, 0, sizeof(fcbs));
     (void)x86_guest_copy_out(fcbs, fcb1_lin, 16);
@@ -1771,9 +2279,18 @@ static int dos_exec_child(void)
     fr->dta = dta_lin;
     fr->files = dos_file_mask();
 
+    /* The child's copy of the environment is made BEFORE the load: the
+       loader hands the child every free paragraph, so allocating it after
+       found no room and the child silently kept the parent's block -- whose
+       program path names the PARENT (see dos_env_copy). It is owned by the
+       child once the child has a PSP. */
+    uint16_t pre_env = env_seg ? dos_env_copy(env_seg, path, psp_seg) : 0;
+
     dos_prog_t p;
-    if (dos_load_mz(path, (const char *)tail, tail_len, fr->psp, env_seg,
-                    fcbs, &p) != 0) {
+    if (dos_load_mz(path, (const char *)tail, tail_len, fr->psp,
+                    pre_env ? pre_env : env_seg, fcbs, &p) != 0) {
+        if (pre_env)
+            (void)mcb_free(pre_env);
         /* Nothing was saved that needs undoing -- the frame is not committed
            until dos_exec_depth moves, and a failed load never reached
            psp_build(). x86_dos_last_error carries the DOS code the loader
@@ -1783,10 +2300,19 @@ static int dos_exec_child(void)
         fail((uint16_t)x86_dos_last_error);
         return 1;
     }
-    if (!env_seg) {
+    if (pre_env) {
+        mcb_t m;
+        if (mcb_read((uint16_t)(pre_env - 1u), &m)) {
+            m.owner = p.psp;
+            mcb_write((uint16_t)(pre_env - 1u), &m);
+        }
+        built_env = pre_env;
+    } else if (!env_seg) {
         built_env = dos_env_build(path, p.psp);
         uint8_t *q = x86_guest_ptr(SEG(p.psp) + 0x2Cu, 2);
-        if (q) { q[0] = (uint8_t)built_env; q[1] = (uint8_t)(built_env >> 8); }
+        if (q && built_env) {   /* no room: the child keeps the passed block */
+            q[0] = (uint8_t)built_env; q[1] = (uint8_t)(built_env >> 8);
+        }
     }
     fr->child_psp = p.psp;
     fr->child_env = built_env;
@@ -1825,6 +2351,8 @@ static int dos_exec_child(void)
     dos_exec_depth++;
     if (dos_exec_depth > x86_dos_exec_depth_max)
         x86_dos_exec_depth_max = dos_exec_depth;
+    if (dos_exec_hook)
+        dos_exec_hook(path, dos_exec_depth);
     x86_dos_execs++;
     /* No CF to clear: the stacked FLAGS now belong to the CHILD's frame, and
        it was pushed with CF already clear. The parent's frame is untouched on
@@ -1915,6 +2443,11 @@ static int dos_exec_child(void)
    the vector stubs; running into them would make an interrupt execute SysVars. */
 _Static_assert((SYSVARS_SEG << 4) + SYSVARS_BYTES <= (X86_DOS_STUB_SEG << 4),
                "the SysVars block must sit below the HLE stub block");
+/* The root program's shell PSP (dos_root_parent) lives between the two. */
+_Static_assert((SHELL_PSP_SEG << 4) >= (SYSVARS_SEG << 4) + SYSVARS_BYTES,
+               "the shell PSP must sit above the SysVars block");
+_Static_assert((SHELL_PSP_SEG << 4) + SHELL_PSP_BYTES <= (X86_DOS_STUB_SEG << 4),
+               "the shell PSP must sit below the HLE stub block");
 
 volatile uint32_t x86_dos_sysvars_calls;
 volatile uint32_t x86_dos_parse_calls;
@@ -1977,7 +2510,7 @@ static int dos_sysvars(void)
     sv_wfar(p, b + 0x1A, 0xFFFF, 0xFFFF);       /* FCB table    */
     sv_w16 (p, b + 0x1E, 0);                    /* protected FCBs */
     sv_w8  (p, b + 0x20, 1);                    /* block devices  -- REAL */
-    sv_w8  (p, b + 0x21, 1);                    /* LASTDRIVE      -- REAL */
+    sv_w8  (p, b + 0x21, x86_cd_letter ? x86_cd_letter + 1u : 1u); /* LASTDRIVE */
 
     /* The NUL device header. A real header, and a chain that really does end. */
     sv_wfar(p, b + 0x22, 0xFFFF, 0xFFFF);       /* next driver: none */
@@ -2208,7 +2741,10 @@ static int dos_parse_filename(void)
  */
 
 static void ok_clear_cf(void)   { x86_hle_set_cf(0); }
-static void fail(uint16_t code) { x86_set_ax(code); x86_hle_set_cf(1); }
+/* The last error code, for AH=59h (extended error information). DOS keeps it
+   until the next failure; so does this. */
+static uint16_t dos_ext_err;
+static void fail(uint16_t code) { dos_ext_err = code; x86_set_ax(code); x86_hle_set_cf(1); }
 
 /*
  * The file-call trace.
@@ -2237,7 +2773,9 @@ static void fail(uint16_t code) { x86_set_ax(code); x86_hle_set_cf(1); }
  * AH=31h, INT 27h) and the PIT period restart cost pager frames; 512 B of debug log
  * buys them back.
  */
-#define DOS_FILE_LOG_SLOTS 16
+/* 7, not 16 (2026-12-02): the other 144 B of RAM_UC run the mouse driver's
+   protected-mode handler call (x86_hle.c). Re-arm the log to see further. */
+#define DOS_FILE_LOG_SLOTS 7
 X86_UC_BSS(x86_dos_file_log) uint32_t x86_dos_file_log[DOS_FILE_LOG_SLOTS * 4];
 uint32_t x86_dos_file_log_idx;
 uint32_t x86_dos_file_calls;
@@ -2309,6 +2847,21 @@ static int con_getc(uint8_t *ch)
     return 1;
 }
 
+/* The far side of x86_hle_con_int16(): a guest INT 16h returned `key` for
+   AH=01/07/08h -- the same split con_getc() makes of a BIOS key. */
+void x86_dos_con_key(uint16_t key, uint8_t func)
+{
+    uint8_t ch = (uint8_t)key;
+    if (ch == 0 || ch == 0xE0) {                /* extended: scan code next */
+        ch = 0;
+        con_pending = (uint8_t)(key >> 8);
+    }
+    x86_set_al(ch);
+    x86_set_ah(func);
+    if (func == 0x01 && ch)
+        x86_video_teletype(ch);
+}
+
 int x86_dos_int21(uint8_t func)
 {
     int is_mem = dos_func_is_mem(func);
@@ -2360,36 +2913,23 @@ int x86_dos_int27(void)
  * AH=3Bh, change directory. Was not handled at all: every chdir came back
  * "invalid function". Pinball Fantasies Deluxe's launchers CD into
  * \21STCENT\PFD (and the CD's \PFD\FANTASY) before running a table, and went
- * nowhere. "." and ".." are folded here, because dos_path_from_guest() only
- * joins. NOT in RAM_UC: that segment ends 2 KB short of a page, and these
+ * nowhere. "." and ".." are folded by dos_path_from_guest() (dos_path_fold). NOT in RAM_UC: that segment ends 2 KB short of a page, and these
  * 200 B pushed it over and cost the bonus pool a 4 KB page.
  */
 static void dos_chdir(uint32_t lin)
 {
-    char path[64], norm[sizeof(dos_cwd)];
-    dos_path_from_guest(lin, path, sizeof(path));
+    char path[64];
+    dos_path_from_guest(lin, path, sizeof(path));    /* folds . and .. */
     dos_log_path(path);
-    unsigned n = 0;
-    for (const char *p = path; *p; ) {
-        const char *e = p;
-        while (*e && *e != '/')
-            e++;
-        unsigned len = (unsigned)(e - p);
-        if (len == 2 && p[0] == '.' && p[1] == '.') {
-            while (n && norm[n - 1] != '/')
-                n--;
-            if (n)
-                n--;                            /* the separator before it */
-        } else if (len && !(len == 1 && p[0] == '.')) {
-            if (n + (n != 0) + len >= sizeof(norm)) { fail(0x03); return; }
-            if (n)
-                norm[n++] = '/';
-            memcpy(norm + n, p, len);
-            n += len;
-        }
-        p = *e ? e + 1 : e;
+#if X86_FOLDER
+    if (path[1] == ':') {               /* A: (the CD answers its own) */
+        ok_clear_cf();                  /* has no CWD: it stays at its root */
+        return;
     }
-    norm[n] = 0;
+#endif
+    unsigned n = (unsigned)strlen(path);
+    if (n >= sizeof(dos_cwd)) { fail(0x03); return; }
+    const char *norm = path;
     FILINFO fno;
     if (n && (f_stat(norm, &fno) != FR_OK || !(fno.fattrib & AM_DIR))) {
         fail(0x03);                             /* path not found */
@@ -2399,14 +2939,267 @@ static void dos_chdir(uint32_t lin)
     ok_clear_cf();
 }
 
+/* --------------------------------------------------------------------------
+ * FCB FILE I/O (AH=0Fh-16h, 21h-24h, 27h-28h).
+ *
+ * The DOS 1 interface: the caller names a file in a 37-byte File Control Block
+ * at DS:DX and moves RECORDS through the DTA. Stunt Driver (1990) opens its
+ * course files this way and, with every call answered "invalid function",
+ * sat on its QUIZ COURSE screen. Layout and return codes follow
+ * references/MS-DOS/v2.0/source/FCB.ASM and DOSBox-X's dos_files.cpp
+ * (DOS_FCBOpen/Read/RandomRead...):
+ *
+ *   +00 drive (0 = default, 1 = A:)   +01 name[8]   +09 ext[3]
+ *   +0C current block   +0E record size   +10 file size   +14 date  +16 time
+ *   +18 8 reserved bytes -- DOS keeps its SFT index there, and so do we
+ *   +20 current record (0-127 in the block)   +21 random record (3 or 4 B)
+ *
+ * An EXTENDED FCB is the same thing behind a 7-byte header that starts 0xFF.
+ *
+ * The handle lives in the reserved bytes as "FC", slot. A program may copy an
+ * FCB or reuse one without closing it, so a stamp is only trusted if its slot
+ * is still one an FCB opened; otherwise the file is reopened by NAME, which is
+ * what the record calls need anyway.
+ */
+
+static void fcb_set_al(uint8_t al)
+{
+    x86_set_ax((uint16_t)((cpu_state_ptr->regs[0] & 0xFF00u) | al));
+}
+
+/* "NAME.EXT" from the fixed fields, relative to the current directory. */
+static void fcb_path(const uint8_t *fcb, char *out, unsigned max)
+{
+    unsigned i = 0;
+    if (dos_cwd[0]) {
+        for (unsigned j = 0; dos_cwd[j] && i < max - 2; j++)
+            out[i++] = dos_cwd[j];
+        out[i++] = '/';
+    }
+    for (unsigned j = 1; j <= 8 && fcb[j] != ' ' && i < max - 1; j++)
+        out[i++] = (char)fcb[j];
+    if (fcb[9] != ' ' && i < max - 1) {
+        out[i++] = '.';
+        for (unsigned j = 9; j <= 11 && fcb[j] != ' ' && i < max - 1; j++)
+            out[i++] = (char)fcb[j];
+    }
+    out[i] = 0;
+}
+
+/*
+ * FCB FindFirst / FindNext (AH=11h/12h). AL=00 and an unopened FCB for the
+ * match in the DTA, or AL=FFh. Unanswered, AX came back as the "invalid
+ * function" error, AL=01, which is neither: MicroProse's loader (Civilization,
+ * Railroad Tycoon) checks its driver files this way, so Civilization took
+ * "found" and ran into garbage, and Railroad Tycoon asked for Disk B.
+ * The pattern is the FCB's own 11-byte field (AH=29h already turned '*' into
+ * '?'), searched in the current directory, as DOS does.
+ */
+static int dos_fcb_find(uint8_t func)
+{
+    uint32_t raw = cpu_state_ptr->segs[3].base + (uint16_t)cpu_state_ptr->regs[2];
+    uint8_t hdr[7] = { 0 };
+    (void)x86_guest_copy_out(hdr, raw, 7);
+    uint8_t ext = hdr[0] == 0xFF;
+
+    if (func == 0x11) {
+        uint8_t fcb[12];
+        if (x86_guest_copy_out(fcb, ext ? raw + 7u : raw, 12) != 12) {
+            fcb_set_al(0xFF);
+            return 1;
+        }
+        if (dos_find_open) { f_closedir(&dos_find_dir); dos_find_open = 0; }
+        if (f_opendir(&dos_find_dir, dos_cwd) != FR_OK) {
+            fcb_set_al(0xFF);
+            return 1;
+        }
+        dos_find_open = 1;
+        dos_find_serial++;
+        dos_find_fcb = ext ? 8 : 1;
+        dos_find_dots = 0;
+        dos_find_attr = ext ? (uint8_t)(hdr[6] & (AM_HID | AM_SYS | AM_DIR)) : 0;
+        for (unsigned i = 0; i < 11; i++)
+            dos_find_pat[i] = (char)dos_up((char)fcb[1 + i]);
+        {
+            char path[64];
+            fcb_path(fcb, path, sizeof(path));
+            dos_log_path(path);
+        }
+    } else if (!dos_find_open || !dos_find_fcb) {
+        fcb_set_al(0xFF);
+        return 1;
+    }
+    if (!dos_find_step()) {
+        f_closedir(&dos_find_dir);
+        dos_find_open = 0;
+        fcb_set_al(0xFF);
+        return 1;
+    }
+    fcb_set_al(0x00);
+    return 1;
+}
+
+/*
+ * DUPLICATE HANDLES (AH=45h, AH=46h). A duplicate is another number for the
+ * SAME open file -- one file pointer, as DOS shares one SFT entry -- so it is
+ * an alias, resolved before the call reaches the handle code: `dos_alias[n]`
+ * holds the handle it stands for, plus one. The file is closed for real only
+ * when the last number for it goes: a close of the original while duplicates
+ * live just retires that number (`dos_slot_dups` counts them, `dos_slot_gone`
+ * remembers the original was closed). New numbers come from 21 up, past the
+ * real slots (5..20) and below the device handles (0xF0+). Master of Orion
+ * duplicates the handles it reads its LBX archives through; without these its
+ * reads failed as invalid handles and it reported VORTEX.LBX corrupted.
+ */
+#define DOS_ALIAS_FIRST 21u
+#define DOS_ALIAS_N     64u
+static uint8_t dos_alias[DOS_ALIAS_N];
+static uint8_t dos_slot_dups[DOS_MAX_FILES], dos_slot_gone[DOS_MAX_FILES];
+
+static int dos_int21_raw(uint8_t func);
+
+static void alias_reset(void)
+{
+    memset(dos_alias, 0, sizeof dos_alias);
+    memset(dos_slot_dups, 0, sizeof dos_slot_dups);
+    memset(dos_slot_gone, 0, sizeof dos_slot_gone);
+}
+
+static int handle_is_slot(uint16_t h)
+{
+    return h >= 5u && h - 5u < DOS_MAX_FILES && dos_file_used[h - 5u];
+}
+
+static int handle_valid(uint16_t h)
+{
+    return dos_handle_device(h) != DOS_DEV_NONE || handle_is_slot(h);
+}
+
+/* The real close of `t`, with BX pointing at it for the duration. */
+static void close_real(uint16_t t)
+{
+    uint32_t save = cpu_state_ptr->regs[3], ax = cpu_state_ptr->regs[0];
+    cpu_state_ptr->regs[3] = (save & ~0xFFFFu) | t;
+    cpu_state_ptr->regs[0] = (ax & ~0xFF00u) | 0x3E00u;
+    (void)dos_int21_raw(0x3E);
+    cpu_state_ptr->regs[3] = save;
+    cpu_state_ptr->regs[0] = ax;
+}
+
+/* Retire handle number `h`: an alias, or an original that still has some. */
+static int alias_close(uint16_t h)
+{
+    if (h < DOS_ALIAS_N && dos_alias[h]) {
+        uint16_t t = (uint16_t)(dos_alias[h] - 1u);
+        dos_alias[h] = 0;
+        if (handle_is_slot(t) && dos_slot_dups[t - 5u] && !--dos_slot_dups[t - 5u]
+            && dos_slot_gone[t - 5u]) {
+            dos_slot_gone[t - 5u] = 0;
+            close_real(t);
+        }
+        return 1;
+    }
+    if (handle_is_slot(h) && dos_slot_dups[h - 5u]) {
+        dos_slot_gone[h - 5u] = 1;      /* the duplicates keep it open */
+        return 1;
+    }
+    return 0;
+}
+
+static int alias_add(uint16_t n, uint16_t t)
+{
+    if (n >= DOS_ALIAS_N)
+        return 0;
+    dos_alias[n] = (uint8_t)(t + 1u);
+    if (handle_is_slot(t))
+        dos_slot_dups[t - 5u]++;
+    return 1;
+}
+
+static int dos_func_takes_handle(uint8_t f)
+{
+    return f == 0x3E || f == 0x3F || f == 0x40 || f == 0x42 || f == 0x44
+        || f == 0x45 || f == 0x46 || f == 0x57 || f == 0x5C || f == 0x68;
+}
+
 static int dos_int21_dispatch(uint8_t func)
+{
+    uint32_t *r = cpu_state_ptr->regs;
+    if (!dos_func_takes_handle(func))
+        return dos_int21_raw(func);
+    if (func == 0x44 && ((uint8_t)r[0] > 0x07u || (uint8_t)r[0] == 0x04u
+                         || (uint8_t)r[0] == 0x05u))
+        return dos_int21_raw(func);     /* the drive-number IOCTLs */
+
+    const uint16_t h = (uint16_t)r[3];
+    uint16_t t = (h < DOS_ALIAS_N && dos_alias[h]) ? (uint16_t)(dos_alias[h] - 1u) : h;
+    /* A duplicate of 0-4 is a duplicate of the DEVICE, not of the number: a
+       program saves stderr with 45h, points 2 at a log file with 46h and puts
+       the saved one back with 46h -- which must reach the console, not
+       whatever 2 has become meanwhile. */
+    if (t < 5u)
+        t = DOS_DEV_HANDLE(dos_handle_device(t));
+
+    if (func == 0x3E) {
+        if (alias_close(h)) { ok_clear_cf(); return 1; }
+        return dos_int21_raw(func);
+    }
+    if (func == 0x45 || func == 0x46) {
+        if (!handle_valid(t) || (h == t && handle_is_slot(h) && dos_slot_gone[h - 5u])) {
+            fail(0x06);
+            return 1;
+        }
+        uint16_t n = (uint16_t)r[1];
+        if (func == 0x45) {
+            for (n = DOS_ALIAS_FIRST; n < DOS_ALIAS_N && dos_alias[n]; n++)
+                ;
+            if (n >= DOS_ALIAS_N) { fail(0x04); return 1; }   /* too many open */
+        } else {
+            if (n == t || n == h) { ok_clear_cf(); return 1; }
+            if (n >= DOS_ALIAS_N) { fail(0x06); return 1; }
+            if (!alias_close(n) && handle_is_slot(n))
+                close_real(n);          /* CX was open: DOS closes it first */
+        }
+        alias_add(n, t);
+        if (func == 0x45)
+            x86_set_ax(n);
+        ok_clear_cf();
+        return 1;
+    }
+    if (!(h < DOS_ALIAS_N && dos_alias[h]))
+        return dos_int21_raw(func);     /* not a duplicate: untouched */
+    r[3] = (r[3] & ~0xFFFFu) | t;
+    int rc = dos_int21_raw(func);
+    r[3] = (r[3] & ~0xFFFFu) | h;
+    return rc;
+}
+
+/* The United States, DOS 3+ country-information layout: AH=38h returns it
+   and AH=65h AL=01h returns it after a 7-byte header. The case-map routine
+   (uppercase for characters >= 80h) is the bare RETF at the end of the XMS
+   entry stub: it leaves AL as it is. */
+static const uint8_t dos_country_us[34] = {
+    0, 0,  '$', 0, 0, 0, 0,  ',', 0,  '.', 0,  '-', 0,  ':', 0,
+    0, 2, 0,
+    X86_XMS_ENTRY_OFF + 3u, 0, (uint8_t)X86_DOS_STUB_SEG, 0,
+    ',', 0,
+};
+
+static int dos_int21_raw(uint8_t func)
 {
     uint32_t *r = cpu_state_ptr->regs;
     uint16_t dx = (uint16_t)r[2];
     uint16_t cx = (uint16_t)r[1];
     uint16_t bx = (uint16_t)r[3];
 
+    /* Drive D: when the title has a CD image (x86_cd.c): its paths, its
+       handles and its drive number are answered there, everything else here. */
+    if (x86_cd_letter && x86_cd_int21(func))
+        return 1;
+
     switch (func) {
+    case 0x11: case 0x12:
+        return dos_fcb_find(func);
     case 0x00:
         return x86_dos_terminate_code(0);
     case 0x4C:
@@ -2467,6 +3260,8 @@ static int dos_int21_dispatch(uint8_t func)
     case 0x07:                                  /* direct input, no echo */
     case 0x08: {                                /* input, no echo */
         uint8_t ch;
+        if (!con_pending && x86_hle_con_int16(func))
+            return 1;                           /* the guest's INT 16h answers */
         if (!con_getc(&ch))
             return 2;                           /* nothing yet: retry */
         x86_set_al(ch);
@@ -2476,6 +3271,8 @@ static int dos_int21_dispatch(uint8_t func)
     }
     case 0x0B: {                                /* input status */
         uint16_t key;
+        if (!con_pending && x86_hle_con_int16(0x0B))
+            return 1;
         x86_set_al((con_pending || x86_kb_peek(&key)) ? 0xFF : 0x00);
         return 1;
     }
@@ -2531,8 +3328,43 @@ static int dos_int21_dispatch(uint8_t func)
 
     case 0x52:                                  /* get list of lists */
         return dos_sysvars();
+    case 0x34: {                                /* InDOS flag address */
+        /* ES:BX -> InDOS, the critical-error flag the byte before it (DOS
+           3.1+): the last two bytes of the SysVars block, past anything
+           AH=52h fills, and always 0 -- a program asking is never inside
+           us. Simon the Sorcerer 2 asks once its timer is running. */
+        uint8_t *f = x86_guest_ptr(SEG(SYSVARS_SEG) + 0x6Eu, 2);
+        if (f) { f[0] = 0; f[1] = 0; }
+        cpu_state_ptr->segs[0].sel  = SYSVARS_SEG;  /* ES */
+        cpu_state_ptr->segs[0].base = SEG(SYSVARS_SEG);
+        x86_set_bx(0x6Fu);
+        return 1;
+    }
     case 0x29:                                  /* parse filename into FCB */
         return dos_parse_filename();
+
+    case 0x50:                                  /* set PSP */
+        /* A loader that builds its own process (AH=55h, then this) makes the
+           child current so that the child's AH=4Ch ends the CHILD. */
+        psp_seg = bx;
+        return 1;
+
+    case 0x55: {                                /* create child PSP at DX */
+        /* A copy of the current PSP, made the child of it: parent link,
+           INT 22h-24h as they are now, SI as the memory top, its own JFT
+           pointer -- and current, as DOS 3+ leaves it. */
+        uint8_t p[256];
+        if (x86_guest_copy_out(p, SEG(psp_seg), 256) != 256)
+            return 1;
+        (void)x86_guest_copy_out(p + 0x0A, 0x88u, 12);
+        p[0x02] = (uint8_t)r[6];         p[0x03] = (uint8_t)(r[6] >> 8);
+        p[0x16] = (uint8_t)psp_seg;      p[0x17] = (uint8_t)(psp_seg >> 8);
+        p[0x34] = 0x18;                  p[0x35] = 0;
+        p[0x36] = (uint8_t)dx;           p[0x37] = (uint8_t)(dx >> 8);
+        (void)x86_guest_copy_in(SEG(dx), p, 256);
+        psp_seg = dx;
+        return 1;
+    }
 
     case 0x51:                                  /* get PSP (undocumented) */
     case 0x62:                                  /* get PSP */
@@ -2589,7 +3421,10 @@ static int dos_int21_dispatch(uint8_t func)
     /* ---- memory ---------------------------------------------------- */
     case 0x48: {                                /* allocate */
         uint16_t largest = 0;
-        uint16_t seg = mcb_alloc(bx, psp_seg, &largest);
+        uint16_t seg = (dos_strategy & 3u)
+            ? mcb_alloc_fit(bx, psp_seg ? psp_seg : MCB_OWNER_DOS, &largest,
+                            (dos_strategy & 3u) == 1u ? 1u : 2u)
+            : mcb_alloc(bx, psp_seg, &largest);
         if (seg) {
             x86_set_ax(seg);
             ok_clear_cf();
@@ -2613,6 +3448,29 @@ static int dos_int21_dispatch(uint8_t func)
             x86_set_bx(largest);
             fail(0x08);
         }
+        return 1;
+    }
+    case 0x58: {                                /* allocation strategy / UMB link */
+        /* Frankie Jones 3D (DJGPP + CWSDPMI) asks this as it starts; the
+           invalid-function answer made it quit after 45,000 instructions.
+           There are no upper memory blocks here; the strategy is honoured
+           by 48h (see dos_strategy) and the UMB link reads back "not linked"
+           -- exactly a DOS 5 without DOS=UMB.
+           AL=00 get strategy, 01 set (BX), 02 get UMB link, 03 set (BX). */
+        uint8_t al = (uint8_t)cpu_state_ptr->regs[0];
+        if (al == 0u) {
+            x86_set_ax(dos_strategy);
+        } else if (al == 1u) {
+            dos_strategy = bx;
+        } else if (al == 2u) {
+            x86_set_ax(0);                      /* AL = 0: UMBs not linked */
+        } else if (al == 3u) {
+            if (bx) { fail(0x01); return 1; }   /* linking needs UMBs: none */
+        } else {
+            fail(0x01);
+            return 1;
+        }
+        ok_clear_cf();
         return 1;
     }
 
@@ -2659,7 +3517,6 @@ static int dos_int21_dispatch(uint8_t func)
         dos_log_path(path);
         int dev = dos_name_is_device(path);
         if (dev) {
-            if (dev == DOS_DEV_EMS)
             x86_set_ax(DOS_DEV_HANDLE(dev));
             ok_clear_cf();
             return 1;
@@ -2705,9 +3562,31 @@ static int dos_int21_dispatch(uint8_t func)
         case 0x01:                              /* set device information */
             ok_clear_cf();
             return 1;
-        default:
+        case 0x06:                              /* input status */
+        case 0x07: {                            /* output status */
+            /* AL=FFh ready, 00h not. A device is always ready here (the
+               console's input queue is not consulted: a program polls
+               AH=0Bh for that); a file is ready for input until its end.
+               Master of Orion's EMS probe opens EMMXXXX0 and requires 4407h
+               to answer FFh -- refused, it decided there was no EMS. */
+            uint8_t st = 0xFF;
+            if (!dos_handle_device(bx)) {
+                FIL *f = handle_get(bx);
+                if (!f) { fail(0x06); return 1; }
+                if ((r[0] & 0xFF) == 0x06 && f_eof(f))
+                    st = 0x00;
+            }
+            x86_set_al(st);
+            ok_clear_cf();
+            return 1;
+        }
+        default: {
+            int mr = x86_mod_call(0x21, 0x44, (uint8_t)r[0]);   /* x86_mod.h */
+            if (mr >= 0)
+                return mr;
             fail(0x01);                         /* invalid function */
             return 1;
+        }
         }
     case 0x3E: {                                /* close */
         if (dos_handle_device(bx)) { ok_clear_cf(); return 1; }
@@ -2756,13 +3635,37 @@ static int dos_int21_dispatch(uint8_t func)
         uint32_t lin = cpu_state_ptr->segs[3].base + dx;
         uint32_t total = 0;
         while (total < cx) {
+            /* Folder core: straight into the guest page, up to its end --
+               one f_read per page instead of one per 512 bytes, so
+               x86_hostio.c can send whole kilobytes to the card in one
+               command. The planar VGA window still goes through copy_in,
+               which applies the write path. */
+            uint32_t at = lin + total;
+            uint32_t run = 4096u - (at & 4095u);
+            if (run > cx - total)
+                run = cx - total;
+#if X86_FOLDER
+            void *p = (at - 0xA0000u < 0x10000u && x86_vga_planar_active())
+                    ? NULL : x86_guest_ptr(at, run);
+#else
+            void *p = NULL;     /* .dsk: not measured there yet */
+            (void)run;
+#endif
+            UINT n = 0;
+            if (p) {
+                if (f_read(f, p, (UINT)run, &n) != FR_OK || n == 0)
+                    break;
+                total += n;
+                if (n < run)
+                    break;
+                continue;
+            }
             uint8_t buf[512];
             UINT want = (cx - total > sizeof(buf)) ? sizeof(buf)
                                                    : (UINT)(cx - total);
-            UINT n = 0;
             if (f_read(f, buf, want, &n) != FR_OK || n == 0)
                 break;
-            if (x86_guest_copy_in(lin + total, buf, n) != n)
+            if (x86_guest_copy_in(at, buf, n) != n)
                 break;
             total += n;
         }
@@ -2867,6 +3770,19 @@ static int dos_int21_dispatch(uint8_t func)
      */
     case 0x4E: {                                /* find first */
         char path[64];
+        {   /* "C:\DARK\" names nothing to DOS -- the name after the last
+               separator is empty -- but the conversion below drops the
+               separator and would find DARK. Dark Forces' installer tests
+               a directory with that and with "C:\DARK\*.*"; finding both
+               it stopped with "error creating the directory C:\DARK\"
+               (console, 2026-12-14). */
+            guest_str(cpu_state_ptr->segs[3].base + dx, path, sizeof(path));
+            unsigned n = (unsigned)strlen(path);
+            if (n && (path[n - 1] == '\\' || path[n - 1] == '/')) {
+                fail(0x12);
+                return 1;
+            }
+        }
         dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path,
                             sizeof(path));
         dos_log_path(path);
@@ -2890,7 +3806,16 @@ static int dos_int21_dispatch(uint8_t func)
         if (f_opendir(&dos_find_dir, dir) != FR_OK) { fail(0x03); return 1; }
         dos_find_open = 1;
         dos_find_serial++;
+        dos_find_fcb = 0;
         dos_find_attr = (uint8_t)(cx & (AM_HID | AM_SYS | AM_DIR));
+        {   /* a subdirectory, not the root: "X:" and separators aside */
+            const char *d = dir;
+            if (d[0] && d[1] == ':')
+                d += 2;
+            while (*d == '/' || *d == '\\')
+                d++;
+            dos_find_dots = *d ? 2 : 0;
+        }
         dos_83_pattern(stem, dos_find_pat);
         if (!dos_find_step()) {
             f_closedir(&dos_find_dir);
@@ -2921,6 +3846,37 @@ static int dos_int21_dispatch(uint8_t func)
         return 1;
     }
 
+    case 0x36: {                                /* get free disk space */
+        /* Unanswered, this left AX as the caller had it -- not 0FFFFh, so
+           "valid drive" -- and the free space whatever BX*AX*CX came to.
+           Dark Forces asks right after INICIAR MISION is clicked and the
+           guest died there (console, 2026-12-02). The one mounted disk
+           answers for every letter, as everywhere else here. DOS's counts are
+           16-bit: a volume past 65,535 clusters reports bigger clusters
+           (AX doubled, BX and DX halved), which keeps the BYTES right --
+           but never past 32 KB clusters, where the counts clamp at 65,535
+           instead: just under 2 GB, the most real DOS ever reports here.
+           Programs multiply AX*BX*CX in a signed 32-bit long; on the folder
+           core's 32 GB card the clusters had grown to 16 MB and the product
+           wrapped, and Master of Orion stopped with "requires at least
+           120,000 bytes of hard drive space" (console, 2026-12-14). */
+        FATFS *fs;
+        DWORD nfree = 0;
+        if (f_getfree("", &nfree, &fs) != FR_OK) {
+            x86_set_ax(0xFFFF);
+            return 1;
+        }
+        uint32_t spc = fs->csize, total = fs->n_fatent - 2u, freec = nfree;
+        while ((total > 0xFFFFu || freec > 0xFFFFu) && spc < 64u) {
+            spc <<= 1; total >>= 1; freec >>= 1;
+        }
+        x86_set_ax((uint16_t)spc);
+        x86_set_bx((uint16_t)(freec > 0xFFFFu ? 0xFFFFu : freec));
+        x86_set_cx(512);
+        x86_set_dx((uint16_t)(total > 0xFFFFu ? 0xFFFFu : total));
+        return 1;
+    }
+
     case 0x19:                                  /* current drive */
         /* A: for a floppy image, C: for a hard-disk one (main.c sets it from
            the mount). Every letter still means the one mounted disk -- paths
@@ -2929,8 +3885,38 @@ static int dos_int21_dispatch(uint8_t func)
            when the current drive is A: or B: (it will not run from floppy). */
         x86_set_al(x86_dos_cur_drive);
         return 1;
+    case 0x38: {                                /* country information */
+        /* The United States (code 1), DOS 3+ layout, for "get" and for "set"
+           alike -- there is one country here. DOS/4GW reads it as it starts,
+           and with CF=1 it went on with a case map it had never been given.
+           The case-map routine (uppercase for characters >= 80h) is the bare
+           RETF at the end of the XMS entry stub: it leaves AL as it is. */
+        if (dx != 0xFFFFu)
+            x86_guest_copy_in(cpu_state_ptr->segs[3].base + dx, dos_country_us,
+                              sizeof(dos_country_us));
+        x86_set_bx(1);
+        x86_set_ax(1);
+        ok_clear_cf();
+        return 1;
+    }
+    case 0x0D:                                  /* disk reset: flush buffers */
+        /* Nothing is buffered on our side of the call, so there is nothing to
+           flush -- but it must not FAIL. DOS/4GW's loader (DOS Rally, 2026)
+           calls it after every header read and took our "unhandled" CF=1 for
+           a read error: three retries, then "DOS/16M error [23] not a DOS/16M
+           executable". Real DOS returns nothing and leaves the flags. */
+        return 1;
     case 0x0E:                                  /* select drive */
+#if X86_FOLDER
+        /* C:, A: when `mount a` gave it a folder, or the CD (x86_cd.c has
+           already noted that one and passed the call on). */
+        if ((uint8_t)dx == 2u || ((uint8_t)dx == 0u && x86_hostfs_a()[0]))
+            x86_dos_cur_drive = (uint8_t)dx;
+        x86_set_al(x86_cd_letter ? (uint8_t)(x86_cd_letter >= 4u ? x86_cd_letter + 1u : 5u)
+                                 : 3u);         /* LASTDRIVE */
+#else
         x86_set_al((uint8_t)(x86_dos_cur_drive + 1u));  /* LASTDRIVE */
+#endif
         return 1;
     case 0x47: {                                /* get current directory */
         /*
@@ -2944,6 +3930,10 @@ static int dos_int21_dispatch(uint8_t func)
          */
         uint32_t lin = cpu_state_ptr->segs[3].base + (uint16_t)r[6];
         const char *c = x86_dos_get_cwd();
+#if X86_FOLDER
+        if ((uint8_t)dx == 1u || ((uint8_t)dx == 0u && x86_dos_cur_drive == 0u))
+            c = "";                             /* A: is always at its root */
+#endif
         char buf[64];
         unsigned i = 0;
         while (c[i] && i < sizeof(buf) - 1) {
@@ -2984,7 +3974,12 @@ static int dos_int21_dispatch(uint8_t func)
         return 1;
     }
 
-    default:
+    default: {
+        /* Rare functions live in modules on the card (x86_mod.h). */
+        int mr = x86_mod_call(0x21, func, (uint8_t)r[0]);
+        if (mr >= 0)
+            return mr;
+        }
         x86_hle_unhandled_vector = 0x21;
         x86_hle_unhandled_func = func;
         x86_dos_last_error = func;
@@ -2993,666 +3988,44 @@ static int dos_int21_dispatch(uint8_t func)
     }
 }
 
-/* ===========================================================================
- * XMS 2.0 -- the HIMEM interface. Rationale, the storage model and the two
- * things we refuse are all in x86_xms.h; this file is the mechanism.
- *
- * It lives in x86_dos.c rather than a file of its own because it is the same
- * kind of thing as the MCB arena above -- a memory manager the guest talks to
- * through an HLE entry -- and because a new translation unit is a Makefile
- * change this branch has no other reason to make.
- * ===========================================================================
+/* --------------------------------------------------------------------------
+ * EXPORTS FOR MODULES (x86_dos_mod.h). Aliases, not wrappers: the core keeps
+ * calling the static names and pays nothing; a module reaches the same code
+ * under the x86_dos_ name.
  */
-#include "x86_xms.h"
-
-volatile uint32_t x86_xms_total_kb;
-volatile uint32_t x86_xms_used_kb;
-volatile uint32_t x86_xms_handles_used;
-volatile uint32_t x86_xms_detects;
-volatile uint32_t x86_xms_entry_reqs;
-volatile uint32_t x86_xms_calls;
-volatile uint32_t x86_xms_moves;
-volatile uint32_t x86_xms_move_up;
-volatile uint32_t x86_xms_move_down;
-volatile uint32_t x86_xms_move_xx;
-volatile uint32_t x86_xms_io_errors;
-volatile uint32_t x86_xms_guest_errors;
-volatile uint32_t x86_xms_last_err;
-volatile uint32_t x86_xms_unhandled;
-
-/* Error codes, spelled out because the numbers are the interface. */
-#define XMSE_NOFUNC     0x80u   /* function not implemented                 */
-#define XMSE_NOHMA      0x90u   /* the HMA does not exist                   */
-#define XMSE_NOTALLOC   0x93u   /* HMA not allocated                        */
-#define XMSE_NOMEM      0xA0u   /* all extended memory is allocated         */
-#define XMSE_NOHANDLE   0xA1u   /* all handles are in use                   */
-#define XMSE_BADHANDLE  0xA2u
-#define XMSE_BADSRCH    0xA3u
-#define XMSE_BADSRCO    0xA4u
-#define XMSE_BADDSTH    0xA5u
-#define XMSE_BADDSTO    0xA6u
-#define XMSE_BADLEN     0xA7u
-#define XMSE_OVERLAP    0xA8u
-#define XMSE_PARITY     0xA9u   /* what a driver returns for a store failure */
-#define XMSE_NOTLOCKED  0xAAu
-#define XMSE_LOCKED     0xABu
-#define XMSE_LOCKFAIL   0xADu
-
-typedef struct {
-    uint8_t  used;
-    uint8_t  locks;
-    uint32_t kb_off;            /* offset into the store, in KB  */
-    uint32_t kb;                /* size, in KB                   */
-} xms_handle_t;
-
-static xms_handle_t xms_h[X86_XMS_HANDLES];
-static x86_xms_open_fn  xms_open;
-static x86_xms_close_fn xms_close;
-static x86_xms_rd_fn    xms_rd;
-static x86_xms_wr_fn    xms_wr;
-static uint32_t         xms_kb;         /* the whole store, in KB */
-static uint32_t         xms_a20_local;  /* AH=05h/06h nesting count */
-#define XMS_LINEAR_BASE  (8u * 1024u * 1024u)
-
-/* The ONLY buffer this interface owns, and it is 32 bytes because the two
-   paths that need one are rare: an XMS->XMS move and the copy inside a growing
-   AH=0Fh. (256 until 2026-10-30: the 224 B went to the SB direct DAC, the
-   locked-move check and the dos386cfg/ path, which was the difference between
-   157 and 158 guest frames.) Guest<->XMS moves need no buffer at all -- x86_guest_ptr() hands out
-   a host pointer for one page-run and the store reads or writes straight
-   through it, so the common path is zero-copy. */
-#define XMS_CHUNK 32u
-static uint8_t xms_buf[XMS_CHUNK];
-
-void x86_xms_set_backing(x86_xms_open_fn op, x86_xms_close_fn cl,
-                         x86_xms_rd_fn rd, x86_xms_wr_fn wr, uint32_t kb)
-{
-    xms_open = op;
-    xms_close = cl;
-    xms_rd = rd;
-    xms_wr = wr;
-    /* No store means no memory, and we say so rather than handing out bytes we
-       cannot keep. See x86_xms.h. */
-    xms_kb = (rd && wr) ? kb : 0u;
-    x86_xms_reset();
-}
-
-void x86_xms_reset(void)
-{
-    for (unsigned i = 0; i < X86_XMS_HANDLES; i++)
-        if (xms_h[i].used && xms_h[i].locks)
-            x86_pager_own_aux((XMS_LINEAR_BASE + (xms_h[i].kb_off << 10))
-                                  >> X86_PG_SHIFT, 0);
-    for (unsigned i = 0; i < X86_XMS_HANDLES; i++) {
-        xms_h[i].used = 0;
-        xms_h[i].locks = 0;
-        xms_h[i].kb_off = 0;
-        xms_h[i].kb = 0;
-    }
-    xms_a20_local = 0;
-    x86_xms_total_kb = xms_kb;
-    x86_xms_used_kb = 0;
-    x86_xms_handles_used = 0;
-}
-
-/* ---- the allocator -------------------------------------------------------
- * KB units throughout, because the interface is in KB and any other unit needs
- * a rounding rule that AH=08h and AH=0Eh would then have to agree on. First
- * fit over the live blocks: sixteen handles, so walking them is cheaper than
- * any structure that would keep them sorted.
- */
-#define XMS_NO_OFF 0xFFFFFFFFu
-
-static uint32_t xms_find_gap(uint32_t kb)
-{
-    uint32_t cand = 0;
-    for (;;) {
-        if (cand > xms_kb || xms_kb - cand < kb)
-            return XMS_NO_OFF;
-        uint32_t bump = 0;
-        for (unsigned i = 0; i < X86_XMS_HANDLES; i++) {
-            if (!xms_h[i].used)
-                continue;
-            uint32_t s = xms_h[i].kb_off, e = s + xms_h[i].kb;
-            if (cand < e && s < cand + kb) {
-                if (e > bump)
-                    bump = e;
-            }
-        }
-        if (!bump)
-            return cand;
-        cand = bump;
-    }
-}
-
-/* The largest block AH=08h may promise. Not "total free" -- a guest that asks
-   for the total and gets a fragmented refusal is the failure mode AX and DX
-   are two separate registers to prevent. */
-static uint32_t xms_largest_free(void)
-{
-    uint32_t best = 0;
-    /* Every gap starts either at 0 or at the end of some live block. */
-    for (unsigned i = 0; i <= X86_XMS_HANDLES; i++) {
-        uint32_t start = 0;
-        if (i < X86_XMS_HANDLES) {
-            if (!xms_h[i].used)
-                continue;
-            start = xms_h[i].kb_off + xms_h[i].kb;
-        }
-        if (start >= xms_kb)
-            continue;
-        uint32_t end = xms_kb;
-        for (unsigned j = 0; j < X86_XMS_HANDLES; j++) {
-            if (!xms_h[j].used)
-                continue;
-            uint32_t s = xms_h[j].kb_off;
-            if (s >= start && s < end)
-                end = s;
-        }
-        if (end - start > best)
-            best = end - start;
-    }
-    return best;
-}
-
-static uint32_t xms_free_kb(void)
-{
-    uint32_t used = 0;
-    for (unsigned i = 0; i < X86_XMS_HANDLES; i++)
-        if (xms_h[i].used)
-            used += xms_h[i].kb;
-    return xms_kb - used;
-}
-
-static void xms_account(void)
-{
-    uint32_t used = 0, n = 0;
-    for (unsigned i = 0; i < X86_XMS_HANDLES; i++)
-        if (xms_h[i].used) { used += xms_h[i].kb; n++; }
-    x86_xms_used_kb = used;
-    x86_xms_handles_used = n;
-    x86_xms_total_kb = xms_kb;
-}
-
-static xms_handle_t *xms_get(uint16_t handle)
-{
-    if (handle == 0 || handle > X86_XMS_HANDLES)
-        return NULL;
-    xms_handle_t *h = &xms_h[handle - 1];
-    return h->used ? h : NULL;
-}
-
-static void xms_alias_refresh(uint32_t first, uint32_t count)
-{
-    /* Locked blocks can share a 4 KB boundary page. Keep any page still
-       covered by another locked handle registered when one block unlocks. */
-    for (uint32_t p = first; p < first + count; p++) {
-        int covered = 0;
-        for (unsigned i = 0; i < X86_XMS_HANDLES; i++) {
-            xms_handle_t *h = &xms_h[i];
-            if (!h->used || !h->locks) continue;
-            uint32_t lo = (XMS_LINEAR_BASE + (h->kb_off << 10)) >> X86_PG_SHIFT;
-            uint32_t hi = (XMS_LINEAR_BASE + ((h->kb_off + h->kb) << 10)
-                           + X86_PG_SIZE - 1u) >> X86_PG_SHIFT;
-            if (p >= lo && p < hi) { covered = 1; break; }
-        }
-        if (!covered) x86_pager_own_aux(p, 0);
-    }
-    for (unsigned i = 0; i < X86_XMS_HANDLES; i++) {
-        xms_handle_t *h = &xms_h[i];
-        if (!h->used || !h->locks) continue;
-        uint32_t lo = (XMS_LINEAR_BASE + (h->kb_off << 10)) >> X86_PG_SHIFT;
-        uint32_t hi = (XMS_LINEAR_BASE + ((h->kb_off + h->kb) << 10)
-                       + X86_PG_SIZE - 1u) >> X86_PG_SHIFT;
-        x86_pager_own_aux(lo, hi - lo);
-    }
-}
-
-/* ---- results -------------------------------------------------------------
- * AX=1/BL=0 for success, AX=0/BL=code for failure. There is NO CF here: the
- * control function is entered by CALL FAR, so there is no FLAGS word on the
- * stack to edit (x86_xms.h). Touching one would corrupt the caller's stack.
- */
-static void xms_bl_set(uint8_t v)
-{
-    cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFFFF00u) | v;
-}
-static void xms_bh_set(uint8_t v)
-{
-    cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFF00FFu)
-                             | ((uint32_t)v << 8);
-}
-static int xms_ok(void)   { x86_set_ax(1); xms_bl_set(0); return 1; }
-static int xms_err(uint8_t code)
-{
-    x86_set_ax(0);
-    xms_bl_set(code);
-    x86_xms_last_err = code;
-    return 1;
-}
-
-/* ---- the store -----------------------------------------------------------
- * One open per OPERATION, not per page-run: the pagefile is open-per-call and
- * ~25 ms of that is the open (docs/12 §1a), so bracketing the whole move is
- * the difference between one open and twenty-six for a 102 KB transfer.
- */
-static int xms_store_begin(int write)
-{
-    if (!xms_rd || !xms_wr)
-        return -1;
-    if (xms_open && xms_open(write) != 0) {
-        x86_xms_io_errors++;
-        return -1;
-    }
-    return 0;
-}
-static void xms_store_end(void)
-{
-    if (xms_close)
-        xms_close();
-}
-
-/*
- * Move one contiguous run between the store and GUEST memory.
- *
- * PAGE-RUN AT A TIME, and that is not an optimisation, it is the granule seam
- * (CLAUDE.md, docs/10). `host = lin + k` with one k per 4 KB granule and frames
- * handed out in FAULT order, so guest page N+1 is almost never the host memory
- * after page N -- one memcpy over `x86_guest_ptr(lin, bytes)` for a range that
- * spans a boundary runs off the top of a frame into an unrelated page. That is
- * the bug shape that made the exec fallback execute the IVT. x86_guest_ptr()
- * refuses a spanning request, so this splits at every boundary itself.
- */
-/*
- * IN PIECES, WITH A YIELD BETWEEN THEM (2026-11-20). One store round trip is
- * SD time -- ~21 ms per 4 KB written on the console -- and the audio DMA wants
- * its free half refilled every ~16.7 ms. WOLF3D's level load is 605 moves
- * (1,154 KB up) and lost 74-98 audio halves doing them: the music garbles on
- * GET PSYCHED. So a run is cut to XMS_IO_PIECE and xms_yield, when the host
- * registered one, runs between pieces. docs/12 1b measured that the card
- * charges the same for 512 B x 64 as for one 32 KB write, so the pieces cost
- * nothing extra.
- *
- * NO GUEST POINTER IS HELD ACROSS THE YIELD. The host's yield renders audio,
- * the Sound Blaster's DMA reads guest memory, and that can fault a page in
- * and EVICT the frame `p` pointed into. Each piece therefore resolves its own
- * x86_guest_ptr() and the yield comes after the round trip that used it.
- */
-#ifndef XMS_IO_PIECE
-#define XMS_IO_PIECE 1024u     /* the harness builds with 16: tests/test_xms.py */
+_Static_assert((SHELL_PSP_SEG << 4) + SHELL_PSP_BYTES <= (DOS_DPB_SEG << 4),
+               "the DPB must sit above the shell PSP");
+_Static_assert((DOS_DPB_SEG << 4) + DOS_DPB_BYTES <= (X86_DOS_STUB_SEG << 4),
+               "the DPB must sit below the HLE stub block");
+void x86_dos_fail(uint16_t code) __attribute__((alias("fail")));
+void x86_dos_ok(void) __attribute__((alias("ok_clear_cf")));
+int  x86_dos_handle_alloc(void) __attribute__((alias("handle_alloc")));
+FIL *x86_dos_handle_get(uint16_t h) __attribute__((alias("handle_get")));
+int  x86_dos_handle_device(uint16_t h) __attribute__((alias("dos_handle_device")));
+int  x86_dos_name_is_device(const char *p) __attribute__((alias("dos_name_is_device")));
+void x86_dos_path_from_guest(uint32_t lin, char *out, unsigned max)
+    __attribute__((alias("dos_path_from_guest")));
+#if X86_FOLDER
+void x86_dos_path_conv(const char *raw, char *out, unsigned max)
+    __attribute__((alias("dos_path_conv")));
 #endif
-static void (*xms_yield)(void);
-void x86_xms_set_yield(void (*fn)(void)) { xms_yield = fn; }
-
-static int xms_guest_run(uint32_t lin, uint32_t off, uint32_t bytes, int to_xms)
-{
-    while (bytes) {
-        uint32_t page_off = lin & (X86_PG_SIZE - 1u);
-        uint32_t run = X86_PG_SIZE - page_off;
-        if (run > bytes)
-            run = bytes;
-        if (run > XMS_IO_PIECE)
-            run = XMS_IO_PIECE;
-        void *p = x86_guest_ptr(lin, run);
-        if (!p) {
-            x86_xms_guest_errors++;
-            return -1;
-        }
-        int rc = to_xms ? xms_wr(off, p, run) : xms_rd(off, p, run);
-        if (rc != 0) {
-            x86_xms_io_errors++;
-            return -1;
-        }
-        lin += run;
-        off += run;
-        bytes -= run;
-        if (xms_yield)
-            xms_yield();                /* `p` is dead from here */
-    }
-    return 0;
-}
-
-/* Store to store. The only path that needs the buffer, and the only one where
-   overlap is possible -- the spec allows a move within one handle, so an
-   overlapping one is copied backwards rather than refused. */
-static int xms_store_run(uint32_t dst, uint32_t src, uint32_t bytes)
-{
-    int back = (dst > src && dst < src + bytes);
-    uint32_t done = 0;
-    while (done < bytes) {
-        uint32_t run = bytes - done;
-        if (run > XMS_CHUNK)
-            run = XMS_CHUNK;
-        uint32_t s = back ? src + bytes - done - run : src + done;
-        uint32_t d = back ? dst + bytes - done - run : dst + done;
-        if (xms_rd(s, xms_buf, run) != 0 || xms_wr(d, xms_buf, run) != 0) {
-            x86_xms_io_errors++;
-            return -1;
-        }
-        done += run;
-    }
-    return 0;
-}
-
-/* ---- AH=0Bh --------------------------------------------------------------
- * DS:SI points at the move structure.
- *
- *   +0  dd  length in BYTES, must be even
- *   +4  dw  source handle, 0 = the source is a real-mode SEG:OFF
- *   +6  dd  source offset -- into the block, or (seg << 16) | off
- *   +10 dw  destination handle
- *   +12 dd  destination offset
- */
-/* A LOCKED block may be moved to and from: the lock pins its address, it does
-   not forbid access (HIMEM checks no lock on AH=0Bh). Dune II locks its 100 KB
-   block only to learn the linear base and then moves through it; refusing
-   with 0xAB sent its copy routine on with garbage and it crashed into the IVT.
-   The one case that IS unsafe is ours: the alias at 8 MB shares the store's
-   pagefile slots, so if any alias page of the range sits in a frame the store
-   may be stale. A real-mode guest cannot touch the alias, so in practice this
-   only refuses for a protected-mode one that did. */
-static int xms_alias_live(uint32_t kb_off, uint32_t off, uint32_t len)
-{
-    uint32_t lin = XMS_LINEAR_BASE + (kb_off << 10) + off;
-    for (uint32_t p = lin >> X86_PG_SHIFT; p <= (lin + len - 1u) >> X86_PG_SHIFT; p++)
-        if (x86_pager_resident(p))
-            return 1;
-    return 0;
-}
-
-static int xms_move(void)
-{
-    uint8_t st[16];
-    uint32_t lin = cpu_state_ptr->segs[3].base
-                   + (cpu_state_ptr->regs[6] & 0xFFFFu);
-
-    if (x86_guest_copy_out(st, lin, sizeof(st)) != sizeof(st)) {
-        x86_xms_guest_errors++;
-        return xms_err(XMSE_PARITY);
-    }
-    uint32_t len = (uint32_t)st[0] | ((uint32_t)st[1] << 8)
-                 | ((uint32_t)st[2] << 16) | ((uint32_t)st[3] << 24);
-    uint16_t sh  = (uint16_t)(st[4] | (st[5] << 8));
-    uint32_t so  = (uint32_t)st[6] | ((uint32_t)st[7] << 8)
-                 | ((uint32_t)st[8] << 16) | ((uint32_t)st[9] << 24);
-    uint16_t dh  = (uint16_t)(st[10] | (st[11] << 8));
-    uint32_t dof = (uint32_t)st[12] | ((uint32_t)st[13] << 8)
-                 | ((uint32_t)st[14] << 16) | ((uint32_t)st[15] << 24);
-
-    if (len & 1u)
-        return xms_err(XMSE_BADLEN);
-    if (len == 0)
-        return xms_ok();                    /* a legal no-op */
-
-    /* Resolve both ends. A handle end is bounds-checked against the block; a
-       conventional end is a seg:off that x86_guest_ptr() validates a run at a
-       time, so a bad one fails as a guest error and not as a wild write. */
-    uint32_t s_lin = 0, d_lin = 0, s_off = 0, d_off = 0;
-    if (sh) {
-        xms_handle_t *h = xms_get(sh);
-        if (!h)
-            return xms_err(XMSE_BADSRCH);
-        if (so > (h->kb << 10) || (h->kb << 10) - so < len)
-            return xms_err(XMSE_BADSRCO);
-        if (h->locks && xms_alias_live(h->kb_off, so, len))
-            return xms_err(XMSE_LOCKED);
-        s_off = (h->kb_off << 10) + so;
-    } else {
-        s_lin = ((so >> 16) << 4) + (so & 0xFFFFu);
-    }
-    if (dh) {
-        xms_handle_t *h = xms_get(dh);
-        if (!h)
-            return xms_err(XMSE_BADDSTH);
-        if (dof > (h->kb << 10) || (h->kb << 10) - dof < len)
-            return xms_err(XMSE_BADDSTO);
-        if (h->locks && xms_alias_live(h->kb_off, dof, len))
-            return xms_err(XMSE_LOCKED);
-        d_off = (h->kb_off << 10) + dof;
-    } else {
-        d_lin = ((dof >> 16) << 4) + (dof & 0xFFFFu);
-    }
-    if (!sh && !dh) {
-        /* Both ends conventional. The spec permits it; nothing in this project
-           needs it, and doing it wrong is worse than saying no. */
-        x86_xms_unhandled = 0x0B;
-        return xms_err(XMSE_OVERLAP);
-    }
-
-    if (xms_store_begin(1) != 0)
-        return xms_err(XMSE_PARITY);
-    int rc;
-    if (sh && dh) {
-        rc = xms_store_run(d_off, s_off, len);
-        if (rc == 0) x86_xms_move_xx += len;
-    } else if (dh) {
-        rc = xms_guest_run(s_lin, d_off, len, 1);
-        if (rc == 0) x86_xms_move_up += len;
-    } else {
-        rc = xms_guest_run(d_lin, s_off, len, 0);
-        if (rc == 0) x86_xms_move_down += len;
-    }
-    xms_store_end();
-    if (rc != 0)
-        return xms_err(XMSE_PARITY);
-    x86_xms_moves++;
-    return xms_ok();
-}
-
-/* ---- the control function ------------------------------------------------ */
-int x86_xms_control(void)
-{
-    uint8_t func = (uint8_t)(cpu_state_ptr->regs[0] >> 8);
-    uint16_t dx = (uint16_t)cpu_state_ptr->regs[2];
-    uint16_t bx = (uint16_t)cpu_state_ptr->regs[3];
-    x86_xms_calls++;
-    switch (func) {
-    case 0x00:                                  /* get version */
-        /* 2.00, and the function set below IS the 2.0 set. Claiming 3.0 would
-           advertise the super-extended calls (88h/89h/8Eh/8Fh) we do not have,
-           and a guest picks its path from this number. */
-        x86_set_ax(0x0200);
-        x86_set_bx(0x0001);                     /* internal revision */
-        x86_set_dx(0x0000);                     /* no HMA -- see x86_xms.h */
-        return 1;
-
-    case 0x01:                                  /* request the HMA */
-    case 0x02:                                  /* release the HMA */
-        return xms_err(XMSE_NOHMA);
-    case 0x03:                                  /* global enable A20 */
-        x86_a20_set(1);
-        return xms_ok();
-    case 0x04:                                  /* global disable A20 */
-        if (xms_a20_local)
-            return xms_err(XMSE_NOTALLOC);
-        x86_a20_set(0);
-        return xms_ok();
-    case 0x05:                                  /* local enable A20 */
-        /* Nesting, because a driver that enables locally twice and disables
-           once expects the gate to still be open. One state, the machine's --
-           x86_a20_set() and x86_a20_changes, the same gate the 8042 path in
-           x86_io.c drives. There is no second A20 model here. */
-        xms_a20_local++;
-        x86_a20_set(1);
-        return xms_ok();
-    case 0x06:                                  /* local disable A20 */
-        if (xms_a20_local)
-            xms_a20_local--;
-        if (!xms_a20_local)
-            x86_a20_set(0);
-        return xms_ok();
-    case 0x07:                                  /* query A20 state */
-        x86_set_ax((uint16_t)x86_a20_state);
-        xms_bl_set(0);
-        return 1;
-
-    case 0x08: {                                /* query free extended memory */
-        uint32_t largest = xms_largest_free(), total = xms_free_kb();
-        x86_set_ax((uint16_t)(largest > 0xFFFFu ? 0xFFFFu : largest));
-        x86_set_dx((uint16_t)(total > 0xFFFFu ? 0xFFFFu : total));
-        if (largest == 0) {
-            xms_bl_set(XMSE_NOMEM);
-            x86_xms_last_err = XMSE_NOMEM;
-        } else {
-            xms_bl_set(0);
-        }
-        return 1;
-    }
-
-    case 0x09: {                                /* allocate */
-        unsigned i;
-        for (i = 0; i < X86_XMS_HANDLES; i++)
-            if (!xms_h[i].used)
-                break;
-        if (i == X86_XMS_HANDLES)
-            return xms_err(XMSE_NOHANDLE);
-        uint32_t off = xms_find_gap(dx);
-        if (off == XMS_NO_OFF)
-            return xms_err(XMSE_NOMEM);
-        xms_h[i].used = 1;
-        xms_h[i].locks = 0;
-        xms_h[i].kb_off = off;
-        xms_h[i].kb = dx;
-        xms_account();
-        xms_ok();
-        x86_set_dx((uint16_t)(i + 1));
-        return 1;
-    }
-
-    case 0x0A: {                                /* free */
-        xms_handle_t *h = xms_get(dx);
-        if (!h)
-            return xms_err(XMSE_BADHANDLE);
-        if (h->locks)
-            return xms_err(XMSE_LOCKED);
-        h->used = 0;
-        h->kb = 0;
-        xms_account();
-        return xms_ok();
-    }
-
-    case 0x0B:
-        return xms_move();
-
-    case 0x0C:                                  /* lock a block */
-        {
-        xms_handle_t *h = xms_get(dx);
-        if (!h)
-            return xms_err(XMSE_BADHANDLE);
-        if (h->locks == 255u)
-            return xms_err(XMSE_LOCKFAIL);
-        h->locks++;
-        uint32_t linear = XMS_LINEAR_BASE + (h->kb_off << 10);
-        uint32_t first = linear >> X86_PG_SHIFT;
-        uint32_t last = (linear + (h->kb << 10) + X86_PG_SIZE - 1u)
-                        >> X86_PG_SHIFT;
-        xms_alias_refresh(first, last - first);
-        x86_set_ax(1);
-        xms_bl_set(0);
-        x86_set_bx((uint16_t)linear);
-        x86_set_dx((uint16_t)(linear >> 16));
-        return 1;
-        }
-    case 0x0D:                                  /* unlock */
-        {
-        xms_handle_t *h = xms_get(dx);
-        if (!h)
-            return xms_err(XMSE_BADHANDLE);
-        if (!h->locks)
-            return xms_err(XMSE_NOTLOCKED);
-        uint32_t linear = XMS_LINEAR_BASE + (h->kb_off << 10);
-        uint32_t first = linear >> X86_PG_SHIFT;
-        uint32_t last = (linear + (h->kb << 10) + X86_PG_SIZE - 1u)
-                        >> X86_PG_SHIFT;
-        h->locks--;
-        xms_alias_refresh(first, last - first);
-        return xms_ok();
-        }
-
-    case 0x0E: {                                /* get handle information */
-        xms_handle_t *h = xms_get(dx);
-        if (!h)
-            return xms_err(XMSE_BADHANDLE);
-        unsigned free_h = 0;
-        for (unsigned i = 0; i < X86_XMS_HANDLES; i++)
-            if (!xms_h[i].used)
-                free_h++;
-        uint32_t kb = h->kb;
-        x86_set_ax(1);
-        xms_bh_set(h->locks);
-        xms_bl_set((uint8_t)free_h);
-        x86_set_dx((uint16_t)kb);
-        return 1;
-    }
-
-    case 0x0F: {                                /* reallocate */
-        xms_handle_t *h = xms_get(dx);
-        if (!h)
-            return xms_err(XMSE_BADHANDLE);
-        if (h->locks)
-            return xms_err(XMSE_LOCKED);
-        if (bx <= h->kb) {                      /* shrink in place */
-            h->kb = bx;
-            xms_account();
-            return xms_ok();
-        }
-        /* Grow. Search with this block taken out of the picture, so growing in
-           place is found first; only a move costs a store-to-store copy. */
-        uint32_t want = bx;
-        uint32_t old_off = h->kb_off, old_kb = h->kb;
-        h->used = 0;
-        uint32_t off = xms_find_gap(want);
-        h->used = 1;
-        if (off == XMS_NO_OFF)
-            return xms_err(XMSE_NOMEM);
-        if (off != old_off && old_kb) {
-            if (xms_store_begin(1) != 0)
-                return xms_err(XMSE_PARITY);
-            int rc = xms_store_run(off << 10, old_off << 10, old_kb << 10);
-            xms_store_end();
-            if (rc != 0)
-                return xms_err(XMSE_PARITY);
-        }
-        h->kb_off = off;
-        h->kb = want;
-        xms_account();
-        return xms_ok();
-    }
-
-    default:
-        /* Loud, like every other unimplemented service in this tree. */
-        x86_xms_unhandled = func;
-        return xms_err(XMSE_NOFUNC);
-    }
-}
-
-/* ---- INT 2Fh -------------------------------------------------------------
- * ONLY AX=4300h and AX=4310h. Every other multiplex subfunction returns with
- * the guest's registers exactly as they arrived, which is what the bare IRET
- * this replaces did and what "no handler" is defined to look like.
- */
-int x86_xms_int2f(void)
-{
-    uint16_t ax = (uint16_t)cpu_state_ptr->regs[0];
-
-    if (ax == 0x4300) {
-        /* AL=80h is the whole detection protocol. With no store we are NOT
-           present -- advertising a driver with nothing behind it is worse than
-           being absent, because the guest then stops looking elsewhere. */
-        if (!xms_kb)
-            return 1;
-        x86_set_al(0x80);
-        x86_xms_detects++;
-        return 1;
-    }
-    if (ax == 0x4310) {
-        if (!xms_kb)
-            return 1;
-        cpu_state_ptr->segs[0].sel  = X86_XMS_ENTRY_SEG;   /* ES */
-        cpu_state_ptr->segs[0].base = SEG(X86_XMS_ENTRY_SEG);
-        x86_set_bx(X86_XMS_ENTRY_OFF);
-        x86_xms_entry_reqs++;
-        return 1;
-    }
-    return 1;
-}
+void x86_dos_guest_str(uint32_t lin, char *out, unsigned max) __attribute__((alias("guest_str")));
+void x86_dos_log_path(const char *p) __attribute__((alias("dos_log_path")));
+void x86_dos_fcb_path(const uint8_t *fcb, char *out, unsigned max)
+    __attribute__((alias("fcb_path")));
+extern char     x86_dos_cwd[48] __attribute__((alias("dos_cwd")));
+extern uint16_t x86_dos_fcb_slots __attribute__((alias("dos_fcb_slots")));
+extern uint16_t x86_dos_psp_seg __attribute__((alias("psp_seg")));
+int  x86_dos_con_getc(uint8_t *ch) __attribute__((alias("con_getc")));
+extern uint8_t  x86_dos_con_pending __attribute__((alias("con_pending")));
+extern uint16_t x86_dos_ext_err __attribute__((alias("dos_ext_err")));
+extern uint8_t  x86_dos_line_len __attribute__((alias("dos_line_len")));
+extern uint8_t  x86_dos_line_on __attribute__((alias("dos_line_on")));
+extern const uint8_t x86_dos_country_us[34] __attribute__((alias("dos_country_us")));
+/* Kept for the modules: nothing in the core reaches these any more, so
+   --gc-sections would drop them and every module link would fail on them. */
+__attribute__((used, section(".mod_keep")))
+static const void *const dos_mod_keep[] = {
+    (const void *)f_mkdir, (const void *)&dos_line_len,
+    (const void *)f_truncate,                   /* mods/fcb.c AH=28h, CX=0 */
+};

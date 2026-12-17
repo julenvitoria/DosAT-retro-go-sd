@@ -27,7 +27,10 @@
  * EVENT HANDLERS: AX=000Ch IS CALLED (x86_hle.c, x86_mouse_events()): the
  * frame loop raises INT 74h on a move or button change the mask wants, and a
  * stub in the HLE block calls the handler with AX/BX/CX/DX set -- Dune II
- * never polls. AX=0014h/0018h are still accepted and never called. The driver never draws a cursor
+ * never polls. AX=0014h exchanges handlers (the new one installed as by
+ * 000Ch, the old one returned -- real mode only); AX=0018h (alternate
+ * handlers) is accepted and never called. The rarer reports (16h/17h state,
+ * pages, 25h/26h/27h/2Ah/31h) are the MOUSE2 module. The driver never draws a cursor
  * into video memory; the OSK paints its own arrow over the frame while the
  * guest has asked for the driver's cursor (AX=0001h) to be shown.
  */

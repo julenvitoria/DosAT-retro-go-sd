@@ -124,11 +124,16 @@ def run_target(args, count=64):
     try:
         backend = target.backend
         wait_for_value(backend, syms["core_magic"], CORE_MAGIC, 30.0)
-        sample(target, syms, watches=["x86_eip_log_idx", "x86_cs_log_idx"],
+        # x86_cs_log_idx exists only in an X86_CS_LOG=1 build, and that one no
+        # longer fits ITCM beside the sampler (2026-12-04): without it the
+        # "an interrupt was taken" note is simply not available.
+        has_cs = "x86_cs_log_idx" in syms
+        sample(target, syms,
+               watches=["x86_eip_log_idx"] + (["x86_cs_log_idx"] if has_cs else []),
                count=2, interval=args.settle, out=lambda *_: None)
         backend.halt()
         total = backend.read_uint32(syms["x86_eip_log_idx"])
-        cs_loads = backend.read_uint32(syms["x86_cs_log_idx"])
+        cs_loads = backend.read_uint32(syms["x86_cs_log_idx"]) if has_cs else None
         raw = bytes(backend.read_memory(syms["x86_eip_log"], count * 4))
         backend.resume()
     finally:
@@ -199,8 +204,9 @@ def main():
         build(args.dsk)
         ours, total, cs_loads = run_target(args)
         print(f"target: {total} guest instructions, "
-              f"{cs_loads} CS load(s) logged")
-        if cs_loads > 1:
+              + (f"{cs_loads} CS load(s) logged" if cs_loads is not None
+                 else "CS loads not logged (no X86_CS_LOG in this build)"))
+        if cs_loads is not None and cs_loads > 1:
             print("  NOTE: a far transfer or interrupt was taken. If any of "
                   "them entered an HLE stub, our instruction count runs ahead "
                   "of the reference's and the diff below is offset.")

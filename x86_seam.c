@@ -70,6 +70,8 @@ typedef struct {
     uint32_t  page;                       /* the LOW granule of the boundary */
     uint8_t  *slack;                      /* its eight bytes past the top    */
     uint8_t   orig[X86_PG_SLACK];         /* what the pull put there         */
+    uint8_t   lent;                       /* slack is borrowed: put `keep` back */
+    uint8_t   keep[X86_PG_SLACK];         /* what was there before the pull  */
 } seam_slot_t;
 
 static seam_slot_t seam_slot[X86_SEAM_SLOTS];
@@ -85,6 +87,20 @@ volatile uint32_t x86_seam_writes   = 0;
 volatile uint32_t x86_seam_overflow = 0;
 volatile uint32_t x86_seam_flushes  = 0;
 
+#ifdef X86_DBG_SEAM
+/* TEMP-DBG: the first 16 refusals, {reason, lin, linear EIP, k, k1}. R10 is the host
+   pointer of the next opcode byte, so the EIP is R10 - code_k. */
+uint32_t x86_dbg_seam[16 * 5];
+static uint32_t dbg_seam_eip;
+#define SEAM_OVF(r) do { uint32_t i_ = x86_seam_overflow; if (i_ < 16u) { \
+    uint32_t *e_ = &x86_dbg_seam[i_ * 5u]; e_[0] = (r); e_[1] = lin; e_[2] = dbg_seam_eip - cpu_state_ptr->code_k; \
+    e_[3] = guest_page_table_ptr[lin >> FOLD_SHIFT]; \
+    e_[4] = ((lin >> FOLD_SHIFT) + 1u < FOLD_ENTRIES) ? guest_page_table_ptr[(lin >> FOLD_SHIFT) + 1u] : 0; } \
+    x86_seam_overflow++; } while (0)
+#else
+#define SEAM_OVF(r) (x86_seam_overflow++)
+#endif
+
 /*
  * STICKY POOL EXHAUSTION, and it is here because the prior port measured what
  * happens without it: a single unservable boundary re-asked an empty pool once
@@ -96,6 +112,31 @@ volatile uint32_t x86_seam_flushes  = 0;
  * degrades and recovers instead of latching for the rest of the run.
  */
 static uint8_t seam_pool_full;
+
+/*
+ * BORROWED SLACK FOR ONE FIXED PAGE: the BIOS id page at 0xFF000.
+ *
+ * A fixed mapping has no slack of its own, so a straddle off its top is
+ * refused (the block at the top of this file). One such straddle is real and
+ * recurs: DOS/4GW's word read at 0xFFFFE -- its A20 probe -- whose high byte is
+ * linear 0x100000. Doom and Dark Forces counted one refusal per boot, and the
+ * guest read the high byte from whatever host memory followed the page.
+ *
+ * main.c lays the bonus pool out so the id page is immediately followed by the
+ * open-bus filler, and lends that filler's first eight bytes here. They are
+ * SHARED: the filler is aliased across 0xA0000-0xFFFFF. So the pull saves what
+ * was there in `keep`, and the flush puts it back after pushing any change to
+ * the neighbour -- the borrowed bytes are wrong only inside the one
+ * instruction that straddles, which reads them through the id page's pointer.
+ */
+static uint32_t fixed_slack_page = FOLD_ENTRIES;      /* none */
+static uint8_t *fixed_slack;
+
+X86_UC_TEXT(x86_seam_fixed_slack) void x86_seam_fixed_slack(uint32_t page, uint8_t *slack)
+{
+    fixed_slack_page = slack ? page : FOLD_ENTRIES;
+    fixed_slack = slack;
+}
 
 /* Live slot count. Kept in the CPU context rather than here so the interpreter
    can test it at the loop head with one DTCM load off R8 instead of
@@ -122,6 +163,9 @@ static void seam_sync_body(uint32_t lin)
 void x86_seam_sync(uint32_t lin)
 #endif
 {
+#ifdef X86_DBG_SEAM
+    __asm volatile ("mov %0, r10" : "=r"(dbg_seam_eip));
+#endif
     uint32_t page = lin >> FOLD_SHIFT;
 
     if (page + 1u >= FOLD_ENTRIES)
@@ -140,6 +184,12 @@ void x86_seam_sync(uint32_t lin)
     if ((x86_vga_readfix || x86_vga_ega_stale) && page >= 0xA0u && page <= 0xAFu)
         return;
 
+    /* A page read in place from the flash has no slack and cannot take a
+       pushed byte: a straddle brings both sides into frames first. */
+    if (x86_pager_is_direct(page))
+        x86_pager_fault(lin, 1);
+    if (x86_pager_is_direct(page + 1u))
+        x86_pager_fault((page + 1u) << FOLD_SHIFT, 1);
     uint32_t k  = guest_page_table_ptr[page];
     uint32_t k1 = guest_page_table_ptr[page + 1u];
 
@@ -157,28 +207,45 @@ void x86_seam_sync(uint32_t lin)
     if (k == k1 && k != FOLD_INVALID)
         return;
 
+    /* BOTH GRANULES ARE OFF LIMITS TO THE VICTIM PICKER FROM HERE, before
+       either fault below -- not after them, where this used to be. Faulting
+       the low granule in could evict the NEIGHBOUR (k1 above was then a stale
+       offset into a frame that had just been given away: garbage pulled, and
+       the push refused at the flush as overflow reason 8), and faulting the
+       neighbour in could evict the low granule from under `slack`. Rare with
+       a picker that takes the coldest page; clean-first made it 6 in five
+       minutes of Doom (console, X86_DBG_SEAM, 2026-12-03). A note for a page
+       that is not resident is harmless, and so is one left by a refusal. */
+    x86_livemap_note(page);
+    x86_livemap_note(page + 1u);
+
     /* The low granule must be resident with slack of its own before anything
        can be pulled into it. A fold miss here is the ordinary demand fault --
        serve it, as a WRITE, because the whole point of the slack is that the
        instruction may store through it. */
     if (k == FOLD_INVALID) {
         if (seam_pool_full && !x86_pg_frames_free) {
-            x86_seam_overflow++;         /* already known empty: do not re-ask */
+            SEAM_OVF(1);         /* already known empty: do not re-ask */
             return;
         }
         if (!x86_pager_fault(lin, 1)) {
             seam_pool_full = 1;
-            x86_seam_overflow++;
+            SEAM_OVF(2);
             return;
         }
         seam_pool_full = 0;
     }
 
     uint8_t *slack = x86_pager_slack(page);
+    uint8_t lent = 0;
+    if (!slack && page == fixed_slack_page) {
+        slack = fixed_slack;
+        lent = 1;
+    }
     if (!slack) {
         /* No frame, so no eight bytes that belong to nobody: a fixed mapping or
            a NOR-backed page. Refused and COUNTED -- see the block at the top. */
-        x86_seam_overflow++;
+        SEAM_OVF(3);
         return;
     }
 
@@ -187,18 +254,18 @@ void x86_seam_sync(uint32_t lin)
        fills a frame and installs an entry. */
     if (k1 == FOLD_INVALID) {
         if (seam_pool_full && !x86_pg_frames_free) {
-            x86_seam_overflow++;
+            SEAM_OVF(4);
             return;
         }
         if (!x86_pager_fault((page + 1u) << FOLD_SHIFT, 1)) {
             seam_pool_full = 1;
-            x86_seam_overflow++;
+            SEAM_OVF(5);
             return;
         }
         seam_pool_full = 0;
         k1 = guest_page_table_ptr[page + 1u];
         if (k1 == FOLD_INVALID) {
-            x86_seam_overflow++;
+            SEAM_OVF(6);
             return;
         }
     }
@@ -215,28 +282,31 @@ void x86_seam_sync(uint32_t lin)
             return;
 
     if (n >= X86_SEAM_SLOTS) {
-        x86_seam_overflow++;
+        SEAM_OVF(7);
         return;
     }
-
-    /* Both granules now hold a raw host pointer that stays live until the
-       flush. Tell the pager's victim picker so neither can be evicted under
-       it -- the same live-pointer hazard x86_arena.h's livemap exists for. */
-    x86_livemap_note(page);
-    x86_livemap_note(page + 1u);
 
     const uint8_t *nb =
         (const uint8_t *)x86_fold_ptr((page + 1u) << FOLD_SHIFT, k1);
 
+    seam_slot[n].lent = lent;
+    if (lent)
+        memcpy(seam_slot[n].keep, slack, X86_PG_SLACK);
     memcpy(slack, nb, X86_PG_SLACK);
     memcpy(seam_slot[n].orig, slack, X86_PG_SLACK);
     seam_slot[n].page  = page;
     seam_slot[n].slack = slack;
     cpu_state_ptr->seam_n = n + 1u;
+    /* The flush is taken on the dispatch's FOLD path now, not on every
+       instruction: force that path at the next boundary. */
+    cpu_state_ptr->code_end = 0;
     x86_seam_syncs++;
 }
 
-void x86_seam_flush(void)
+/* RAM_UC: it runs only after an instruction that straddled a granule (seam_n
+   > 0), which is rare enough that the uncached fetch does not matter, and the
+   borrowed-slack restore pushed RAM_EMU 120 B over its frame budget. */
+X86_UC_TEXT(x86_seam_flush) void x86_seam_flush(void)
 {
     uint32_t n = cpu_state_ptr->seam_n;
 
@@ -248,15 +318,17 @@ void x86_seam_flush(void)
         if (k1 == FOLD_INVALID) {
             /* The neighbour went away between the pull and the push. Nothing
                can be pushed; say so rather than write through a sentinel. */
-            x86_seam_overflow++;
-            continue;
+            { uint32_t lin = nb - 1u; (void)lin; SEAM_OVF(8); }
+        } else {
+            uint8_t *dst = (uint8_t *)x86_fold_ptr(nb, k1);
+            for (uint32_t i = 0; i < X86_PG_SLACK; i++)
+                if (seam_slot[s].slack[i] != seam_slot[s].orig[i]) {
+                    dst[i] = seam_slot[s].slack[i];
+                    x86_seam_writes++;
+                }
         }
-        uint8_t *dst = (uint8_t *)x86_fold_ptr(nb, k1);
-        for (uint32_t i = 0; i < X86_PG_SLACK; i++)
-            if (seam_slot[s].slack[i] != seam_slot[s].orig[i]) {
-                dst[i] = seam_slot[s].slack[i];
-                x86_seam_writes++;
-            }
+        if (seam_slot[s].lent)          /* borrowed: give the bytes back */
+            memcpy(seam_slot[s].slack, seam_slot[s].keep, X86_PG_SLACK);
     }
     cpu_state_ptr->seam_n = 0;
 }

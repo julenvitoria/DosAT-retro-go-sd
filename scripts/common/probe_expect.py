@@ -145,13 +145,13 @@ INT = {
                      "a CGA BIOS has no AH=11h at all"),
     (0x10, 0x11, 0x30): _e("implemented", "font pointer, ES:BP = F000:F000, "
                                           "CX=8, DL=24"),
-    (0x10, 0x12): _e("absent-by-design",
-                     "returns with BL UNCHANGED, which is exactly what a "
-                     "machine with no EGA does",
-                     "an EGA returns BL=memory size. 0Dh renders now, so this "
-                     "is no longer a wall -- but the answer still describes "
-                     "this machine, which has 32 KB of plane storage and not "
-                     "the 256 KB the BL codes describe"),
+    (0x10, 0x12): _e("implemented",
+                     "BL=10h returns BH=0 BL=3 CX=0009: colour EGA, 256 KB. "
+                     "Was 'no EGA' (BL unchanged) until QuickBASIC's SCREEN 9 "
+                     "died on it (Sokoban 94); BL=32h acknowledges with AL=12h"),
+    (0x10, 0x1B): _e("implemented",
+                     "BX=0: 64-byte state table at ES:DI, AL=1Bh; static "
+                     "table at F000:FF00 (QuickBASIC SCREEN 12, Sokoban 94)"),
     (0x10, 0x1A): _e("implemented",
                      "returns AL=1Ah, BX=0x0008 -- VGA with a colour analogue "
                      "display, since 5de7e70. Measured, not assumed: the "

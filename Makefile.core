@@ -36,7 +36,7 @@ x86_osk.c \
 x86_hle.c \
 x86_bios.c \
 x86_dos.c \
-x86_ems.c \
+x86_ems.c x86_xms.c x86_cd.c x86_mod.c \
 x86_settings.c \
 x86_cfg.c \
 x86_pad.c \
@@ -48,6 +48,30 @@ x86_profile.c \
 x86_probe.c \
 x86_zones.c \
 x86_vprof.c
+
+# THE FOLDER MOUNT (x86_hostfs.c): C: is /dos/<TITLE>/ on the card, launched
+# from /roms/dos/<TITLE>.dos, instead of a .dsk. The core's own FatFs goes;
+# x86_hostfs.c answers its dsk_f_* calls from the firmware's files.
+#
+# X86_FOLDER=1 IS THE PRODUCT since 2026-12-14: `make core` (Makefile) and the
+# CI build it, and it is the dosat.bin a release ships. The .dsk build (=0,
+# still the default here) is what the test tiers boot -- gwemu, the SD image
+# sdcard.py composes and every tests/*_retrogo.py are built around .dsk titles
+# -- and the budgets in tests/budgets.json are its numbers. Both are dosat.bin
+# with their modules in /cores/dosat/; only the tab and the extension differ.
+# The .dsk-only core as it last shipped (v0.2.2) is the branch nucleo-dsk.
+X86_FOLDER ?= 0
+ifeq ($(X86_FOLDER),1)
+CORE_C_SOURCES := $(filter-out lib/FatFs/ff.c lib/FatFs/ffunicode.c,$(CORE_C_SOURCES)) \
+                  x86_hostfs.c x86_hostio.c
+CORE_EXTENSIONS := dos
+CORE_FILE := dosat
+CORE_SYSNAME := DosAT
+else
+CORE_EXTENSIONS := dsk
+CORE_FILE := dosat
+CORE_SYSNAME := DosAT dsk
+endif
 
 CORE_ASM_SOURCES := \
 cpu_exec.S \
@@ -333,7 +357,7 @@ $(if $(X86_PG_DONATE_RESERVE),-DX86_PG_DONATE_RESERVE=$(X86_PG_DONATE_RESERVE)u)
 
 # Backward seeks on a contiguous read-only guest file land in O(1) instead of
 # re-walking its FAT chain (lib/FatFs/ff.c f_lseek; talkie speech streaming).
-CORE_C_DEFS += -DX86_FF_CONTIG=1
+CORE_C_DEFS += -DX86_FF_CONTIG=1 -DX86_FOLDER=$(X86_FOLDER) -DX86_MOD_DIR=\"/cores/$(CORE_FILE)\" -DX86_DATA_DIR=\"/data/dos/dosat\"
 
 # Our FatFs interprets the guest .dsk; the firmware's FatFs (reached through
 # the SDK bridge, which maps f_* to core_f_*) reads the SD card underneath it.
@@ -366,7 +390,7 @@ GNW_CORE_SDK ?= sdk
 BUILD_DIR ?= build/$(PROJECT_KIND)
 
 # /cores/dosat.bin (2026-11-05: was dos.bin)
-PACKED_BIN  := dosat.bin
+PACKED_BIN  := $(CORE_FILE).bin
 # Both logos are WHITE ON BLACK (the owner's style, 2026-10-30): white is
 # what the launcher draws in the theme colour. pack_core's default is the
 # other way round (dark = drawn), hence --logo-invert below.
@@ -379,6 +403,58 @@ include $(GNW_CORE_SDK)/Makefile
 # default goal, so putting these above it made `make -f Makefile.core` build
 # one object file and stop.
 .DEFAULT_GOAL := all
+
+#######################################
+# Loadable modules (x86_mod.h): mods/*.c -> dosat/<NAME>.BIN beside dosat.bin,
+# for /cores/dosat/ on the card (scripts/sdcard.py and deploy_device.py push
+# the folder that sits next to the core they are given). The core links a table generated from the module
+# sources, with a build id hashed from every other core object; each module is
+# linked at the slot against the core's ELF.
+#######################################
+MOD_SOURCES   := $(sort $(wildcard mods/*.c))
+MOD_NAMES     := $(basename $(notdir $(MOD_SOURCES)))
+MOD_OUT       := $(basename $(PACKED_BIN))
+MOD_TABLE_C   := $(BUILD_DIR)/gen/x86_mod_table.c
+MOD_TABLE_O   := $(BUILD_DIR)/x86_mod_table.o
+MOD_ID_FILE   := $(BUILD_DIR)/gen/x86_mod_build_id.txt
+MOD_ID_INPUTS := $(filter-out $(MOD_TABLE_O),$(C_OBJECTS) $(ASM_OBJECTS))
+MOD_OBJS      := $(addprefix $(BUILD_DIR)/mods/,$(addsuffix .o,$(MOD_NAMES)))
+MOD_STAMP     := $(BUILD_DIR)/mods/all.stamp
+
+$(MOD_TABLE_C): $(MOD_ID_INPUTS) $(CORE_LDSCRIPT) $(MOD_SOURCES) scripts/mod_pack.py
+	$(V)mkdir -p $(dir $@)
+	$(V)python3 scripts/mod_pack.py table --out $@ --id-out $(MOD_ID_FILE) \
+		--ld $(CORE_LDSCRIPT) --objs $(MOD_ID_INPUTS) --mods $(MOD_SOURCES)
+
+$(MOD_TABLE_O): $(MOD_TABLE_C) $(REDEFINE_SYMS_FILE)
+	$(V)$(ECHO) [ CC ] $(notdir $<)
+	$(V)$(CC) -c $(CFLAGS) $< -o $@
+	$(V)$(CP) --redefine-syms=$(REDEFINE_SYMS_FILE) $@
+	$(V)$(call CORE_APPLY_EXTRA_REDEFINE,$@)
+
+C_OBJECTS += $(MOD_TABLE_O)
+$(TARGET_ELF): $(MOD_TABLE_O)
+
+$(BUILD_DIR)/mods/%.o: mods/%.c $(REDEFINE_SYMS_FILE)
+	$(V)mkdir -p $(dir $@)
+	$(V)$(ECHO) [ CC ] mods/$(notdir $<)
+	$(V)$(CC) -c $(CFLAGS) $< -o $@
+	$(V)$(CP) --redefine-syms=$(REDEFINE_SYMS_FILE) $@
+	$(V)$(call CORE_APPLY_EXTRA_REDEFINE,$@)
+
+# All modules in one step: they are laid end to end in the slot, so each
+# one's address depends on the sizes of those before it (mod_pack.py link).
+$(MOD_STAMP): $(MOD_OBJS) $(TARGET_ELF) mods/mod.ld scripts/mod_pack.py
+	$(V)$(ECHO) [ LD ] mods
+	$(V)rm -rf $(MOD_OUT)
+	$(V)python3 scripts/mod_pack.py link --cc "$(CC) $(MCU)" --ld mods/mod.ld \
+		--objs $(MOD_OBJS) --core-elf $(TARGET_ELF) --id-file $(MOD_ID_FILE) \
+		--elf-dir $(BUILD_DIR)/mods --out-dir $(MOD_OUT)
+	$(V)touch $@
+
+.PHONY: mods
+mods: $(MOD_STAMP)
+.SECONDARY: $(MOD_OBJS)
 
 # Generated X86CPUState offsets, shared with the bare-metal build.
 # cpu_exec.S #includes the handler and table sources, and the compiler's
@@ -399,12 +475,12 @@ x86_offsets.inc: offset.c x86_cpu.h cutils.h
 PACK_CORE := $(GNW_CORE_SDK)/tools/pack_core.py
 
 .PHONY: pack
-pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO)
+pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO) $(MOD_STAMP)
 	$(V)$(ECHO) [ PACK CORE ] $(PACKED_BIN)
 	$(V)python3 $(PACK_CORE) \
 		--elf $(TARGET_ELF) --bin $(TARGET_BIN) \
-		--system-name "DosAT" --dirname dos \
-		--extensions "dsk" \
+		--system-name "$(CORE_SYSNAME)" --dirname dos \
+		--extensions "$(CORE_EXTENSIONS)" \
 		--core-name "DosAT (TinyEMU x86)" \
 		--version 0.1.0 \
 		--pad-logo $(PAD_LOGO) \
@@ -417,3 +493,9 @@ pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO)
 # its own literal-pool pointer; as ONE .bss/.data block with section anchors
 # they are base+offset off a single pointer.
 $(BUILD_DIR)/x86_video_planar.o: CFLAGS += -fno-data-sections -fsection-anchors
+# The .cfg parser lives in the ONCE section, given to the guest after start-up.
+# Its string literals must not be MERGED: the linker places a merged string
+# pool at the first mergeable input of the output section, which is the EMS
+# module's -- so the parser's 500 B of strings moved into RAM the guest never
+# gets back (2026-12-02). Unmerged, they stay in .rodata.* beside the parser.
+$(BUILD_DIR)/x86_cfg.o: CFLAGS += -fno-merge-constants

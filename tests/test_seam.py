@@ -85,6 +85,23 @@ CODE_CASES = (
 )
 
 
+# Jumps in a 32-bit code segment: (case, name, must_stage). R10 is a host
+# pointer and a jump that stays in the granule skips the fold; the window ends
+# at granule offset 0xFF0, the last place an instruction is proven to fit.
+JUMP_CASES = (
+    # staged: not the target (0FF0h fits) but the payload's NEXT instruction, at 0FF5h
+    (4, "jmp rel8 to offset 0FF0h, the last in-window start", True),
+    (5, "jmp rel8 to offset 0FF1h: must fold, and stage",     True),
+    (6, "jmp rel8 forward out of the granule",                False),
+    (7, "jmp rel32 backward to offset 0",                     False),
+    (8, "jmp rel32 backward out of the high granule",         False),
+    (9, "call rel32 / ret inside the granule",                False),
+    (10, "16-bit: jmp rel8 to offset 0FF0h",                  True),   # its next insn, at 0FF3h
+    (11, "16-bit: jmp rel8 to offset 0FF1h: must stage",      True),
+    (12, "16-bit: jnz backward inside the granule",           False),
+)
+
+
 def run_code_arm(b, syms, case):
     b.write_uint32(syms["code_seam_case"], case)
     b.write_uint32(syms["run_code_seam_flag"], 1)
@@ -145,6 +162,18 @@ def code_seam(b, syms, negative):
             print(f"  {'PASS' if good else 'FAIL'}:    the instruction was "
                   f"STAGED: x86_code_relocs moved by {r[4]}")
             ok &= good
+    if negative:
+        return ok
+    print("jumps through the host code pointer (cases 4-9 32-bit, 10-12 16-bit):")
+    for case, name, must_stage in JUMP_CASES:
+        r = run_code_arm(b, syms, case)
+        if r is None:
+            print(f"  FAIL: target never ran code case {case}")
+            return False
+        print(f"  case {case}: {name}")
+        ok &= check("   guest ran to HLT", r[0], HALT)
+        ok &= check("   the executed result", r[1], r[2])
+        ok &= check("   staged", 1 if r[4] > 0 else 0, 1 if must_stage else 0)
     return ok
 
 

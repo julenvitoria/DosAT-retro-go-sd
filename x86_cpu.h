@@ -87,11 +87,20 @@ typedef struct {
 #define X86_SEG_USABLE(s)  (((s)->flags & X86_DESC_P_FLAG) != 0)
 
 struct X86CPUState {
+    /* regs[] FIRST: at offset 0 a register operand is index*4 off R8 with no
+       bias to add (cpu_exec.S, REGS_BIAS). */
+    uint32_t regs[8];
     uint32_t eip;
     uint32_t eflags;
-    uint32_t regs[8];
     uint32_t idtr_base;
     uint16_t idtr_limit;
+    /* THE LAZY PARITY FLAG (cpu_exec_handlers.S, X86_PF). While the
+       interpreter runs, EFLAGS.PF is NOT kept in R11: it is the even parity of
+       this byte, which every flag-setting instruction stores its result's low
+       byte into. PF is put into the flags word wherever the word leaves R11
+       (PF_TO_R11) and this byte is rebuilt wherever one comes in
+       (PF_FROM_R11). Lives in the padding after idtr_limit: the layout is unchanged. */
+    uint8_t  pf_src;
     X86CPUSeg segs[6];
     
     // 386 System Registers
@@ -199,6 +208,17 @@ struct X86CPUState {
      * the buffer. Every fetch site then works unchanged, at one address in 273
      * as at the other 272. See cpu_exec.S's dispatch and x86_code_reloc(). */
     uint32_t code_k;
+    /* R10 IS A HOST POINTER (2026-12-05): linear EIP == R10 - code_k, always.
+       code_end is the host address at which the dispatch must fold again --
+       granule offset 0xFF1 of the granule R10 is in -- or 0 to force it at
+       the next instruction boundary. Whatever changes a fold entry calls
+       x86_code_invalidate(), because the pointer R10 holds was made from the
+       OLD entry. See CODE_PTR in cpu_exec.S. */
+    uint32_t code_end;
+    /* Host address IP == 0 of CS would have under the current code_k; set by
+       the dispatch's fold. The 16-bit pass's in-granule jump uses it to prove
+       the target's IP did not wrap (JUMP_NEAR). Valid while code_end != 0. */
+    uint32_t code_ip0;
     uint8_t  code_buf[16];
     /* ---- PROTECTED MODE -------------------------------------------------
      *
@@ -249,6 +269,38 @@ struct X86CPUState {
        back` from inside x86_port_read. Its bytes resolve through code_k: the
        dispatch proved the IN within 0xFF0 of its granule's end. */
     uint32_t io_eip;
+    /* THE MODE Y BYTE STORE WITH NO CALL (cpu_exec.S VGA_ST_B_FAST). One entry
+       per 16 K chunk of the flat card, for a map mask of ONE or TWO planes
+       (Doom in high and in low detail): where the first enabled plane's byte
+       of that chunk's cell 0 lives, LESS 4 * the chunk's first window offset
+       -- so the store is `strb [entry + 4 * offset]` with the window offset
+       as it is. [4] is the second plane's distance from the first (0 with
+       one plane: the same byte twice). Entry zero: take the hook. Kept by
+       modey_fast_update() in x86_video_planar.c, and non-zero only while the
+       hook's own leaf would have made exactly those stores. At the END of
+       the struct: nothing before it moves. */
+    uint32_t vga_fast[5];
+    /* The restart point of MOV Sreg and LES/LDS/LSS/LFS/LGS: the LINEAR
+       address one past the opcode and R6 as the handler found it, so a protected-mode load
+       fault can be DELIVERED with EIP on the instruction (and on a segment
+       override prefix before it) -- see x86_pmode_mov_sreg. Two stores in the
+       handler; nothing on any other path. At the END: nothing before moves. */
+    uint32_t sreg_ip;
+    uint32_t sreg_r6;
+    /* The far transfers' restart state (RETF, RETF imm16, JMP/CALL ptr16:v):
+       ESP before the instruction popped or pushed anything. sreg_ip doubles
+       as their marker -- 0 for a far transfer that did not record one (FF /3
+       /5), whose fault still exits. See x86_pmode_far_fault. */
+    uint32_t sreg_esp;
+    /* 1 while the guest runs in VIRTUAL-8086 mode (EFLAGS.VM). The core runs
+       V86 code AS REAL MODE -- CR0.PE is held clear and CPL is 3 -- so every
+       real-mode handler serves it unchanged; only an interrupt or exception
+       (x86_v86_int) and the IRET that enters it (x86_pmode_iret) know. */
+    uint32_t v86;
+    /* How far the guest moved each 8259's vector base from the AT one (08h,
+       70h), mod 256: 0 = not moved, so a zeroed state is a booted PC. The
+       core raises IRQs by AT vector; .handle_pit_or_irq adds these. */
+    uint8_t pic_delta[2];
 };
 typedef struct X86CPUState X86CPUState;
 #define X86_SP_WRAP_16 0xFFFF0000u
@@ -410,6 +462,8 @@ extern volatile uint32_t x86_vga_dac_writes;
    lcd_set_clut_ext() instead of the 32-entry lcd_set_clut(). */
 const uint32_t *x86_video_clut256(void);
 int x86_video_ui_colour(unsigned cga_colour);   /* -1: search clut256 */
+/* What to search when x86_video_ui_colour() says -1, and how many entries. */
+const uint32_t *x86_video_ui_palette(unsigned *n);
 /* VGA DAC, ports 0x3C6-0x3C9. 0x3C9 is a STREAM, not a latch: a guest sets the
    index once and writes 768 consecutive bytes, so this cannot be modelled as
    "the last value written". */
@@ -427,7 +481,9 @@ extern uint32_t cga_clut_dirty;   /* frame loop re-pushes the CLUT when set */
 extern uint8_t x86_video_mode_byte;   /* current BIOS video mode */
 extern uint8_t x86_sb_enabled;        /* .cfg `sbtype`: 0 = no Sound Blaster */
 void x86_video_set_beam(uint32_t frac);
+uint32_t x86_vga_lines_since_retrace(void);
 void x86_video_set_mode(uint8_t mode);
+void x86_video_set_mode_ex(uint8_t mode, int keep);   /* AL bit 7 */
 uint8_t x86_video_mode(void);
 int x86_video_is_text(void);
 /* Active text column count: 80 for modes 2/3, 40 for 0/1 and for the TTY grid
@@ -461,6 +517,7 @@ int x86_video_int10_scroll(uint8_t func);
 void x86_video_putc_attr(uint8_t ch, uint8_t attr, uint16_t count);
 void x86_video_teletype(uint8_t ch);
 void x86_video_putpixel(uint16_t x, uint16_t y, uint8_t colour);
+uint8_t x86_video_getpixel(uint16_t x, uint16_t y);
 void x86_video_set_palette_bios(uint8_t which, uint8_t value);
 void x86_bios_init(void);
 void x86_bios_tick(void);
@@ -493,6 +550,9 @@ uint8_t x86_kbd_ascii(uint8_t sc, int shift);
    the OSK renderer -- see the accessor's comment in x86_hle.c. */
 const unsigned char (*x86_font8x8(void))[8];
 void x86_hle_set_zf(int set);
+/* INT 21h console input through a guest-installed INT 16h (x86_hle.c). */
+int x86_hle_con_int16(uint8_t func);
+void x86_dos_con_key(uint16_t key, uint8_t func);
 int x86_video_map(void);
 uint8_t *x86_video_vram(void);
 void x86_video_render(uint8_t *dst, uint32_t stride);
@@ -522,8 +582,15 @@ int  x86_nor_attach(void *nor, uint32_t nor_bytes, void *ram, uint32_t ram_bytes
                     uint32_t first_page);
 uint32_t x86_nor_cow(uint32_t bad);   /* host-side pull-back; 0 = not NOR */
 void x86_nor_slow_r(uint32_t bad);
+/* The dispatch's own trap (an INSTRUCTION fetch): as _r, except that a
+   flash-tier page read in place is brought into a frame at once. Code runs
+   through a pointer for a whole granule now, so it would never collect the
+   hits that used to promote it, and would execute out of the flash. */
+void x86_nor_slow_x(uint32_t bad);
 void x86_nor_slow_w(uint32_t bad);
 void x86_nor_slow_rmw(uint32_t bad);
+void x86_nor_slow_rb(uint32_t bad);
+void x86_nor_slow_rmwb(uint32_t bad);
 extern volatile uint32_t x86_nor_attached, x86_nor_base_addr, x86_nor_bytes;
 extern volatile uint32_t x86_nor_pages_total, x86_nor_pages_nor, x86_nor_pages_axi;
 extern volatile uint32_t x86_nor_axi_free, x86_nor_reads, x86_nor_writes;
@@ -563,6 +630,7 @@ void x86_a20_set(int open);
 extern volatile uint32_t x86_a20_changes;
 extern volatile uint32_t x86_a20_state;   /* host-readable mirror of the gate */
 void *x86_guest_ptr(uint32_t lin, uint32_t bytes);
+uint32_t x86_div_fault_eip(uint32_t r10, uint32_t op16, uint32_t seg_ovr);
 uint32_t x86_guest_copy_out(void *dst, uint32_t lin, uint32_t bytes);
 uint32_t x86_guest_copy_in(uint32_t lin, const void *src, uint32_t bytes);
 
@@ -628,6 +696,7 @@ extern volatile uint32_t x86_dos_overlay_reloc;
 extern volatile uint32_t x86_dos_sysvars_calls;
 extern volatile uint32_t x86_dos_parse_calls;
 void x86_dos_arena_init(void);
+void x86_dos_arena_limit(unsigned kb);
 void x86_disk_set_memory(const void *base, uint32_t bytes);
 void x86_disk_set_reader(int (*rd)(void *, void *, uint32_t, uint32_t),
                          void *ctx, uint32_t bytes);
@@ -688,6 +757,10 @@ int x86_dos_exec(const char *path, const char *cmdline);
    program" hook, which calls x86_dos_exec_next() from inside the previous
    program's terminating INT 21h. */
 void x86_dos_set_chain(int (*fn)(void));
+/* Told of every program the guest starts with AH=4Bh (path, the new depth)
+   and of every one that ends (NULL, the depth left behind). src/main.c's
+   `[cpu] cycles_for`. NULL = nobody listening. */
+void x86_dos_set_exec_hook(void (*fn)(const char *path, unsigned depth));
 int x86_dos_exec_next(const char *path, const char *cmdline);
 /* The guest's current directory, as a FatFs-shaped prefix ("DF", no trailing
    separator). FF_FS_RPATH is 0, so FatFs cannot hold this for us; every
@@ -695,6 +768,10 @@ int x86_dos_exec_next(const char *path, const char *cmdline);
 void x86_dos_set_cwd(const char *dir);
 void x86_dos_disk_changed(void);   /* the OSK swapped the .dsk: drop handles, CWD */
 const char *x86_dos_get_cwd(void);
+#if X86_FOLDER
+/* A DOS path ("D:\\SETUP", "INSTALL") as the folder core's FatFs takes it. */
+void x86_dos_path_conv(const char *raw, char *out, unsigned max);
+#endif
 uint16_t x86_dos_psp(void);
 extern uint32_t x86_dos_last_error;
 /* Last path the guest opened or created. Diagnostic only: an unserviced file
@@ -720,7 +797,7 @@ extern char x86_dos_last_path[32];
    so TEST.ld files it with .text; overlays' dos_core.ld puts it in RAM_UC so
    it costs no guest frame. noinline, or the attribute is lost in the caller. */
 #define X86_UC_TEXT(name) __attribute__((section(".text.__uc." #name), noinline))
-extern uint32_t x86_dos_file_log[16 * 4];   /* DOS_FILE_LOG_SLOTS * 4, x86_dos.c */
+extern uint32_t x86_dos_file_log[7 * 4];    /* DOS_FILE_LOG_SLOTS * 4, x86_dos.c */
 extern uint32_t x86_dos_file_log_idx;
 extern uint32_t x86_dos_file_calls;
 extern volatile uint32_t x86_io_log[];    /* X86_IO_LOG_SLOTS * 2, x86_io.c */
@@ -767,7 +844,8 @@ extern uint32_t (*x86_io_time_ms)(void);
 extern void *(*x86_io_alloc)(uint32_t bytes);  /* host buffers (SB direct DAC) */
 void x86_vga_ega_ss_save(void);
 void x86_vga_modey_clear(void);
-unsigned x86_vga_attr16(unsigned n);
+unsigned x86_vga_attr16(unsigned n, unsigned cs);
+unsigned x86_vga_cs_split(unsigned rows, unsigned *top, unsigned *bot);
 unsigned x86_vga_scan_per_row(void);
 extern volatile uint32_t x86_vga_modey_flat;
 void x86_vga_ega_ss_loaded(void);
@@ -900,6 +978,15 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
                        uint32_t err);
 /* `op32` is the INSTRUCTION's operand size, not the gate's. */
 int x86_pmode_iret(X86CPUState *cpu, uint32_t op32);
+/* An interrupt, INT n / INT3 / INTO (`op` = the opcode) or exception raised in
+   V86 mode, or a hardware IRQ (`op` = 0x100): back to protected mode through
+   the IDT. 0 = delivered; else the fault is in pmode_excp / pmode_err. */
+int x86_v86_int(X86CPUState *cpu, uint32_t vec, uint32_t op);
+int x86_pmode_int_entry(X86CPUState *cpu, uint32_t vec, uint32_t op);
+extern volatile uint32_t x86_v86_entries;      /* IRETs into V86 mode        */
+int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel);
+int x86_pmode_far_fault(X86CPUState *cpu);
+int x86_pmode_priv_fault(X86CPUState *cpu, uint32_t lin_after);
 int x86_pmode_pop_sreg(X86CPUState *cpu, uint32_t seg, uint32_t width,
                        uint32_t lin_after);
 extern volatile uint32_t x86_pmode_gates;      /* gates delivered            */
@@ -916,6 +1003,9 @@ extern uint8_t *mode_records_ptr;
 void x86_seam_sync(uint32_t lin);
 void x86_seam_flush(void);
 void x86_seam_reset(void);
+/* Lend `slack` (8 bytes, restored after each use) to fixed-mapping page `page`
+   so a straddle off its top can be served. See x86_seam.c. */
+void x86_seam_fixed_slack(uint32_t page, uint8_t *slack);
 extern volatile uint32_t x86_seam_syncs;    /* straddles SERVED             */
 extern volatile uint32_t x86_seam_writes;   /* bytes a straddling store put back */
 extern volatile uint32_t x86_seam_overflow; /* straddles NOT served -- LOUD */
@@ -932,6 +1022,7 @@ extern volatile uint32_t x86_x87_ops;     /* D8-DF it DID run (x86_x87.c)    */
    the trade, and the cases where it is observable, are stated in full at the
    top of x86_x87.c. Returns 0 when the instruction was executed. */
 int      x86_x87_exec(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem);
+int      x86_x87_gate(X86CPUState *cpu, uint32_t op, uint32_t modrm, void *mem);
 void     x86_x87_init(void);
 uint16_t x86_x87_status(void);
 double   x86_x87_peek_st(unsigned i);
@@ -964,6 +1055,14 @@ extern volatile uint32_t x86_code_reloc_faults; /* bytes that would not fold  */
 /* Is a trapped pointer an aperture access, and what host address is it? */
 #define X86_FOLD_IS_VGA(bad)   ((uint32_t)(bad) >= X86_FOLD_VGA_MIN)
 #define X86_FOLD_VGA_HOST(bad) ((uint32_t)(bad) & ~X86_FOLD_VGA_TAG)
+/* A fold entry changed: the interpreter's code pointer may have been made
+   from the old one. Fold again at the next instruction boundary. */
+static inline void x86_code_invalidate(void)
+{
+    if (cpu_state_ptr)
+        cpu_state_ptr->code_end = 0;
+}
+
 /* Resolve `lin` through fold constant `k` the way the interpreter's trap stubs
    do, tag stripped. EVERY C-side walk of the fold table must use this: a raw
    `lin + k` over an aperture page yields 0xAxxxxxxx, which is not memory, and

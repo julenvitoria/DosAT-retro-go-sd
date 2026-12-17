@@ -238,7 +238,8 @@ static uint16_t osk_toast_frames;
 /* UI COLOURS ARE CGA PALETTE NUMBERS, mapped to a panel index per frame by
  * ui_map_refresh(). In every mode with a 32-entry CLUT -- text, CGA, and EGA
  * x86_video_ui_colour() says where the fixed CGA colours are (0-15 in text
- * and CGA, 16-31 in EGA), whatever the guest has done to its own palette. A 256-colour mode owns the whole table, so there the nearest
+ * and CGA, 16-31 in EGA), whatever the guest has done to its own palette. A 256-colour mode owns the whole table -- and so does mode 10h while
+ * its palette split is armed (x86_video_ui_palette) -- so there the nearest
  * entry of the guest's palette is used instead: a blue key stays the bluest
  * thing the game's palette has. */
 enum { U_BLACK = 0, U_BLUE = 1, U_GREEN = 2, U_RED = 4, U_GREY = 8,
@@ -251,7 +252,8 @@ static uint8_t ui_map[16];
 
 static void ui_map_refresh(void)
 {
-    const uint32_t *pal = (x86_video_ui_colour(0) < 0) ? x86_video_clut256() : 0;
+    unsigned npal = 0;
+    const uint32_t *pal = (x86_video_ui_colour(0) < 0) ? x86_video_ui_palette(&npal) : 0;
     for (unsigned n = 0; n < 16; n++) {
         if (!pal) {
             int idx = x86_video_ui_colour(n);
@@ -263,7 +265,7 @@ static void ui_map_refresh(void)
             continue;                   /* 7 x 256 compares, not 16 x 256 */
         uint32_t best = 0xFFFFFFFFu;
         int r = (int)(ui_rgb[n] >> 16), g = (int)((ui_rgb[n] >> 8) & 0xFF), b = (int)(ui_rgb[n] & 0xFF);
-        for (unsigned i = 0; i < 256; i++) {
+        for (unsigned i = 0; i < npal; i++) {
             int dr = (int)((pal[i] >> 16) & 0xFF) - r;
             int dg = (int)((pal[i] >> 8) & 0xFF) - g;
             int db = (int)(pal[i] & 0xFF) - b;
@@ -294,10 +296,13 @@ static uint16_t mouse_held[4];
  * Mode transitions -- the only place the mode changes
  * ------------------------------------------------------------------------- */
 
+static void osk_release(void);
+
 static void osk_set_mode(uint32_t m)
 {
     if (m == x86_osk_mode)
         return;
+    osk_release();
     x86_osk_mode = m;
 
     if (m != MODE_MOUSE && mouse_buttons) {
@@ -500,6 +505,28 @@ static void mouse_draw(uint8_t *fb, uint32_t stride)
     }
 }
 
+/* A progress box in the middle of the picture, in the title's own colours (the
+   firmware's bar paints with ITS palette indices, which under a 256-colour
+   guest palette is a pale box with no text -- the owner's photo, 2026-12-03). */
+void x86_osk_progress(uint8_t *fb, uint32_t stride, const char *label, unsigned pct)
+{
+    enum { W = 208, H = 38, X0 = (320 - W) / 2, Y0 = (240 - H) / 2, BW = W - 16 };
+    const unsigned fill = (pct > 100u ? 100u : pct) * BW / 100u;
+
+    ui_map_refresh();
+    for (int y = 0; y < H; y++) {
+        uint8_t *p = fb + (uint32_t)(Y0 + y) * stride + X0;
+        for (int x = 0; x < W; x++)
+            p[x] = (y == 0 || y == H - 1 || x == 0 || x == W - 1) ? C_WHITE : C_BLACK;
+    }
+    draw_text(fb, stride, X0 + 8, Y0 + 7, label, C_WHITE, C_BLACK);
+    for (int y = 0; y < 9; y++) {
+        uint8_t *p = fb + (uint32_t)(Y0 + 21 + y) * stride + X0 + 8;
+        for (unsigned x = 0; x < BW; x++)
+            p[x] = x < fill ? ui_map[U_GREEN] : C_DIM;
+    }
+}
+
 void x86_osk_toast(const char *s)
 {
     unsigned i;
@@ -605,20 +632,42 @@ static void osk_code(uint8_t sc)
  * character arrives unmodified. The controller queue is FIFO, so pushing in
  * this order is the whole of it.
  */
+/*
+ * THE BREAK WAITS FOR THE BUTTON. Make and break used to go out together, a key
+ * down for no time at all: a guest whose INT 09h keeps a table of keys that are
+ * DOWN, and looks at it once per turn of its menu (Lemmings' F1 and F2), saw
+ * one press in many. The key now stays down while the console button does, as a
+ * game button's does, and whatever comes next -- another key, the keyboard
+ * closing -- lets it go first.
+ */
+X86_UC_BSS(osk_up) static uint8_t osk_up[4], osk_up_n;
+/* ...and for no less than this: a 50 ms tap fell between two turns of
+   Lemmings' menu (console, 2026-11-25). */
+#define OSK_MIN_DOWN_MS 150u
+X86_UC_BSS(osk_up) static uint32_t osk_down_ms;
+
+X86_UC_TEXT(osk_release) static void osk_release(void)
+{
+    for (unsigned i = 0; i < osk_up_n; i++)
+        osk_code(osk_up[i]);
+    osk_up_n = 0;
+}
+
 static void osk_send(const osk_key_t *k)
 {
     uint8_t shift = (osk_sticky & STICKY_SHIFT) != 0;
 
+    osk_release();
     if (osk_sticky & STICKY_CTRL) osk_code(0x1D);
     if (osk_sticky & STICKY_ALT)  osk_code(0x38);
     if (shift)                    osk_code(0x2A);
 
     osk_code(k->sc);
-    osk_code((uint8_t)(k->sc | 0x80));
+    osk_up[osk_up_n++] = (uint8_t)(k->sc | 0x80);
 
-    if (shift)                    osk_code(0xAA);
-    if (osk_sticky & STICKY_ALT)  osk_code(0xB8);
-    if (osk_sticky & STICKY_CTRL) osk_code(0x9D);
+    if (shift)                    osk_up[osk_up_n++] = 0xAA;
+    if (osk_sticky & STICKY_ALT)  osk_up[osk_up_n++] = 0xB8;
+    if (osk_sticky & STICKY_CTRL) osk_up[osk_up_n++] = 0x9D;
 
     {
         uint8_t a = x86_kbd_ascii(k->sc, shift);
@@ -768,6 +817,9 @@ void x86_osk_input(uint32_t buttons)
 {
     uint32_t went = buttons & ~osk_prev;
     osk_prev = buttons;
+    if (!(buttons & (X86_OSK_A | X86_OSK_B))
+        && (!osk_now_ms || osk_now_ms - osk_down_ms >= OSK_MIN_DOWN_MS))
+        osk_release();
 
     /* Mouse mode is taken BEFORE the edge early-out, and that is load-bearing:
        the grid is edge-driven because a key must not repeat, but a pointer is
@@ -863,6 +915,7 @@ void x86_osk_set_now_ms(uint32_t ms)
 void x86_osk_reset(void)
 {
     osk_now_ms = osk_hold_dir = osk_repeat_at = 0;
+    osk_up_n = 0;
     x86_osk_mode  = MODE_OFF;
     osk_row = 2;                        /* home row, on 'a' */
     osk_col = 1;

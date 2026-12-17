@@ -32,6 +32,7 @@ sys.path.insert(0, ".")
 from scripts.common.target import Image, add_target_args, open_target
 from scripts.common.elf import get_symbols
 from scripts.common import textmode
+from scripts.common import tier2_media
 
 LTDC_BASE = 0x50001000
 LTDC_L1CR     = LTDC_BASE + 0x84    # layer enable
@@ -57,11 +58,16 @@ def write_png(path, w, h, rgb):
     open(path, "wb").write(png)
 
 
-def expected_indices():
-    """What the built-in guest draws: VRAM filled with 0x6C1B, so every byte is
-    0x1B or 0x6C. 0x1B -> pixels 0,1,2,3 and 0x6C -> 1,2,3,0, laid out over the
-    interlaced planes exactly as the hardware reads them."""
-    vram = bytes([0x1B, 0x6C] * (16384 // 2))
+def expected_indices(vram, base=16):
+    """What the panel must show for the guest's OWN mode 4 VRAM: 2 bits a
+    pixel, the two interlaced 8 KB banks, centred vertically, and each colour
+    0-3 shifted to the CLUT entries 16-19 where the core keeps the graphics
+    palette (x86_video.c, X86_GFX_CLUT_BASE).
+
+    This used to compare against a fixed 0x6C1B fill, the pattern of a
+    built-in guest the core no longer boots -- it runs the .dsk now -- so the
+    graphics arm could never pass; the expectation comes from the guest's
+    buffer instead, as the text arm's always has."""
     img = bytearray(SCREEN_W * SCREEN_H)
     for row in range(CGA_H):
         src = (0x2000 if (row & 1) else 0) + (row // 2) * 80
@@ -69,7 +75,7 @@ def expected_indices():
         for col in range(80):
             b = vram[src + col]
             for p in range(4):
-                img[dst + col * 4 + p] = (b >> (6 - 2 * p)) & 3
+                img[dst + col * 4 + p] = base + ((b >> (6 - 2 * p)) & 3)
     return bytes(img)
 
 
@@ -179,10 +185,21 @@ def main(args):
                         print(f"  entry {i}: 0x{g:08x} expected 0x{w:08x}")
                 return False
         elif not is_text:
-            want_clut = [0xFF000000, 0xFF55FFFF, 0xFFFF55FF, 0xFFFFFFFF]
-            if clut[:4] != want_clut:
+            # The four selected graphics colours live at 16-19, not 0-3: 0-15
+            # stay the fixed CGA palette text attributes index, so a mode
+            # switch never rewrites the table (x86_video.c, X86_GFX_CLUT_BASE
+            # and the layout note in x86_video_refresh_palette()). This check
+            # read 0-3 from the old layout and failed on every core since.
+            # And they are the LOW-intensity set: Alley Cat writes 0x20 to
+            # 0x3D9 itself (palette 1, intensity off; read back at tier 2,
+            # 2026-12-01), replacing the BIOS's bright 0x30. A real CGA shows
+            # dark cyan / magenta / grey there too.
+            want_clut = [0xFF000000, 0xFF00AAAA, 0xFFAA00AA, 0xFFAAAAAA]
+            if clut[16:20] != want_clut:
                 print("FAIL: CLUT is not the CGA palette the guest selected; "
-                      "expected " + " ".join(f"0x{c:08x}" for c in want_clut))
+                      "expected " + " ".join(f"0x{c:08x}" for c in want_clut)
+                      + " at 16-19, got " + " ".join(f"0x{c:08x}" for c in clut[16:20])
+                      + f" ({len(clut)} entries read)")
                 return False
 
         # Reconstruct exactly what the panel receives.
@@ -222,10 +239,30 @@ def main(args):
             want = textmode.render(cells, textmode.load_font(), 0,
                                    SCREEN_W, SCREEN_H, font_aa=font_aa)
         else:
+            vram = bytes(b.read_memory(b.read_uint32(core["guest_vram"]), 16384))
             b.resume()
-            want = expected_indices()
+            want = expected_indices(vram)
         got = bytes(fb_bytes[y * pitch + x]
                     for y in range(SCREEN_H) for x in range(SCREEN_W))
+        # The panel shows the LAST PAINTED frame and the VRAM is the guest's
+        # NOW: when the title redraws between the two (Alley Cat's title cycles
+        # its screens) they differ by a whole picture though both are right --
+        # 1 run in 5 failed so on 2026-12-01. Graphics only: re-sample, a few
+        # times, before calling it a failure. A wrong blitter fails every try.
+        tries = 0
+        while got != want and not is_text and tries < 3:
+            tries += 1
+            time.sleep(0.5)
+            b.halt()
+            fb = b.read_uint32(LTDC_L1CFBAR)
+            fb_bytes = bytes(b.read_memory(fb, pitch * lines))
+            vram = bytes(b.read_memory(b.read_uint32(core["guest_vram"]), 16384))
+            b.resume()
+            want = expected_indices(vram)
+            got = bytes(fb_bytes[y * pitch + x]
+                        for y in range(SCREEN_H) for x in range(SCREEN_W))
+            print(f"  re-sampled ({tries}): "
+                  f"{'match' if got == want else 'still differs'}")
         if got != want:
             bad = sum(1 for g, w in zip(got, want) if g != w)
             for i, (g, w) in enumerate(zip(got, want)):
@@ -254,6 +291,9 @@ if __name__ == "__main__":
     p.add_argument("--core-elf", default="build/core/dos_core.elf")
     p.add_argument("--out", default="build/artifacts/screen.png")
     args = p.parse_args()
+    # references/ and the image are not in a worktree; find or make them.
+    args.firmware_dir = tier2_media.firmware_dir(args.firmware_dir)
+    args.sd = tier2_media.ensure_sdcard(args.sd, args.firmware_dir)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     r = main(args)
     sys.exit(0 if r is not False else 1)

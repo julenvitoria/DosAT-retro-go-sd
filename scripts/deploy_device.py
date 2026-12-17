@@ -41,13 +41,20 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--firmware-dir", default=FW_DIR)
     p.add_argument("--core", default="dosat.bin", help="packed core .bin")
-    p.add_argument("--core-name", default="dos", help="-> /cores/<name>.bin")
+    # "dosat", as sdcard.py: the firmware registers EVERY /cores/*.bin and two
+    # files claiming the DOS system means the card runs whichever it sorts
+    # first. The old default "dos" planted a second core, /cores/dos.bin, that
+    # silently took over from the owner's dosat.bin (2026-12-01).
+    p.add_argument("--core-name", default="dosat", help="-> /cores/<name>.bin")
     p.add_argument("--bank", type=int, default=1, choices=[1, 2],
                    help="internal flash bank the firmware was LINKED for")
     p.add_argument("--no-firmware", action="store_true",
                    help="push only the core; leave internal flash alone")
     p.add_argument("--no-core", action="store_true",
                    help="flash only the firmware; leave the SD card alone")
+    p.add_argument("--allow-dsk-core", action="store_true",
+                   help="push a .dsk build (X86_FOLDER=0) anyway. The console "
+                        "runs the FOLDER core; refused by default")
     p.add_argument("--preselect", metavar="ROM.dsk",
                    help="TEMPORARILY point /CONFIG at this ROM so a timeline "
                         "can be replayed from reset. The existing /CONFIG is "
@@ -68,22 +75,46 @@ def main():
                         "exactly the same and only the amplitude is zero, so "
                         "it changes no measurement. --restore-config puts "
                         "the owner's own volume back")
+    p.add_argument("--backlight", type=int, default=6, choices=range(0, 10),
+                   metavar="0-9",
+                   help="launcher backlight level for --preselect (default 6, "
+                        "what a compose always wrote). 0 is the dimmest: a "
+                        "console left running tests on a desk need not light "
+                        "the room, and captures read the frame from the core, "
+                        "not the panel. --restore-config puts the owner's own "
+                        "level back")
     args = p.parse_args()
+
+    if args.preselect or args.restore_config:
+        # Config surgery only; do not also reflash unless explicitly asked.
+        # Decided BEFORE the file checks below, which it exempts: a preselect
+        # from a checkout with no firmware build used to die on the missing
+        # gw_retro_go_intflash.bin it was never going to flash.
+        if not any([args.no_firmware, args.no_core]):
+            args.no_firmware = args.no_core = True
 
     intflash = os.path.join(args.firmware_dir, "gw_retro_go_intflash.bin")
     if not args.no_firmware and not os.path.exists(intflash):
         sys.exit(f"missing {intflash} -- python3 scripts/build_retrogo.py")
     if not args.no_core and not os.path.exists(args.core):
         sys.exit(f"missing {args.core} -- make")
+    # THE CONSOLE RUNS THE FOLDER CORE. `make -f Makefile.core pack` builds
+    # the .dsk core by default (the test tiers boot .dsk titles), and that
+    # build registers as "DosAT dsk" and opens only .dsk files: deployed by
+    # mistake on 2026-12-14, it made every /roms/dos/*.dos preselect fail, the
+    # launcher stayed on another core's tab, and the timeline's A presses
+    # started a GameMaker title that blue-screened. The system name packed
+    # into the header says which build this is.
+    if not args.no_core and not args.allow_dsk_core:
+        with open(args.core, "rb") as fh:
+            if b"DosAT dsk\0" in fh.read(4096):
+                sys.exit(f"{args.core} is the .dsk build -- the console runs "
+                         f"the folder core: make -f Makefile.core pack "
+                         f"X86_FOLDER=1 (or --allow-dsk-core)")
 
     from gnwmanager.gnw import GnW
     from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
-    from scripts.common.sdcard import HardwareProbeSDCardManager
-
-    if args.preselect or args.restore_config:
-        # Config surgery only; do not also reflash unless explicitly asked.
-        if not any([args.no_firmware, args.no_core]):
-            args.no_firmware = args.no_core = True
+    from scripts.common.sdcard import HardwareProbeSDCardManager, push_modules
 
     backend = OpenOCDBackend()
     backend.open()
@@ -108,11 +139,15 @@ def main():
     if not args.no_core:
         mgr = HardwareProbeSDCardManager(gnw)
         mgr.push_file(args.core, f"cores/{args.core_name}.bin")
+        # The loadable modules built with this core (x86_mod.h): a core
+        # refuses modules from any other build, so they always go together.
+        push_modules(mgr, args.core, args.core_name)
 
     BACKUP = "build/CONFIG.device-backup"
 
     if args.preselect:
-        from scripts.common.retrogo_config import build as build_config, rom_path
+        from scripts.common.retrogo_config import (build as build_config,
+                                                   patch as patch_config, rom_path)
         # BACK UP FIRST, ALWAYS. /CONFIG carries the owner's preselected title
         # and overclock level; regenerating it without a copy silently discards
         # settings made through the launcher UI and there is no way back.
@@ -126,16 +161,36 @@ def main():
             fh.write(existing)
         print(f"saved existing /CONFIG ({len(existing)} B) -> {BACKUP}")
 
-        oc = args.oc_level if args.oc_level is not None else 0
-        if args.oc_level is None:
-            print("NOTE: reusing overclock level 0; pass --oc-level to match "
-                  "what the launcher had, and --restore-config puts the "
-                  "original back verbatim either way")
         startup = rom_path("dos", os.path.basename(args.preselect))
-        gnw.sd_write_file("/CONFIG", build_config(startup_file=startup,
-                                                  menu_timeout_s=0,
-                                                  volume=args.volume,
-                                                  cpu_oc_level=oc))
+        # A /CONFIG naming a file that is not on the card preselects NOTHING:
+        # retro-go stays on whatever tab it last showed -- the owner's other
+        # cores included -- and a timeline's presses then act on THAT. Check
+        # before writing (2026-12-14: "CALIFORNIA GAMES.dsk" on a card that
+        # has only the .dos).
+        name = os.path.basename(args.preselect)
+        listing = gnw.sd_list_dir("/roms/dos")
+        if not any(l.strip().endswith(name) for l in listing.splitlines()):
+            sys.exit(f"/roms/dos/{name} is not on the card -- /CONFIG left "
+                     f"as it was (the folder core's titles are NAME.dos)")
+        # PATCH the owner's /CONFIG, do not rebuild it: a blob from defaults
+        # switched his launcher to English, theme 2 and no standby until the
+        # restore ran -- and a session that skipped the restore left it so
+        # (owner, 2026-12-14). Only the title, volume, backlight and (when
+        # asked) the overclock change; a /CONFIG this layout cannot parse
+        # falls back to the old build from defaults.
+        changes = dict(startup_file=startup, volume=args.volume,
+                       backlight=args.backlight)
+        if args.oc_level is not None:
+            changes["cpu_oc_level"] = args.oc_level
+        blob = patch_config(existing, **changes)
+        if blob is None:
+            oc = args.oc_level if args.oc_level is not None else 0
+            print("NOTE: the card's /CONFIG did not parse; built one from "
+                  "defaults (--restore-config puts the original back)")
+            blob = build_config(startup_file=startup, menu_timeout_s=0,
+                                volume=args.volume, backlight=args.backlight,
+                                cpu_oc_level=oc)
+        gnw.sd_write_file("/CONFIG", blob)
         print(f"/CONFIG now preselects {startup}")
 
     if args.restore_config:

@@ -50,6 +50,7 @@ PAGES = 6           # what the harness advertises
 ALLOC = 4           # what the guest allocates
 FRAME = 0xE000      # the page frame segment
 DEV_HANDLE = 0x00F3  # DOS_DEV_HANDLE(DOS_DEV_EMS)
+HANDLES = 16        # x86_ems.h X86_EMS_HANDLES
 
 
 def run_arm(b, syms, flag, result, count):
@@ -75,7 +76,7 @@ def main(args):
                 return False
 
         time.sleep(0.5)
-        r = run_arm(b, syms, "run_ems_flag", "ems_r", 40)
+        r = run_arm(b, syms, "run_ems_flag", "ems_r", 56)
         if r is None:
             print("FAIL: target never ran the EMS test")
             return False
@@ -113,6 +114,8 @@ def main(args):
             # ---- the residency rule, asserted directly
             ("all four granules of a mapped page are pinned", r[26], 1),
             ("  ... and that is 4 pages, not 1",       r[27], 4),
+            ("a straddle across two window granules is SERVED"
+             " (backing frame's slack)",               r[40], 1),
             ("the squeeze really evicted something",   r[29], 1),
             ("x86_pg_exhausted stayed 0",              r[30], 1),
             ("A MAPPED PAGE WAS NEVER A VICTIM",       r[31], 1),
@@ -140,6 +143,22 @@ def main(args):
             ("AH=42h pages free after",                r[24], PAGES),
             ("deallocate released EVERY pin",          r[38], 0),
             ("no store I/O errors",                    r[39], 0),
+
+            # ---- phase E: EMS 4.0, the EMS40 module's calls
+            ("4.0: AH=43h allocated 2 pages",          r[42] >> 8, 0x00),
+            ("4.0: AX=5301h named the handle",         r[43] >> 8, 0x00),
+            ("4.0: AX=5401h found it by name",         r[44], r[41]),
+            ("  ... status",                           r[45] >> 8, 0x00),
+            ("4.0: AX=5402h total handles",            r[46], HANDLES),
+            ("4.0: AX=5801h four mappable windows",    r[47], 4),
+            ("4.0: AX=5901h raw pages free",           r[48], PAGES - 2),
+            ("  ... total",                            r[49], PAGES),
+            ("4.0: AX=5100h shrank the handle",        r[50] >> 8, 0x00),
+            ("  ... to BX=1 page",                     r[51], 1),
+            ("4.0: AX=5200h attribute: volatile",      r[52], 0x0000),
+            ("4.0: AH=45h freed it",                   r[53] >> 8, 0x00),
+            ("IOCTL 4402h EMMXXXX0: 6 bytes read",     r[54], 6),
+            ("  ... the EMM's ID word 0023h",          r[55], 0x0023),
         ]
 
         bad = 0

@@ -10,6 +10,9 @@
 #include "../x86_pgfile.h"
 #include "../x86_xms.h"
 #include "../x86_ems.h"
+#include "../x86_cd.h"
+#include "../x86_mod.h"
+#include "../x86_mouse.h"
 #include "../x86_profile.h"
 #include "../x86_osk.h"
 #include "../x86_opl.h"
@@ -1318,6 +1321,16 @@ static void planar_test_unmap(void);
 #define MODEYPG_OFF   (256u * 1024u)
 volatile uint32_t run_modeypage_flag = 0;
 volatile uint32_t modeypage_r[24];
+volatile uint32_t modeypage4_r[8];
+volatile uint32_t modeystride_r[4];
+
+/* `[video] vga_stride` in the harness: the core's override lives in
+   src/main.c and reads the .cfg; this one reads what the arm below sets. */
+static uint32_t test_modey_page0;
+uint32_t x86_video_modey_page0(void)
+{
+    return test_modey_page0 ? test_modey_page0 : 16640u;
+}
 
 /* One plane offset of page `pg`, read back through the SAME cell lookup the
    store used -- x86_vga_modey_row_at(), which is modey_split() and therefore
@@ -1420,6 +1433,159 @@ static void modeypage_test_run(void)
     x86_vga_modey_set_pages(NULL, p2);
     modeypage_r[21] = x86_vga_modey_pages;       /* 1 */
 
+    /* ---- FOUR PAGES (Dark Forces, 2026-12-03). A stride of exactly 16,384
+       and a display start of 0xC000: the fourth chunk is then a PAGE, sharing
+       page 1's storage. Before the title has shown it, the same offsets have
+       no page storage (the negative control); after, a store there is seen by
+       the blit's own lookup, lands on page 1's bytes and leaves page 0 alone. */
+    x86_vga_modey_set_pages(p1, NULL);
+    x86_vga_modey_arm(0);
+    x86_vga_modey_arm(1);
+    {
+        static const uint8_t starts[] = { 0x40, 0x80 };
+        uint32_t lost0;
+        for (i = 0; i < 2; i++) {
+            x86_port_write(0x3D4, 0x0C, 1);
+            x86_port_write(0x3D5, starts[i], 1);
+            x86_vga_planar_start_flush();
+        }
+        modeypage4_r[0] = x86_vga_modey_page;        /* 16,384 learned */
+        x86_vga_planar_store(5u, 0x99u, 1);
+        x86_vga_planar_store(0xC005u, 0x77u, 1);
+        modeypage4_r[1] = modeypg_peek(0xC005u);     /* 0xFFFFFFFF: not a page yet */
+        x86_port_write(0x3D4, 0x0C, 1);
+        x86_port_write(0x3D5, 0xC0, 1);              /* the title SHOWS it */
+        x86_vga_planar_start_flush();
+        lost0 = x86_vga_planar_lost;
+        x86_vga_planar_store(0xC005u, 0x88u, 1);
+        x86_vga_planar_store(0xC000u + 15999u, 0x8Au, 1);   /* its last shown offset */
+        modeypage4_r[2] = modeypg_peek(0xC005u);     /* 0x88 */
+        modeypage4_r[3] = modeypg_peek(0x4005u);     /* 0x88: page 1's bytes */
+        modeypage4_r[4] = modeypg_peek(5u);          /* 0x99: page 0 undisturbed */
+        modeypage4_r[5] = modeypg_peek(0xC000u + 15999u);   /* 0x8A */
+        modeypage4_r[6] = x86_vga_planar_lost - lost0;      /* 0: nothing dropped */
+        /* A new arming forgets it: the next title's cache is a cache again. */
+        x86_vga_modey_arm(0);
+        x86_vga_modey_arm(1);
+        modeypage4_r[7] = modeypg_peek(0xF000u);     /* 0xFFFFFFFF: cache, no page */
+    }
+
+    /* ---- `vga_stride` (Doom's status bar, 2026-12-03). Drawn BEFORE the
+       first flip at window 0x4105 -- page 1 under a 16,384 stride -- it must
+       read back from the same window offset once the flips confirm 16,384.
+       Negative control first: under the assumed 16,640 it lands 256 cells
+       early and the read after learning finds something else. */
+    for (i = 0; i < 2; i++) {
+        static const uint8_t starts2[] = { 0x40, 0x80 };
+        uint32_t k;
+        test_modey_page0 = i ? 16384u : 0u;
+        x86_vga_modey_arm(0);
+        x86_vga_modey_arm(1);
+        modeystride_r[i * 2] = x86_vga_modey_page;          /* 16640, then 16384 */
+        x86_vga_planar_store(0x4105u, 0x6Du, 1);
+        for (k = 0; k < 2; k++) {
+            x86_port_write(0x3D4, 0x0C, 1);
+            x86_port_write(0x3D5, starts2[k], 1);
+            x86_vga_planar_start_flush();
+        }
+        modeystride_r[i * 2 + 1] = modeypg_peek(0x4105u);   /* not 0x6D, then 0x6D */
+        x86_port_write(0x3D4, 0x0C, 1);
+        x86_port_write(0x3D5, 0x00, 1);
+        x86_vga_planar_start_flush();
+    }
+    test_modey_page0 = 0;
+
+    x86_vga_modey_set_pages(NULL, NULL);
+    x86_vga_modey_arm(0);
+    planar_test_unmap();
+}
+
+/* ===========================================================================
+ * THE FLAT CARD'S READ-MODIFY-WRITE (2026-12-01).
+ *
+ * On the flat card (`vga_pages = 3`) every aperture access is a fold miss
+ * served by x86_vga_slow_access(). The interpreter's read-modify-write sites
+ * (`or [di],al`, ADD/AND/XOR to memory, shifts, INC/DEC, NOT/NEG) resolve
+ * their operand with the READ trap and then store through the SAME pointer,
+ * which VGA_ST hands to the planar hook only if it lies inside the aperture
+ * (`ptr - cpu->vga_base < 0x10000`). The read used to return a private stage:
+ * the load was right and the store vanished. Pinball Fantasies draws its
+ * option and hi-score text with `mov al,[si]` / `or [di],al`, one plane at a
+ * time, and the lists stayed black.
+ *
+ * The arm replays exactly what the site does, through the same entry points:
+ * resolve for READ, load through the pointer, then VGA_ST's own test and
+ * the hook it would call, then any later access. Asserted: the pointer is
+ * the window address VGA_ST recognises, the load sees the Read Map plane,
+ * the store reaches that plane, and the aperture bytes lent to the load are
+ * back afterwards.
+ */
+volatile uint32_t run_flatrmw_flag = 0;
+volatile uint32_t flatrmw_r[12];
+
+static void flatrmw_test_run(void)
+{
+    uint8_t *p1 = test_ram + MODEYPG_OFF;
+    uint8_t *p2 = p1 + X86_MODEY_PAGE_BYTES;
+    const uint32_t d = 0xAE40u;        /* a display page's offset, chunk 2   */
+    const uint32_t s0 = 0x4B10u;       /* a font cell's offset, chunk 1      */
+    uint8_t keep[8];
+    unsigned i;
+
+    for (i = 0; i < 12; i++)
+        flatrmw_r[i] = 0;
+    planar_test_init();
+    x86_vga_modey_arm(0);
+    x86_vga_modey_set_pages(p1, p2);
+    x86_vga_modey_arm(1);
+    x86_vga_modey_set_flat(1);
+    x86_vga_planar_fold_refresh();
+    flatrmw_r[0] = x86_vga_modey_flat;
+    flatrmw_r[1] = x86_vga_readfix;
+
+    /* Plane 2 only, read map 2: Pinball Fantasies' second pass. */
+    x86_vga_planar_seq_write(2u, 0x04u);
+    x86_vga_planar_gc_write(4u, 2u);
+    x86_vga_planar_store(d, 0x0Fu, 1);      /* the destination's old pixels */
+    x86_vga_planar_store(s0, 0xA0u, 1);     /* a glyph row in the "font"    */
+
+    /* mov al,[si] -- a plain read, then put back by the next access */
+    x86_vga_slow_access(0xA0000u + s0, 0);
+    flatrmw_r[2] = *(const uint8_t *)(uintptr_t)cpu_state_ptr->nor_ptr;    /* 0xA0 */
+
+    for (i = 0; i < 8u; i++)
+        keep[i] = x86_vga_planar_aperture[d + i];
+
+    /* or [di],al */
+    x86_vga_slow_access(0xA0000u + d, 0);
+    {
+        uint8_t *ptr = (uint8_t *)(uintptr_t)cpu_state_ptr->nor_ptr;
+        uint32_t rel = (uint32_t)(uintptr_t)ptr - cpu_state_ptr->vga_base;
+        flatrmw_r[3] = rel;                             /* == d: VGA_ST sees it */
+        flatrmw_r[4] = *ptr;                            /* 0x0F: plane 2 of d   */
+        if (rel < 0x10000u)                             /* VGA_ST's own test    */
+            x86_vga_planar_store(rel, (uint32_t)(*ptr | 0xA0u), 1);
+        else
+            *ptr = (uint8_t)(*ptr | 0xA0u);             /* the raw store: lost  */
+    }
+
+    x86_vga_slow_access(0xA0000u + 0x0100u, 0);         /* any later access     */
+    {
+        const uint8_t *base;
+        uint32_t off;
+        flatrmw_r[5] = x86_vga_modey_row_at(d, &base, &off)
+                     ? base[4u * off + 2u] : 0xFFFFFFFFu;  /* 0xAF */
+    }
+    {
+        uint32_t same = 1;
+        for (i = 0; i < 8u; i++)
+            if (x86_vga_planar_aperture[d + i] != keep[i])
+                same = 0;
+        flatrmw_r[6] = same;                            /* 1: lent bytes back   */
+    }
+
+    x86_vga_modey_set_flat(0);
+    x86_vga_planar_fold_refresh();
     x86_vga_modey_set_pages(NULL, NULL);
     x86_vga_modey_arm(0);
     planar_test_unmap();
@@ -2800,8 +2966,8 @@ static void osk_test_run(void)
     (void)osk_frame(X86_OSK_UP);
     (void)osk_frame(0);
     osk_r[7] = osk_frame(X86_OSK_A);             /* expect 0x0340 ('@')      */
+    (void)osk_frame(0);                          /* the break waits for this */
     osk_r[8] = (uint32_t)test_ram[0x400 + 0x17]; /* BDA shift flags: 0 again */
-    (void)osk_frame(0);
 
     /* The ':' cap (same layout as the XTulator core's keyboard): Shift+';' in
        ONE press, with no sticky Shift latched first. From '2' two DOWNs land on
@@ -2820,8 +2986,8 @@ static void osk_test_run(void)
             (void)osk_frame(0);
         }
         osk_r[20] = osk_frame(X86_OSK_A);        /* expect 0x273A (':')      */
-        osk_r[21] = (uint32_t)test_ram[0x400 + 0x17];   /* 0 again          */
         (void)osk_frame(0);
+        osk_r[21] = (uint32_t)test_ram[0x400 + 0x17];   /* 0 again          */
     }
 
     /* Shift's three states, from TIME (the Shf cap shares the code): one press
@@ -2843,8 +3009,8 @@ static void osk_test_run(void)
         (void)osk_frame(X86_OSK_TIME);
         (void)osk_frame(0);
         osk_r[24] = osk_frame(X86_OSK_A);        /* expect 0x273B (';')      */
-        osk_r[25] = (uint32_t)test_ram[0x400 + 0x17];   /* 0 again          */
         (void)osk_frame(0);
+        osk_r[25] = (uint32_t)test_ram[0x400 + 0x17];   /* 0 again          */
 
         /* The A: cap opens the disk menu (mode 3) -- empty here, the harness
            has no frontend list -- and B goes back to the keyboard without
@@ -3034,6 +3200,26 @@ static const uint8_t dosfile_guest_code[] = {
     0xB8, 0x00, 0x42,  0xBB, 0x00, 0x00,  0xB9, 0x00, 0x00,  0xBA, 0x00, 0xFC,
     0xCD, 0x21,
     0xA3, 0x38, 0x41,  0x89, 0x16, 0x3A, 0x41,  0x9C, 0x58, 0xA3, 0x3C, 0x41,
+    /* Open "NUL": a DEVICE handle comes back in AX (0xF2). A stray `if` left
+       by a removed counter once skipped that store for every device but EMS,
+       so the guest got its own AX=3D00h back as a "handle". */
+    0xB8, 0x00, 0x3D,  0xBA, 0x50, 0x40,  0xCD, 0x21,
+    0xA3, 0x3E, 0x41,  0x9C, 0x58, 0xA3, 0x40, 0x41,
+    /* Open "COMSPR.INI": a FILE whose stem merely STARTS like a device. The
+       device test read four characters, saw "COMS", matched COMx and handed
+       Pool of Radiance the NUL device for its sprite file. Not on the disk,
+       so DOS must answer CF=1 AX=2, not the device handle 0xF2. */
+    0xB8, 0x00, 0x3D,  0xBA, 0x60, 0x40,  0xCD, 0x21,
+    0xA3, 0x42, 0x41,  0x9C, 0x58, 0xA3, 0x44, 0x41,
+    /* FCB FindFirst/FindNext (AH=11h/12h) on "????????INI": two matches
+       (TEST.INI, DATA.INI) then AL=FFh; then FindFirst "NOPE    INI", FFh.
+       Unanswered, AL came back 01 -- neither "found" nor "none" -- and
+       MicroProse's loader (Civilization, Railroad Tycoon) ran into it. One AL
+       per byte at 0x414C..0x414F. */
+    0xB4, 0x11,  0xBA, 0x70, 0x40,  0xCD, 0x21,  0xA2, 0x4C, 0x41,
+    0xB4, 0x12,  0xBA, 0x70, 0x40,  0xCD, 0x21,  0xA2, 0x4D, 0x41,
+    0xB4, 0x12,  0xBA, 0x70, 0x40,  0xCD, 0x21,  0xA2, 0x4E, 0x41,
+    0xB4, 0x11,  0xBA, 0x90, 0x40,  0xCD, 0x21,  0xA2, 0x4F, 0x41,
     0xF4,                                                       /* HLT */
 };
 
@@ -3330,6 +3516,26 @@ static void norwd_test_run(void)
     x86_nor_attached = 0;
 }
 
+/*
+ * OCTOSPI1 MEMORY-MAPPED, for gwemu. The extflash window at 0x90000000 answers
+ * only while OCTOSPI1.CR has EN set and FMODE = 11 -- RM0455 24.4.17, and the
+ * gwemu this tree is tested on (gnw-h7b0 3bfce5f) models it: anything else is
+ * an AXI slave error, i.e. the precise bus fault at BFAR 0x90000000 that
+ * test_game and test_nor both died on. Older gwemu treated the window as plain
+ * RAM, which is the only reason those tests ever passed.
+ *
+ * This is NOT the silicon setup (no RCC clock, no command phase, no prescaler:
+ * retro-go's gw_flash.c does that). On silicon the CR store lands on an
+ * unclocked peripheral and changes nothing, so the window stays exactly as
+ * unusable as before -- these two arms remain tier-1 only, as documented.
+ */
+static void ospi_memmap_for_gwemu(void)
+{
+    volatile uint32_t *cr = (volatile uint32_t *)0x52005000u;   /* OCTOSPI1_CR */
+    *cr = (*cr & ~(3u << 28)) | (3u << 28) | 1u;                 /* FMODE=11, EN */
+    __asm volatile ("dsb\n isb" ::: "memory");
+}
+
 static void nor_test_run(void)
 {
     for (uint32_t i = 0; i < 24; i++)
@@ -3348,6 +3554,7 @@ static void nor_test_run(void)
      * must be impossible, so the fold table is not touched until the bytes in
      * NOR have been read back and verified. Corrupt one byte and the attach
      * has to fail with the guest still running out of AXI. */
+    ospi_memmap_for_gwemu();
     memcpy(NOR_FAKE_BASE, nor_test_ram, NOR_TEST_BYTES);
     NOR_FAKE_BASE[0x2345] ^= 0xFF;
     nor_r[0] = (uint32_t)x86_nor_attach(NOR_FAKE_BASE, NOR_TEST_BYTES,
@@ -4741,6 +4948,87 @@ static void pmode_test_run(void)
                      | (cpu_state_dtcm.regs[1] << 16);      /* 0x12345678 */
         pmode_r[167] = test_ram[0x11FFC] | (test_ram[0x11FFD] << 8); /* 0x5678 */
     }
+
+    /* ---- VIRTUAL-8086 mode ---------------------------------------------
+       A V86 monitor's two halves: a 32-bit IRET at CPL 0 with VM set enters
+       V86, and an INT there comes back to ring 0 through the IDT with the V86
+       frame. FrontLine Design's SETSOUND.EXE (Pinball Fantasies Deluxe) is
+       the guest that needs it. Runs after the BIG-stack arm, whose GDT 0x78
+       (flat data, B=1) is the ring-0 stack here.
+         BC 00 80                 MOV SP,8000h
+         PM_ENTER
+         B8 58 00 0F 00 D8        MOV AX,0x58 / LTR AX
+         66 6A 00 (x2)            PUSH dword 0           GS, FS
+         66 68 10 34 00 00        PUSH dword 0x3410      DS
+         66 6A 00                 PUSH dword 0           ES
+         66 68 20 34 00 00        PUSH dword 0x3420      SS
+         66 68 00 01 00 00        PUSH dword 0x0100      ESP
+         66 68 02 F0 02 00        PUSH dword EFLAGS      VM | IOPL n
+         66 68 00 34 00 00        PUSH dword 0x3400      CS
+         66 6A 00                 PUSH dword 0           EIP
+         66 CF                    IRETD
+       V86 code at 3400:0000 -- real-mode addressing, or the byte lands
+       somewhere else:
+         B0 5A  A2 10 00          MOV AL,5Ah / MOV [0010],AL   -> 0x34110
+         CD 21                    INT 21h, at IP 5
+       #GP's gate (DPL 0) goes to a HLT at 0x30080. */
+    {
+        uint8_t v86[] = {
+            0xBC, 0x00, 0x80,                       /* MOV SP,8000h */
+            PM_ENTER,
+            0xB8, 0x58, 0x00, 0x0F, 0x00, 0xD8,
+            0x66, 0x6A, 0x00, 0x66, 0x6A, 0x00,
+            0x66, 0x68, 0x10, 0x34, 0x00, 0x00,
+            0x66, 0x6A, 0x00,
+            0x66, 0x68, 0x20, 0x34, 0x00, 0x00,
+            0x66, 0x68, 0x00, 0x01, 0x00, 0x00,
+            0x66, 0x68, 0x02, 0x00, 0x02, 0x00,     /* EFLAGS: IOPL in [47] */
+            0x66, 0x68, 0x00, 0x34, 0x00, 0x00,
+            0x66, 0x6A, 0x00,
+            0x66, 0xCF,
+        };
+        static const uint8_t body[] = { 0xB0, 0x5A, 0xA2, 0x10, 0x00,
+                                        0xCD, 0x21 };
+        const uint32_t fr = 0x12800u - 40u;     /* err EIP CS FL ESP SS ES DS FS GS */
+        uint32_t *f = (uint32_t *)(test_ram + fr);
+
+        memcpy(test_ram + 0x34000, body, sizeof(body));
+        test_ram[0x30080] = 0xF4;
+        pm_gate(PM_IDT + 13 * 8, 0x48, 0x80, 0x8E);     /* #GP, DPL 0 */
+        memset(test_ram + 0x35000, 0, 0x68);
+        test_ram[0x35004] = 0x00; test_ram[0x35005] = 0x28;   /* ESP0 0x12800 */
+        test_ram[0x35006] = 0x01;
+        test_ram[0x35008] = 0x78;                             /* SS0 0x78 */
+
+        /* IOPL 0: INT n is #GP(0), EIP ON the instruction. */
+        pm_desc(PM_GDT + 0x58, 0x35000, 0x0067, 0x89, 0x00);
+        test_ram[0x34110] = 0;
+        memset(f, 0, 40);
+        x86_v86_entries = 0;
+        pmode_r[168] = pm_run_int(v86, sizeof(v86));        /* 6 = HLT   */
+        pmode_r[169] = test_ram[0x34110];                   /* 0x5A      */
+        pmode_r[170] = x86_v86_entries;                     /* 1         */
+        pmode_r[171] = f[0];                                /* err 0     */
+        pmode_r[172] = f[1];                                /* EIP 5     */
+        pmode_r[173] = f[2];                                /* CS 0x3400 */
+        pmode_r[174] = (f[3] >> 17) & 1u;                   /* VM 1      */
+        pmode_r[175] = f[4] | (f[5] << 16);                 /* 0x34200100 */
+        pmode_r[176] = f[7];                                /* DS 0x3410 */
+        pmode_r[177] = cpu_state_dtcm.regs[4];              /* 0x127D8   */
+        pmode_r[178] = cpu_state_dtcm.segs[X86_CPU_SEG_DS].sel
+                     | (cpu_state_dtcm.v86 << 16)
+                     | (cpu_state_dtcm.cpl << 20);          /* 0         */
+        pmode_r[179] = cpu_state_dtcm.cr0 & 1u;             /* 1         */
+
+        /* IOPL 3: the INT goes to its gate, whose DPL 0 is #GP with the
+           IDT error code (0x21 * 8 + 2), still on the instruction. */
+        v86[47] = 0x30;                                     /* IOPL 3 */
+        pm_desc(PM_GDT + 0x58, 0x35000, 0x0067, 0x89, 0x00);
+        memset(f, 0, 40);
+        pmode_r[180] = pm_run_int(v86, sizeof(v86));        /* 6 = HLT   */
+        pmode_r[181] = f[0];                                /* 0x10A     */
+        pmode_r[182] = f[1];                                /* EIP 5     */
+    }
 }
 
 static void a20_test_run(void)
@@ -5934,7 +6222,7 @@ static void hma_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_xms_flag = 0;
-volatile uint32_t xms_r[56];
+volatile uint32_t xms_r[64];
 
 /* Reuses the pagefile buffer's 32 KB -- the arms never run at the same time,
    and test_ram has no spare region (it is 752 KB and fully spoken for). */
@@ -6132,7 +6420,7 @@ static void xms_test_run(void)
     /* The bare-metal harness's identity RAM ends below 1 MB. The XMS linear
        alias lives at 8 MB, so direct it into the same RAM-backed store used by
        the XMS callbacks for this test arm. */
-    for (uint32_t i = 0; i < 56; i++)
+    for (uint32_t i = 0; i < 64; i++)
         xms_r[i] = 0;
 
     /* ---- the store, and the guest pages the moves run against ---------- */
@@ -6287,6 +6575,28 @@ static void xms_test_run(void)
     xms_r[45] = x86_xms_detects;
     xms_r[46] = x86_xms_entry_reqs;
 
+    /* AH=10h, the upper memory block: Terminator 2's request, then one that
+       no longer fits (BL=B0h and the size that does), then AH=11h. */
+    {
+        uint32_t save[4];
+        for (int i = 0; i < 4; i++) save[i] = cpu_state_dtcm.regs[i];
+        cpu_state_dtcm.regs[0] = 0x1000; cpu_state_dtcm.regs[2] = 0x0C3C;
+        x86_xms_control();
+        xms_r[56] = cpu_state_dtcm.regs[0] & 0xFFFF;
+        xms_r[57] = cpu_state_dtcm.regs[3] & 0xFFFF;
+        xms_r[58] = cpu_state_dtcm.regs[2] & 0xFFFF;
+        cpu_state_dtcm.regs[0] = 0x1000; cpu_state_dtcm.regs[2] = 0x1000;
+        x86_xms_control();
+        xms_r[59] = cpu_state_dtcm.regs[0] & 0xFFFF;
+        xms_r[60] = cpu_state_dtcm.regs[3] & 0xFF;
+        xms_r[61] = cpu_state_dtcm.regs[2] & 0xFFFF;
+        cpu_state_dtcm.regs[0] = 0x1100; cpu_state_dtcm.regs[2] = 0xD000;
+        x86_xms_control();
+        xms_r[62] = cpu_state_dtcm.regs[0] & 0xFFFF;
+        x86_pager_own_aux(X86_UMB_FIRST_PAGE, 0);
+        for (int i = 0; i < 4; i++) cpu_state_dtcm.regs[i] = save[i];
+    }
+
     x86_xms_set_backing(NULL, NULL, NULL, NULL, 0);
     x86_xms_set_yield(NULL);
     for (uint32_t i = 0; i < PGT_PAGES; i++)
@@ -6313,7 +6623,7 @@ static void xms_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_ems_flag = 0;
-volatile uint32_t ems_r[40];
+volatile uint32_t ems_r[56];
 
 /* All three regions come out of the arena arm's 160 KB (512-672 KB): the arms
    never run at the same time and test_ram has no spare, which is the same
@@ -6349,6 +6659,7 @@ static int emsb_write(uint32_t slot, const void *src)
 #define EMS_CODE_B  0x4400u
 #define EMS_CODE_C  0x4600u
 #define EMS_CODE_D  0x4800u
+#define EMS_CODE_E  0x4A00u
 
 /* ---- phase A: detect, allocate, map, WRITE THROUGH THE WINDOW, remap ----
  * Results are words at EMS_RES + 2*n; the index in each comment is that n.
@@ -6478,6 +6789,42 @@ static const uint8_t ems_code_d[] = {
     0xF4,
 };
 
+/* Phase E: the EMS 4.0 calls that live in the EMS40 module (mods/ems40.c;
+   linked in statically here) -- allocate 2, name the handle, find it by name,
+   count handles, count windows, raw page counts, shrink it to 1, read its
+   attribute, free it. Then IOCTL 4402h on EMMXXXX0 (the DOS21 module): the
+   EMM's control channel. Words at EMS_RES+0x60.., ems_r[41..55]. */
+static const uint8_t ems_code_e[] = {
+    0xB4, 0x43, 0xBB, 0x02, 0x00, 0xCD, 0x67,   /* AH=43h BX=2              */
+    0x89, 0x16, 0x60, 0x50, 0xA3, 0x62, 0x50,   /* 41: handle, 42: AX       */
+    0x89, 0xD5,                                 /* BP = handle              */
+    0xB8, 0x01, 0x53, 0xBE, 0x40, 0x4F, 0xCD, 0x67,  /* AX=5301h DS:SI name */
+    0xA3, 0x64, 0x50,                           /* 43: AX                   */
+    0xB8, 0x01, 0x54, 0xBE, 0x40, 0x4F, 0xCD, 0x67,  /* AX=5401h: find it   */
+    0x89, 0x16, 0x66, 0x50, 0xA3, 0x68, 0x50,   /* 44: DX, 45: AX           */
+    0xB8, 0x02, 0x54, 0xCD, 0x67,               /* AX=5402h total handles   */
+    0x89, 0x1E, 0x6A, 0x50,                     /* 46: BX                   */
+    0xB8, 0x01, 0x58, 0xCD, 0x67,               /* AX=5801h mappable count  */
+    0x89, 0x0E, 0x6C, 0x50,                     /* 47: CX                   */
+    0xB8, 0x01, 0x59, 0xCD, 0x67,               /* AX=5901h raw pages       */
+    0x89, 0x1E, 0x6E, 0x50, 0x89, 0x16, 0x70, 0x50,  /* 48: BX free, 49: DX */
+    0x89, 0xEA, 0xB8, 0x00, 0x51, 0xBB, 0x01, 0x00, 0xCD, 0x67,  /* 5100h BX=1 */
+    0xA3, 0x72, 0x50, 0x89, 0x1E, 0x74, 0x50,   /* 50: AX, 51: BX           */
+    0x89, 0xEA, 0xB8, 0x00, 0x52, 0xCD, 0x67,   /* AX=5200h attribute       */
+    0xA3, 0x76, 0x50,                           /* 52: AX                   */
+    0x89, 0xEA, 0xB4, 0x45, 0xCD, 0x67,         /* AH=45h free it           */
+    0xA3, 0x78, 0x50,                           /* 53: AX                   */
+    0xB8, 0x00, 0x3D, 0xBA, 0x00, 0x4F, 0xCD, 0x21,  /* open EMMXXXX0       */
+    0x89, 0xC3,                                 /* BX = its handle          */
+    0xBF, 0x80, 0x4F, 0xC6, 0x05, 0x00,         /* DI = buffer, [DI] = 00h  */
+    0x89, 0xFA, 0xB9, 0x06, 0x00,               /* DX = DI, CX = 6          */
+    0xB8, 0x02, 0x44, 0xCD, 0x21,               /* AX=4402h read channel    */
+    0xA3, 0x7A, 0x50,                           /* 54: AX, 6 bytes          */
+    0xA1, 0x80, 0x4F, 0xA3, 0x7C, 0x50,         /* 55: the ID word          */
+    0xB4, 0x3E, 0xCD, 0x21,                     /* close it                 */
+    0xF4,
+};
+
 /* Squeeze the pool. Logical pages 2..5 only: 0 is the one under test and 1 is
    the unpinned control, and touching either would rewrite the very bytes the
    arm is about to check. */
@@ -6551,6 +6898,8 @@ static void ems_test_run(void)
     memcpy(&test_ram[EMS_CODE_B], ems_code_b, sizeof(ems_code_b));
     memcpy(&test_ram[EMS_CODE_C], ems_code_c, sizeof(ems_code_c));
     memcpy(&test_ram[EMS_CODE_D], ems_code_d, sizeof(ems_code_d));
+    memcpy(&test_ram[EMS_CODE_E], ems_code_e, sizeof(ems_code_e));
+    memcpy(&test_ram[EMS_NAME + 0x40], "TESTNAME", 8);
 
     /* ---- phase A -------------------------------------------------------- */
     kbd_test_reset_cpu(EMS_CODE_A);
@@ -6568,6 +6917,27 @@ static void ems_test_run(void)
                  && x86_page_is_pinned(X86_EMS_BACK_PAGE + 2)
                  && x86_page_is_pinned(X86_EMS_BACK_PAGE + 3));
     ems_r[27] = x86_ems_pinned_pages;
+
+    /* A 32-bit access straddling two granules of a MAPPED window. A window
+       granule is not a pager page of its own, so it has no slack -- the seam
+       has to use the backing frame's (x86_ems_frame_back). Refused, X-Wing's
+       straddles came out as 13,652 overflows and broken cutscenes. The four
+       bytes are planted, read through the window's own fold pointer after
+       the pull, and the page's original bytes put back for the verify below. */
+    {
+        uint32_t lin = (EMS_FRAME_IDX << 12) + 0xFFEu;
+        static const uint8_t pat[4] = { 0x11, 0x22, 0x33, 0x44 };
+        uint8_t keep[4];
+        x86_guest_copy_out(keep, lin, 4);
+        x86_guest_copy_in(lin, pat, 4);
+        uint32_t ov0 = x86_seam_overflow;
+        x86_seam_sync(lin);
+        const uint8_t *hp = (const uint8_t *)
+            x86_fold_ptr(lin, guest_page_table[lin >> 12]);
+        ems_r[40] = (x86_seam_overflow == ov0) && memcmp(hp, pat, 4) == 0;
+        x86_seam_flush();
+        x86_guest_copy_in(lin, keep, 4);
+    }
 
     /* ---- squeeze the pool, with window 0 still mapped -------------------- */
     {
@@ -6632,6 +7002,13 @@ static void ems_test_run(void)
     ems_r[37] = x86_ems_maps;
     kbd_test_reset_cpu(EMS_CODE_D);
     (void)kbd_test_run_to_halt();
+
+    /* ---- phase E: the EMS 4.0 module's calls ------------------------------ */
+    kbd_test_reset_cpu(EMS_CODE_E);
+    (void)kbd_test_run_to_halt();
+    for (uint32_t i = 0; i < 15; i++)
+        ems_r[41 + i] = (uint32_t)(test_ram[EMS_RES + 0x60 + i * 2]
+                                   | (test_ram[EMS_RES + 0x61 + i * 2] << 8));
 
     for (uint32_t i = 0; i < 26; i++)
         ems_r[i] = (uint32_t)(test_ram[EMS_RES + i * 2]
@@ -6974,6 +7351,172 @@ static void seam_test_run(void)
     guest_page_table[SEAM_FIRST + 1] = FOLD_INVALID;
 }
 
+/* ---- DIRECT PAGES: a flash-tier page read in place (x86_pager.c) ----------
+ *
+ * Two FILE pages whose bytes are also in memory-mapped flash. A read fault
+ * must map them INTO the flash with no frame; the interpreter must then read
+ * the flash's bytes through both kinds of read site (the inline fast path of
+ * MEM_TRAP_RF and the helper), a straddling read must come out right, and a
+ * store must bring the page into a frame with its contents intact. The
+ * negative control is the same read fault with the switch off: a frame.
+ */
+volatile uint32_t run_direct_flag = 0;
+volatile uint32_t direct_r[24] __attribute__((section(".test_bss")));
+#define DIRECT_F0_OFF (672u * 1024u)
+#define DIRECT_F1_OFF (688u * 1024u)
+static const uint8_t *direct_flash;
+
+static const uint8_t *direct_fn(uint32_t page)
+{
+    if (page - SEAM_FIRST >= 2u)
+        return NULL;
+    return direct_flash + (page - SEAM_FIRST) * 4096u;
+}
+
+/* Two other pages take both frames: A and B go to the file. */
+static void direct_evict_ab(void)
+{
+    for (uint32_t i = 2; i < 4; i++) {
+        uint32_t h = x86_pager_fault((SEAM_FIRST + i) << 12, 1);
+        x86_livemap_clear();
+        if (h)
+            *(uint8_t *)(uintptr_t)h = (uint8_t)i;
+    }
+}
+
+static void direct_run(const uint8_t *prog, uint32_t n)
+{
+    memcpy(test_ram, prog, n);
+    memset(&cpu_state_dtcm, 0, sizeof(cpu_state_dtcm));
+    cpu_state_dtcm.sp_wrap = X86_SP_WRAP_16;
+    for (int i = 0; i < 6; i++)
+        cpu_state_dtcm.segs[i].limit = 0xFFFFFFFF;
+    cpu_state_dtcm.pit_reload = 0xFFFFFFFF;
+    cpu_state_dtcm.pit_counter = 0xFFFFFFFF;
+    x86_cpu_interp_asm();
+}
+
+static void direct_test_run(void)
+{
+    const uint32_t lo = SEAM_FIRST << 12, hi = (SEAM_FIRST + 1u) << 12;
+    const uint8_t *f = (const uint8_t *)0x90000000u;
+    uint32_t on0 = x86_pg_direct_on, h;
+
+    for (uint32_t i = 0; i < 24; i++)
+        direct_r[i] = 0;
+
+    /* The "flash" is the extflash window, written with a pattern: gwemu lets
+       the harness store to it once OCTOSPI is memory-mapped (see the NOR arm).
+       Every byte is odd, so none is 0 and none is the 5Ah the arm stores. */
+    ospi_memmap_for_gwemu();
+    f += 0x200000u;
+    for (uint32_t i = 0; i < 2u * 4096u; i++)
+        ((uint8_t *)(uintptr_t)f)[i] = (uint8_t)(((i * 31u + (i >> 8) * 5u + 7u) & 0xFFu) | 1u);
+    direct_flash = f;
+    direct_r[0] = (uint32_t)(uintptr_t)f;
+
+    x86_arena_reset();
+    x86_pager_reset();
+    x86_livemap_clear();
+    x86_pager_set_backing(pgf_read, pgf_write);
+    pgf_first_slot = SEAM_FIRST;
+    x86_pager_own(SEAM_FIRST, 4);
+    x86_pager_add_frames(test_ram + DIRECT_F0_OFF, X86_PG_POOL_BYTES(1));
+    x86_pager_add_frames(test_ram + DIRECT_F1_OFF, X86_PG_POOL_BYTES(1));
+    for (uint32_t i = 0; i < 4; i++)
+        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+
+    /* The pages' truth is the flash's bytes, and it goes to the file. */
+    for (uint32_t i = 0; i < 2; i++) {
+        h = x86_pager_fault((SEAM_FIRST + i) << 12, 1);
+        x86_livemap_clear();
+        if (h)
+            memcpy((void *)(uintptr_t)h, f + i * 4096u, 4096u);
+    }
+    direct_evict_ab();
+
+    /* NEGATIVE CONTROL: switch off, a read fault takes a frame. */
+    x86_pager_set_direct(direct_fn);
+    x86_pg_direct_on = 0;
+    h = x86_pager_fault(hi + 5u, 0);
+    x86_livemap_clear();
+    direct_r[1] = (h != 0 && h < 0x90000000u);              /* 1 */
+    direct_r[2] = !x86_pager_is_direct(SEAM_FIRST + 1u);    /* 1 */
+    direct_evict_ab();
+
+    /* On: the same fault answers with the flash address and no frame. */
+    x86_pg_direct_on = 1;
+    h = x86_pager_fault(lo + 5u, 0);
+    x86_livemap_clear();
+    direct_r[3] = (h == (uint32_t)(uintptr_t)f + 5u);       /* 1 */
+    direct_r[4] = x86_pager_is_direct(SEAM_FIRST) != 0;     /* 1 */
+    direct_r[5] = (guest_page_table[SEAM_FIRST] + lo == (uint32_t)(uintptr_t)f);
+
+    /*
+     *   mov ax,0C000h           B8 00 C0
+     *   mov ds,ax               8E D8
+     *   mov bl,[0005h]          8A 1E 05 00     <- fast site, byte
+     *   mov cx,[0010h]          8B 0E 10 00     <- fast site, word
+     *   movzx dx,byte [0020h]   0F B6 16 20 00  <- fast site
+     *   mov ax,[0030h]          A1 30 00        <- helper site
+     *   hlt                     F4
+     */
+    static const uint8_t p1[] = {
+        0xB8, 0x00, 0xC0,  0x8E, 0xD8,
+        0x8A, 0x1E, 0x05, 0x00,
+        0x8B, 0x0E, 0x10, 0x00,
+        0x0F, 0xB6, 0x16, 0x20, 0x00,
+        0xA1, 0x30, 0x00,
+        0xF4,
+    };
+    direct_run(p1, sizeof(p1));
+    direct_r[6]  = cpu_state_dtcm.exit_reason;                              /* 6 */
+    direct_r[7]  = ((cpu_state_dtcm.regs[3] & 0xFFu) == f[5]);
+    direct_r[8]  = ((cpu_state_dtcm.regs[1] & 0xFFFFu) == (f[0x10] | (f[0x11] << 8)));
+    direct_r[9]  = ((cpu_state_dtcm.regs[2] & 0xFFFFu) == f[0x20]);
+    direct_r[10] = ((cpu_state_dtcm.regs[0] & 0xFFFFu) == (f[0x30] | (f[0x31] << 8)));
+    direct_r[11] = x86_pager_is_direct(SEAM_FIRST) != 0;    /* still in place */
+
+    /*
+     *   mov ax,0C000h           B8 00 C0
+     *   mov ds,ax               8E D8
+     *   mov si,[0FFFh]          8B 36 FF 0F     <- straddles A|B, both in flash
+     *   mov byte [0040h],5Ah    C6 06 40 00 5A  <- a store: into a frame
+     *   hlt                     F4
+     */
+    static const uint8_t p2[] = {
+        0xB8, 0x00, 0xC0,  0x8E, 0xD8,
+        0x8B, 0x36, 0xFF, 0x0F,
+        0xC6, 0x06, 0x40, 0x00, 0x5A,
+        0xF4,
+    };
+    direct_run(p2, sizeof(p2));
+    direct_r[12] = cpu_state_dtcm.exit_reason;                              /* 6 */
+    direct_r[13] = ((cpu_state_dtcm.regs[6] & 0xFFFFu) == (f[0xFFF] | (f[0x1000] << 8)));
+    direct_r[14] = !x86_pager_is_direct(SEAM_FIRST);        /* promoted */
+    direct_r[15] = (seam_peek(lo + 0x40u) == 0x5Au);
+    direct_r[16] = (seam_peek(lo + 0x41u) == f[0x41]);      /* the rest came along */
+    direct_r[17] = (seam_peek(lo + 0xFFFu) == f[0xFFF]);
+
+    /* drop_all: a page in place is simply unmapped, and faults again. */
+    direct_evict_ab();
+    h = x86_pager_fault(hi + 7u, 0);
+    x86_livemap_clear();
+    direct_r[18] = x86_pager_is_direct(SEAM_FIRST + 1u) != 0;
+    x86_pager_direct_drop_all();
+    direct_r[19] = !x86_pager_is_direct(SEAM_FIRST + 1u)
+                   && guest_page_table[SEAM_FIRST + 1u] == FOLD_INVALID;
+    direct_r[20] = (seam_peek(hi + 7u) == f[0x1007]);       /* host access: a frame */
+    direct_r[21] = !x86_pager_is_direct(SEAM_FIRST + 1u);
+
+    x86_pg_direct_on = on0;
+    x86_pager_set_direct(NULL);
+    x86_pager_set_backing(NULL, NULL);
+    x86_pager_reset();
+    for (uint32_t i = 0; i < 4; i++)
+        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+}
+
 /* ---- the CODE-STREAM seam -------------------------------------------------
  *
  * The arm above straddles the boundary with an OPERAND. This one straddles it
@@ -7015,6 +7558,19 @@ static void seam_test_run(void)
  * back cannot itself straddle. Run tests/test_seam.py --code-negative for the
  * build that threads without proving, in which every one of these must fail.
  */
+static void code_seam_emit(uint32_t lin, const uint8_t *b, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        seam_poke(lin + i, b[i]);
+}
+
+static void code_seam_payload(uint32_t lin, uint16_t v)
+{
+    const uint8_t p[11] = { 0xB8, (uint8_t)v, (uint8_t)(v >> 8), 0, 0,
+                            0xA3, 0x40, 0, 0, 0, 0xF4 };
+    code_seam_emit(lin, p, 11);
+}
+
 static void code_seam_poke_prog(void)
 {
     uint32_t lo = SEAM_FIRST << 12;
@@ -7054,6 +7610,52 @@ static void code_seam_poke_prog(void)
         seam_poke(lo + 0x1003, 0x00);
         seam_poke(lo + 0x1004, 0xF4);
         break;
+    /* ---- JUMPS, in a 32-bit code segment (2026-12-05). R10 is a host pointer
+       and a jump that stays in the granule does not fold (JUMP_NEAR/JUMP_LIN,
+       cpu_exec.S). The window is "target at granule offset <= 0xFF0": one byte
+       further and the instruction at the target may not fit, so the dispatch
+       must fold and stage it. Each payload is mov eax,imm32 / mov [40h],eax /
+       hlt, eleven bytes. */
+    case 4:                                  /* to 0xFF0: last in-window start */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6E}, 2);
+        code_seam_payload(lo + 0x0FF0, 0x4444);
+        break;
+    case 5:                                  /* to 0xFF1: must fold and stage */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6F}, 2);
+        code_seam_payload(lo + 0x0FF1, 0x5555);
+        break;
+    case 6:                                  /* forward, out of the granule */
+        code_seam_emit(lo + 0x0FE0, (const uint8_t[]){0xEB, 0x22}, 2);
+        code_seam_payload(lo + 0x1004, 0x6666);
+        break;
+    case 7:                                  /* backward to offset 0 */
+        code_seam_emit(lo + 0x0200, (const uint8_t[]){0xE9, 0xFB, 0xFD, 0xFF, 0xFF}, 5);
+        code_seam_payload(lo + 0x0000, 0x7777);
+        break;
+    case 8:                                  /* backward, out of the HIGH granule */
+        code_seam_emit(lo + 0x1010, (const uint8_t[]){0xE9, 0xEB, 0xFD, 0xFF, 0xFF}, 5);
+        code_seam_payload(lo + 0x0E00, 0x8888);
+        break;
+    case 9:                                  /* call rel32 / ret, in the granule */
+        code_seam_emit(lo + 0x0D00, (const uint8_t[]){0xE8, 0x3B, 0, 0, 0,
+                                                      0xA3, 0x40, 0, 0, 0, 0xF4}, 11);
+        code_seam_emit(lo + 0x0D40, (const uint8_t[]){0xB8, 0x99, 0x99, 0, 0, 0xC3}, 6);
+        break;
+    /* ---- the same window in a 16-BIT code segment (JUMP_NEAR's other body).
+       Payload: mov ax,imm16 / mov [40h],ax / hlt, seven bytes. */
+    case 10:                                 /* to 0xFF0 */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6E}, 2);
+        code_seam_emit(lo + 0x0FF0, (const uint8_t[]){0xB8, 0xAA, 0xAA, 0xA3, 0x40, 0, 0xF4}, 7);
+        break;
+    case 11:                                 /* to 0xFF1: must fold and stage */
+        code_seam_emit(lo + 0x0F80, (const uint8_t[]){0xEB, 0x6F}, 2);
+        code_seam_emit(lo + 0x0FF1, (const uint8_t[]){0xB8, 0xBB, 0xBB, 0xA3, 0x40, 0, 0xF4}, 7);
+        break;
+    case 12:                                 /* jnz backward, taken, in the granule */
+        code_seam_emit(lo + 0x0300, (const uint8_t[]){0xB8, 0xCC, 0xCC, 0xEB, 0x10}, 5);
+        code_seam_emit(lo + 0x0315, (const uint8_t[]){0x85, 0xC0, 0x75, 0xEC}, 4);   /* test ax,ax / jnz 0305h */
+        code_seam_emit(lo + 0x0305, (const uint8_t[]){0xA3, 0x40, 0, 0xF4}, 4);
+        break;
     default:                                 /* opcode is the last byte */
         seam_poke(lo + 0x0FFF, 0x89);        /* mov [disp16],ax        */
         seam_poke(lo + 0x1000, 0x06);        /* ModRM    -- NEIGHBOUR  */
@@ -7066,9 +7668,13 @@ static void code_seam_poke_prog(void)
 
 static void code_seam_test_run(void)
 {
-    static const uint16_t start_ip[4] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE };
-    static const uint16_t expect[4]   = { 0x5678, 0x1234, 0xABCD, 0x5678 };
-    uint32_t c = code_seam_case < 4 ? code_seam_case : 2;
+    static const uint16_t start_ip[13] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE,
+                                           0x0F80, 0x0F80, 0x0FE0, 0x0200, 0x1010, 0x0D00,
+                                           0x0F80, 0x0F80, 0x0300 };
+    static const uint16_t expect[13]   = { 0x5678, 0x1234, 0xABCD, 0x5678,
+                                           0x4444, 0x5555, 0x6666, 0x7777, 0x8888, 0x9999,
+                                           0xAAAA, 0xBBBB, 0xCCCC };
+    uint32_t c = code_seam_case < 13 ? code_seam_case : 2;
 
     for (uint32_t i = 0; i < 16; i++)
         code_seam_r[i] = 0;
@@ -7108,6 +7714,10 @@ static void code_seam_test_run(void)
         cpu_state_dtcm.segs[i].base  = (uint32_t)SEAM_SEG << 4;
     }
     cpu_state_dtcm.regs[0] = 0xABCD;   /* EAX -- case 2's stored value */
+    if (c >= 4 && c <= 9) {            /* the jump cases: a 32-bit code segment */
+        cpu_state_dtcm.segs[X86_CPU_SEG_CS].flags |= 0x40;      /* D */
+        cpu_state_dtcm.regs[4] = 0x0800;                        /* ESP, case 9 */
+    }
     cpu_state_dtcm.eip = start_ip[c];
     cpu_state_dtcm.pit_reload  = 0xFFFFFFFF;
     cpu_state_dtcm.pit_counter = 0xFFFFFFFF;
@@ -7159,15 +7769,252 @@ static void dosfile_test_run(void)
     memcpy(&test_ram[DOSF_STR + 0x20], "*.INI", 6);
     memcpy(&test_ram[DOSF_STR + 0x30], "A:TEST.INI", 11);
     memcpy(&test_ram[DOSF_STR + 0x40], "test.ini", 9);
+    memcpy(&test_ram[DOSF_STR + 0x50], "NUL", 4);
+    memcpy(&test_ram[DOSF_STR + 0x60], "COMSPR.INI", 11);
+    memcpy(&test_ram[DOSF_STR + 0x71], "????????INI", 11);  /* FCB, drive 0 */
+    memcpy(&test_ram[DOSF_STR + 0x91], "NOPE    INI", 11);
     memcpy(&test_ram[DOSF_CODE], dosfile_guest_code,
            sizeof(dosfile_guest_code));
 
     kbd_test_reset_cpu(DOSF_CODE);
     dosfile_r[37] = kbd_test_run_to_halt();
 
-    for (int i = 0; i < 31; i++)
+    for (int i = 0; i < 35; i++)
         dosfile_r[i] = (uint16_t)(test_ram[DOSF_RES + i * 2] |
                                   (test_ram[DOSF_RES + i * 2 + 1] << 8));
+    for (int i = 38; i < 40; i++)               /* 36/37: mount, exit reason */
+        dosfile_r[i] = (uint16_t)(test_ram[DOSF_RES + i * 2] |
+                                  (test_ram[DOSF_RES + i * 2 + 1] << 8));
+}
+
+/* --------------------------------------------------------------------------
+ * DOS FCB file I/O (AH=0Fh/10h/13h-16h/21h/23h/27h), from guest code, on the
+ * same host-built floppy as the handle arm (run_dosfile_flag == 2).
+ *
+ * Stunt Driver (1990) reads its data through FCBs; with every one of these
+ * answered "invalid function" it never left its first screen. The results are
+ * AL (and CX / the random record where the call moves them) at DOSB_RES, the
+ * DTA copies at 0x5000+; tests/test_dos.py fcb_test() holds the expectations.
+ */
+#define DOSB_RES    0x4100u
+#define DOSB_FCB1   0x4200u     /* TEST.INI, the reader                    */
+#define DOSB_FCB2   0x4240u     /* TEST.INI, size only (record size 1)     */
+#define DOSB_FCB3   0x4280u     /* NOPE.INI, not on the disk               */
+#define DOSB_FCB4   0x42C0u     /* NEW.DAT, created, written, deleted      */
+
+#define B_LO(a) (uint8_t)(a), (uint8_t)((a) >> 8)
+#define B_CALL(ah, fcb) 0xB4, (ah), 0xBA, B_LO(fcb), 0xCD, 0x21
+#define B_AL(res)       0xA2, B_LO(res)                      /* mov [res],al */
+#define B_W(addr, v)    0xC7, 0x06, B_LO(addr), B_LO(v)      /* mov word     */
+#define B_COPY(src, dst, n) 0xBE, B_LO(src), 0xBF, B_LO(dst), \
+                            0xB9, B_LO(n), 0xFC, 0xF3, 0xA4  /* rep movsb    */
+
+static const uint8_t dosfcb_guest_code[] = {
+    0xB4, 0x1A, 0xBA, B_LO(0x4800), 0xCD, 0x21,              /* DTA 0x4800  */
+    B_CALL(0x0F, DOSB_FCB1), B_AL(DOSB_RES + 0x00),          /* open        */
+    B_CALL(0x14, DOSB_FCB1), B_AL(DOSB_RES + 0x02),          /* seq read r0 */
+    B_COPY(0x4800, 0x5000, 128),
+    B_W(DOSB_FCB1 + 0x21, 5), B_W(DOSB_FCB1 + 0x23, 0),      /* random = 5  */
+    B_CALL(0x21, DOSB_FCB1), B_AL(DOSB_RES + 0x04),          /* partial     */
+    B_COPY(0x4800, 0x5100, 128),
+    B_W(DOSB_FCB1 + 0x21, 1),                                /* random = 1  */
+    0xB9, B_LO(2),                                           /* CX = 2      */
+    B_CALL(0x27, DOSB_FCB1), B_AL(DOSB_RES + 0x06),          /* block read  */
+    0x89, 0x0E, B_LO(DOSB_RES + 0x08),                       /* CX          */
+    0xA1, B_LO(DOSB_FCB1 + 0x21), 0xA3, B_LO(DOSB_RES + 0x0A),
+    B_COPY(0x4800, 0x5200, 256),
+    B_W(DOSB_FCB2 + 0x0E, 1),                                /* recsize 1   */
+    B_CALL(0x23, DOSB_FCB2), B_AL(DOSB_RES + 0x0C),          /* file size   */
+    0xA1, B_LO(DOSB_FCB2 + 0x21), 0xA3, B_LO(DOSB_RES + 0x0E),
+    0xA1, B_LO(DOSB_FCB2 + 0x23), 0xA3, B_LO(DOSB_RES + 0x10),
+    B_CALL(0x10, DOSB_FCB1), B_AL(DOSB_RES + 0x12),          /* close       */
+    B_CALL(0x0F, DOSB_FCB3), B_AL(DOSB_RES + 0x14),          /* missing     */
+    0xB4, 0x1A, 0xBA, B_LO(0x5200), 0xCD, 0x21,              /* DTA = rec 1 */
+    B_CALL(0x16, DOSB_FCB4), B_AL(DOSB_RES + 0x16),          /* create      */
+    B_CALL(0x15, DOSB_FCB4), B_AL(DOSB_RES + 0x18),          /* seq write   */
+    B_CALL(0x10, DOSB_FCB4),
+    B_W(DOSB_FCB4 + 0x0E, 1),
+    B_CALL(0x23, DOSB_FCB4),
+    0xA1, B_LO(DOSB_FCB4 + 0x21), 0xA3, B_LO(DOSB_RES + 0x1A), /* its size  */
+    0xB4, 0x1A, 0xBA, B_LO(0x4A00), 0xCD, 0x21,              /* DTA 0x4A00  */
+    B_CALL(0x0F, DOSB_FCB4),
+    0xC6, 0x06, B_LO(DOSB_FCB4 + 0x20), 0x00,                /* record 0    */
+    B_CALL(0x14, DOSB_FCB4), B_AL(DOSB_RES + 0x1C),          /* read back   */
+    B_CALL(0x10, DOSB_FCB4),
+    B_CALL(0x13, DOSB_FCB4), B_AL(DOSB_RES + 0x1E),          /* delete      */
+    B_CALL(0x0F, DOSB_FCB4), B_AL(DOSB_RES + 0x20),          /* gone        */
+    0xF4,                                                    /* HLT         */
+};
+
+/* The FCB arm WRITES (create, write, delete), and the plain memory backing is
+   read-only, so the same image is served through the reader/writer pair. */
+static int dosfcb_rd(void *ctx, void *dst, uint32_t off, uint32_t n)
+{
+    (void)ctx;
+    memcpy(dst, &dosfile_img[off], n);
+    return 0;
+}
+
+static int dosfcb_wr(void *ctx, const void *src, uint32_t off, uint32_t n)
+{
+    (void)ctx;
+    memcpy(&dosfile_img[off], src, n);
+    return 0;
+}
+
+static void dosfcb_plant(uint32_t at, const char *name11)
+{
+    memset(&test_ram[at], 0, 37);
+    memcpy(&test_ram[at + 1], name11, 11);
+}
+
+static void dosfcb_test_run(void)
+{
+    static const uint8_t hle_vectors[] = {
+        0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21,
+    };
+
+    for (int i = 0; i < 40; i++)
+        dosfile_r[i] = 0;
+    memset(&test_ram[DOSB_RES], 0, 64);
+    memset(&test_ram[0x4800], 0, 0x600);
+    memset(&test_ram[0x5000], 0, 0x300);
+
+    x86_video_init(cga_test_vram, cga_test_palette);
+    x86_video_set_aperture(vga_test_aperture, vga_test_pal);
+    x86_bios_init();
+    x86_hle_install(hle_vectors, sizeof(hle_vectors));
+
+    x86_disk_set_reader(dosfcb_rd, dosfile_img, DOSFILE_IMG_BYTES);
+    x86_disk_set_writer(dosfcb_wr);
+    dosfile_r[36] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+
+    dosfcb_plant(DOSB_FCB1, "TEST    INI");
+    dosfcb_plant(DOSB_FCB2, "TEST    INI");
+    dosfcb_plant(DOSB_FCB3, "NOPE    INI");
+    dosfcb_plant(DOSB_FCB4, "NEW     DAT");
+    memcpy(&test_ram[DOSF_CODE], dosfcb_guest_code, sizeof(dosfcb_guest_code));
+
+    kbd_test_reset_cpu(DOSF_CODE);
+    dosfile_r[37] = kbd_test_run_to_halt();
+    x86_disk_set_writer(NULL);
+
+    for (int i = 0; i < 17; i++)
+        dosfile_r[i] = (uint16_t)(test_ram[DOSB_RES + i * 2] |
+                                  (test_ram[DOSB_RES + i * 2 + 1] << 8));
+    /* What open left in the FCB: record size and file size. */
+    dosfile_r[20] = (uint16_t)(test_ram[DOSB_FCB1 + 0x0E] |
+                               (test_ram[DOSB_FCB1 + 0x0F] << 8));
+    dosfile_r[21] = (uint32_t)(test_ram[DOSB_FCB1 + 0x10] |
+                               (test_ram[DOSB_FCB1 + 0x11] << 8) |
+                               (test_ram[DOSB_FCB1 + 0x12] << 16) |
+                               ((uint32_t)test_ram[DOSB_FCB1 + 0x13] << 24));
+}
+
+/*
+ * CD-ROM self-test (tests/test_cd.py): drive D: and MSCDEX from GUEST code.
+ *
+ * The host writes three things before arming the flag: an ISO 9660 image (or
+ * its raw 2,352-byte form) into cdtest_img, a FAT12 floppy into dosfile_img
+ * (so the hard-disk path is live underneath and a C: request can be told
+ * apart from a D: one), and an assembled guest program at CDT_CODE. The
+ * program writes its results into guest memory; the host reads them there.
+ */
+/* The image lives in guest RAM the program never touches (0x80000 up): the
+   harness's own RAM_EMU has no 64 KB to spare. */
+#define CDT_IMG_OFF   0x80000u
+#define CDT_IMG_BYTES (64u * 1024u)
+volatile uint32_t cdtest_img_len;
+volatile uint32_t run_cdtest_flag = 0;
+volatile uint32_t cdtest_r[4];
+/* Nonzero: the floppy takes writes (the FCB arm's RAM writer), for guests that
+   create files -- tests/test_dosbox_p1.py. test_cd leaves it 0. */
+volatile uint32_t cdtest_writable;
+#define CDT_CODE 0x3000u
+
+static int cdtest_read(uint32_t off, void *dst, uint32_t n)
+{
+    if (off > cdtest_img_len || n > cdtest_img_len - off || cdtest_img_len > CDT_IMG_BYTES)
+        return -1;
+    memcpy(dst, test_ram + CDT_IMG_OFF + off, n);
+    return 0;
+}
+
+static void cdtest_run(void)
+{
+    static const uint8_t hle_vectors[] = {
+        0x08, 0x09, 0x10, 0x15, 0x16, 0x1A, 0x20, 0x21, 0x2F, 0x33,
+    };
+    /* The driver is on for this arm (test_dosbox_p1's mouse calls); nothing
+       moves it, so no event is ever raised. */
+    x86_mouse_enabled = 1;
+    x86_mouse_reset_state();
+    x86_video_init(cga_test_vram, cga_test_palette);
+    x86_video_set_aperture(vga_test_aperture, vga_test_pal);
+    x86_bios_init();
+    x86_hle_install(hle_vectors, sizeof(hle_vectors));
+    x86_bios_rom_install();
+    if (cdtest_writable) {
+        x86_disk_set_reader(dosfcb_rd, dosfile_img, DOSFILE_IMG_BYTES);
+        x86_disk_set_writer(dosfcb_wr);
+    } else {
+        x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
+    }
+    cdtest_r[0] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+    cdtest_r[1] = (uint32_t)x86_cd_mount(cdtest_read, 3);
+    kbd_test_reset_cpu(CDT_CODE);
+    cdtest_r[2] = kbd_test_run_to_halt();
+    cdtest_r[3] = x86_cd_reads;
+    x86_cd_unmount();
+    x86_disk_set_writer(NULL);
+    x86_mouse_enabled = 0;
+}
+
+/* --------------------------------------------------------------------------
+ * THE MODULE LOADER (x86_mod.c), run_modtest_flag == 1. The host writes a
+ * module FILE (header + image) into modtest_img; the reader serves it as
+ * TESTMOD, the slot is a buffer here, and the guest code at CDT_CODE makes the
+ * call the table routes to it (INT 21h AH=EEh) -- twice, so a second load
+ * would show. tests/test_mod.py builds good and bad files and reads modtest_r.
+ */
+#define MODT_IMG_BYTES 9000u
+uint8_t modtest_img[MODT_IMG_BYTES] __attribute__((aligned(8)));
+volatile uint32_t modtest_img_len;
+volatile uint32_t run_modtest_flag = 0;
+volatile uint32_t modtest_r[8];
+static uint8_t modtest_slot[X86_MOD_SLOT_BYTES] __attribute__((aligned(8)));
+
+static int modtest_read(const char *name, void *dst, uint32_t off, uint32_t n)
+{
+    if (strcmp(name, "TESTMOD") != 0 || modtest_img_len > MODT_IMG_BYTES
+        || off > modtest_img_len || n > modtest_img_len - off)
+        return -1;
+    memcpy(dst, modtest_img + off, n);
+    return 0;
+}
+
+static void modtest_run(void)
+{
+    static const uint8_t hle_vectors[] = {
+        0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21,
+    };
+    x86_video_init(cga_test_vram, cga_test_palette);
+    x86_video_set_aperture(vga_test_aperture, vga_test_pal);
+    x86_bios_init();
+    x86_hle_install(hle_vectors, sizeof(hle_vectors));
+    memset(modtest_slot, 0, sizeof(modtest_slot));
+    x86_mod_reset();
+    x86_mod_set_reader(modtest_read);
+    x86_mod_set_slot(modtest_slot, sizeof(modtest_slot), 0);
+    x86_mod_loads = x86_mod_calls = 0;
+    kbd_test_reset_cpu(CDT_CODE);
+    modtest_r[0] = kbd_test_run_to_halt();
+    modtest_r[1] = x86_mod_loads;
+    modtest_r[2] = x86_mod_calls;
+    modtest_r[3] = x86_mod_refused;
+    modtest_r[4] = (uint32_t)(uintptr_t)modtest_slot;
+    modtest_r[5] = x86_mod_build_id;
+    modtest_r[6] = (uint32_t)x86_mod_resident;
 }
 
 /*
@@ -7402,6 +8249,7 @@ void Reset_Handler(void) {
         // does not perform -- doing it unconditionally at reset bus-faults on
         // silicon while passing under gwemu, which models extflash as plain RAM.
         if (load_guest_flag) {
+            ospi_memmap_for_gwemu();
             vdisk_init((void*)0x90000000, 1474560);
 
             FATFS fs;
@@ -7552,6 +8400,11 @@ void Reset_Handler(void) {
             run_seam_flag = 0;
         }
 
+        if (run_direct_flag == 1) {
+            direct_test_run();
+            run_direct_flag = 0;
+        }
+
         if (run_code_seam_flag == 1) {
             code_seam_test_run();
             run_code_seam_flag = 0;
@@ -7638,6 +8491,20 @@ void Reset_Handler(void) {
                 dos_r[22] = y;
                 dos_r[23] = (y != z) ? 1 : 0;
                 dos_r[24] = dos_test_walk();
+                /* Shrinking a block to ZERO paragraphs puts the new free
+                   header on the block's own first paragraph. DOS writes 5
+                   bytes there (type, owner, size) and nothing else; we cleared
+                   all 16, and on a PSP that wiped PSP:000Ah -- Alone in the
+                   Dark's sound driver then went resident to 0000:0000. */
+                {
+                    uint8_t *q = &test_ram[(uint32_t)y << 4];
+                    memset(q + 5, 0xA5, 11);
+                    (void)dos_test_resize(y, 0, &l);
+                    unsigned kept = 0;
+                    for (int i = 5; i < 16; i++)
+                        kept += (q[i] == 0xA5);
+                    dos_r[25] = kept;                  /* must be 11 */
+                }
                 break;
             }
             case 7: {
@@ -7732,6 +8599,20 @@ void Reset_Handler(void) {
             dosfile_test_run();
             run_dosfile_flag = 0;
         }
+        if (run_dosfile_flag == 2) {
+            dosfcb_test_run();
+            run_dosfile_flag = 0;
+        }
+
+        if (run_cdtest_flag == 1) {
+            cdtest_run();
+            run_cdtest_flag = 0;
+        }
+
+        if (run_modtest_flag == 1) {
+            modtest_run();
+            run_modtest_flag = 0;
+        }
 
         if (run_dossys_flag == 1) {
             dossys_test_run();
@@ -7795,6 +8676,10 @@ void Reset_Handler(void) {
         if (run_modeypage_flag == 1) {
             modeypage_test_run();
             run_modeypage_flag = 0;
+        }
+        if (run_flatrmw_flag == 1) {
+            flatrmw_test_run();
+            run_flatrmw_flag = 0;
         }
         if (run_planar_flag == 3) {
             planar_test_unmap();

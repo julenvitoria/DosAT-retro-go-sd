@@ -426,6 +426,36 @@ def main(args):
             ("  ... and every slot is free",         g[23], 1),
         ]
 
+        # DIRECT PAGES: flash-tier pages read in place (x86_pager.c).
+        d = run_arm(b, syms, "run_direct_flag", "direct_r", 24)
+        if d is None:
+            print("FAIL: target never ran the direct-page test")
+            return False
+        print(f"  direct pages: flash pair at 0x{d[0]:08x}")
+        checks += [
+            ("direct off: a read fault takes a frame",        d[1], 1),
+            ("  ... and the page is not in place",            d[2], 1),
+            ("direct on: the fault answers with the flash",   d[3], 1),
+            ("  ... the page is marked in place",             d[4], 1),
+            ("  ... and its fold entry points into the flash", d[5], 1),
+            ("guest reads in place run to HLT",               d[6], HALT),
+            ("  byte through the fast site",                  d[7], 1),
+            ("  word through the fast site",                  d[8], 1),
+            ("  MOVZX through the fast site",                 d[9], 1),
+            ("  word through the helper site",                d[10], 1),
+            ("  ... and the page is still in place",          d[11], 1),
+            ("straddle + store run to HLT",                   d[12], HALT),
+            ("  a read across two pages in place is right",   d[13], 1),
+            ("  the store brought the page into a frame",     d[14], 1),
+            ("  ... and landed",                              d[15], 1),
+            ("  ... with the page's other bytes intact",      d[16], 1),
+            ("  ... to its last byte",                        d[17], 1),
+            ("a page maps in place again after eviction",     d[18], 1),
+            ("drop_all unmaps it",                            d[19], 1),
+            ("  ... and a host access reads it from the file", d[20], 1),
+            ("  ... into a frame",                            d[21], 1),
+        ]
+
         bad = 0
         for name, got, want in checks:
             ok = got == want

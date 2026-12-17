@@ -348,3 +348,82 @@ all four write modes, set/reset, the ALU and partial bit masks through the same
 64,000 pixels: both stay **64000/64000 exact**, and
 `scripts/run_planar_controls.py` still catches all 6 negative controls. A fast
 path claiming a combination it should not have shows up as wrong pixels.
+
+## 10. One buffer, a slow Mode Y title: paint when it flipped (2026-12-03)
+
+`vsync_lock = 2` (and 3) runs the panel on ONE buffer and makes the frame
+loop paint the Mode Y page on every iteration (`frame_owes_paint()` returns 1
+under `x86_vga_lock_early`), each paint preceded by a wait for the panel's
+vblank when the slice was short (`frame_vsync()`). Doom in play iterates ~35
+times a second; its picture changes on its own page flips, about twice a
+second. The zones build, Doom in play on the console, 3 x 30 s: guest 35%,
+card 34-39%, **SWAP 11-13%**, residual 10%, audio 3-4%, video 1.3% -- an
+eighth of the wall waiting for a panel that had nothing new to show.
+
+`slow_paint_skip()` (`src/main.c`): with one buffer, `x86_vga_lock_early` and
+a Mode Y title armed, an iteration with no new flip (`x86_vga_modey_flips`
+unchanged), no palette staged and the on-screen keyboard closed owes neither
+the paint nor the wait -- except every `X86_SLOW_PAINT_EVERY`-th (4), which
+keeps a title that draws onto its shown page without flipping from freezing.
+`x86_slow_paint_skips` counts them.
+
+| console, in play, 3 x 46 s walking | before | after |
+|---|---|---|
+| Doom (`vsync_lock = 2`), 153 frames | 1.17-1.20 M insns/s | 1.28-1.42 M |
+| Pinball Fantasies (`vsync_lock = 3`), on the table | 70.0 fps, 1.60 M | 70.0 fps, 1.60 M, 0 skips |
+
+Pinball Fantasies flips every frame, so the rule never fires there -- which is
+the point: a title that presents every frame keeps its wait. Dark Forces:
+0 blank samples of 150 with `probe.py --panel`.
+Dark Forces' SPEED is not graded yet: the run after it was DARKF (1.09-1.16 M
+insns/s, ~210 evictions/s) and every earlier one DARKCD (~100/s), a different
+install that pages half as much.
+
+Room: `ss_init()` moved from RAM_UC to the ONCE section (it runs once, from
+`app_init_once()`), which pays for this in RAM_UC exactly.
+
+**The two "card share" numbers agree.** `io_block_us` and the zones' DISK
+zone read 34.4/34.4%, 38.4/38.4%, 39.3/39.3% over the same windows. The 27%
+against 44-50% quoted the day before came from different runs and routes:
+Doom's card share moves between ~26% and ~40% with where the player walks.
+
+## 11. The guest runs until the vblank instead of the core sleeping to it (2026-12-04)
+
+After §10 a flip still cost a wait: the paint is tear-free only from the
+vblank, and `frame_vsync()` slept in the firmware's `lcd_wait_for_vblank()`
+(a WFI loop) for whatever was left of the panel period. **Console, Doom E1M1
+walking, 400 PC samples: 13% of them in that WFI** (found by PC sampling with
+`probe.py --samples 400 --reg lr`; the firmware address was identified by its
+caller and by disassembling the 256 bytes around it, read off the device).
+
+A flipped Mode Y page is whole and stays whole while the title draws the next
+one elsewhere, so its paint can wait a slice. Now, at Max speed with
+`vsync_lock = 2` and one buffer: when a paint is owed and the vblank is 4 ms or
+more away (LTDC `CPSR.CYPOS` against the line at which the firmware's wait last
+returned), the paint is put off, the NEXT slice is cut to end about 1 ms short
+of the vblank at the rate the last slice made (`paint_defer_ms`, where the
+slice is set), and only that last millisecond is slept. The regulator ignores a
+slice cut this way. Also, the every-4th repaint of §10 now starts only after 16
+iterations with no flip (`X86_SLOW_PAINT_QUIET`): a title that flips owes
+nothing between flips.
+
+**Console, same level, three 46 s walks each:** 1.82-1.99 M -> 2.09-2.21 M
+insns/s. Not with a fixed `cycles` (exact slices are owed) and not with a lock
+(1, 3: the slice already ends where the lock wants). `x86_paint_defers` counts
+them. **NOT yet judged by eye for tearing** -- the captures read the buffer,
+not the panel. Costs one pager frame (RAM_EMU +~300 B with the flash tier's
+blob replacement of the same day crossed a frame step).
+
+### The slow-paint skip is NOT for a locked title (2026-12-04)
+
+`slow_paint_skip()` (paint only on a flip, else every 4th iteration) keyed on
+"one buffer, Mode Y", and `vsync_lock = 3` lends fb2 too. Pinball Fantasies
+scrolls by display start and draws its ball on the shown page: with the view
+still, three refreshes in four went unpainted, and a skipped iteration does not
+wait for the vblank either -- so the lock ran free. Tier 3, Partyland with the
+ball in play, owner's cfg (`cycles = 1600`, 70 Hz, lock 3): 90-92 "fps" and
+2.05-2.10 M insns/s against the 70 and 1.6 M the cfg asks for. That was the
+unexplained "2.1 M with cycles = 1600" of the morning, and it shipped in v0.0.9.
+The quiet run of sixteen (deferred-paint commit) made it visible to the owner.
+With `if (x86_vsync_lock) return 0;`: 70 fps, 1.58 M, 0 skips in 2,399 frames.
+**Any paint-saving scheme must name the lock states it applies to.**
