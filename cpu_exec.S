@@ -882,7 +882,8 @@ x86_cpu_interp_asm:
        ~1500 between identical builds (the wall-clock tick steers the slice), so
        every count-based bisection of a rare event is unsound. This one is not.
        cpu_state.regs are written back as the interpreter goes, so REG_ESP is
-       live here; cpu_state.eip is NOT, which is why R10 is used for the EIP. */
+       live here; cpu_state.eip is NOT. Every EIP here is LINEAR, through
+       EIP_GET: R10 is a host pointer. */
 #ifndef X86_TRACE_ODDREG
 #define X86_TRACE_ODDREG REG_ESP
 #endif
@@ -914,7 +915,8 @@ x86_cpu_interp_asm:
        asked. Mask + value, so a single byte of a register can be selected. */
     MOVW R1, #(X86_TRACE_EIPREG & 0xFFFF)
     MOVT R1, #(X86_TRACE_EIPREG >> 16)
-    CMP R10, R1
+    EIP_GET R2
+    CMP R2, R1
     BNE.W 2f
     LDR.W R1, [R8, #X86_TRACE_ODDREG]
     MOVW R2, #(X86_TRACE_REGMASK & 0xFFFF)
@@ -957,7 +959,8 @@ x86_cpu_interp_asm:
        the transfer that got it there (Pinball Fantasies, 2026-11-23). */
     MOVW R2, #(X86_TRACE_EIPLO & 0xFFFF)
     MOVT R2, #(X86_TRACE_EIPLO >> 16)
-    SUBS.W R1, R10, R2
+    EIP_GET R1
+    SUBS.W R1, R1, R2
     MOVW R2, #((X86_TRACE_EIPHI - X86_TRACE_EIPLO) & 0xFFFF)
     MOVT R2, #((X86_TRACE_EIPHI - X86_TRACE_EIPLO) >> 16)
     CMP R1, R2
@@ -968,7 +971,7 @@ x86_cpu_interp_asm:
        it is the IVT and the BDA being run as code -- and it fires EARLIER in a
        derailment than any register predicate, which is what makes it the one to
        reach for first. */
-    MOV.W R1, R10
+    EIP_GET R1
     MOVW R2, #(X86_TRACE_LOWEIP & 0xFFFF)
     MOVT R2, #(X86_TRACE_LOWEIP >> 16)
     CMP R1, R2
@@ -981,7 +984,8 @@ x86_cpu_interp_asm:
     MOV.W R2, #1
     STR R2, [R0, #0]
     STR R3, [R0, #4]
-    STR.W R10, [R0, #8]
+    EIP_GET R2
+    STR.W R2, [R0, #8]
     STR R1, [R0, #12]
     LDR.W R2, [R8, #SEG_SS_BASE]
     STR R2, [R0, #16]
@@ -1022,14 +1026,15 @@ x86_cpu_interp_asm:
        per-iteration delta the reading. */
     MOVW R3, #(X86_TRACE_ATEIP & 0xFFFF)
     MOVT R3, #(X86_TRACE_ATEIP >> 16)
-    CMP R10, R3
+    EIP_GET R2
+    CMP R2, R3
     BNE.W 3f
 #ifndef X86_TRACE_ATREG
 #define X86_TRACE_ATREG REG_ESP
 #endif
     LDR.W R3, [R8, #X86_TRACE_ATREG]
 #else
-    MOV.W R3, R10
+    EIP_GET R3
 #endif
     LDR R1, [R0, #28]                @ [7] ring write index
     AND.W R1, R1, #63

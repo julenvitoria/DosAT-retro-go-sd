@@ -422,6 +422,8 @@ the write that corrupted a guest address rather than reading it after the fact.
 instruction that violates it, record the state, and **freeze a 64-deep ring of
 the linear EIPs that led there**. Read the whole block with
 `probe.py --dump x86_oddsp_log:73x1`; the ring is `[8..71]`, oldest at `[7]&63`.
+(Linear again since 2026-12-17: from the day R10 became a host pointer until
+then, the ring and every EIP predicate below held host addresses.)
 
 | define | fires on |
 |---|---|
@@ -2193,6 +2195,9 @@ python3 scripts/run_tests.py             # ALL of them, sequentially: PASS/FAIL,
 python3 scripts/run_tests.py seam paging # only names containing these
 python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
                                          # 16-bit, 66/67, interrupts, speaker
+python3 tests/test_rom.py                # F0000-FFFFF: reads, takes no store;
+                                         # the same guest with it mapped like
+                                         # RAM must answer wrong (the control)
 python3 tests/test_alu_fuzz.py           # DIFFERENTIAL fuzz vs Unicorn, 16-bit
 python3 tests/test_alu_fuzz.py --cases 20000 --seed 7
 python3 tests/test_alu_fuzz.py --group grp2
@@ -3223,6 +3228,10 @@ python3 scripts/console_play.py save-config          # FIRST, once per session
 python3 scripts/console_play.py launch KEEN4.dos     # preselect + reset + wait 16 s (no extension -> .dos); SILENT and DIM (--volume 0-9 to hear it, --backlight 0-9 to see it)
 python3 scripts/console_play.py step build/core/dos_core.elf build/artifacts/k1.png \
         "1 press start; 4 press a; 7 hold left 2"    # then captures the panel
+python3 scripts/console_play.py film build/core/dos_core.elf build/artifacts/k \
+        "0.5 press b; 5 hold right 2" --at 1.5,6,9   # captures WHILE it plays:
+        # k_1.png, k_2.png, ... A capture stops the guest 0.8 s and the clock
+        # with it, so both the events and --at are seconds the guest RAN
 python3 scripts/console_play.py shot  build/core/dos_core.elf build/artifacts/k2.png
 python3 scripts/console_play.py type  build/core/dos_core.elf "s" [out.png]
         # TYPE keys the buttons cannot press (an installer's R/S, a name):

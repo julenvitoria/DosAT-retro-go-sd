@@ -11,6 +11,7 @@ masked tiles black; Dark Forces "loading for three minutes" was sitting at
     console_play.py save-config            # FIRST: keep the owner's /CONFIG
     console_play.py launch KEEN4.dos       # preselect, reset, wait for launch
     console_play.py step ELF out.png "1 press start; 4 hold left 2; 5 press a"
+    console_play.py film ELF pre "0 hold up 3" --at 1,2,3  # capture DURING it
     console_play.py shot ELF out.png       # capture the panel, nothing else
     console_play.py type ELF "r" [out.png] # TYPE keys: "aZ1!{F1}{UP}{ENTER}"
     console_play.py watch ELF [-n 12] [-i 10]   # speed / pager / SD, sparsely
@@ -486,18 +487,14 @@ def cmd_sweep(a):
         shot(a.elf, os.path.join(a.outdir, name + ".png"))
 
 
-def cmd_panel(a):
+def _grab(b, syms):
+    """What the LTDC is scanning now -> (PIL image, one line about it). Halts
+    the CPU for the read and lets it go again."""
     import struct
     from PIL import Image as PILImage
-    sys.path.insert(0, os.path.join(ROOT, "scripts"))
-    from common.elf import get_symbols
-    from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
     L1CR, L1CFBAR = 0x50001084, 0x500010AC
-    syms = get_symbols(a.elf)
-    b = OpenOCDBackend()
-    b.open()
+    b.halt()
     try:
-        b.halt()
         cr, cfbar = b.read_uint32(L1CR), b.read_uint32(L1CFBAR)
         clut_on = bool(cr & 0x10)
         pal, src = None, "RGB565 (CLUT off: retro-go's launcher or menu)"
@@ -522,7 +519,6 @@ def cmd_panel(a):
         pix = bytes(b.read_memory(cfbar, 320 * 240 * (1 if clut_on else 2)))
     finally:
         b.resume()
-        b.close()
     img = PILImage.new("RGB", (320, 240))
     if clut_on:
         n = len(pal) // 4
@@ -532,8 +528,60 @@ def cmd_panel(a):
     else:
         px = struct.unpack("<76800H", pix)
         img.putdata([((v >> 11) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3) for v in px])
+    return img, f"L1CFBAR {cfbar:#010x}  L1CR {cr:#x}  palette: {src}"
+
+
+def cmd_panel(a):
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from common.elf import get_symbols
+    from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
+    syms = get_symbols(a.elf)
+    b = OpenOCDBackend()
+    b.open()
+    try:
+        img, about = _grab(b, syms)
+    finally:
+        b.close()
     img.save(a.out)
-    print(f"L1CFBAR {cfbar:#010x}  L1CR {cr:#x}  palette: {src}  -> {a.out}")
+    print(f"{about}  -> {a.out}")
+
+
+def cmd_film(a):
+    """Captures taken WHILE the events play: `step` looks only after the last
+    release, and a craft that has to be held in the air has crashed by then.
+    A capture stops the guest for 0.8 s, so every time here -- the events' and
+    --at's -- is time the guest RAN: the clock stops with it. (Thirteen
+    captures on the wall clock left a game one second of play in eleven.)"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from common.elf import get_symbols
+    from common.timeline import ShadowWordPlayer, mask_str, parse_text
+    from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
+    events = parse_text("\n".join(e.strip() for e in a.events.split(";")))
+    syms = get_symbols(a.elf)
+    b = OpenOCDBackend()
+    b.open()
+    pad = ShadowWordPlayer(b, events, verbose=False)
+    todo = sorted([(t, 0, mask) for t, mask in pad.states]
+                  + [(float(t), 1, None) for t in a.at.split(",")],
+                  key=lambda e: e[:2])
+    try:
+        pad._install_guard()            # a killed run must not leave one held
+        held, n, t0 = 0, 0, time.time()
+        for t, look, mask in todo:
+            time.sleep(max(0.0, t0 + t - time.time()))
+            if not look:
+                pad._write(mask)
+                held = mask
+                continue
+            n += 1
+            began = time.time()
+            img, _ = _grab(b, syms)
+            img.save(f"{a.outprefix}_{n}.png")
+            print(f"{n}: t {began - t0:.2f}s, held {mask_str(held)}")
+            t0 += time.time() - began
+    finally:
+        pad.stop()
+        b.close()
 
 
 def _card():
@@ -629,6 +677,13 @@ def main():
     p.add_argument("out")
     p.add_argument("events")
     p.set_defaults(fn=cmd_step)
+    p = sub.add_parser("film")
+    p.add_argument("elf")
+    p.add_argument("outprefix", help="captures are OUTPREFIX_1.png, _2.png ...")
+    p.add_argument("events", help="step's inline events")
+    p.add_argument("--at", required=True,
+                   help="seconds from the attach to capture at: 0.5,1,2")
+    p.set_defaults(fn=cmd_film)
     p = sub.add_parser("type")
     p.add_argument("elf")
     p.add_argument("text", help='keys: "r", "PRUEBA{ENTER}", "{F1}{DOWN}"')
