@@ -1727,42 +1727,35 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
  */
 static uint32_t pgf_us(uint32_t cycles);
 /*
- * ONE CARD COMMAND PER READ (2026-12-02/03).
+ * ONE CARD COMMAND PER TRANSFER (reads 2026-12-03, writes 2026-12-17).
  *
  * abi->fread is the firmware's newlib-nano stdio, and a stream there has a
  * 1 KB buffer: a 4 KB page was read as FOUR 1 KB f_read()s, four card commands
- * of two sectors each. The card never did better than ~1.5 MB/s at any request
- * size, and that is why.
+ * of two sectors each, and written the same way. The card never did better
+ * than ~1.5 MB/s at any request size, and that is why.
  *
  * So for the length of one call the stream's buffer IS the caller's memory:
- * the refill is then a single f_read() of the whole transfer, straight to
- * where it belongs, with no copy. The stream's own buffer is put back before
- * returning -- fclose() frees it, and must find the pointer it allocated.
+ * the refill (or the flush) is then a single f_read()/f_write() of the whole
+ * transfer, straight to or from where it belongs, with no copy. The stream's
+ * own buffer is put back before returning -- fclose() frees it, and must find
+ * the pointer it allocated.
  * Every caller seeks first; a read-only stream whose fseek() already read up
  * to the next 1 KB boundary has those bytes taken first.
  *
- * It leans on newlib's FILE layout (_p, _r, _flags, _bf), which has not moved
+ * It leans on newlib's FILE layout (_p, _r, _w, _flags, _bf), which has not moved
  * in decades and is the same in nano; X86_SD_DIRECT=0 builds it out.
  *
- * READS ONLY. THE SAME TRICK FOR WRITES CORRUPTS, about one pagefile write in
- * a hundred, and nobody knows why yet. MONKEY.dsk writes 13-14 pages out when
- * it sets its video mode, ~5.0 M instructions in; launched over and over on
- * the console with the write made direct (buffer = the page, fwrite, fflush)
- * it ended in a wild jump at that same point 2/8, 2/12, 2/12, 2/10, 1/12,
- * 1/12 and 3/12 times -- with the reads direct or not, capped at 4 KB,
- * through an aligned bounce buffer, with the D-cache cleaned over the page
- * first -- and 0/8, 0/12, 0/12 with stdio's own fwrite. The stream's buffer
- * was 1 KB and its state sane throughout. Doom and Dark Forces ran minutes of
- * it without a visible fault, which proved nothing. Do not bring it back
- * without that test (build/run/doomab/arranques.sh, or its successor).
- *
- * 2026-12-11: IT IS NOT THE POINTER SWAP. A clean setvbuf-style 4 KB buffer
- * from the firmware heap on the pagefile and XMS handles -- installed once on
- * the fresh stream, never swapped, fflush after every write, so each page is
- * ONE 8-sector f_write -- failed the same way: MONKEY.dsk halted at 5,038,068
- * instructions in 2 of 12 launches (console). What every failing variant
- * shares is a multi-sector write reaching the firmware's FatFs in one call,
- * so the suspect is that path, below this core. Not fixable from here.
+ * THE WRITES WERE BLAMED FOR TWO WEEKS AND ARE SOUND. From 2026-12-03 they
+ * stayed on stdio's own path, because with one f_write() per page MONKEY.dsk
+ * died at ~4.8-5.0 M instructions in 1-3 of every 12 launches, and with four
+ * it never did: it read as a write that corrupts. It does not. On the console
+ * 5,600 pages written each way to random slots all read back right
+ * (X86_SDW_STRESS), and Monkey died with every page it had read back verified:
+ * the game ends ITSELF, "run-time error R6003 - integer divide by 0", when its
+ * speed calibration counts too far in one timer tick. A faster write only made
+ * the frame before that calibration short enough for our tick plan to
+ * misjudge the rate -- see TICK_CAL_KIPS, which is the fix. 4 KB: 11.3 ms as
+ * four commands, 3.5 ms as one; Doom from launch to its title 41-45 s -> 20-25.
  */
 #ifndef X86_SD_DIRECT
 #define X86_SD_DIRECT 1
@@ -1796,6 +1789,38 @@ X86_UC_TEXT(sd_fread) static size_t sd_fread(void *buf, size_t n, FILE *f)
 }
 #else
 #define sd_fread(dst, n, f)  (gw_firmware_abi()->fread((dst), 1, (n), (f)))
+#endif
+#ifndef X86_SD_WRITE4K
+#define X86_SD_WRITE4K X86_SD_DIRECT    /* 0: the writes on stdio's own path, an A/B arm */
+#endif
+#if X86_SD_WRITE4K
+/* The write: the page is handed over as a FULL stream buffer and fflush() does
+   the rest, so nothing is copied and nothing is stored through `buf` (nano's
+   fwrite() would put each byte back where it read it). stdio's own path stays
+   for less than a buffer, for a stream that has no buffer yet or holds bytes,
+   and for a page read in place from external flash: where the card shares the
+   flash's pins, the flash is off the bus while the card is written. Every
+   caller seeks first and checks the count. */
+X86_UC_TEXT(sd_fwrite) static size_t sd_fwrite(const void *buf, size_t n, FILE *f)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    unsigned char *base = f->_bf._base;
+    int size = f->_bf._size, rc;
+
+    if (n <= (size_t)size || !base || f->_p != base || (uintptr_t)buf >= 0x90000000u)
+        return abi->fwrite(buf, 1, n, f);
+    f->_flags = (short)((f->_flags & ~(__SRD | __SEOF)) | __SWR);
+    f->_bf._base = (unsigned char *)(uintptr_t)buf;
+    f->_bf._size = (int)n;
+    f->_p = f->_bf._base + n;
+    f->_r = f->_w = 0;
+    rc = abi->fflush(f);
+    f->_bf._base = f->_p = base;
+    f->_bf._size = f->_w = size;
+    return rc == 0 ? n : 0u;
+}
+#else
+#define sd_fwrite(src, n, f) (gw_firmware_abi()->fwrite((src), 1, (n), (f)))
 #endif
 #if X86_FOLDER
 /* The folder mount's reads take the same one-command path (x86_hostio.c):
@@ -2513,6 +2538,9 @@ static int pgf_open_file(void)
 static int xms_read(uint32_t off, void *dst, uint32_t bytes);
 static int xms_write(uint32_t off, const void *src, uint32_t bytes);
 
+#if X86_SDW_STRESS
+#include "sdw_stress.inc"
+#endif
 static int pgf_write(uint32_t page, const void *src)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
@@ -2521,6 +2549,9 @@ static int pgf_write(uint32_t page, const void *src)
 
     if (!f)
         return -1;
+#if X86_SDW_STRESS
+    sdw_stress();
+#endif
     if (page >= XMS_ALIAS_FIRST_PAGE)
         return xms_write((page - XMS_ALIAS_FIRST_PAGE) * X86_PG_SIZE, src,
                          X86_PG_SIZE);
@@ -2534,7 +2565,7 @@ static int pgf_write(uint32_t page, const void *src)
     int sought = abi->fseek(f, (long)off, SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&pgf_us_seek, &pgf_seek_us_worst, t1 - t0);
-    if (sought == 0 && abi->fwrite(src, 1, X86_PG_SIZE, f) == X86_PG_SIZE)
+    if (sought == 0 && sd_fwrite(src, X86_PG_SIZE, f) == X86_PG_SIZE)
         rc = 0;
     pgf_acc(&pgf_us_write, &pgf_write_us_worst, DWT_CYCCNT - t1);
     if (extending) pgf_ext_writes++; else pgf_inp_writes++;
@@ -3151,7 +3182,7 @@ static int xms_write(uint32_t off, const void *src, uint32_t bytes)
     int sk = abi->fseek(xf, (long)off, SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&xms_us_seek, NULL, t1 - t0);
-    if (sk == 0 && abi->fwrite(src, 1, bytes, xf) == bytes)
+    if (sk == 0 && sd_fwrite(src, bytes, xf) == bytes)
         rc = 0;
     pgf_acc(&xms_us_write, NULL, DWT_CYCCNT - t1);
     X86_ZONE_EXIT();

@@ -1587,6 +1587,21 @@ it is a build flag and never a default. It is what proved the cost is
 **rewriting recently-written sectors** (60–67 ms/4 KB) rather than appending
 (12–14 ms), the call size, or the cluster-chain walk — see `docs/12` §1b.
 
+#### `X86_SDW_STRESS=N` — does a 4 KB card write arrive whole?
+
+```bash
+make -f Makefile.core clean && make -f Makefile.core pack X86_FOLDER=1 X86_SDW_STRESS=250
+python3 scripts/deploy_device.py --no-firmware --preselect MONKEY.dos
+```
+
+`src/sdw_stress.inc`, once, at the first pagefile write: N rounds of numbered
+4 KB pages to random slots of `x86test.swp` (2 MB beside the pagefile; delete it
+after) and back, by stdio's four 1 KB commands and by `sd_fwrite()`'s one. Read
+`sdw_round`, `sdw_done`, `sdw_arm` (two rows of writes, reads, bad, bad again,
+write failures, read failures, us, worst us) and `sdw_control`, which must be 1.
+`EXTRA_CFLAGS=-DX86_SD_WRITE4K=0` builds the core with the writes back on stdio,
+the arm to compare a title's loading against. See `docs/12` §9g.
+
 #### `X86_ISA_IO_TICKS=0` — the AdLib probe's negative control
 
 ```bash

@@ -777,7 +777,7 @@ under `slack`. A coldest-page picker almost never chose them; clean-first did,
 before either fault: 0 in the same run, 3,079 vetoes (`x86_livemap_hits`).
 The one overflow left is reason 3 at 0xAFFFC, the aperture's edge, as before.
 
-### 9g. One card command per READ (2026-12-02/03)
+### 9g. One card command per transfer (reads 2026-12-02/03, writes 2026-12-17)
 
 **The card was never bus-limited at 1.5 MB/s; stdio was cutting every
 transfer into 1 KB pieces.** `abi->fread`/`fwrite` are the firmware's
@@ -786,56 +786,55 @@ newlib-nano stdio and a stream's buffer there is 1 KB (read off the device:
 sectors each -- four card commands. The "same rate at any request size"
 measured earlier that day was this.
 
-`sd_fread()` (`src/main.c`) makes the caller's memory the stream's buffer for
-the length of one call: the refill is then ONE `f_read()` of the whole
-transfer, straight to where it belongs, with no copy. The stream's own buffer
-is put back before returning (`fclose()` frees it). It leans on newlib's
-`FILE` layout (`_p`, `_r`, `_flags`, `_bf`); `X86_SD_DIRECT=0` builds it out.
-Used for the pagefile, XMS, the `.dsk` and the CD image.
+`sd_fread()` and `sd_fwrite()` (`src/main.c`) make the caller's memory the
+stream's buffer for the length of one call: the refill, or the flush, is then
+ONE `f_read()`/`f_write()` of the whole transfer, straight to or from where it
+belongs, with no copy. The stream's own buffer is put back before returning
+(`fclose()` frees it). They lean on newlib's `FILE` layout (`_p`, `_r`, `_w`,
+`_flags`, `_bf`); `X86_SD_DIRECT=0` builds both out, `X86_SD_WRITE4K=0` the
+writes alone. Reads: the pagefile, XMS, the `.dsk`, the CD image and the folder
+mount. Writes: the pagefile and XMS.
 
-**READS ONLY: the same trick for writes CORRUPTS, and it shipped for five
-hours.** The first version (`sd_xfer`) did writes too -- buffer = the page,
-`fwrite`, `fflush` -- and measured 3x faster (0.8 against 2.4 ms/KB). Doom and
-Dark Forces ran it for minutes at a time, twenty times over, with no visible
-fault. Then the owner's rule that every title be measured IN GAMEPLAY had
-Monkey Island launched for real, and it died in a wild jump two seconds in.
-Launched over and over (`build/run/doomab/arranques.sh`): MONKEY writes 13-14
-pages out when it sets its video mode, ~5.0 M instructions in, and with the
-direct write it crashed at that same point
-
-| build | crashes / launches |
-|---|---|
-| direct reads + direct writes | 2/8 |
-| ... without the read-ahead tail | 2/12 |
-| ... reads capped at 4 KB | 2/12 |
-| ... reads through a 32-byte-aligned bounce buffer | 1/12 |
-| ... `.dsk` and CD on stdio, paging files direct | 1/12 |
-| ... D-cache cleaned over the page before the write | 3/12 |
-| **direct reads, stdio writes** | **0/12, then 0/14** |
-| stdio for everything (`X86_SD_DIRECT=0`) | 0/12 |
-| the tree before any of this | 0/8 |
-
-About one pagefile write in a hundred, cause UNKNOWN: the stream's state was
-sane on every run and the reference firmware's SPI driver sends by polling,
-which rules out the obvious DMA/cache story (the console runs a different
-build of it). **Do not bring the direct write back without that launch test
-at N >= 25, and never judge it by Doom not crashing.**
-
-| Doom E1M1 walking, console, 3 x 46 s | 1 KB pieces | one command per read |
+| console | 1 KB pieces | one command |
 |---|---|---|
-| XMS read | 0.68 ms/KB (1.5 MB/s) | 0.36-0.46 ms/KB (2.2-2.8 MB/s) |
-| XMS write (stdio either way) | 2.4 ms/KB | 2.4 ms/KB |
-| seek | 138 ms/s | 40-70 ms/s |
+| XMS read, Doom E1M1 walking | 0.68 ms/KB (1.5 MB/s) | 0.36-0.46 ms/KB (2.2-2.8 MB/s) |
+| 4 KB write, random slots (`X86_SDW_STRESS`) | 11.3 ms, worst 153 | 3.5 ms, worst 40 |
+| seek, Doom E1M1 walking | 138 ms/s | 40-70 ms/s |
 
-**Independent evidence, and where the real fix belongs.** `sdbench-gnw`
-(landsat77), a card benchmark on the same firmware file functions, measured on
-THIS console and card (SanDisk 32 GB exFAT, v1.1.1, 2026-12-03): 1.80 MB/s at
-64 KB blocks, 1.82 at 512 B, random 4 KB read 2.33 ms, random 4 KB write
-12.9 ms. Block size makes no difference because the request size never reaches
-the card. The owner's file manager, music player and ScummVM cores all read
-through `fread` the same way. The fix that serves every core is in the
-FIRMWARE -- a larger stream buffer (`setvbuf`), or raw `f_read`/`f_write` in
-the ABI -- and it would do writes properly, which this core cannot.
+Launch to the title screen, the flash tier's copy already made (2026-12-17):
+Doom 41-45 s -> 20-25, Doom II 63 -> 29-34, Heretic 45 -> 32-34. A title's
+FIRST launches, with no copy yet, are bound by the READS: Doom II still took
+63-66 s with 4 KB writes (20,000 pages read, against 3,500 once the copy is
+made), and with the tier compiled out neither build got there in three minutes.
+
+**The writes were blamed for two weeks and are sound.** The first version did
+writes too, and Monkey Island (EGA), launched over and over, died at the same
+point of its start in 1-3 of every 12 launches; with stdio's 1 KB writes, never
+(0/12, 0/14, 0/8). No alignment, cache or size cap changed it, so it was
+written down here as "the same trick for writes CORRUPTS", and the writes went
+back to four commands. What it really was, found 2026-12-17:
+
+- `X86_SDW_STRESS` on the console: 5,600 pages written each way to random
+  slots, every one read back right, and the control (a page deliberately not
+  written) noticed.
+- Monkey hung with 15 of its 15 pages read back and verified.
+- The screen of a hung launch says it: "run-time error R6003 - integer divide
+  by 0". The game had ended ITSELF, in its own timer calibration, because our
+  tick plan put the first tick too far away (docs/13, "Monkey Island (EGA)"). Slow writes
+  made the frame before it long and the plan right by luck.
+
+The lesson: "it only fails with X" named the trigger, not the cause, and the
+picture of the failure was on the panel all along. LOOK at the screen of a hung
+title before reading its memory.
+
+**Independent evidence, and the general fix.** `sdbench-gnw` (landsat77), a
+card benchmark on the same firmware file functions, measured on THIS console
+and card (SanDisk 32 GB exFAT, v1.1.1, 2026-12-03): 1.80 MB/s at 64 KB blocks,
+1.82 at 512 B, random 4 KB read 2.33 ms, random 4 KB write 12.9 ms. Block size
+makes no difference because the request size never reaches the card. Every other
+core reads and writes through `fread`/`fwrite` the same way, so a larger stream
+buffer (`setvbuf`), or raw `f_read`/`f_write` in the ABI, would serve them all
+from the FIRMWARE.
 
 A 4 KB read is now ~1.6 ms, of which ~1.0 is the bus at 32 MHz: read-ahead
 does not pay. What is left is the NUMBER of reads -- more frames, or §10.

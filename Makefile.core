@@ -236,6 +236,10 @@ X86_PG_DONATE_RESERVE ?=
 # title load, and it truncates the pagefile afterwards -- measurement only.
 X86_PGF_BENCH ?= 0
 
+# Do 4 KB card writes arrive whole? N rounds of writes and read-backs at the
+# first pagefile write (src/sdw_stress.inc) -- measurement only.
+X86_SDW_STRESS ?= 0
+
 # The .dsk read path, as it was: one f_open/f_close per 512-byte sector. The
 # A/B arm for holding the handle -- measurement only, never shipped at 1.
 X86_DSK_OPEN_PER_CALL ?= 0
@@ -331,6 +335,7 @@ CORE_C_DEFS := \
 $(EMU8950_DEFS) \
 -DX86_MODEY_EXTRA_PAGES=$(X86_MODEY_EXTRA_PAGES) \
 -DX86_PGF_BENCH=$(X86_PGF_BENCH) \
+-DX86_SDW_STRESS=$(X86_SDW_STRESS) \
 -DX86_DSK_OPEN_PER_CALL=$(X86_DSK_OPEN_PER_CALL) \
 $(if $(X86_PG_DONATE_RESERVE),-DX86_PG_DONATE_RESERVE=$(X86_PG_DONATE_RESERVE)u) \
 -DX86_VIDEO_DMA2D=$(X86_VIDEO_DMA2D) \
