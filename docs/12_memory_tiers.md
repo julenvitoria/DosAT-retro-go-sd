@@ -809,6 +809,40 @@ belongs, with no copy. The stream's own buffer is put back before returning
 writes alone. Reads: the pagefile, XMS, the `.dsk`, the CD image and the folder
 mount. Writes: the pagefile and XMS.
 
+**The whole write only where it pays and was proven: the SPI1 mount
+(2026-12-18).** retro-go SD drives the card two ways (`gw_sdcard.c`): Tim
+Schuerewegen's mod on the SPI1 peripheral, or Yota9's, bit-banged over the
+external flash's own OSPI pins, where the flash is off the bus for the whole of
+every card call (the firmware refuses to overclock that one). The gain is the
+SPI1 driver's: one CMD25 for the page instead of four. Yota9's driver writes
+sector by sector (`CMD24`) whatever the count (`user_diskio_softspi.c`), so a
+whole page there would gain nothing and only keep the flash off the bus in one
+window four times as long. Nobody has tried that, so `sd_fwrite()` sends the
+page whole only while `RCC_APB2ENR.SPI1EN` (bit 12) is set, and otherwise takes
+stdio's 1 KB path, as before. Its READS already take such windows -- one `CMD18`
+burst per call, whole on both mounts since v0.1.0 (2026-12-04) -- with no report
+either way; we know of no Yota9 console running DosAT.
+
+`sdcard_init()` tries SPI1 first, and `HAL_SPI_MspDeInit` switches the clock off
+again when no card answers there; nothing else touches it until sleep or the
+return to the launcher (`sdcard_deinit()`). The firmware ABI does not export
+`sdcard_hw_type`. The register is RCC + **0x150** on the H7B0 (0x58024550): the
+firmware's compiled `HAL_SPI_MspInit` sets the bit there, and the CMSIS header's
+"Address offset: 0xF0" comment is the H743's. The owner's console read
+0x00401001 (TIM1, SPI1, SAI1) at 0x150 on 2026-12-16 and at 0xF0 on 12-17: 0xF0
+is an undocumented alias, read by the first draft of this check and replaced
+before it shipped. `x86_sd_mount` says which way the last write that could go
+whole went: 1 = whole; 2 = stdio, not SPI1; 0 = none yet.
+A build with `EXTRA_CFLAGS=-DX86_SD_WRITE4K=2` sends the page whole on any mount.
+
+**gwemu never shows the bit.** Its firmware mounts the card on SPI1
+(`sdcard_hw_type` = 2, `gnw_h7b0_spi.c` with `ssi-sd`), but its RCC lays the
+enable registers out as the H743's (`APB2ENR` at 0xF0) and drops writes to 0x150
+(write mask 0), so both addresses read 0 -- TIM1 and SAI1 too. Tier 2 therefore
+takes stdio's path for page writes; `EXTRA_CFLAGS=-DX86_SD_WRITE4K=2` puts the
+whole write back under gwemu. The numbers below are the console's (tier 3,
+SPI1).
+
 | console | 1 KB pieces | one command |
 |---|---|---|
 | XMS read, Doom E1M1 walking | 0.68 ms/KB (1.5 MB/s) | 0.36-0.46 ms/KB (2.2-2.8 MB/s) |
@@ -855,7 +889,7 @@ does not pay. What is left is the NUMBER of reads -- more frames, or §10.
 `nor_cow_locked()`'s body is built out of the core to pay for `sd_fread` in
 RAM_UC (`X86_NOR_SNAP=0` never attaches a snapshot).
 
-**Open:** `tests/test_timeline.py` now fails about one run in six (a
+**Open (tier 2, gwemu):** `tests/test_timeline.py` now fails about one run in six (a
 launcher-phase key attributed to the core). Not seen in 5 runs with
 `X86_SD_DIRECT=0`; not investigated.
 

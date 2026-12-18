@@ -1791,7 +1791,7 @@ X86_UC_TEXT(sd_fread) static size_t sd_fread(void *buf, size_t n, FILE *f)
 #define sd_fread(dst, n, f)  (gw_firmware_abi()->fread((dst), 1, (n), (f)))
 #endif
 #ifndef X86_SD_WRITE4K
-#define X86_SD_WRITE4K X86_SD_DIRECT    /* 0: the writes on stdio's own path, an A/B arm */
+#define X86_SD_WRITE4K X86_SD_DIRECT    /* 0: stdio's own path, an A/B arm; 1: whole on SPI1; 2: whole on any mount */
 #endif
 #if X86_SD_WRITE4K
 /* The write: the page is handed over as a FULL stream buffer and fflush() does
@@ -1800,7 +1800,34 @@ X86_UC_TEXT(sd_fread) static size_t sd_fread(void *buf, size_t n, FILE *f)
    for less than a buffer, for a stream that has no buffer yet or holds bytes,
    and for a page read in place from external flash: where the card shares the
    flash's pins, the flash is off the bus while the card is written. Every
-   caller seeks first and checks the count. */
+   caller seeks first and checks the count.
+
+   ONLY ON THE SPI1 MOUNT (2026-12-18). retro-go SD runs the card two ways
+   (gw_sdcard.c): Tim Schuerewegen's mod on the SPI1 peripheral, or Yota9's,
+   bit-banged over the external flash's own OSPI pins. The gain is SPI1's: its
+   driver sends the page as one CMD25 instead of four, 3.5 ms against 11.3
+   (above). Yota9's driver writes sector by sector (CMD24) whatever the count,
+   so a whole page there gains nothing and only keeps the flash off the bus in
+   one window four times as long. Nobody has tried it, so there the write keeps
+   stdio's 1 KB path, as before 2026-12-17. (Its READS already take such
+   windows: one CMD18 burst per call, whole on both mounts since v0.1.0.)
+   sdcard_init() tries SPI1 first, and HAL_SPI_MspDeInit switches the clock off
+   again when no card answers there; nothing else touches it until sleep or the
+   return to the launcher. So RCC_APB2ENR.SPI1EN is set exactly while the card
+   is mounted on SPI1; the firmware ABI does not export sdcard_hw_type. Read at
+   every write: one load against a 3.5 ms card command.
+   The register is RCC + 0x150 on the H7B0: the firmware's HAL_SPI_MspInit sets
+   the bit there, and CMSIS's "offset 0xF0" comment is the H743's. The console
+   read 0x00401001 at both (2026-12-16 and 17); 0xF0 is an undocumented alias.
+   gwemu models APB2ENR at 0xF0 and drops writes to 0x150, so it never shows
+   the bit and tier 2 takes stdio's path; X86_SD_WRITE4K=2 sends the page whole
+   on any mount, gwemu included. */
+#define X86_RCC_APB2ENR (*(volatile const uint32_t *)0x58024550u)   /* RCC 0x58024400 + 0x150 (H7B0) */
+#define X86_RCC_SPI1EN  (1u << 12)
+/* The last write that could go whole (bigger than the stream's buffer, from
+   RAM, the stream empty): 1 = sent whole; 2 = stdio's path, not SPI1; 0 = none
+   yet. */
+X86_UC_BSS(x86_sd_mount) volatile uint32_t x86_sd_mount;
 X86_UC_TEXT(sd_fwrite) static size_t sd_fwrite(const void *buf, size_t n, FILE *f)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
@@ -1809,6 +1836,13 @@ X86_UC_TEXT(sd_fwrite) static size_t sd_fwrite(const void *buf, size_t n, FILE *
 
     if (n <= (size_t)size || !base || f->_p != base || (uintptr_t)buf >= 0x90000000u)
         return abi->fwrite(buf, 1, n, f);
+#if X86_SD_WRITE4K == 1
+    if (!(X86_RCC_APB2ENR & X86_RCC_SPI1EN)) {
+        x86_sd_mount = 2;
+        return abi->fwrite(buf, 1, n, f);
+    }
+#endif
+    x86_sd_mount = 1;
     f->_flags = (short)((f->_flags & ~(__SRD | __SEOF)) | __SWR);
     f->_bf._base = (unsigned char *)(uintptr_t)buf;
     f->_bf._size = (int)n;

@@ -7,7 +7,9 @@
  * the pager does it: a write, then often a read of another page straight
  * after. Two arms in turn, N rounds of SDW_BATCH writes each:
  *   0  stdio's own path, four 1 KB card commands
- *   1  sd_fwrite(), one 4 KB command (what ships)
+ *   1  sd_fwrite(), one 4 KB command (what ships) -- on the SPI1 mount only:
+ *      anywhere else it is stdio again and both arms match. gwemu never shows
+ *      SPI1 (docs/12 §9g): add EXTRA_CFLAGS=-DX86_SD_WRITE4K=2 to test arm 1 there
  * Read sdw_arm:16x8 (writes, reads, bad, bad_again, write and read failures,
  * us, worst us), sdw_log (the first bad pages) and sdw_control, which must be
  * 1: a page that was NOT written has to be noticed, or the test is blind.
