@@ -92,6 +92,16 @@ gwemu sleeps and wakes on `pwr`, but a 0.1 s tap is missed while the core sits
 in HLE: hold it 0.5 s or so (under the 2 s panic reset).
 `tests/test_folder_retrogo.py --only sleep` is the proof.
 
+The same POWER also writes `/data/off.sav`, and the launcher's next start of
+that title RESUMES it -- in a new session. Everything a state holds that
+points into this session (FILE handles, AHB heap pointers) must be kept live
+across the load (`x86_ss_keep()`), and machine state that lives in the AHB
+heap must be saved explicitly: the folder's open-file table was in neither,
+and Doom resumed from off.sav died "W_ReadLump: only read 0" (console,
+2026-12-18). ss_save now appends it (`ss_hdr_t.hostfs_bytes`);
+`--only savestate` is the proof. A state from before that cannot resume a
+folder title's open files.
+
 ## 5. Input Replay (`gwharness.py`)
 - `scripts/gwharness.py` allows interleaving button inputs via shadow-cell writes with the log poll, without evicting the OpenOCD connection. This enables true deterministic timeline replay on real hardware, which can then be directly diff'd against a `gwemu` log.
 

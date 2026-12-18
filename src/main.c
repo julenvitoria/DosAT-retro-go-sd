@@ -6546,7 +6546,11 @@ typedef struct {
     ss_region_t reg[SS_NREG];
     uint32_t    pgf_slots;          /* (u32 slot, 4 KB) records after the regions */
     uint32_t    xms_bytes;          /* then the XMS store from 8 MB             */
-    uint32_t    reserved[6];
+    uint32_t    hostfs_bytes;       /* then the folder's open files (hf[]); 0 in
+                                       the .dsk build and in states before
+                                       2026-12-18, which then cannot resume a
+                                       folder title's open files */
+    uint32_t    reserved[5];
 } ss_hdr_t;
 
 X86_UC_BSS(ss_keep) static struct { void *p; uint32_t n; } ss_keep_tab[SS_KEEP_MAX];
@@ -6634,6 +6638,9 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
         if (x86_pgf_slot_live(s))
             h.pgf_slots++;
     h.xms_bytes = xms_high;
+#if X86_FOLDER
+    void *hfs = x86_hostfs_ss_block(&h.hostfs_bytes, 0);
+#endif
 
     f = abi->fopen(path, "wb");
     if (!f) { x86_ss_errors++; return false; }
@@ -6665,6 +6672,10 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
         if (abi->fwrite(buf, 1, n, f) != n)
             goto out;
     }
+#if X86_FOLDER
+    if (h.hostfs_bytes && !ss_xfer(f, hfs, h.hostfs_bytes, 1))
+        goto out;
+#endif
     ok = true;
 out:
     abi->fclose(f);
@@ -6711,6 +6722,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         used += keep[i].n;
     }
     FILE *live_dsk = dsk_fp, *live_dsk2 = dsk_fp2, *live_pgf = pgf_fp, *live_cd = cd_fp;
+    FILE *live_xms = xms_fp;            /* the image's would be another session's */
     dsk_menu_t *live_menu = dsk_menu;
     uint32_t live_tick = tick_last_ms, live_rate = rate_window_ms;
     uint32_t live_adma = audio_dma_last, live_frames = audio_frames;
@@ -6723,7 +6735,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         if (h.reg[i].len && !ss_xfer(f, (void *)h.reg[i].addr, h.reg[i].len, 0))
             ok = false;
 
-    dsk_fp = live_dsk; dsk_fp2 = live_dsk2; pgf_fp = live_pgf;
+    dsk_fp = live_dsk; dsk_fp2 = live_dsk2; pgf_fp = live_pgf; xms_fp = live_xms;
     cd_fp = live_cd;                    /* this session's handle on the image */
     cd_fpos = 0xFFFFFFFFu;
     if (x86_mod_cd)
@@ -6756,7 +6768,18 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     }
     if (ok && h.xms_bytes > xms_high)
         xms_high = h.xms_bytes;
+#if X86_FOLDER
+    if (ok && h.hostfs_bytes) {
+        uint32_t n;
+        void *hfs = x86_hostfs_ss_block(&n, 1);
+        if (!hfs || n != h.hostfs_bytes || !ss_xfer(f, hfs, n, 0))
+            ok = false;
+    }
+#endif
     abi->fclose(f);
+#if X86_FOLDER
+    x86_hostfs_ss_loaded();             /* no restored handle owns a pool FILE */
+#endif
 
     x86_io_ss_loaded();
     /* The card is the truth for the .dsk: drop every cached view of it. */
@@ -6880,6 +6903,9 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
                            x86_sleep_wake, x86_sleep_flush, NULL);
     x86_io_ss_keep();
     x86_disk_ss_keep();
+#if X86_FOLDER
+    x86_hostfs_ss_keep();
+#endif
     if (load_state) {
         ss_boot_slot = save_slot;
         ss_boot_pending = 1;

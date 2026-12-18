@@ -166,6 +166,57 @@ static unsigned pool_victim(void)
     return v;
 }
 
+/* SAVESTATES (src/main.c ss_save/ss_load). What the guest has open -- hf[],
+   a path per handle -- is MACHINE state, but it lives in the AHB heap, which
+   no state region covers: a state resumed in another session (the launcher's
+   resume after POWER) found its handles in whatever that session's heap held,
+   and Doom died "W_ReadLump: only read 0" (console, 2026-12-18). So ss_save
+   appends hf[] (x86_hostfs_ss_block) and ss_load reads it back. The pool,
+   `tick` and the pointer to hf[] are THIS session's and survive the load
+   (x86_hostfs_ss_keep); after it, x86_hostfs_ss_loaded lets the pool's FILEs
+   go -- no restored handle owns one -- and every handle reopens on use. */
+void x86_ss_keep(void *p, uint32_t bytes);
+
+__attribute__((section(".text.__uc.x86_hostfs_ss_keep"), noinline))
+void x86_hostfs_ss_keep(void)
+{
+    x86_ss_keep(&hf, sizeof hf);
+    x86_ss_keep(pool, sizeof pool);
+    x86_ss_keep(&tick, sizeof tick);
+    hostio_ss_keep();
+}
+
+/* hf[] and its size; `alloc` for the load, which may come before this
+   session opened any file. NULL (0 bytes) when there is none. */
+__attribute__((section(".text.__uc.x86_hostfs_ss_block"), noinline))
+void *x86_hostfs_ss_block(uint32_t *bytes, int alloc)
+{
+    *bytes = 0;
+    if (!hf && alloc && x86_io_alloc) {
+        hf = (hostfs_file_t *)x86_io_alloc(HOSTFS_FILES * sizeof(hostfs_file_t));
+        if (hf)
+            memset(hf, 0, HOSTFS_FILES * sizeof(hostfs_file_t));
+    }
+    if (hf)
+        *bytes = HOSTFS_FILES * sizeof(hostfs_file_t);
+    return hf;
+}
+
+__attribute__((section(".text.__uc.x86_hostfs_ss_loaded"), noinline))
+void x86_hostfs_ss_loaded(void)
+{
+    for (unsigned s = 0; s < HOSTFS_POOL; s++)
+        if (pool[s].owner) {
+            hostio_close(pool[s].fp);
+            pool[s].owner = 0;
+        }
+    if (hf)
+        for (unsigned i = 0; i < HOSTFS_FILES; i++)
+            hf[i].slot = -1;
+    for (unsigned d = 0; d < HOSTIO_DIRS; d++)
+        hostio_closedir(d);             /* a search of this session's */
+}
+
 /* THE CONSOLE SLEEPS (POWER in a game): the firmware closes every file it
    has before it powers the card down and reopens none on the way back
    (src/main.c, x86_sleep_flush/x86_sleep_wake). Before: what a handle still

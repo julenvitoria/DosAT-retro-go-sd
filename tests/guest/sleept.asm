@@ -9,8 +9,32 @@
 ;   BAD3  open D:\README.TXT     BAD6  read D:\README.TXT
 ; A core that does not reopen its files after the sleep fails BAD4..BAD6 on
 ; the first loop after waking.
+;
+; The "savestate" scenario boots it twice. The first boot runs as above and,
+; once its three handles are open, leaves MARK.TXT on the card. The second
+; boot finds MARK.TXT and does NOT run the loop: it holds MARK.TXT and three
+; more READ.TXT handles open -- so this session's open-file table is laid out
+; differently from the saved one -- and parks with AX=5A5Ah until the test
+; loads the state the first boot saved. A core that does not save the folder's
+; open files then reads and writes the wrong files and fails BAD4..BAD6.
         org 0x100
-        xor bp, bp
+        mov ax, 0x3D00                  ; second boot?
+        mov dx, f_mark
+        int 0x21
+        jc first
+        mov cx, 3
+.more:  push cx
+        mov ax, 0x3D00
+        mov dx, f_read
+        int 0x21
+        pop cx
+        loop .more
+        mov ax, 0x5A5A
+.wait:  sti
+        hlt
+        jmp .wait
+
+first:  xor bp, bp
         mov word [step], 0xBAD1
         mov ax, 0x3D00
         mov dx, f_read
@@ -30,6 +54,14 @@
         int 0x21
         jc fail
         mov [h_cd], ax
+        mov ah, 0x3C                    ; MARK.TXT: the next boot is the second
+        xor cx, cx
+        mov dx, f_mark
+        int 0x21
+        jc fail
+        mov bx, ax
+        mov ah, 0x3E
+        int 0x21
 
 again:  mov word [step], 0xBAD4
         mov bx, [h_read]
@@ -91,7 +123,9 @@ again:  mov word [step], 0xBAD4
         jne fail
 
         inc bp
-        jmp again
+        sti                             ; wait for the timer, as a game's frame
+        hlt                             ; does: an all-HLE loop gives the core
+        jmp again                       ; no frame boundary for a minute in gwemu
 
 rewind: mov ax, 0x4200                  ; BX to offset 0
         xor cx, cx
@@ -110,6 +144,7 @@ h_out:  dw 0
 h_cd:   dw 0
 f_read: db "READ.TXT", 0
 f_out:  db "OUT.TXT", 0
+f_mark: db "MARK.TXT", 0
 f_cd:   db "D:\README.TXT", 0
 cd_txt: db "DosAT CD test", 13, 10
 cd_len equ $ - cd_txt

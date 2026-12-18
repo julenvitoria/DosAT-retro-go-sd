@@ -38,6 +38,14 @@ and 27 s (a tap is missed while the guest keeps the core in HLE) and B at
 must be 1. The negative control that was run: the core of 3bd80d6 (no
 callbacks) parks at BAD4 or BAD5 on the first loop after waking.
 
+A fourth, "savestate", is the launcher's resume of a POWER save in another
+session: the first boot runs SLEEPT.COM's loop with its three handles open
+and saves (x86_ss_request = 1); a second boot on that card finds MARK.TXT,
+holds four OTHER handles open and parks at 5A5Ah, and the state is loaded
+there (x86_ss_request = 2). The loop must go on from where it was saved: the
+folder's open-file table is in the state (ss_save appends hf[]). The core of
+c6c29a1, which did not save it, fails it (see TOOLING.md).
+
 The free-space step only checks that clusters stay at 32 KB or under: the
 gwemu card is 128 MB, so the 32 GB overflow Master of Orion hit (c752134)
 cannot happen here, and undoing that fix still passes. The negative control
@@ -45,7 +53,7 @@ that was run: READ.TXT with one byte changed stops the guest at BAD2; the core
 from before the image was looked for in the folder (8a3b6dc) fails with
 x86_cd_mount_rc -4 and BAD8.
 
-    python3 tests/test_folder_retrogo.py [--only sleep] [--keep-temp]
+    python3 tests/test_folder_retrogo.py [--only sleep|savestate] [--keep-temp]
                                          [--core dosat.bin --elf dos_core.elf]
 """
 import argparse
@@ -161,7 +169,7 @@ def lay_sleep(content, tmp):
 
 
 SCENARIOS = (("folder", lay_basic, STEP), ("installer", lay_install, INST_STEP),
-             ("sleep", lay_sleep, SLEEP_STEP))
+             ("sleep", lay_sleep, SLEEP_STEP), ("savestate", lay_sleep, SLEEP_STEP))
 
 
 def build_folder_core(tmp, quiet=True):
@@ -178,7 +186,135 @@ def build_folder_core(tmp, quiet=True):
     return packed, os.path.join(core_dir, "dos_core.elf")
 
 
+def guest_regs(b, syms):
+    """AX and BP of the guest (sleept.asm keeps its loop count in BP)."""
+    st = b.read_uint32(syms["cpu_state_ptr"])
+    if not st:
+        return 0, 0
+    return b.read_uint32(st + 0) & 0xFFFF, b.read_uint32(st + 20) & 0xFFFF
+
+
+def wait_for(cond, seconds, step=0.5):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if cond():
+            return True
+        time.sleep(step)
+    return cond()
+
+
+def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
+    """Save with the folder's files open, boot again on that card with a
+    different set open, load: the guest's handles must still be its own."""
+    work = os.path.join(tmp, "savestate")
+    os.makedirs(work)
+    content = os.path.join(work, "content")
+    shutil.copytree(os.path.join(fw_root, "sd_content"), content)
+    launcher = lay_sleep(content, work)
+    sd1, sd2 = os.path.join(work, "sd1.img"), os.path.join(work, "sd2.img")
+    subprocess.run([sys.executable, "scripts/sdcard.py", "--image", sd1,
+                    "--core", core, "--rom", launcher, "--content", content],
+                   check=True, stdout=subprocess.DEVNULL)
+
+    # Its own timeline, with no quit: the default quits at 35 s, and a state
+    # (1.5 MB) takes gwemu's SPI card well over a minute to write or read.
+    # The test stops gwemu itself.
+    tl = os.path.join(work, "boot.tl")
+    with open(tl, "w") as f:
+        f.write("4.0  press a\n5.0  press a\n")
+    args = copy.copy(args)
+    args.timeline = tl
+
+    def boot(sd):
+        return open_target(args, Image(
+            bank1=os.path.join(fw, "qemu_bank1.bin"),
+            bank2=os.path.join(fw, "qemu_bank2.bin"),
+            extflash=os.path.join(fw, "extflash.bin"),
+            sdcard=sd, elf=elf, intflash_bank=1))
+
+    def bad(ax):
+        return (ax & 0xFFF0) == 0xBAD0
+
+    # First boot: the loop runs with three handles open; save.
+    runner = boot(sd1)
+    runner.card_out = sd2
+    try:
+        runner.start()
+        b = runner.backend
+        if not wait_for(lambda: b.read_uint32(syms["core_ready"]) and
+                        guest_regs(b, syms)[1] > 0, 40):
+            ax, _ = guest_regs(b, syms)
+            print(f"FAIL: first boot: the guest never looped (AX 0x{ax:04x}"
+                  f"{', ' + steps.get(ax, '') if bad(ax) else ''})")
+            return False
+        f0 = b.read_uint32(syms["frames_rendered"])
+        e0 = b.read_uint32(syms["x86_ss_errors"])   # a boot resume that found no file
+        b.write_uint32(syms["x86_ss_request"], 1)
+        t_save = time.time()
+        wait_for(lambda: b.read_uint32(syms["x86_ss_saves"]) or
+                 b.read_uint32(syms["x86_ss_errors"]) > e0 or
+                 b.read_uint32(syms["x86_ss_refused"]), 300, 2.0)
+        t_save = time.time() - t_save
+        saves = b.read_uint32(syms["x86_ss_saves"])
+        why = (f"errors {b.read_uint32(syms['x86_ss_errors'])}, refused "
+               f"{b.read_uint32(syms['x86_ss_refused'])}, request "
+               f"{b.read_uint32(syms['x86_ss_request'])}, frames "
+               f"{f0} -> {b.read_uint32(syms['frames_rendered'])}")
+        ax1, n1 = guest_regs(b, syms)
+    finally:
+        runner.stop()
+    print(f"first boot: saved {saves} in {t_save:.0f} s ({why}; loop {n1}, "
+          f"AX 0x{ax1:04x})")
+    if saves != 1 or not os.path.exists(sd2):
+        print("FAIL: the state was not saved")
+        return False
+
+    # Second boot on what the first left: MARK.TXT is there, so the guest
+    # holds four other handles and parks at 5A5Ah; then load.
+    runner = boot(sd2)
+    try:
+        runner.start()
+        b = runner.backend
+        if not wait_for(lambda: b.read_uint32(syms["core_ready"]) and
+                        guest_regs(b, syms)[0] == 0x5A5A, 40):
+            print(f"FAIL: second boot: the guest never parked at 5A5Ah "
+                  f"(AX 0x{guest_regs(b, syms)[0]:04x})")
+            return False
+        e0 = b.read_uint32(syms["x86_ss_errors"])
+        b.write_uint32(syms["x86_ss_request"], 2)
+        t_load = time.time()
+        wait_for(lambda: b.read_uint32(syms["x86_ss_loads"]) or
+                 b.read_uint32(syms["x86_ss_errors"]) > e0 or
+                 b.read_uint32(syms["x86_ss_refused"]), 300, 2.0)
+        t_load = time.time() - t_load
+        loads = b.read_uint32(syms["x86_ss_loads"])
+        refused = b.read_uint32(syms["x86_ss_refused"])
+        time.sleep(4.0)
+        ax2, n2 = guest_regs(b, syms)
+        time.sleep(4.0)
+        ax3, n3 = guest_regs(b, syms)
+    finally:
+        runner.stop()
+    print(f"second boot: loaded {loads} in {t_load:.0f} s (refused {refused}); loop {n2} "
+          f"(AX 0x{ax2:04x}), {n3} 4 s later (AX 0x{ax3:04x})")
+    ok = True
+    if loads != 1:
+        print("FAIL: the state was not loaded")
+        ok = False
+    for ax in (ax2, ax3):
+        if bad(ax):
+            print(f"FAIL: after the load the guest stopped at {steps.get(ax, hex(ax))}")
+            ok = False
+            break
+    if ok and not (n3 > n2 >= n1):
+        print("FAIL: after the load the loop did not go on from where it was saved")
+        ok = False
+    return ok
+
+
 def run_scenario(args, fw, fw_root, tmp, core, elf, syms, name, lay, steps):
+    if name == "savestate":
+        return run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps)
     work = os.path.join(tmp, name)
     os.makedirs(work)
     # The card's root: sd_content, then the title's folder beside it.

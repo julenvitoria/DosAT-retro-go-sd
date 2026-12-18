@@ -168,8 +168,16 @@ int hostio_opendir(unsigned s, const char *path)
 
 void hostio_closedir(unsigned s)
 {
-    if (dir_slot(s))
+    if (s < HOSTIO_DIRS && dirs)        /* never allocates: nothing to close */
         abi()->f_closedir(&dirs[s]);
+}
+
+/* The DIRs are this session's heap: the pointer survives a savestate load. */
+void x86_ss_keep(void *p, uint32_t bytes);
+__attribute__((section(".text.__uc.hostio_ss_keep"), noinline))
+void hostio_ss_keep(void)
+{
+    x86_ss_keep(&dirs, sizeof dirs);
 }
 
 /* The DOS name of a directory entry: its 8.3 alias when it has a long name,

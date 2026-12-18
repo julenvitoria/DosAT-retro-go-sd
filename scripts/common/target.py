@@ -310,6 +310,10 @@ class GwemuTarget(Target):
         self.proc = None
         self.qmp = None
         self.keep_temp = keep_temp
+        # A path to copy the run's card to when it stops: gwemu writes to its
+        # own copy in the run dir, which stop() deletes. For a test that boots
+        # a second time on what the first boot left (a savestate, a file).
+        self.card_out = None
         # Isolate: gwemu hardcodes relative image names, and concurrent runs out
         # of one directory corrupt each other (docs/04 §3).
         self.tmpdir = _make_run_dir()
@@ -509,7 +513,11 @@ class GwemuTarget(Target):
                     self.proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
+                    self.proc.wait(timeout=5)
         finally:
+            card = self.tmpdir and os.path.join(self.tmpdir, "sdcard.img")
+            if self.card_out and card and os.path.exists(card):
+                shutil.copy(card, self.card_out)
             if self.keep_temp:
                 print(f"kept run dir: {self.tmpdir}")
             self._cleanup()

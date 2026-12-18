@@ -44,5 +44,11 @@ extern volatile uint32_t x86_hostfs_opens;
    let the dead handles go after it (x86_hostfs.c). */
 void x86_hostfs_sleep_flush(void);
 void x86_hostfs_wake(void);
+/* Savestates: hf[] is saved with the machine, the pool and the heap
+   pointers stay this session's (x86_hostfs.c). */
+void  x86_hostfs_ss_keep(void);
+void *x86_hostfs_ss_block(uint32_t *bytes, int alloc);
+void  x86_hostfs_ss_loaded(void);
+void  hostio_ss_keep(void);
 
 #endif
