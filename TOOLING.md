@@ -3311,6 +3311,10 @@ python3 scripts/console_play.py boot DOOM.dos ELF [--follow 20] [--pc 1] [--show
                                             # then follow the guest's own start (no halts)
 python3 scripts/console_play.py offsav      # copy /data/off.sav to build/run/console_play/
                                             # off.sav.<timestamp>, then remove it
+python3 scripts/console_play.py savestate ELF [--shot PNG] [--keep]
+                                            # time a save + load of the running game's
+                                            # state (probe hook x86_ss_request 3), then
+                                            # remove the test file (that RESTARTS it)
 python3 scripts/console_play.py restore-config       # LAST: verified byte for byte
 ```
 

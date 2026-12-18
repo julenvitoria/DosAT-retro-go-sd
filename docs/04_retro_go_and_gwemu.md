@@ -110,7 +110,21 @@ firmware heap for the length of the call and move the state in pieces of one
 card command each (`ss_xfer`, `ss_wr`; the file format is unchanged, and with
 no heap they fall back to the old path). `--only savestate` now fills
 conventional memory, XMS and EMS so the state carries pagefile records and
-compares every byte after the load. The console time is NOT measured yet.
+compares every byte after the load.
+
+Console, Doom in the attract demo, `console_play.py savestate` (2026-12-18):
+
+| core | save | load | Doom after the load |
+|---|---|---|---|
+| before (1 KB stdio) | 40-42 s | 39-41 s | plays |
+| 32 KB reads AND 32 KB writes | 41 s | 27 s | DOS/4GW "Unexpected interrupt 0020" |
+| 32 KB reads, writes in 4 KB pages (`ss_wr`) | 42 s | 26 s | plays |
+
+So the WRITES stay at the page size proven on the console (4 KB, 5,600 read
+back intact on 2026-12-17); a 32 KB write broke the machine and gwemu cannot
+see it (it never sets SPI1EN, so it never takes the whole-write path). The
+save gains nothing: its time is not in the writes (a guess, not measured:
+one `fseek` per pagefile record, ~1.5-2.5 ms each on this firmware).
 
 Not checked yet: the flash tier's `ft_blob[]`/`ft_valid[]` are machine
 state in the image, but point into the firmware's flash cache of the SAVING

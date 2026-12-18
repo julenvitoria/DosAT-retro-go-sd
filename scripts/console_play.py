@@ -651,6 +651,66 @@ def cmd_offsav(_):
           f"/data/off.sav")
 
 
+def cmd_savestate(a):
+    """Time a save and a load of the running game's state ON THE CONSOLE,
+    through the core's probe hook x86_ss_request (3 = save to
+    /roms/dos/dosat_ss_test.sav, then load it 120 frames on): the same
+    ss_save/ss_load as POWER's off.sav, with no sleep and no button to wake.
+    Wall time from the PC, read every --interval s (each read is a short
+    halt). The test file is removed afterwards."""
+    from common.elf import get_symbols
+    from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
+    syms = get_symbols(a.elf)
+    names = ["x86_ss_saves", "x86_ss_loads", "x86_ss_errors", "frames_rendered"]
+    b = OpenOCDBackend()
+    b.open()
+    try:
+        def rd():
+            return {n: b.read_uint32(syms[n]) for n in names}
+        d0 = rd()
+        b.write_uint32(syms["x86_ss_request"], 3)
+        t0 = time.time()
+        ts = tl = None
+        while time.time() - t0 < a.timeout:
+            time.sleep(a.interval)
+            d = rd()
+            if d["x86_ss_errors"] != d0["x86_ss_errors"]:
+                print(f"ERROR: x86_ss_errors {d0['x86_ss_errors']} -> {d['x86_ss_errors']}")
+                break
+            if ts is None and d["x86_ss_saves"] != d0["x86_ss_saves"]:
+                ts = time.time() - t0
+                f_save = d["frames_rendered"]
+                print(f"saved   after {ts:6.1f} s")
+            if ts is not None and d["x86_ss_loads"] != d0["x86_ss_loads"]:
+                tl = time.time() - t0 - ts
+                print(f"loaded  {tl:6.1f} s after the save (120 frames of play"
+                      f" between them, frame {f_save} -> {d['frames_rendered']})")
+                break
+        else:
+            print(f"TIMEOUT after {a.timeout} s: {rd()}")
+        time.sleep(3)
+        f1 = rd()["frames_rendered"]
+        time.sleep(3)
+        print(f"frames after the load: {f1} -> {rd()['frames_rendered']} in 3 s")
+    finally:
+        release(b, None)
+    if a.shot:
+        shot(a.elf, a.shot)              # the loaded game, before the card access below
+    if not a.keep:
+        # (reaching the card runs gnwmanager on the console: it RESTARTS after
+        # this, and the preselected game launches afresh)
+        b, g = _card()
+        try:
+            try:
+                n = len(g.sd_read_file("/roms/dos/dosat_ss_test.sav"))
+                g.sd_unlink("/roms/dos/dosat_ss_test.sav")
+                print(f"test file ({n} B) removed")
+            except Exception as e:
+                print(f"test file not removed: {e}")
+        finally:
+            release(b)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--firmware-dir", help="retro-go build directory, for a "
@@ -741,6 +801,14 @@ def main():
     p.set_defaults(fn=cmd_panel)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     sub.add_parser("offsav").set_defaults(fn=cmd_offsav)
+    p = sub.add_parser("savestate")
+    p.add_argument("elf")
+    p.add_argument("--interval", type=float, default=1.0)
+    p.add_argument("--timeout", type=float, default=300)
+    p.add_argument("--keep", action="store_true",
+                   help="leave /roms/dos/dosat_ss_test.sav (and the console as it is)")
+    p.add_argument("--shot", metavar="PNG", help="capture the game after the load")
+    p.set_defaults(fn=cmd_savestate)
     p = sub.add_parser("watch")
     p.add_argument("elf")
     p.add_argument("-n", "--samples", type=int, default=7)

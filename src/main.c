@@ -6615,14 +6615,26 @@ X86_UC_TEXT(ss_xms_seek0) static int ss_xms_seek0(void)
 #define SS_BIG   (32u * 1024u)
 #define SS_REC   (4u + X86_PG_SIZE)         /* a pagefile record: slot, page */
 
-/* A whole piece: what stdio still buffers goes first, so the stream is empty
-   and sd_fwrite() can hand the piece to the card as one command. */
+/* What stdio still buffers goes first, so the stream is empty and
+   sd_fwrite() can hand each page to the card as one command. A page, not the
+   whole piece: 4 KB writes are the size proven on the console (5,600 read
+   back intact, 2026-12-17); a savestate written or loaded in 32 KB writes
+   broke Doom after the load there (2026-12-18), while reads of 32 KB are
+   the size every .dsk read has used since v0.1.0. */
 X86_UC_TEXT(ss_wr) static bool ss_wr(FILE *f, const void *p, uint32_t n)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
+    const uint8_t *q = (const uint8_t *)p;
     if (f->_bf._base && f->_p != f->_bf._base && abi->fflush(f) != 0)
         return false;
-    return sd_fwrite(p, n, f) == n;
+    while (n) {
+        uint32_t k = n > X86_PG_SIZE ? X86_PG_SIZE : n;
+        if (sd_fwrite(q, k, f) != k)
+            return false;
+        q += k;
+        n -= k;
+    }
+    return true;
 }
 
 /* `big` (bsz bytes, from the heap) or NULL: then stdio, 8 KB at a time. */
