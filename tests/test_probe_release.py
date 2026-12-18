@@ -11,7 +11,7 @@ deploy_device.py, `sdcard.py --probe` and `dsk2dir.py --console` had the same
 hole, and reset(), sd(), death and film leaked when a step before the close
 raised. HardwareTarget.start() (probe.py, screenshot.py, the tests on
 --target hardware) left its openocd running when anything after open()
-failed -- a timeline with a mistyped button was enough -- and most callers
+failed -- a timeline with a mistyped button was enough -- and 18 callers
 start() before the try whose finally stops them.
 
 No target and no probe: gnwmanager is replaced by fakes that count open()
@@ -63,18 +63,21 @@ class FakeBackend:
 
     def __init__(self):
         self.opened = self.closed = 0
+        self.calls = []             # what reached the device, in order
         self._openocd_process = None
         self.fail, FakeBackend.fail_next = FakeBackend.fail_next, None
         CREATED.append(self)
 
     def _step(self, name):
+        self.calls.append(name)
         if self.fail == name:
             raise RuntimeError(f"fake probe: {name} failed")
 
     def open(self):
         self._step("open")
+        self._openocd_process = FakeProc()  # gnwmanager launches, THEN connects
+        self._step("connect")
         self.opened += 1
-        self._openocd_process = FakeProc()
         return self
 
     def close(self):
@@ -196,16 +199,17 @@ def main():
         else:
             ok_end = isinstance(end, ends) and not isinstance(end, AssertionError)
         opened = [b for b in made if b.opened]
-        leaked = [b for b in opened if b._openocd_process.alive]
+        leaked = [b for b in made
+                  if b._openocd_process and b._openocd_process.alive]
         twice = [b for b in made if b.closed > 1]
         masked = [b for b in made if not b.opened and b.closed]
         if opens and not opened:
             fails.append(f"{name}: never opened the probe -- the scenario is wrong")
         elif not opens and opened:
-            fails.append(f"{name}: opened the probe -- the scenario is wrong")
+            fails.append(f"{name}: opened the probe when it should not have")
         elif leaked:
-            fails.append(f"{name}: {len(leaked)} of {len(opened)} openocd(s) "
-                         f"left running: they would outlive the script")
+            fails.append(f"{name}: {len(leaked)} openocd(s) left running: "
+                         f"they would outlive the script")
         elif twice:
             fails.append(f"{name}: a backend closed twice (gnwmanager: EBADF)")
         elif masked:
@@ -359,7 +363,16 @@ def main():
             t = hw(no_flash=True)
             t.start()
             t.stop()
+            if CREATED[-1].calls != ["open", "connect"]:
+                fails.append(f"HardwareTarget --no-flash is observe-only, but "
+                             f"it did {CREATED[-1].calls}")
         expect("HardwareTarget --no-flash, start and stop", start_stop, None)
+        expect("HardwareTarget, the probe does not open",
+               probe_fails(lambda: hw(no_flash=True).start(), "open"),
+               RuntimeError, opens=False)
+        expect("HardwareTarget, openocd starts but does not connect",
+               probe_fails(lambda: hw(no_flash=True).start(), "connect"),
+               RuntimeError, opens=False)
         expect("HardwareTarget, a timeline file that is missing",
                lambda: hw(no_flash=True,
                           timeline=os.path.join(tmp, "missing.tl")).start(),
@@ -367,17 +380,44 @@ def main():
         bad = os.path.join(tmp, "bad.tl")
         with open(bad, "w") as fh:
             fh.write("1 press strat\n")
+        from scripts.common.timeline import TimelineError
         expect("HardwareTarget, a timeline with a mistyped button",
                lambda: hw(no_flash=True, timeline=bad).start(),
-               Exception, opens=False)
+               TimelineError, opens=False)
         expect("HardwareTarget --hard-reset, the reset fails",
                probe_fails(lambda: hw(no_flash=True, hard_reset=True).start(),
                            "reset_and_halt"), RuntimeError)
         expect("HardwareTarget, gnwmanager does not start",
                failing(lambda: hw().start(), "start_gnwmanager"), RuntimeError)
 
+        def caller_stops_too():         # start() inside the caller's try
+            t = hw(no_flash=True, hard_reset=True)
+            FakeBackend.fail_next = "reset_and_halt"
+            try:
+                t.start()
+            finally:
+                t.stop()
+        expect("HardwareTarget, a failed start stopped twice", caller_stops_too,
+               RuntimeError)
+
+        class BadPlayer:
+            def stop(self):
+                raise RuntimeError("fake: the player's stop failed")
+
+            def report(self):
+                return ""
+
+        def player_fails():
+            t = hw(no_flash=True)
+            t.start()
+            t.player = BadPlayer()
+            t.stop()
+        expect("HardwareTarget stop(), the player's stop fails", player_fails,
+               RuntimeError)
+
         class FakeTarget:
             stops = 0
+            backend = None
 
             def start(self):
                 pass
@@ -389,19 +429,26 @@ def main():
             raise RuntimeError("fake: no symbols")
         import probe_report
         import profile_all
+        def magic_only(*a, **k):
+            return {"core_magic": 0x24000000}, {}
         for mod in (probe_report, profile_all):
-            checks += 1
             mod.open_target = lambda args, image: FakeTarget()
-            mod.load_symbol_maps = no_symbols
-            FakeTarget.stops = 0
-            end, _ = run(lambda: mod.boot(argparse.Namespace(
-                firmware_dir=tmp, sd=None), None))
-            name = f"{mod.__name__}.boot(), the symbols do not load"
-            if not isinstance(end, RuntimeError) or FakeTarget.stops != 1:
-                fails.append(f"{name}: ended {end!r}, target stopped "
-                             f"{FakeTarget.stops} time(s), expected once")
-            else:
-                print(f"  PASS: {name}")
+            mod.wait_for_value = lambda *a, **k: False
+            for how, loader, ends in (("the symbols do not load", no_symbols,
+                                       RuntimeError),
+                                      ("the core never starts", magic_only,
+                                       SystemExit)):
+                checks += 1
+                mod.load_symbol_maps = loader
+                FakeTarget.stops = 0
+                end, _ = run(lambda: mod.boot(argparse.Namespace(
+                    firmware_dir=tmp, sd=None), None))
+                name = f"{mod.__name__}.boot(), {how}"
+                if not isinstance(end, ends) or FakeTarget.stops != 1:
+                    fails.append(f"{name}: ended {end!r}, target stopped "
+                                 f"{FakeTarget.stops} time(s), expected once")
+                else:
+                    print(f"  PASS: {name}")
     finally:
         os.chdir(here)
         shutil.rmtree(tmp, ignore_errors=True)

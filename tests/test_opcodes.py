@@ -5091,7 +5091,7 @@ def run_test(args):
         
         if all_passed:
             print("All tests passed!")
-        return True
+        return all_passed               # was True: a failing case exited 0
         
     finally:
         runner.stop()

@@ -14,15 +14,15 @@ from scripts.common.faults import check_fault
 def run_benchmark(args):
     runner = build_and_create_runner(args)
     runner.start()
-    
-    syms = get_symbols("test_core.elf")
-    dtcm_addr = syms.get("cpu_state_dtcm")
-    ram_addr = syms.get("test_ram")
-    run_flag_addr = syms.get("run_flag")
-    
-    backend = runner.backend
-    
     try:
+    
+        syms = get_symbols("test_core.elf")
+        dtcm_addr = syms.get("cpu_state_dtcm")
+        ram_addr = syms.get("test_ram")
+        run_flag_addr = syms.get("run_flag")
+    
+        backend = runner.backend
+    
         # Trigger C-side benchmark
         run_benchmark_flag_addr = syms.get("run_benchmark_flag")
         benchmark_cycles_addr = syms.get("benchmark_cycles")

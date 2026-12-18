@@ -67,6 +67,14 @@ def main():
                   elf=os.path.join(fw, "gw_retro_go.elf"),
                   intflash_bank=1)
 
+    # Checked BEFORE start(): an exit after it left the gwemu window running.
+    if args.record and args.watch:
+        # Sampling HALTS the CPU to read a symbol. A recorded timeline stores
+        # wall-clock offsets, so every halt shifts every later event -- the
+        # file would replay out of step with what you actually did.
+        sys.exit("--record and --watch cannot be combined: sampling halts the "
+                 "CPU and would skew the recorded timings")
+
     target = GwemuTarget(image, display=True, audio=args.audio,
                          record=args.record, keep_temp=args.keep_temp)
     target.start()
@@ -75,13 +83,6 @@ def main():
     if args.record:
         print(f"RECORDING -> {args.record}. Close the gwemu WINDOW to save it; "
               f"Ctrl-C here kills gwemu and writes nothing.", flush=True)
-
-    if args.record and args.watch:
-        # Sampling HALTS the CPU to read a symbol. A recorded timeline stores
-        # wall-clock offsets, so every halt shifts every later event -- the
-        # file would replay out of step with what you actually did.
-        sys.exit("--record and --watch cannot be combined: sampling halts the "
-                 "CPU and would skew the recorded timings")
 
     watches = [w.strip() for w in args.watch.split(",") if w.strip()]
     syms = get_symbols(args.core_elf) if watches else {}

@@ -549,14 +549,15 @@ class HardwareTarget(Target):
         self._events = parse(self.timeline) if self.timeline else None
         print("Attaching to hardware via OpenOCD...")
         self.backend = _SerialBackend(OpenOCDBackend(), threading.RLock())
-        self.backend.open()
         try:
+            self.backend.open()
             self._attach()
         except BaseException:
-            # open() started an openocd, and most callers start() BEFORE the
-            # try whose finally stops them: a failure from here on is ours to
-            # clean up, or that openocd outlives the script and holds the
-            # ST-Link (tests/test_probe_release.py).
+            # open() starts an openocd -- even when it then fails to connect
+            # -- and 18 callers start() BEFORE the try whose finally stops
+            # them: a failure from here on is ours to clean up, or that
+            # openocd outlives the script and holds the ST-Link
+            # (tests/test_probe_release.py).
             self.stop()
             raise
 
@@ -700,7 +701,11 @@ class HardwareTarget(Target):
             proc = getattr(self.backend, "_openocd_process", None)
             if proc and proc.poll() is None:
                 proc.terminate()
-                proc.wait()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()         # an openocd wedged on USB
+                    proc.wait()
 
 
 def add_target_args(parser):
