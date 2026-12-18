@@ -2411,7 +2411,19 @@ python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # A:, selects A: and back, copies to
                                          # C:\GAME, finds A:\*.ID. The core of
                                          # 5203728 never finds SETUP (FAIL).
-                                         # --only folder|installer runs one;
+                                         # Third, "sleep" (tests/guest/
+                                         # sleept.asm): three handles held
+                                         # open (READ.TXT, OUT.TXT, D:) and
+                                         # read/written in a loop while its
+                                         # own timeline holds POWER 0.6 s at
+                                         # 20 s and 27 s (sleep, wake) and B
+                                         # at 31 s; the loop count must move
+                                         # on after the wake, x86_sleep_wakes
+                                         # = 1. The core of 3bd80d6 parks at
+                                         # BAD4/BAD5 after waking (FAIL).
+                                         # --only folder|installer|sleep runs
+                                         # one; --core/--elf test a packed
+                                         # core instead of building one;
                                          # prints x86_pg_frames_total (149 for
                                          # both cores) and, on a failure, the
                                          # last DOS path and error.

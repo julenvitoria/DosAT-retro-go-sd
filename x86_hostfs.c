@@ -166,6 +166,24 @@ static unsigned pool_victim(void)
     return v;
 }
 
+/* THE CONSOLE SLEEPS (POWER in a game): the firmware closes every file it
+   has before it powers the card down and reopens none on the way back
+   (src/main.c, x86_sleep_flush/x86_sleep_wake). Before: what a handle still
+   buffers goes to the card. After: every pool slot lets its dead FILE go, so
+   the next access through real() reopens it and seeks, as after an eviction. */
+void x86_hostfs_sleep_flush(void)
+{
+    for (unsigned s = 0; s < HOSTFS_POOL; s++)
+        if (pool[s].owner && pool[s].wr)
+            hostio_flush(pool[s].fp);
+}
+
+void x86_hostfs_wake(void)
+{
+    for (unsigned s = 0; s < HOSTFS_POOL; s++)
+        pool_drop(s);
+}
+
 /* The firmware FILE behind `fp`, positioned at fp->fptr for an `op` (1 read,
    2 write), or NULL. */
 static void *real(FIL *fp, unsigned op)

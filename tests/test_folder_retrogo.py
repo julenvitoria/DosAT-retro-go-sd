@@ -27,6 +27,17 @@ folder, selects A: and C:, copies to C:\GAME and finds A:\*.ID. With the core
 of 5203728 (no A:, no programs off D:) it never starts: FAIL. The OSK's disk
 key (moving A: to DISCOS\DISCO2) is not driven here.
 
+A third scenario, "sleep", is POWER in a game: the console sleeps (STOP) and
+the firmware closes every file before it powers the card down, then reopens
+none (src/main.c, x86_sleep_flush/x86_sleep_wake). SLEEPT.COM
+(tests/guest/sleept.asm) holds READ.TXT, OUT.TXT and D:\README.TXT open and
+loops reading and writing them; its own timeline holds POWER 0.6 s at 20 s
+and 27 s (a tap is missed while the guest keeps the core in HLE) and B at
+31 s (the pause menu the firmware opens on waking). The loop count
+(BP) must move on after the wake with no step failed, and x86_sleep_wakes
+must be 1. The negative control that was run: the core of 3bd80d6 (no
+callbacks) parks at BAD4 or BAD5 on the first loop after waking.
+
 The free-space step only checks that clusters stay at 32 KB or under: the
 gwemu card is 128 MB, so the 32 GB overflow Master of Orion hit (c752134)
 cannot happen here, and undoing that fix still passes. The negative control
@@ -34,10 +45,12 @@ that was run: READ.TXT with one byte changed stops the guest at BAD2; the core
 from before the image was looked for in the folder (8a3b6dc) fails with
 x86_cd_mount_rc -4 and BAD8.
 
-    python3 tests/test_folder_retrogo.py [--keep-temp]
+    python3 tests/test_folder_retrogo.py [--only sleep] [--keep-temp]
+                                         [--core dosat.bin --elf dos_core.elf]
 """
 import argparse
 import atexit
+import copy
 import os
 import shutil
 import subprocess
@@ -116,7 +129,39 @@ def lay_install(content, tmp):
     return launcher
 
 
-SCENARIOS = (("folder", lay_basic, STEP), ("installer", lay_install, INST_STEP))
+SLEEP_STEP = {0xBAD1: "open READ.TXT", 0xBAD2: "create OUT.TXT",
+              0xBAD3: "open D:\\README.TXT",
+              0xBAD4: "read READ.TXT through the held handle",
+              0xBAD5: "write/read back OUT.TXT through the held handle",
+              0xBAD6: "read D:\\README.TXT through the held handle"}
+SLEEP_TL = """\
+4.0  press a
+5.0  press a
+20.0 hold pwr 0.6
+27.0 hold pwr 0.6
+31.0 hold b 0.3
+46.0 quit
+"""
+
+
+def lay_sleep(content, tmp):
+    """Three handles held open across a POWER sleep (sleept.asm)."""
+    title = os.path.join(content, "dos", "SLEEPT")
+    os.makedirs(os.path.join(title, "CD"))
+    nasm(os.path.join("tests", "guest", "sleept.asm"),
+         os.path.join(title, "SLEEPT.COM"))
+    with open(os.path.join(title, "READ.TXT"), "wb") as f:
+        f.write(b"DosAT folder test\r\n")
+    with open(os.path.join(title, "CD", "SLEEPT.ISO"), "wb") as f:
+        f.write(build_iso({"README.TXT": CD_TEXT}))
+    launcher = os.path.join(tmp, "SLEEPT.dos")
+    with open(launcher, "w") as f:
+        f.write("[autoexec]\nimgmount d C:\\CD\\SLEEPT.ISO -t iso\nSLEEPT.COM\n")
+    return launcher
+
+
+SCENARIOS = (("folder", lay_basic, STEP), ("installer", lay_install, INST_STEP),
+             ("sleep", lay_sleep, SLEEP_STEP))
 
 
 def build_folder_core(tmp, quiet=True):
@@ -148,9 +193,16 @@ def run_scenario(args, fw, fw_root, tmp, core, elf, syms, name, lay, steps):
                   bank2=os.path.join(fw, "qemu_bank2.bin"),
                   extflash=os.path.join(fw, "extflash.bin"),
                   sdcard=sd, elf=elf, intflash_bank=1)
+    if name == "sleep":
+        tl = os.path.join(work, "sleep.tl")
+        with open(tl, "w") as f:
+            f.write(SLEEP_TL)
+        args = copy.copy(args)
+        args.timeline = tl
     runner = open_target(args, image)
     try:
         runner.start()
+        t0 = time.time()
         b = runner.backend
         deadline = time.time() + 25
         while time.time() < deadline and b.read_uint32(syms["core_magic"]) != CORE_MAGIC:
@@ -159,6 +211,8 @@ def run_scenario(args, fw, fw_root, tmp, core, elf, syms, name, lay, steps):
             print("FAIL: the core never ran")
             dump_log(b, os.path.join(fw, "gw_retro_go.elf"), tail=30)
             return False
+        if name == "sleep":
+            return sleep_wait(b, syms, t0, steps)
         eax = 0
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -206,12 +260,61 @@ def run_scenario(args, fw, fw_root, tmp, core, elf, syms, name, lay, steps):
     return ok
 
 
+def sleep_wait(b, syms, t0, steps):
+    """The sleep scenario's verdict: BP (loops done) while asleep, then after
+    the wake. Times are from gwemu's start, as the timeline's are."""
+    def regs():
+        st = b.read_uint32(syms["cpu_state_ptr"])
+        if not st:
+            return 0, 0
+        return b.read_uint32(st + 0) & 0xFFFF, b.read_uint32(st + 20) & 0xFFFF
+
+    def at(t):
+        time.sleep(max(0.0, t0 + t - time.time()))
+
+    at(18.0)                    # running, before POWER at 20 s
+    ax0, n0 = regs()
+    at(25.0)                    # asleep: the loop count is frozen
+    ax1, n1 = regs()
+    at(42.0)                    # woken at 27 s, menu closed at 31 s
+    ax2, n2 = regs()
+    wakes = b.read_uint32(syms["x86_sleep_wakes"]) if "x86_sleep_wakes" in syms else -1
+    flushes = (b.read_uint32(syms["x86_sleep_flushes"])
+               if "x86_sleep_flushes" in syms else -1)
+    dropped = (b.read_uint32(syms["x86_sleep_dropped"])
+               if "x86_sleep_dropped" in syms else -1)
+    print(f"loops: {n0} at 18 s (AX 0x{ax0:04x}), {n1} asleep at 25 s, "
+          f"{n2} at 42 s (AX 0x{ax2:04x}); x86_sleep_flushes {flushes}, "
+          f"x86_sleep_wakes {wakes}, x86_sleep_dropped {dropped}")
+    ok = True
+    for ax in (ax0, ax1, ax2):
+        if (ax & 0xFFF0) == 0xBAD0:
+            print(f"FAIL: the guest stopped at {steps.get(ax, hex(ax))}")
+            ok = False
+            break
+    if n1 == 0:                 # the count it slept with (n0 may be 0: a slow start)
+        print("FAIL: the guest was not looping before the sleep")
+        ok = False
+    if wakes != 1:
+        print(f"FAIL: x86_sleep_wakes {wakes} -- the console did not sleep "
+              f"and wake once (or the core has no callback)")
+        ok = False
+    if ok and n2 <= n1:
+        print("FAIL: the loop did not move on after the wake")
+        ok = False
+    return ok
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     add_target_args(p)
     p.add_argument("--only", choices=[n for n, _, _ in SCENARIOS],
                    help="run one scenario")
+    p.add_argument("--core", help="a packed folder core to test instead of "
+                   "building one (with --elf); e.g. an older one, as a "
+                   "negative control")
+    p.add_argument("--elf", help="the --core's dos_core.elf")
     p.add_argument("--firmware-dir",
                    default="references/game-and-watch-retro-go-sd/build")
     args = p.parse_args()
@@ -229,7 +332,10 @@ def main():
     atexit.register(clean)
 
     try:
-        core, elf = build_folder_core(tmp)
+        if args.core:
+            core, elf = args.core, args.elf
+        else:
+            core, elf = build_folder_core(tmp)
         if not core:
             print("FAIL: the folder core did not build")
             return False

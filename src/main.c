@@ -2148,20 +2148,13 @@ X86_CD_TEXT(cd_cue_bin) static int cd_cue_bin(const char *cue, char *out, size_t
     return -3;
 }
 
-X86_CD_TEXT(cd_mount_image) static void cd_mount_image(void)
+#define CD_PATH 160
+/* The image to open for the `image =` setting: 0, or the mount's error code.
+   Shared by the mount and by the reopen after the console sleeps (below). */
+X86_CD_TEXT(cd_image_path) static int cd_image_path(const char *img, char *path)
 {
-    const gw_firmware_abi_t *abi = gw_firmware_abi();
-    char path[160], bin[160];
-    const char *img = x86_settings_str(X86_STR_CD);
+    char bin[CD_PATH];
     size_t l;
-
-    if (!x86_mod_cd || !img[0])
-        return;
-    if (cd_fp) {
-        abi->fclose(cd_fp);
-        cd_fp = NULL;
-    }
-    x86_cd_unmount();
 #if X86_FOLDER
     /* The image belongs in the title's folder, beside its files: `image =
        DARK.ISO` or `imgmount d C:\CD\DARK.ISO` is looked for in C: first --
@@ -2180,33 +2173,49 @@ X86_CD_TEXT(cd_mount_image) static void cd_mount_image(void)
             size_t rl = strlen(root);
             root[rl] = '/';
             root[rl + 1] = 0;
-            if (cd_join(path, sizeof(path), root, img) == 0 && hostio_stat(path, NULL) == 1)
+            if (cd_join(path, CD_PATH, root, img) == 0 && hostio_stat(path, NULL) == 1)
                 found = 1;
-            else if (base != img && cd_join(path, sizeof(path), root, base) == 0
+            else if (base != img && cd_join(path, CD_PATH, root, base) == 0
                      && hostio_stat(path, NULL) == 1)
                 found = 1;
         }
-        if (!found && cd_join(path, sizeof(path), dsk_path,
-                              img[0] == '/' ? img : base) != 0) {
-            x86_cd_mount_rc = -1;
-            return;
-        }
+        if (!found && cd_join(path, CD_PATH, dsk_path,
+                              img[0] == '/' ? img : base) != 0)
+            return -1;
     }
 #else
-    if (cd_join(path, sizeof(path), dsk_path, img) != 0) {
-        x86_cd_mount_rc = -1;
-        return;
-    }
+    if (cd_join(path, CD_PATH, dsk_path, img) != 0)
+        return -1;
 #endif
     l = strlen(path);
     if (l > 4 && path[l - 4] == '.' && (path[l - 3] | 32) == 'c'
         && (path[l - 2] | 32) == 'u' && (path[l - 1] | 32) == 'e') {
         int rc = cd_cue_bin(path, bin, sizeof(bin));
-        if (rc != 0) {
-            x86_cd_mount_rc = rc;
-            return;
-        }
+        if (rc != 0)
+            return rc;
         strcpy(path, bin);
+    }
+    return 0;
+}
+
+X86_CD_TEXT(cd_mount_image) static void cd_mount_image(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    char path[CD_PATH];
+    const char *img = x86_settings_str(X86_STR_CD);
+    int rc;
+
+    if (!x86_mod_cd || !img[0])
+        return;
+    if (cd_fp) {
+        abi->fclose(cd_fp);
+        cd_fp = NULL;
+    }
+    x86_cd_unmount();
+    rc = cd_image_path(img, path);
+    if (rc != 0) {
+        x86_cd_mount_rc = rc;
+        return;
     }
     cd_fp = abi->fopen(path, "rb");
     cd_fpos = 0xFFFFFFFFu;
@@ -2215,6 +2224,17 @@ X86_CD_TEXT(cd_mount_image) static void cd_mount_image(void)
         return;
     }
     x86_cd_mount_rc = x86_cd_mount(cd_image_read, 3) == 0 ? 0 : -5;
+}
+
+/* The same image again, mounted as it was: after the console slept, which
+   closed every file (x86_sleep_files below). */
+X86_CD_TEXT(cd_reopen) static void cd_reopen(void)
+{
+    char path[CD_PATH];
+    if (cd_fp || cd_image_path(x86_settings_str(X86_STR_CD), path) != 0)
+        return;
+    cd_fp = gw_firmware_abi()->fopen(path, "rb");
+    cd_fpos = 0xFFFFFFFFu;
 }
 
 /* ===========================================================================
@@ -6781,6 +6801,70 @@ X86_UC_TEXT(ss_frame) static void ss_frame(void)
 }
 
 
+/* ===========================================================================
+ * POWER IN A GAME: THE CONSOLE SLEEPS, AND EVERY FILE IS CLOSED UNDER US.
+ *
+ * A short POWER press saves the state and puts the console in STOP mode; the
+ * game resumes in place when it wakes. On the way down the firmware powers the
+ * card off, and before that sdcard_deinit() -> file_table_close_all() closes
+ * EVERY file in its table (gw_sdcard.c / syscalls.c, since 2026-10-02). Our
+ * FILEs stay alive in newlib but point at closed slots: on waking every read,
+ * write and seek through them fails with EBADF, and the next fopen() reuses a
+ * slot, so a dead handle's write would land in SOMEONE ELSE's file. Nothing is
+ * reopened by the firmware; that is the core's sleep_post_wakeup callback.
+ *
+ * The firmware calls, in this order (odroid_system.c, gw_sleep.c):
+ *   sram_save          -> x86_sleep_flush: what newlib still buffers goes to the
+ *                         card while the files are open. f_close() flushes
+ *                         FatFs's buffer, not newlib's.
+ *   sdcard_deinit, STOP, wake, sdcard_init
+ *   sleep_post_wakeup  -> x86_sleep_wake: let every dead FILE go (fclose frees
+ *                         it; the close itself answers EBADF and touches no
+ *                         slot) and forget it. It runs before anything else
+ *                         can fopen, so no slot is reused under a dead handle.
+ * Every handle but the CD's is opened on first use (dsk_file, dsk_fp2,
+ * pgf_file, xms_file, the folder's pool), and every caller seeks before it
+ * reads or writes, so NULL is all they need. The CD image is opened when it is
+ * mounted, so it is opened again here.
+ *
+ * sram_save also runs when the firmware leaves the core for the menu; a flush
+ * there is harmless. Not covered: a FindFirst/FindNext search open across the
+ * sleep -- the remount makes FatFs refuse its DIR, so the guest's next
+ * FindNext says "no more files".
+ * ======================================================================== */
+volatile uint32_t x86_sleep_flushes, x86_sleep_wakes, x86_sleep_dropped;
+
+static void x86_sleep_flush(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    if (dsk_fp) abi->fflush(dsk_fp);
+    if (pgf_fp) abi->fflush(pgf_fp);
+    if (xms_fp) abi->fflush(xms_fp);
+#if X86_FOLDER
+    x86_hostfs_sleep_flush();
+#endif
+    x86_sleep_flushes++;
+}
+
+static void x86_sleep_wake(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    FILE **held[] = { &dsk_fp, &dsk_fp2, &pgf_fp, &xms_fp, &cd_fp };
+    int had_cd = cd_fp != NULL;
+    for (unsigned i = 0; i < sizeof(held) / sizeof(held[0]); i++)
+        if (*held[i]) {
+            abi->fclose(*held[i]);
+            *held[i] = NULL;
+            x86_sleep_dropped++;
+        }
+#if X86_FOLDER
+    x86_hostfs_wake();
+#endif
+    if (had_cd && x86_mod_cd)
+        cd_reopen();
+    x86_sleep_wakes++;
+}
+
 /* Once, from app_main: the callbacks, the per-module keep lists, and a state
    to load after the first frame when the launcher asked to resume. */
 /* Once, from app_init_once(): the ONCE section (2026-12-03, room for slow_paint_skip). */
@@ -6792,7 +6876,8 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
     ss_test_load_at = 0;
     x86_ss_request = 0;
     x86_ss_saves = x86_ss_loads = x86_ss_refused = x86_ss_errors = 0;
-    odroid_system_emu_init(ss_load, ss_save, NULL, NULL, NULL, NULL, NULL);
+    odroid_system_emu_init(ss_load, ss_save, NULL, NULL,
+                           x86_sleep_wake, x86_sleep_flush, NULL);
     x86_io_ss_keep();
     x86_disk_ss_keep();
     if (load_state) {

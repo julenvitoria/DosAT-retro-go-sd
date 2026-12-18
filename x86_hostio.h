@@ -40,5 +40,9 @@ void        x86_hostfs_set_a(const char *dir);
 const char *x86_hostfs_a(void);
 extern volatile uint32_t x86_hostfs_reopens;    /* a handle evicted, reopened */
 extern volatile uint32_t x86_hostfs_opens;
+/* The console's POWER sleep closes every firmware file: flush before it,
+   let the dead handles go after it (x86_hostfs.c). */
+void x86_hostfs_sleep_flush(void);
+void x86_hostfs_wake(void);
 
 #endif

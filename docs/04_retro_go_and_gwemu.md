@@ -76,6 +76,22 @@ Two consequences:
 Not ours to fix: `_launch_openocd()` abandons a candidate that never opened
 its port without terminating it; only the next `open()` reaps it.
 
+## 4d. POWER in a game closes every file under the core (2026-12-18)
+A short POWER press saves the state and puts the console to sleep (STOP); the
+game resumes in place on waking. On the way down `sdcard_deinit()` ->
+`file_table_close_all()` closes every file in the firmware's table (since
+2026-10-02, in v2.0.0-rc1 and rc2), and nothing reopens them: a core's
+`FILE *` then answers EBADF to everything, and the next `fopen()` reuses its
+slot, so a stale handle can write into another file. A core that holds files
+open MUST register both callbacks of `odroid_system_emu_init()`:
+`sram_save` (called before the files close: flush) and `sleep_post_wakeup`
+(called after `sdcard_init()` on waking, before anything else can open a
+file: `fclose()` the dead handles -- it frees the FILE and touches no slot --
+and reopen). DosAT's are `x86_sleep_flush`/`x86_sleep_wake` (src/main.c).
+gwemu sleeps and wakes on `pwr`, but a 0.1 s tap is missed while the core sits
+in HLE: hold it 0.5 s or so (under the 2 s panic reset).
+`tests/test_folder_retrogo.py --only sleep` is the proof.
+
 ## 5. Input Replay (`gwharness.py`)
 - `scripts/gwharness.py` allows interleaving button inputs via shadow-cell writes with the log poll, without evicting the OpenOCD connection. This enables true deterministic timeline replay on real hardware, which can then be directly diff'd against a `gwemu` log.
 
