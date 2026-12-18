@@ -9,12 +9,16 @@ not show; after the LAST command of a session it did: on 2026-12-18
 `console_play.py restore-config` left one behind. save-config,
 deploy_device.py, `sdcard.py --probe` and `dsk2dir.py --console` had the same
 hole, and reset(), sd(), death and film leaked when a step before the close
-raised.
+raised. HardwareTarget.start() (probe.py, screenshot.py, the tests on
+--target hardware) left its openocd running when anything after open()
+failed -- a timeline with a mistyped button was enough -- and most callers
+start() before the try whose finally stops them.
 
 No target and no probe: gnwmanager is replaced by fakes that count open()
 and close(), and each entry point is driven down its normal path, its
-sys.exit()s and its exceptions. Every backend opened must be closed exactly
-once, and one whose open() FAILED must not be closed at all: gnwmanager's
+sys.exit()s and its exceptions. Every openocd started must be stopped
+(close() at most once), and a backend whose open() FAILED must not be
+closed at all: gnwmanager's
 close() then raises an AssertionError that hides why the open failed.
 Starting a process is an error here -- a child would import the REAL
 gnwmanager, whose open() kills every openocd on the machine. Scratch goes
@@ -38,11 +42,28 @@ CONFIG = bytes(range(256)) + bytes(160)          # 416 B, like the card's
 CREATED = []                                     # every fake backend made
 
 
+class FakeProc:
+    """The openocd an open() starts: close() or terminate() ends it."""
+
+    def __init__(self):
+        self.alive = True
+
+    def poll(self):
+        return None if self.alive else 0
+
+    def terminate(self):
+        self.alive = False
+
+    def wait(self, timeout=None):
+        return 0
+
+
 class FakeBackend:
     fail_next = None        # a method name: the NEXT backend made fails there
 
     def __init__(self):
         self.opened = self.closed = 0
+        self._openocd_process = None
         self.fail, FakeBackend.fail_next = FakeBackend.fail_next, None
         CREATED.append(self)
 
@@ -53,12 +74,16 @@ class FakeBackend:
     def open(self):
         self._step("open")
         self.opened += 1
+        self._openocd_process = FakeProc()
         return self
 
     def close(self):
         self.closed += 1
         if not self.opened:         # what gnwmanager's close() does too
             raise AssertionError("close() of a backend that never opened")
+        if self.closed > 1:         # its socket is gone: EBADF
+            raise OSError(9, "fake: a second close() of one backend")
+        self._openocd_process.alive = False
 
     def halt(self):
         self._step("halt")
@@ -171,16 +196,18 @@ def main():
         else:
             ok_end = isinstance(end, ends) and not isinstance(end, AssertionError)
         opened = [b for b in made if b.opened]
-        leaked = [b for b in opened if b.closed != 1]
+        leaked = [b for b in opened if b._openocd_process.alive]
+        twice = [b for b in made if b.closed > 1]
         masked = [b for b in made if not b.opened and b.closed]
         if opens and not opened:
             fails.append(f"{name}: never opened the probe -- the scenario is wrong")
         elif not opens and opened:
             fails.append(f"{name}: opened the probe -- the scenario is wrong")
         elif leaked:
-            fails.append(f"{name}: {len(leaked)} of {len(opened)} backend(s) "
-                         f"closed {[b.closed for b in leaked]} time(s): the "
-                         f"openocd would outlive the script")
+            fails.append(f"{name}: {len(leaked)} of {len(opened)} openocd(s) "
+                         f"left running: they would outlive the script")
+        elif twice:
+            fails.append(f"{name}: a backend closed twice (gnwmanager: EBADF)")
         elif masked:
             fails.append(f"{name}: closed a backend whose open() failed -- "
                          f"gnwmanager's AssertionError would hide why")
@@ -322,6 +349,59 @@ def main():
         expect("sdcard.py --probe, the compose fails", sdcard(True), RuntimeError)
         expect("sdcard.py --probe, the probe does not open",
                probe_fails(sdcard(False), "open"), RuntimeError, opens=False)
+
+        from scripts.common.target import HardwareTarget
+
+        def hw(**kw):
+            return HardwareTarget(None, **kw)
+
+        def start_stop():
+            t = hw(no_flash=True)
+            t.start()
+            t.stop()
+        expect("HardwareTarget --no-flash, start and stop", start_stop, None)
+        expect("HardwareTarget, a timeline file that is missing",
+               lambda: hw(no_flash=True,
+                          timeline=os.path.join(tmp, "missing.tl")).start(),
+               OSError, opens=False)
+        bad = os.path.join(tmp, "bad.tl")
+        with open(bad, "w") as fh:
+            fh.write("1 press strat\n")
+        expect("HardwareTarget, a timeline with a mistyped button",
+               lambda: hw(no_flash=True, timeline=bad).start(),
+               Exception, opens=False)
+        expect("HardwareTarget --hard-reset, the reset fails",
+               probe_fails(lambda: hw(no_flash=True, hard_reset=True).start(),
+                           "reset_and_halt"), RuntimeError)
+        expect("HardwareTarget, gnwmanager does not start",
+               failing(lambda: hw().start(), "start_gnwmanager"), RuntimeError)
+
+        class FakeTarget:
+            stops = 0
+
+            def start(self):
+                pass
+
+            def stop(self):
+                FakeTarget.stops += 1
+
+        def no_symbols(*a, **k):
+            raise RuntimeError("fake: no symbols")
+        import probe_report
+        import profile_all
+        for mod in (probe_report, profile_all):
+            checks += 1
+            mod.open_target = lambda args, image: FakeTarget()
+            mod.load_symbol_maps = no_symbols
+            FakeTarget.stops = 0
+            end, _ = run(lambda: mod.boot(argparse.Namespace(
+                firmware_dir=tmp, sd=None), None))
+            name = f"{mod.__name__}.boot(), the symbols do not load"
+            if not isinstance(end, RuntimeError) or FakeTarget.stops != 1:
+                fails.append(f"{name}: ended {end!r}, target stopped "
+                             f"{FakeTarget.stops} time(s), expected once")
+            else:
+                print(f"  PASS: {name}")
     finally:
         os.chdir(here)
         shutil.rmtree(tmp, ignore_errors=True)

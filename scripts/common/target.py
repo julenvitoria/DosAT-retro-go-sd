@@ -541,13 +541,27 @@ class HardwareTarget(Target):
         # test does not have to know which tier it is on. Needs a firmware
         # built with REMOTE_INPUT=1 (scripts/common/retrogo_build.py).
         self.timeline = timeline
+        self._events = None
         self.gnw = None
 
     def start(self):
+        # A timeline that does not parse fails HERE, before the probe opens.
+        self._events = parse(self.timeline) if self.timeline else None
         print("Attaching to hardware via OpenOCD...")
         self.backend = _SerialBackend(OpenOCDBackend(), threading.RLock())
         self.backend.open()
+        try:
+            self._attach()
+        except BaseException:
+            # open() started an openocd, and most callers start() BEFORE the
+            # try whose finally stops them: a failure from here on is ours to
+            # clean up, or that openocd outlives the script and holds the
+            # ST-Link (tests/test_probe_release.py).
+            self.stop()
+            raise
 
+    def _attach(self):
+        """Everything start() does once the probe is open."""
         # OBSERVE-ONLY: attach without disturbing what is running.
         #
         # gnw.start_gnwmanager() is NOT a passive handshake -- it does
@@ -670,20 +684,23 @@ class HardwareTarget(Target):
         """
         if not self.timeline:
             return
-        events = parse(self.timeline)
+        events = self._events if self._events is not None else parse(self.timeline)
         self.player = ShadowWordPlayer(self.backend, events)
         print(f"[timeline] replaying {self.timeline} on hardware "
               f"(needs a REMOTE_INPUT=1 firmware)")
         self.player.start()
 
     def stop(self):
-        if self.player:
-            self.player.stop()
-            print(self.player.report())
-        proc = getattr(self.backend, "_openocd_process", None)
-        if proc:
-            proc.terminate()
-            proc.wait()
+        try:
+            if self.player:
+                self.player.stop()
+                print(self.player.report())
+        finally:
+            # The openocd dies whatever the player did; twice is harmless.
+            proc = getattr(self.backend, "_openocd_process", None)
+            if proc and proc.poll() is None:
+                proc.terminate()
+                proc.wait()
 
 
 def add_target_args(parser):

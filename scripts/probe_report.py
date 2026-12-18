@@ -240,15 +240,18 @@ def boot(args, rom):
                   intflash=os.path.join(fw, "gw_retro_go_intflash.bin"))
     target = open_target(args, image)
     target.start()
-    syms, maps = load_symbol_maps(os.path.join(fw, "gw_retro_go.elf"), CORE_ELF)
-    if "core_magic" in syms:
-        print("  waiting for core_magic...")
-        if not wait_for_value(target.backend, syms["core_magic"], CORE_MAGIC,
-                              40.0):
-            target.stop()
-            raise SystemExit("probe_report: the core never started; there is "
-                             "nothing to report. Check with scripts/probe.py.")
-        print("  core running")
+    try:
+        syms, maps = load_symbol_maps(os.path.join(fw, "gw_retro_go.elf"), CORE_ELF)
+        if "core_magic" in syms:
+            print("  waiting for core_magic...")
+            if not wait_for_value(target.backend, syms["core_magic"], CORE_MAGIC,
+                                  40.0):
+                raise SystemExit("probe_report: the core never started; there is "
+                                 "nothing to report. Check with scripts/probe.py.")
+            print("  core running")
+    except BaseException:
+        target.stop()       # or its openocd / gwemu outlives us
+        raise
     return target, syms, maps
 
 

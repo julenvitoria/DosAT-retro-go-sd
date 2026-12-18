@@ -961,17 +961,17 @@ def main():
     runner = build_and_create_runner(args)
     runner.start()
     b = runner.backend
-    syms = get_symbols("test_core.elf")
-    dtcm, ram = syms["cpu_state_dtcm"], syms["test_ram"]
-    run_flag, page_table = syms["run_flag"], syms["guest_page_table"]
-
-    deadline = 50
-    while deadline > 0 and b.read_uint32(page_table) != ram:
-        time.sleep(0.1)
-        deadline -= 1
-
     fails, checked, unimpl = [], 0, set()
     try:
+        syms = get_symbols("test_core.elf")
+        dtcm, ram = syms["cpu_state_dtcm"], syms["test_ram"]
+        run_flag, page_table = syms["run_flag"], syms["guest_page_table"]
+
+        deadline = 50
+        while deadline > 0 and b.read_uint32(page_table) != ram:
+            time.sleep(0.1)
+            deadline -= 1
+
         for n in range(args.cases):
             case = GROUPS[rng.choice(groups)](rng)
             want = unicorn_run(case)

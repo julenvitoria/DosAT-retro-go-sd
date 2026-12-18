@@ -90,37 +90,37 @@ def run_test(args):
     eipw_negative = bool(getattr(args, "eip_wrap_negative", False))
     runner = build_and_create_runner(args)
     runner.start()
+    try:
     
-    backend = runner.backend
+        backend = runner.backend
     
-    syms = get_symbols("test_core.elf")
-    dtcm_addr = syms.get("cpu_state_dtcm")
-    ram_addr = syms.get("test_ram")
-    run_flag_addr = syms.get("run_flag")
-    page_table_addr = syms.get("guest_page_table")
-    io_addr = syms.get("x86_io")
-    kbd_obf_addr = syms.get("kbd_obf")
+        syms = get_symbols("test_core.elf")
+        dtcm_addr = syms.get("cpu_state_dtcm")
+        ram_addr = syms.get("test_ram")
+        run_flag_addr = syms.get("run_flag")
+        page_table_addr = syms.get("guest_page_table")
+        io_addr = syms.get("x86_io")
+        kbd_obf_addr = syms.get("kbd_obf")
     
-    if not all([dtcm_addr, ram_addr, run_flag_addr, page_table_addr, io_addr,
-                kbd_obf_addr]):
-        print("Failed to find necessary symbols in ELF!")
-        return False
+        if not all([dtcm_addr, ram_addr, run_flag_addr, page_table_addr, io_addr,
+                    kbd_obf_addr]):
+            print("Failed to find necessary symbols in ELF!")
+            return False
         
-    print(f"Symbols -> cpu_state_dtcm: 0x{dtcm_addr:08x}, test_ram: 0x{ram_addr:08x}, run_flag: 0x{run_flag_addr:08x}")
+        print(f"Symbols -> cpu_state_dtcm: 0x{dtcm_addr:08x}, test_ram: 0x{ram_addr:08x}, run_flag: 0x{run_flag_addr:08x}")
     
-    # Wait for C firmware init to complete (guest_page_table[0] will be set to test_ram)
-    deadline = 50  # 50 * 0.1s = 5 seconds max
-    while deadline > 0:
-        pt0 = backend.read_uint32(page_table_addr)
-        if pt0 == ram_addr:
-            break
-        time.sleep(0.1)
-        deadline -= 1
-    if deadline == 0:
-        print(f"WARNING: guest_page_table[0]={pt0:#010x}, expected {ram_addr:#010x} -- firmware may not have initialized!")
+        # Wait for C firmware init to complete (guest_page_table[0] will be set to test_ram)
+        deadline = 50  # 50 * 0.1s = 5 seconds max
+        while deadline > 0:
+            pt0 = backend.read_uint32(page_table_addr)
+            if pt0 == ram_addr:
+                break
+            time.sleep(0.1)
+            deadline -= 1
+        if deadline == 0:
+            print(f"WARNING: guest_page_table[0]={pt0:#010x}, expected {ram_addr:#010x} -- firmware may not have initialized!")
 
     
-    try:
         
         test_cases = [
             {

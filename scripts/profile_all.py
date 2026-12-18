@@ -272,16 +272,19 @@ def boot(args, rom):
     image = make_image(args, rom)
     target = open_target(args, image)
     target.start()
-    syms, maps = load_symbol_maps(os.path.join(args.firmware_dir,
-                                               "gw_retro_go.elf"), CORE_ELF)
-    if "core_magic" in syms:
-        print("  waiting for core_magic...")
-        if not wait_for_value(target.backend, syms["core_magic"], CORE_MAGIC,
-                              40.0):
-            target.stop()
-            raise SystemExit("profile_all: the core never started; nothing to "
-                             "profile. Check with scripts/probe.py.")
-        print("  core running")
+    try:
+        syms, maps = load_symbol_maps(os.path.join(args.firmware_dir,
+                                                   "gw_retro_go.elf"), CORE_ELF)
+        if "core_magic" in syms:
+            print("  waiting for core_magic...")
+            if not wait_for_value(target.backend, syms["core_magic"], CORE_MAGIC,
+                                  40.0):
+                raise SystemExit("profile_all: the core never started; nothing to "
+                                 "profile. Check with scripts/probe.py.")
+            print("  core running")
+    except BaseException:
+        target.stop()       # or its openocd / gwemu outlives us
+        raise
     return target, syms, maps
 
 
