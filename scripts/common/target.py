@@ -314,6 +314,7 @@ class GwemuTarget(Target):
         # own copy in the run dir, which stop() deletes. For a test that boots
         # a second time on what the first boot left (a savestate, a file).
         self.card_out = None
+        self.flash_out = None
         # Isolate: gwemu hardcodes relative image names, and concurrent runs out
         # of one directory corrupt each other (docs/04 §3).
         self.tmpdir = _make_run_dir()
@@ -518,6 +519,9 @@ class GwemuTarget(Target):
             card = self.tmpdir and os.path.join(self.tmpdir, "sdcard.img")
             if self.card_out and card and os.path.exists(card):
                 shutil.copy(card, self.card_out)
+            flash = self.tmpdir and os.path.join(self.tmpdir, "extflash.bin")
+            if self.flash_out and flash and os.path.exists(flash):
+                shutil.copy(flash, self.flash_out)
             if self.keep_temp:
                 print(f"kept run dir: {self.tmpdir}")
             self._cleanup()

@@ -102,6 +102,20 @@ and Doom resumed from off.sav died "W_ReadLump: only read 0" (console,
 `--only savestate` is the proof. A state from before that cannot resume a
 folder title's open files.
 
+That save is also why POWER in Doom left the panel dark for about a minute
+before the console slept (2026-12-18): 9.4 MB went through stdio's 1 KB
+buffer, one card command per KB, and the pagefile and XMS copies read 1 KB
+per command as well. Since 2026-12-19 ss_save/ss_load borrow 32 KB of the
+firmware heap for the length of the call and move the state in pieces of one
+card command each (`ss_xfer`, `ss_wr`; the file format is unchanged, and with
+no heap they fall back to the old path). `--only savestate` now fills
+conventional memory, XMS and EMS so the state carries pagefile records and
+compares every byte after the load. The console time is NOT measured yet.
+
+Not checked yet: the flash tier's `ft_blob[]`/`ft_valid[]` are machine
+state in the image, but point into the firmware's flash cache of the SAVING
+session; a cross-boot load trusts them as they were.
+
 ## 5. Input Replay (`gwharness.py`)
 - `scripts/gwharness.py` allows interleaving button inputs via shadow-cell writes with the log poll, without evicting the OpenOCD connection. This enables true deterministic timeline replay on real hardware, which can then be directly diff'd against a `gwemu` log.
 

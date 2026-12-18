@@ -141,7 +141,9 @@ SLEEP_STEP = {0xBAD1: "open READ.TXT", 0xBAD2: "create OUT.TXT",
               0xBAD3: "open D:\\README.TXT",
               0xBAD4: "read READ.TXT through the held handle",
               0xBAD5: "write/read back OUT.TXT through the held handle",
-              0xBAD6: "read D:\\README.TXT through the held handle"}
+              0xBAD6: "read D:\\README.TXT through the held handle",
+              0xBAD7: "XMS detect / allocate / move", 0xBAD8: "memory, XMS or EMS differs",
+              0xBAD9: "EMS frame / allocate / map"}
 SLEEP_TL = """\
 4.0  press a
 5.0  press a
@@ -152,8 +154,9 @@ SLEEP_TL = """\
 """
 
 
-def lay_sleep(content, tmp):
-    """Three handles held open across a POWER sleep (sleept.asm)."""
+def lay_sleep(content, tmp, mem=False):
+    """Three handles held open across a POWER sleep (sleept.asm); with `mem`,
+    its memory, XMS and EMS patterns as well (the command tail "M")."""
     title = os.path.join(content, "dos", "SLEEPT")
     os.makedirs(os.path.join(title, "CD"))
     nasm(os.path.join("tests", "guest", "sleept.asm"),
@@ -164,7 +167,8 @@ def lay_sleep(content, tmp):
         f.write(build_iso({"README.TXT": CD_TEXT}))
     launcher = os.path.join(tmp, "SLEEPT.dos")
     with open(launcher, "w") as f:
-        f.write("[autoexec]\nimgmount d C:\\CD\\SLEEPT.ISO -t iso\nSLEEPT.COM\n")
+        f.write("[autoexec]\nimgmount d C:\\CD\\SLEEPT.ISO -t iso\nSLEEPT.COM"
+                + (" M" if mem else "") + "\n")
     return launcher
 
 
@@ -210,7 +214,7 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
     os.makedirs(work)
     content = os.path.join(work, "content")
     shutil.copytree(os.path.join(fw_root, "sd_content"), content)
-    launcher = lay_sleep(content, work)
+    launcher = lay_sleep(content, work, mem=True)
     sd1, sd2 = os.path.join(work, "sd1.img"), os.path.join(work, "sd2.img")
     subprocess.run([sys.executable, "scripts/sdcard.py", "--image", sd1,
                     "--core", core, "--rom", launcher, "--content", content],
@@ -242,11 +246,12 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
         runner.start()
         b = runner.backend
         if not wait_for(lambda: b.read_uint32(syms["core_ready"]) and
-                        guest_regs(b, syms)[1] > 0, 40):
+                        guest_regs(b, syms)[1] > 0, 240, 2.0):
             ax, _ = guest_regs(b, syms)
             print(f"FAIL: first boot: the guest never looped (AX 0x{ax:04x}"
                   f"{', ' + steps.get(ax, '') if bad(ax) else ''})")
             return False
+        wait_for(lambda: b.read_uint32(syms["frames_rendered"]) >= 5, 30)
         f0 = b.read_uint32(syms["frames_rendered"])
         e0 = b.read_uint32(syms["x86_ss_errors"])   # a boot resume that found no file
         b.write_uint32(syms["x86_ss_request"], 1)
@@ -261,12 +266,19 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
                f"{b.read_uint32(syms['x86_ss_request'])}, frames "
                f"{f0} -> {b.read_uint32(syms['frames_rendered'])}")
         ax1, n1 = guest_regs(b, syms)
+        pgw = b.read_uint32(syms["pgf_writes"])
+        xmw = b.read_uint32(syms["xms_bytes_written"])
     finally:
         runner.stop()
     print(f"first boot: saved {saves} in {t_save:.0f} s ({why}; loop {n1}, "
-          f"AX 0x{ax1:04x})")
+          f"AX 0x{ax1:04x}; pagefile slots written {pgw}, XMS bytes {xmw})")
     if saves != 1 or not os.path.exists(sd2):
         print("FAIL: the state was not saved")
+        return False
+    # The state must carry pagefile records and the XMS store, or the
+    # memory check after the load proves nothing about those two paths.
+    if not pgw or not xmw:
+        print("FAIL: the guest's memory never reached the pagefile or XMS")
         return False
 
     # Second boot on what the first left: MARK.TXT is there, so the guest
@@ -280,6 +292,10 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
             print(f"FAIL: second boot: the guest never parked at 5A5Ah "
                   f"(AX 0x{guest_regs(b, syms)[0]:04x})")
             return False
+        # The boot's own resume attempt (no off.sav here: one error) comes
+        # at the first rendered frame, which may be after the guest parks;
+        # counted after it, so it is not read as the load failing.
+        wait_for(lambda: b.read_uint32(syms["frames_rendered"]) >= 5, 30)
         e0 = b.read_uint32(syms["x86_ss_errors"])
         b.write_uint32(syms["x86_ss_request"], 2)
         t_load = time.time()
@@ -291,12 +307,22 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
         refused = b.read_uint32(syms["x86_ss_refused"])
         time.sleep(4.0)
         ax2, n2 = guest_regs(b, syms)
-        time.sleep(4.0)
+        # sleept.asm compares all its memory and its XMS block every 64
+        # loops and parks on a mismatch: 128 loops on, one whole check passed.
+        # The first check after a load pages ~320 pages back in from gwemu's
+        # SPI card: 90 s was too short for it once (old core, 2026-12-18).
+        wait_for(lambda: bad(guest_regs(b, syms)[0]) or
+                 guest_regs(b, syms)[1] >= (n2 + 128) & 0xFFFF, 240, 2.0)
         ax3, n3 = guest_regs(b, syms)
+        diag = ", ".join(f"{k} {b.read_uint32(syms[k])}" for k in
+                         ("guest_insns_total", "guest_halted", "frames_rendered",
+                          "pgf_errors", "xms_file_errors", "x86_ss_errors")
+                         if k in syms)
     finally:
         runner.stop()
+    print(f"second boot: {diag}")
     print(f"second boot: loaded {loads} in {t_load:.0f} s (refused {refused}); loop {n2} "
-          f"(AX 0x{ax2:04x}), {n3} 4 s later (AX 0x{ax3:04x})")
+          f"(AX 0x{ax2:04x}), then {n3} (AX 0x{ax3:04x})")
     ok = True
     if loads != 1:
         print("FAIL: the state was not loaded")
@@ -306,8 +332,9 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
             print(f"FAIL: after the load the guest stopped at {steps.get(ax, hex(ax))}")
             ok = False
             break
-    if ok and not (n3 > n2 >= n1):
-        print("FAIL: after the load the loop did not go on from where it was saved")
+    if ok and not (n3 >= n2 + 128 and n2 >= n1):
+        print("FAIL: after the load the loop did not go on from where it was saved"
+              " through a whole memory check")
         ok = False
     return ok
 

@@ -6597,14 +6597,54 @@ X86_UC_TEXT(ss_xms_seek0) static int ss_xms_seek0(void)
 
 /* In 8 KB pieces with the watchdog fed between them: the WWDG window is
    ~470 ms and a 650 KB region in one call is seconds on the card. */
-X86_UC_TEXT(ss_xfer) static bool ss_xfer(FILE *f, void *p, uint32_t n, int wr)
+/*
+ * ONE CARD COMMAND PER PIECE (2026-12-19). A state is the whole machine --
+ * Doom's off.sav is 9.4 MB -- and every byte of it went through stdio's 1 KB
+ * buffer: one card command per KB written, and the XMS and pagefile copies
+ * one per KB READ as well. POWER in Doom sat about a minute with the panel
+ * dark before the console slept (console, 2026-12-18). So for the length of a
+ * save or a load the core borrows SS_BIG bytes of the firmware's heap and
+ * moves the state through it in pieces that are one command each way
+ * (sd_fread/sd_fwrite, above). The heap is where stdio's own buffers live, so
+ * the card driver sees the same kind of memory it always did, whatever region
+ * (DTCM included) the piece came from. (The SPI driver bounces every block
+ * through its own DMA buffer anyway -- user_diskio_spi.c -- but the other
+ * mount's driver is not ours to read.) No heap, no change: the 2 KB stack
+ * buffer and stdio, as before. The file's format is the same either way.
+ */
+#define SS_BIG   (32u * 1024u)
+#define SS_REC   (4u + X86_PG_SIZE)         /* a pagefile record: slot, page */
+
+/* A whole piece: what stdio still buffers goes first, so the stream is empty
+   and sd_fwrite() can hand the piece to the card as one command. */
+X86_UC_TEXT(ss_wr) static bool ss_wr(FILE *f, const void *p, uint32_t n)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    if (f->_bf._base && f->_p != f->_bf._base && abi->fflush(f) != 0)
+        return false;
+    return sd_fwrite(p, n, f) == n;
+}
+
+/* `big` (bsz bytes, from the heap) or NULL: then stdio, 8 KB at a time. */
+X86_UC_TEXT(ss_xfer) static bool ss_xfer(FILE *f, void *p, uint32_t n, int wr,
+                                         uint8_t *big, uint32_t bsz)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     uint8_t *b = (uint8_t *)p;
     while (n) {
-        uint32_t k = n < 8192u ? n : 8192u;
+        uint32_t k = n < (big ? bsz : 8192u) ? n : (big ? bsz : 8192u);
         abi->wdog_refresh();
-        if ((wr ? abi->fwrite(b, 1, k, f) : abi->fread(b, 1, k, f)) != k)
+        if (big) {
+            if (wr) {
+                memcpy(big, b, k);
+                if (!ss_wr(f, big, k))
+                    return false;
+            } else {
+                if (sd_fread(big, k, f) != k)
+                    return false;
+                memcpy(b, big, k);
+            }
+        } else if ((wr ? abi->fwrite(b, 1, k, f) : abi->fread(b, 1, k, f)) != k)
             return false;
         b += k;
         n -= k;
@@ -6642,43 +6682,71 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     void *hfs = x86_hostfs_ss_block(&h.hostfs_bytes, 0);
 #endif
 
+    uint32_t bsz = SS_BIG;
+    uint8_t *big = (uint8_t *)abi->malloc(bsz);
+    uint8_t *io = big ? big : buf;
+    uint32_t iosz = big ? bsz : (uint32_t)sizeof buf;
+
     f = abi->fopen(path, "wb");
-    if (!f) { x86_ss_errors++; return false; }
+    if (!f) { x86_ss_errors++; abi->free(big); return false; }
     if (abi->fwrite(&h, 1, sizeof h, f) != sizeof h)
         goto out;
     for (unsigned i = 0; i < SS_NREG; i++)
-        if (h.reg[i].len && !ss_xfer(f, (void *)h.reg[i].addr, h.reg[i].len, 1))
+        if (h.reg[i].len && !ss_xfer(f, (void *)h.reg[i].addr, h.reg[i].len, 1, big, bsz))
             goto out;
-    for (uint32_t s = 0; s < X86_PGF_RING_SLOTS; s++) {
-        if (!x86_pgf_slot_live(s))
-            continue;
-        if (abi->fwrite(&s, 1, 4, f) != 4 || ss_pgf_seek(s * X86_PG_SIZE) != 0)
-            goto out;
-        for (uint32_t o = 0; o < X86_PG_SIZE; o += sizeof buf)
-            if (abi->fread(buf, 1, sizeof buf, pgf_fp) != sizeof buf
-                || abi->fwrite(buf, 1, sizeof buf, f) != sizeof buf)
+    if (big) {
+        /* Records gathered in the heap buffer, several per command. */
+        uint32_t used = 0;
+        for (uint32_t s = 0; s < X86_PGF_RING_SLOTS; s++) {
+            if (!x86_pgf_slot_live(s))
+                continue;
+            if (used + SS_REC > bsz) {
+                if (!ss_wr(f, big, used))
+                    goto out;
+                used = 0;
+            }
+            memcpy(big + used, &s, 4);
+            abi->wdog_refresh();
+            if (ss_pgf_seek(s * X86_PG_SIZE) != 0
+                || sd_fread(big + used + 4, X86_PG_SIZE, pgf_fp) != X86_PG_SIZE)
                 goto out;
+            used += SS_REC;
+        }
+        if (used && !ss_wr(f, big, used))
+            goto out;
+    } else {
+        for (uint32_t s = 0; s < X86_PGF_RING_SLOTS; s++) {
+            if (!x86_pgf_slot_live(s))
+                continue;
+            if (abi->fwrite(&s, 1, 4, f) != 4 || ss_pgf_seek(s * X86_PG_SIZE) != 0)
+                goto out;
+            for (uint32_t o = 0; o < X86_PG_SIZE; o += sizeof buf)
+                if (abi->fread(buf, 1, sizeof buf, pgf_fp) != sizeof buf
+                    || abi->fwrite(buf, 1, sizeof buf, f) != sizeof buf)
+                    goto out;
+        }
     }
     /* The XMS store in one sequential pass: with FF_USE_FASTSEEK 0 every
        seek walks the cluster chain from byte zero. */
     if (h.xms_bytes && ss_xms_seek0() != 0)
         goto out;
-    for (uint32_t o = 0; o < h.xms_bytes; o += sizeof buf) {
-        uint32_t n = h.xms_bytes - o < sizeof buf ? h.xms_bytes - o : sizeof buf;
-        uint32_t got = (uint32_t)abi->fread(buf, 1, n, xms_fp);
+    for (uint32_t o = 0; o < h.xms_bytes; o += iosz) {
+        uint32_t n = h.xms_bytes - o < iosz ? h.xms_bytes - o : iosz;
+        uint32_t got = (uint32_t)sd_fread(io, n, xms_fp);
         if (got < n)
-            memset(buf + got, 0, n - got);      /* sparse: unwritten = 0s */
+            memset(io + got, 0, n - got);       /* sparse: unwritten = 0s */
         abi->wdog_refresh();
-        if (abi->fwrite(buf, 1, n, f) != n)
+        if (!ss_wr(f, io, n))
             goto out;
     }
 #if X86_FOLDER
-    if (h.hostfs_bytes && !ss_xfer(f, hfs, h.hostfs_bytes, 1))
+    if (h.hostfs_bytes && !ss_xfer(f, hfs, h.hostfs_bytes, 1, NULL, 0))
         goto out;
 #endif
     ok = true;
 out:
     abi->fclose(f);
+    abi->free(big);
     if (ok) x86_ss_saves++; else x86_ss_errors++;
     return ok;
 }
@@ -6731,8 +6799,12 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     /* PAST THIS POINT A SHORT READ LEAVES A HALF-LOADED MACHINE. The header
        matched, so the file is ours and whole unless the card failed. */
     bool ok = true;
+    uint32_t bsz = SS_BIG;
+    uint8_t *big = (uint8_t *)abi->malloc(bsz);     /* see ss_xfer */
+    uint8_t *io = big ? big : buf;
+    uint32_t iosz = big ? bsz : (uint32_t)sizeof buf;
     for (unsigned i = 0; i < SS_NREG && ok; i++)
-        if (h.reg[i].len && !ss_xfer(f, (void *)h.reg[i].addr, h.reg[i].len, 0))
+        if (h.reg[i].len && !ss_xfer(f, (void *)h.reg[i].addr, h.reg[i].len, 0, big, bsz))
             ok = false;
 
     dsk_fp = live_dsk; dsk_fp2 = live_dsk2; pgf_fp = live_pgf; xms_fp = live_xms;
@@ -6749,21 +6821,38 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         used += keep[i].n;
     }
 
-    for (uint32_t k = 0; k < h.pgf_slots && ok; k++) {
-        uint32_t s;
-        if (abi->fread(&s, 1, 4, f) != 4 || s >= X86_PGF_RING_SLOTS
-            || ss_pgf_seek(s * X86_PG_SIZE) != 0) { ok = false; break; }
-        for (uint32_t o = 0; o < X86_PG_SIZE && ok; o += sizeof buf)
-            if (abi->fread(buf, 1, sizeof buf, f) != sizeof buf
-                || abi->fwrite(buf, 1, sizeof buf, pgf_fp) != sizeof buf)
-                ok = false;
+    if (big) {
+        /* Several records per command, then each page to its slot. */
+        for (uint32_t k = 0; k < h.pgf_slots && ok; ) {
+            uint32_t m = h.pgf_slots - k < bsz / SS_REC ? h.pgf_slots - k : bsz / SS_REC;
+            abi->wdog_refresh();
+            if (sd_fread(big, m * SS_REC, f) != m * SS_REC) { ok = false; break; }
+            for (uint32_t r = 0; r < m && ok; r++) {
+                uint32_t s;
+                memcpy(&s, big + r * SS_REC, 4);
+                if (s >= X86_PGF_RING_SLOTS || ss_pgf_seek(s * X86_PG_SIZE) != 0
+                    || !ss_wr(pgf_fp, big + r * SS_REC + 4, X86_PG_SIZE))
+                    ok = false;
+            }
+            k += m;
+        }
+    } else {
+        for (uint32_t k = 0; k < h.pgf_slots && ok; k++) {
+            uint32_t s;
+            if (abi->fread(&s, 1, 4, f) != 4 || s >= X86_PGF_RING_SLOTS
+                || ss_pgf_seek(s * X86_PG_SIZE) != 0) { ok = false; break; }
+            for (uint32_t o = 0; o < X86_PG_SIZE && ok; o += sizeof buf)
+                if (abi->fread(buf, 1, sizeof buf, f) != sizeof buf
+                    || abi->fwrite(buf, 1, sizeof buf, pgf_fp) != sizeof buf)
+                    ok = false;
+        }
     }
     if (ok && h.xms_bytes && ss_xms_seek0() != 0)
         ok = false;
-    for (uint32_t o = 0; o < h.xms_bytes && ok; o += sizeof buf) {
-        uint32_t n = h.xms_bytes - o < sizeof buf ? h.xms_bytes - o : sizeof buf;
+    for (uint32_t o = 0; o < h.xms_bytes && ok; o += iosz) {
+        uint32_t n = h.xms_bytes - o < iosz ? h.xms_bytes - o : iosz;
         abi->wdog_refresh();
-        if (abi->fread(buf, 1, n, f) != n || abi->fwrite(buf, 1, n, xms_fp) != n)
+        if (sd_fread(io, n, f) != n || !ss_wr(xms_fp, io, n))
             ok = false;
     }
     if (ok && h.xms_bytes > xms_high)
@@ -6772,11 +6861,12 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     if (ok && h.hostfs_bytes) {
         uint32_t n;
         void *hfs = x86_hostfs_ss_block(&n, 1);
-        if (!hfs || n != h.hostfs_bytes || !ss_xfer(f, hfs, n, 0))
+        if (!hfs || n != h.hostfs_bytes || !ss_xfer(f, hfs, n, 0, NULL, 0))
             ok = false;
     }
 #endif
     abi->fclose(f);
+    abi->free(big);
 #if X86_FOLDER
     x86_hostfs_ss_loaded();             /* no restored handle owns a pool FILE */
 #endif
