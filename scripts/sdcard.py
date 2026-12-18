@@ -121,24 +121,32 @@ def main():
               f"  [cpu {oc[args.oc_level]}]")
         config = args.config_out
 
-    if args.image:
-        if not args.keep or not os.path.exists(args.image):
-            create_image(args.image, size_mb=args.size_mb)
-        manager = QemuSDCardManager(args.image)
-    elif args.mount:
-        manager = HardwarePhysicalSDCardManager(args.mount)
-    else:
-        from gnwmanager.gnw import GnW
-        from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
-        backend = OpenOCDBackend()
-        backend.open()
-        gnw = GnW(backend)
-        gnw.start_gnwmanager()
-        manager = HardwareProbeSDCardManager(gnw)
+    backend = None
+    try:
+        if args.image:
+            if not args.keep or not os.path.exists(args.image):
+                create_image(args.image, size_mb=args.size_mb)
+            manager = QemuSDCardManager(args.image)
+        elif args.mount:
+            manager = HardwarePhysicalSDCardManager(args.mount)
+        else:
+            from gnwmanager.gnw import GnW
+            from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
+            probe = OpenOCDBackend()
+            probe.open()
+            backend = probe     # only once OPEN: closing a failed open() raises
+            gnw = GnW(backend)  # an AssertionError that hides why it failed
+            gnw.start_gnwmanager()
+            manager = HardwareProbeSDCardManager(gnw)
 
-    compose(manager, core_bin=args.core, core_name=args.core_name,
-            rom=args.rom, rom_dir=args.rom_dir, config=config,
-            content_dir=args.content)
+        compose(manager, core_bin=args.core, core_name=args.core_name,
+                rom=args.rom, rom_dir=args.rom_dir, config=config,
+                content_dir=args.content)
+    finally:
+        # Only close() stops the openocd that open() started
+        # (console_play.release).
+        if backend is not None:
+            backend.close()
 
     if args.image:
         print(manager.listing("/"))

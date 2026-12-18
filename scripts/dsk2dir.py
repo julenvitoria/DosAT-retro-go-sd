@@ -96,7 +96,7 @@ def remote_dirs_exist(g, name, dirs):
 
 def push_console(out, names):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from console_play import restart, sd
+    from console_play import release, sd
     b, g = sd()
     try:
         try:
@@ -135,8 +135,7 @@ def push_console(out, names):
                     g.sd_write_file(f"{rdir}/{x}", data)
             print(f"{name}: pushed")
     finally:
-        restart(b)
-        b.close()
+        release(b)
 
 
 def main():

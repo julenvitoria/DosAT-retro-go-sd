@@ -118,92 +118,97 @@ def main():
 
     backend = OpenOCDBackend()
     backend.open()
-    gnw = GnW(backend)
-    gnw.start_gnwmanager()
+    # Closed on EVERY way out, the sys.exit()s below included: only
+    # close() stops the openocd that open() started (console_play.release).
+    try:
+        gnw = GnW(backend)
+        gnw.start_gnwmanager()
 
-    if not args.no_firmware:
-        with open(intflash, "rb") as fh:
-            data = fh.read()
-        # Do NOT call gnw.erase() first. `flash()` -> `program(erase=True)`
-        # already erases each sector before writing it, which is what keeps
-        # the ECC story right: on STM32H7 the flash is ECC-protected in
-        # 128-bit words, and programming a word that was not erased leaves an
-        # UNCORRECTABLE error whose READ raises an imprecise bus fault -- one
-        # that survives reflashing, because the bad word is just reprogrammed
-        # over again. A separate erase of the whole bank up front is redundant
-        # AND fails here: the on-target helper returns BAD_SEGFAULT.
-        print(f"Flashing {intflash} -> bank {args.bank} "
-              f"({len(data)} bytes, erase included)...", flush=True)
-        gnw.flash(args.bank, 0, data)
+        if not args.no_firmware:
+            with open(intflash, "rb") as fh:
+                data = fh.read()
+            # Do NOT call gnw.erase() first. `flash()` -> `program(erase=True)`
+            # already erases each sector before writing it, which is what keeps
+            # the ECC story right: on STM32H7 the flash is ECC-protected in
+            # 128-bit words, and programming a word that was not erased leaves an
+            # UNCORRECTABLE error whose READ raises an imprecise bus fault -- one
+            # that survives reflashing, because the bad word is just reprogrammed
+            # over again. A separate erase of the whole bank up front is redundant
+            # AND fails here: the on-target helper returns BAD_SEGFAULT.
+            print(f"Flashing {intflash} -> bank {args.bank} "
+                  f"({len(data)} bytes, erase included)...", flush=True)
+            gnw.flash(args.bank, 0, data)
 
-    if not args.no_core:
-        mgr = HardwareProbeSDCardManager(gnw)
-        mgr.push_file(args.core, f"cores/{args.core_name}.bin")
-        # The loadable modules built with this core (x86_mod.h): a core
-        # refuses modules from any other build, so they always go together.
-        push_modules(mgr, args.core, args.core_name)
+        if not args.no_core:
+            mgr = HardwareProbeSDCardManager(gnw)
+            mgr.push_file(args.core, f"cores/{args.core_name}.bin")
+            # The loadable modules built with this core (x86_mod.h): a core
+            # refuses modules from any other build, so they always go together.
+            push_modules(mgr, args.core, args.core_name)
 
-    BACKUP = "build/CONFIG.device-backup"
+        BACKUP = "build/CONFIG.device-backup"
 
-    if args.preselect:
-        from scripts.common.retrogo_config import (build as build_config,
-                                                   patch as patch_config, rom_path)
-        # BACK UP FIRST, ALWAYS. /CONFIG carries the owner's preselected title
-        # and overclock level; regenerating it without a copy silently discards
-        # settings made through the launcher UI and there is no way back.
-        try:
-            existing = gnw.sd_read_file("/CONFIG")
-        except Exception as e:
-            sys.exit(f"could not read /CONFIG to back it up ({e}) -- refusing "
-                     f"to overwrite it blind")
-        os.makedirs("build", exist_ok=True)
-        with open(BACKUP, "wb") as fh:
-            fh.write(existing)
-        print(f"saved existing /CONFIG ({len(existing)} B) -> {BACKUP}")
+        if args.preselect:
+            from scripts.common.retrogo_config import (build as build_config,
+                                                       patch as patch_config, rom_path)
+            # BACK UP FIRST, ALWAYS. /CONFIG carries the owner's preselected title
+            # and overclock level; regenerating it without a copy silently discards
+            # settings made through the launcher UI and there is no way back.
+            try:
+                existing = gnw.sd_read_file("/CONFIG")
+            except Exception as e:
+                sys.exit(f"could not read /CONFIG to back it up ({e}) -- refusing "
+                         f"to overwrite it blind")
+            os.makedirs("build", exist_ok=True)
+            with open(BACKUP, "wb") as fh:
+                fh.write(existing)
+            print(f"saved existing /CONFIG ({len(existing)} B) -> {BACKUP}")
 
-        startup = rom_path("dos", os.path.basename(args.preselect))
-        # A /CONFIG naming a file that is not on the card preselects NOTHING:
-        # retro-go stays on whatever tab it last showed -- the owner's other
-        # cores included -- and a timeline's presses then act on THAT. Check
-        # before writing (2026-12-14: "CALIFORNIA GAMES.dsk" on a card that
-        # has only the .dos).
-        name = os.path.basename(args.preselect)
-        listing = gnw.sd_list_dir("/roms/dos")
-        if not any(l.strip().endswith(name) for l in listing.splitlines()):
-            sys.exit(f"/roms/dos/{name} is not on the card -- /CONFIG left "
-                     f"as it was (the folder core's titles are NAME.dos)")
-        # PATCH the owner's /CONFIG, do not rebuild it: a blob from defaults
-        # switched his launcher to English, theme 2 and no standby until the
-        # restore ran -- and a session that skipped the restore left it so
-        # (owner, 2026-12-14). Only the title, volume, backlight and (when
-        # asked) the overclock change; a /CONFIG this layout cannot parse
-        # falls back to the old build from defaults.
-        changes = dict(startup_file=startup, volume=args.volume,
-                       backlight=args.backlight)
-        if args.oc_level is not None:
-            changes["cpu_oc_level"] = args.oc_level
-        blob = patch_config(existing, **changes)
-        if blob is None:
-            oc = args.oc_level if args.oc_level is not None else 0
-            print("NOTE: the card's /CONFIG did not parse; built one from "
-                  "defaults (--restore-config puts the original back)")
-            blob = build_config(startup_file=startup, menu_timeout_s=0,
-                                volume=args.volume, backlight=args.backlight,
-                                cpu_oc_level=oc)
-        gnw.sd_write_file("/CONFIG", blob)
-        print(f"/CONFIG now preselects {startup}")
+            startup = rom_path("dos", os.path.basename(args.preselect))
+            # A /CONFIG naming a file that is not on the card preselects NOTHING:
+            # retro-go stays on whatever tab it last showed -- the owner's other
+            # cores included -- and a timeline's presses then act on THAT. Check
+            # before writing (2026-12-14: "CALIFORNIA GAMES.dsk" on a card that
+            # has only the .dos).
+            name = os.path.basename(args.preselect)
+            listing = gnw.sd_list_dir("/roms/dos")
+            if not any(l.strip().endswith(name) for l in listing.splitlines()):
+                sys.exit(f"/roms/dos/{name} is not on the card -- /CONFIG left "
+                         f"as it was (the folder core's titles are NAME.dos)")
+            # PATCH the owner's /CONFIG, do not rebuild it: a blob from defaults
+            # switched his launcher to English, theme 2 and no standby until the
+            # restore ran -- and a session that skipped the restore left it so
+            # (owner, 2026-12-14). Only the title, volume, backlight and (when
+            # asked) the overclock change; a /CONFIG this layout cannot parse
+            # falls back to the old build from defaults.
+            changes = dict(startup_file=startup, volume=args.volume,
+                           backlight=args.backlight)
+            if args.oc_level is not None:
+                changes["cpu_oc_level"] = args.oc_level
+            blob = patch_config(existing, **changes)
+            if blob is None:
+                oc = args.oc_level if args.oc_level is not None else 0
+                print("NOTE: the card's /CONFIG did not parse; built one from "
+                      "defaults (--restore-config puts the original back)")
+                blob = build_config(startup_file=startup, menu_timeout_s=0,
+                                    volume=args.volume, backlight=args.backlight,
+                                    cpu_oc_level=oc)
+            gnw.sd_write_file("/CONFIG", blob)
+            print(f"/CONFIG now preselects {startup}")
 
-    if args.restore_config:
-        if not os.path.exists(BACKUP):
-            sys.exit(f"no {BACKUP} to restore")
-        with open(BACKUP, "rb") as fh:
-            data = fh.read()
-        gnw.sd_write_file("/CONFIG", data)
-        print(f"restored /CONFIG from {BACKUP} ({len(data)} B)")
+        if args.restore_config:
+            if not os.path.exists(BACKUP):
+                sys.exit(f"no {BACKUP} to restore")
+            with open(BACKUP, "rb") as fh:
+                data = fh.read()
+            gnw.sd_write_file("/CONFIG", data)
+            print(f"restored /CONFIG from {BACKUP} ({len(data)} B)")
 
-    print("done. /roms and sd_content were NOT touched.")
-    print("Power-cycle or reset the device to boot the new firmware.")
-    return 0
+        print("done. /roms and sd_content were NOT touched.")
+        print("Power-cycle or reset the device to boot the new firmware.")
+        return 0
+    finally:
+        backend.close()
 
 
 if __name__ == "__main__":

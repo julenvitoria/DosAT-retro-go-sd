@@ -2195,6 +2195,8 @@ python3 scripts/run_tests.py             # ALL of them, sequentially: PASS/FAIL,
 python3 scripts/run_tests.py seam paging # only names containing these
 python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
                                          # 16-bit, 66/67, interrupts, speaker
+python3 tests/test_probe_release.py      # every probe tool closes its openocd,
+                                         # on exit and on error (fakes, no target)
 python3 tests/test_owntext.py            # text in characters the program loaded
                                          # (INT 10h AH=11h): two sets, split,
                                          # pan, colours; an alphabet stays ours
@@ -3293,6 +3295,13 @@ python3 scripts/console_play.py restore-config       # LAST: verified byte for b
 - `status` and `offsav` start gnwmanager, which RESETS the console -- run them
   from the launcher. `offsav` is for the firmware's resume file: POWER pressed
   inside a game writes `/data/off.sav` and every later launch resumes it.
+- Every subcommand -- and `deploy_device.py`, `sdcard.py --probe` and
+  `dsk2dir.py --console` -- CLOSES the probe on every way out (`release()` in `console_play.py`).
+  gnwmanager's `OpenOCDBackend.open()` starts an openocd of its own and kills
+  every other one it finds (another session's too: one probe user at a
+  time), and only `close()` stops it. `restore-config` used to leave one
+  running after the session's last command (2026-12-18).
+  `tests/test_probe_release.py` checks every exit with fakes, no target.
 
 - The ELF must be the one whose `dosat.bin` is on the card
   (`deploy_device.py --no-firmware --core ...`).

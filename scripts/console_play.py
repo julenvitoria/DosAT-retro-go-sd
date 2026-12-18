@@ -103,13 +103,33 @@ def py(*args, **kw):
     return subprocess.run([sys.executable, *args], cwd=ROOT, text=True, **kw)
 
 
+def release(b, last=restart):
+    """Leave the console running and the PROBE FREE: `last(b)` -- by default
+    a reset and run, None for nothing -- then close the backend WHATEVER
+    `last` did. gnwmanager's OpenOCDBackend.open() starts an openocd of its
+    own and only close() stops it; skip it and the process outlives the
+    script, holding the ST-Link. The next open() kills every openocd it finds
+    (another session's too: never two probe users at once), which hid the
+    leak in mid-session. It shows after a session's LAST command, and that
+    is restore-config: it left one behind on 2026-12-18."""
+    try:
+        if last is not None:
+            last(b)
+    finally:
+        b.close()
+
+
 def sd():
     from gnwmanager.gnw import GnW
     from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
     b = OpenOCDBackend()
     b.open()
-    g = GnW(b)
-    g.start_gnwmanager()
+    try:
+        g = GnW(b)
+        g.start_gnwmanager()
+    except BaseException:
+        release(b)
+        raise
     return b, g
 
 
@@ -117,14 +137,15 @@ def reset():
     from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
     b = OpenOCDBackend()
     b.open()
-    restart(b)
-    b.close()
+    release(b)
 
 
 def cmd_save_config(_):
     b, g = sd()
-    cur = g.sd_read_file("/CONFIG")
-    restart(b)
+    try:
+        cur = g.sd_read_file("/CONFIG")
+    finally:
+        release(b)
     if os.path.exists(ORIG) and open(ORIG, "rb").read() != cur:
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         shutil.copy(ORIG, f"{ORIG}.bak-{stamp}")
@@ -139,8 +160,10 @@ def cmd_restore_config(_):
     r = py("scripts/deploy_device.py", "--no-firmware", "--no-core",
            "--restore-config", capture_output=True)
     b, g = sd()
-    ok = g.sd_read_file("/CONFIG") == open(ORIG, "rb").read()
-    restart(b)
+    try:
+        ok = g.sd_read_file("/CONFIG") == open(ORIG, "rb").read()
+    finally:
+        release(b)
     print("restored and verified" if ok else "RESTORE FAILED:\n" + r.stdout[-400:])
     sys.exit(0 if ok else 1)
 
@@ -355,15 +378,14 @@ def cmd_death(a):
     syms = get_symbols(a.elf)
     b = OpenOCDBackend()
     b.open()
-    b.halt()
     ctx = {}
     try:
+        b.halt()
         for k in ("guest_exit_reason", "guest_halted"):
             ctx[k] = b.read_uint32(syms[k])
         probe_report._read_death_site(b, syms, ctx)
     finally:
-        b.resume()
-        b.close()
+        release(b, lambda b: b.resume())
     print("  ".join(f"{k}={v:#x}" for k, v in ctx.items()))
     lin = ctx.get("cpu_lin_eip")
     if lin is not None:
@@ -559,11 +581,11 @@ def cmd_film(a):
     events = parse_text("\n".join(e.strip() for e in a.events.split(";")))
     syms = get_symbols(a.elf)
     b = OpenOCDBackend()
-    b.open()
-    pad = ShadowWordPlayer(b, events, verbose=False)
+    pad = ShadowWordPlayer(b, events, verbose=False)     # no I/O: b unopened
     todo = sorted([(t, 0, mask) for t, mask in pad.states]
                   + [(float(t), 1, None) for t in a.at.split(",")],
                   key=lambda e: e[:2])
+    b.open()                    # after --at parsed: a bad one opens nothing
     try:
         pad._install_guard()            # a killed run must not leave one held
         held, n, t0 = 0, 0, time.time()
@@ -580,8 +602,7 @@ def cmd_film(a):
             print(f"{n}: t {began - t0:.2f}s, held {mask_str(held)}")
             t0 += time.time() - began
     finally:
-        pad.stop()
-        b.close()
+        release(b, lambda b: pad.stop())
 
 
 def _card():
@@ -598,8 +619,7 @@ def cmd_status(_):
         except Exception:
             off = None
     finally:
-        restart(b)
-        b.close()
+        release(b)
     pre = re.findall(rb"/roms/[\x20-\x7e]{3,}", cur)
     orig = open(ORIG, "rb").read() if os.path.exists(ORIG) else None
     print("/CONFIG", "== saved original" if cur == orig else
@@ -626,8 +646,7 @@ def cmd_offsav(_):
             sys.exit(f"copy {dest} does not read back identical: NOT removing")
         g.sd_unlink("/data/off.sav")
     finally:
-        restart(b)
-        b.close()
+        release(b)
     print(f"copied {len(data)} B to {os.path.relpath(dest, ROOT)} and removed "
           f"/data/off.sav")
 
