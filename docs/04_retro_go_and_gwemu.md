@@ -52,6 +52,30 @@ for a keypress. Two consequences:
   them with `arm-none-eabi-addr2line -f -i -e .../build/gw_retro_go.elf`.
   Note the LR may skip a frame: a tail-called leaf keeps its caller's LR.
 
+## 4c. The probe link: one user at a time, and close it (2026-12-18)
+gnwmanager's `OpenOCDBackend.open()` first sends SIGTERM to **every process
+whose name contains `openocd`** -- another session's included, mid-flash or
+not -- then launches its own openocd and connects to it. Only `close()` stops
+that process (it sends `exit`, then terminates it); Python exiting does not.
+Two consequences:
+
+- **One probe user on the machine at a time.** Any DosAT tool that opens the
+  probe cuts whatever else is using it. Check `pgrep -a openocd` first and
+  touch nothing that is not yours.
+- **Every way out must close.** A tool that returns, `sys.exit()`s or raises
+  without `close()` leaves its openocd running, reparented to systemd and
+  holding the ST-Link. In mid-session the next `open()` kills it, so the
+  leak hides; after a session's LAST command it does not --
+  `console_play.py restore-config` left one behind on 2026-12-18.
+  `console_play.release()`, the `finally` in `deploy_device.py`/`sdcard.py`
+  and `HardwareTarget.start()`'s own cleanup are the pattern; a backend whose
+  `open()` failed must NOT be closed (gnwmanager's `close()` then raises an
+  `AssertionError` that hides why). `tests/test_probe_release.py` drives every
+  entry point down its exits with a fake gnwmanager, no target.
+
+Not ours to fix: `_launch_openocd()` abandons a candidate that never opened
+its port without terminating it; only the next `open()` reaps it.
+
 ## 5. Input Replay (`gwharness.py`)
 - `scripts/gwharness.py` allows interleaving button inputs via shadow-cell writes with the log poll, without evicting the OpenOCD connection. This enables true deterministic timeline replay on real hardware, which can then be directly diff'd against a `gwemu` log.
 
