@@ -45,6 +45,14 @@ holds four OTHER handles open and parks at 5A5Ah, and the state is loaded
 there (x86_ss_request = 2). The loop must go on from where it was saved: the
 folder's open-file table is in the state (ss_save appends hf[]). The core of
 c6c29a1, which did not save it, fails it (see TOOLING.md).
+Before saving, the first boot writes its XMS block to the flash tier; the
+second boot runs on the flash the first left with one of those pages changed
+in it, and after the load the tier must be that boot's: its own blobs, every
+page valid but the changed one. The core of 30bb8b3 restored the first boot's
+tier with the image and kept the changed page valid (FAIL). The second boot
+cannot start on a fresh extflash.bin instead: the card's flash-cache index
+then names a blob that is not there, and a capture in that boot never
+returns (the firmware sits in HAL_GPIO_ReadPin).
 
 The free-space step only checks that clusters stay at 32 KB or under: the
 gwemu card is 128 MB, so the 32 GB overflow Master of Orion hit (c752134)
@@ -57,6 +65,7 @@ x86_cd_mount_rc -4 and BAD8.
                                          [--core dosat.bin --elf dos_core.elf]
 """
 import argparse
+import struct
 import atexit
 import copy
 import os
@@ -198,6 +207,17 @@ def guest_regs(b, syms):
     return b.read_uint32(st + 0) & 0xFFFF, b.read_uint32(st + 20) & 0xFFFF
 
 
+def ft_state(b, syms):
+    """The flash tier's blob pointers and page count (main.c, statics)."""
+    return ([b.read_uint32(syms["ft_blob"] + 4 * g) for g in range(16)],
+            b.read_uint32(syms["x86_ft_pages"]))
+
+
+def ft_valid_pages(b, syms):
+    return sum(bin(x).count("1") for x in
+               (b.read_uint32(syms["ft_valid"] + 4 * i) for i in range(64)))
+
+
 def wait_for(cond, seconds, step=0.5):
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -229,19 +249,21 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
     args = copy.copy(args)
     args.timeline = tl
 
-    def boot(sd):
+    def boot(sd, flash=None):
         return open_target(args, Image(
             bank1=os.path.join(fw, "qemu_bank1.bin"),
             bank2=os.path.join(fw, "qemu_bank2.bin"),
-            extflash=os.path.join(fw, "extflash.bin"),
+            extflash=flash or os.path.join(fw, "extflash.bin"),
             sdcard=sd, elf=elf, intflash_bank=1))
 
     def bad(ax):
         return (ax & 0xFFF0) == 0xBAD0
 
     # First boot: the loop runs with three handles open; save.
+    flash1 = os.path.join(work, "flash1.bin")
     runner = boot(sd1)
     runner.card_out = sd2
+    runner.flash_out = flash1
     try:
         runner.start()
         b = runner.backend
@@ -252,6 +274,31 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
                   f"{', ' + steps.get(ax, '') if bad(ax) else ''})")
             return False
         wait_for(lambda: b.read_uint32(syms["frames_rendered"]) >= 5, 30)
+        # THE FLASH TIER INTO THE STATE: two whole checks read the XMS block
+        # from the card (in 1 KB pieces: XMS_IO_PIECE) with no store between,
+        # which makes its pages worth a blob; write one. The second boot runs
+        # on the flash this one leaves, with ONE of those pages changed in it
+        # below: the state says that page is in flash, the flash says
+        # otherwise. (The flash serves only whole aligned pages -- the
+        # pager's, which DOS/4GW titles like Doom read -- so this guest's 1 KB
+        # moves never read from it: the check is on the tier's state.)
+        ft = "x86_ft_capture_req" in syms and "ft_blob" in syms
+        if ft:
+            n0 = guest_regs(b, syms)[1]
+            wait_for(lambda: bad(guest_regs(b, syms)[0]) or
+                     guest_regs(b, syms)[1] >= (n0 + 130) & 0xFFFF, 240, 2.0)
+            b.write_uint32(syms["x86_ft_capture_req"], 1)
+            wait_for(lambda: b.read_uint32(syms["x86_ft_result"]), 120, 1.0)
+            res = b.read_uint32(syms["x86_ft_result"])
+            print(f"first boot: flash capture result 0x{res:x}, "
+                  f"{b.read_uint32(syms['x86_ft_pages'])} pages in flash, "
+                  f"{ft_valid_pages(b, syms)} valid, blob 0 at "
+                  f"0x{b.read_uint32(syms['ft_blob']):08x}")
+            if res < 0x10000 or not ft_valid_pages(b, syms):
+                print("FAIL: the XMS block never reached the flash tier, so "
+                      "the load below proves nothing about it")
+                return False
+            blob0 = b.read_uint32(syms["ft_blob"])
         f0 = b.read_uint32(syms["frames_rendered"])
         e0 = b.read_uint32(syms["x86_ss_errors"])   # a boot resume that found no file
         b.write_uint32(syms["x86_ss_request"], 1)
@@ -275,6 +322,22 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
     if saves != 1 or not os.path.exists(sd2):
         print("FAIL: the state was not saved")
         return False
+    if ft:
+        # One page of the blob, changed in the flash the second boot gets
+        # (as another title's write over the cache would): the first page
+        # its map names.
+        if not os.path.exists(flash1):
+            print("FAIL: gwemu left no external flash to boot on again")
+            return False
+        with open(flash1, "r+b") as fl:
+            fl.seek(blob0 - 0x90000000)
+            m = struct.unpack("<2048H", fl.read(4096))
+            ft_pg = next(i for i, x in enumerate(m) if x)
+            fl.seek(blob0 - 0x90000000 + m[ft_pg] * 4096 + 100)
+            x = fl.read(4)
+            fl.seek(-4, 1)
+            fl.write(bytes(c ^ 0xFF for c in x))
+        print(f"flash for the second boot: XMS page {ft_pg} changed in blob 0")
     # The state must carry pagefile records and the XMS store, or the
     # memory check after the load proves nothing about those two paths.
     if not pgw or not xmw:
@@ -283,7 +346,7 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
 
     # Second boot on what the first left: MARK.TXT is there, so the guest
     # holds four other handles and parks at 5A5Ah; then load.
-    runner = boot(sd2)
+    runner = boot(sd2, flash1 if ft else None)
     try:
         runner.start()
         b = runner.backend
@@ -297,6 +360,7 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
         # counted after it, so it is not read as the load failing.
         wait_for(lambda: b.read_uint32(syms["frames_rendered"]) >= 5, 30)
         e0 = b.read_uint32(syms["x86_ss_errors"])
+        ft_before = ft_state(b, syms) if ft else None
         b.write_uint32(syms["x86_ss_request"], 2)
         t_load = time.time()
         wait_for(lambda: b.read_uint32(syms["x86_ss_loads"]) or
@@ -305,6 +369,10 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
         t_load = time.time() - t_load
         loads = b.read_uint32(syms["x86_ss_loads"])
         refused = b.read_uint32(syms["x86_ss_refused"])
+        if ft:
+            ft_after, ft_valid_after = ft_state(b, syms), ft_valid_pages(b, syms)
+            ft_pg_valid = (b.read_uint32(syms["ft_valid"] + 4 * (ft_pg >> 5))
+                           >> (ft_pg & 31)) & 1
         time.sleep(4.0)
         ax2, n2 = guest_regs(b, syms)
         # sleept.asm compares all its memory and its XMS block every 64
@@ -314,10 +382,29 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
         wait_for(lambda: bad(guest_regs(b, syms)[0]) or
                  guest_regs(b, syms)[1] >= (n2 + 128) & 0xFFFF, 240, 2.0)
         ax3, n3 = guest_regs(b, syms)
+        if bad(ax3) or n3 < (n2 + 128) & 0xFFFF:     # where it is, for the log
+            pcs = []
+            for _ in range(6):
+                try:
+                    pc = b.read_register("pc")
+                except Exception:
+                    break
+                pcs.append(next((f"{n}+{pc - a:#x}" for n, a in sorted(
+                    syms.items(), key=lambda kv: -kv[1]) if a <= pc and pc - a < 0x1000),
+                    hex(pc)))
+                time.sleep(1.0)
+            print("second boot: PC samples " + ", ".join(pcs))
         diag = ", ".join(f"{k} {b.read_uint32(syms[k])}" for k in
                          ("guest_insns_total", "guest_halted", "frames_rendered",
-                          "pgf_errors", "xms_file_errors", "x86_ss_errors")
+                          "pgf_errors", "xms_file_errors", "x86_ss_errors",
+                          "x86_ft_pages", "x86_ft_reads", "x86_ft_captures",
+                          "x86_ft_result", "x86_ft_matched", "x86_ft_card_ms",
+                          "x86_ft_refused", "x86_ft_capture_ms",
+                          "x86_ft_ss_pages", "x86_ft_ss_proved", "x86_ss_nobig")
                          if k in syms)
+        if "x86_ss_ms" in syms:          # filled in (gwemu's ms mean nothing)
+            diag += ", x86_ss_ms " + str([b.read_uint32(syms["x86_ss_ms"] + 4 * k)
+                                          for k in range(8)])
     finally:
         runner.stop()
     print(f"second boot: {diag}")
@@ -327,6 +414,20 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
     if loads != 1:
         print("FAIL: the state was not loaded")
         ok = False
+    if ft:
+        # After the load the tier must be THIS boot's: its own blobs, and as
+        # valid exactly the pages whose restored bytes the flash still holds
+        # -- all but the changed one. A core that takes the image's statics
+        # keeps the first boot's view and calls the changed page valid too:
+        # a pager page there would be read in place from bytes that are not
+        # the guest's.
+        print(f"second boot: flash tier before the load {ft_before[1]} pages, "
+              f"blob 0 0x{ft_before[0][0]:08x}; after {ft_after[1]} pages, "
+              f"blob 0 0x{ft_after[0][0]:08x}, {ft_valid_after} valid, the "
+              f"changed page {'VALID' if ft_pg_valid else 'not valid'}")
+        if ft_after != ft_before or ft_pg_valid or ft_valid_after != ft_before[1] - 1:
+            print("FAIL: after the load the flash tier is not this boot's")
+            ok = False
     for ax in (ax2, ax3):
         if bad(ax):
             print(f"FAIL: after the load the guest stopped at {steps.get(ax, hex(ax))}")

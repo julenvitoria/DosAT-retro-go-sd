@@ -2821,8 +2821,11 @@ static void pgf_close_file(void)
    level costs its own pages and never a rewrite of the earlier ones. */
 static const uint8_t *ft_blob[FT_GENS];      /* NULL: the slot is free           */
 static uint16_t ft_id[FT_GENS];              /* its key (ft_key); 0 none         */
+static uint16_t ft_npg[FT_GENS];             /* its blocks, the map included     */
 static uint16_t ft_next_id;                  /* never used twice: see ft_capture */
 static uint8_t ft_valid[FT_PAGES / 8u];
+volatile uint32_t x86_ft_ss_pages;           /* last load: XMS pages looked at / proved again */
+volatile uint32_t x86_ft_ss_proved;
 static uint8_t ft_hot[FT_PAGES];             /* not valid: card reads since the
                                                 last store. valid: its blob.    */
 static uint32_t ft_gap_ms, ft_look_ms;
@@ -2842,9 +2845,68 @@ static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
 {
     const uint8_t *b = ft_blob[g];
     uint16_t i = b ? ((const uint16_t *)(const void *)b)[pg] : 0u;
-    return i ? b + ((uint32_t)i << 12) : NULL;
+    /* Never past the blob: its map is flash the cache CLAIMS is ours, and a
+       map that is not one (gwemu boots each run on a fresh extflash.bin under
+       the card's cache index) would send a read anywhere in the window. */
+    return (i && i < ft_npg[g]) ? b + ((uint32_t)i << 12) : NULL;
 }
 static inline int ft_is_valid(uint32_t pg) { return (ft_valid[pg >> 3] >> (pg & 7u)) & 1; }
+
+/* Page pg now holds these 4,096 bytes (NULL: part of it, unknown): valid again
+   only if some blob has exactly them. The one way a page becomes valid besides
+   a capture -- a store on its way to the card, or a savestate's XMS bytes on
+   theirs (ss_load). */
+static void ft_prove(uint32_t pg, const uint8_t *bytes)
+{
+    ft_valid[pg >> 3] &= (uint8_t)~(1u << (pg & 7u));
+    ft_hot[pg] = 0;
+    for (unsigned g = 0; bytes && g < FT_GENS; g++) {
+        const uint8_t *f = ft_page(g, pg);
+        if (f && memcmp(bytes, f, 4096u) == 0) {
+            ft_valid[pg >> 3] |= (uint8_t)(1u << (pg & 7u));
+            ft_hot[pg] = (uint8_t)g;
+            x86_ft_matched++;
+            return;
+        }
+    }
+}
+
+/* ft_prove for bytes arriving in pieces of any size, in order from a page
+   boundary (a savestate's XMS store, ss_load): a page is valid again when all
+   4,096 of its bytes have matched one blob. The candidate is the first blob
+   whose copy matches the page's first piece. */
+static uint32_t ft_piece_pg = 0xFFFFFFFFu;
+static int ft_piece_g = -1;
+static void ft_prove_pieces(uint32_t off, const uint8_t *p, uint32_t n)
+{
+    while (n) {
+        const uint32_t pg = off >> 12, sub = off & 4095u;
+        const uint32_t len = n < 4096u - sub ? n : 4096u - sub;
+        if (pg >= FT_PAGES)
+            return;
+        if (!sub) {
+            ft_valid[pg >> 3] &= (uint8_t)~(1u << (pg & 7u));
+            ft_hot[pg] = 0;
+            ft_piece_pg = pg;
+            ft_piece_g = -1;
+            for (unsigned g = 0; g < FT_GENS; g++) {
+                const uint8_t *f = ft_page(g, pg);
+                if (f && memcmp(p, f, len) == 0) { ft_piece_g = (int)g; break; }
+            }
+        } else if (ft_piece_pg != pg || ft_piece_g < 0
+                   || memcmp(p, ft_page((unsigned)ft_piece_g, pg) + sub, len) != 0) {
+            ft_piece_g = -1;
+        }
+        if (sub + len == 4096u && ft_piece_pg == pg && ft_piece_g >= 0) {
+            ft_valid[pg >> 3] |= (uint8_t)(1u << (pg & 7u));
+            ft_hot[pg] = (uint8_t)ft_piece_g;
+            x86_ft_matched++;
+            x86_ft_ss_proved++;
+        }
+        x86_ft_ss_pages += sub + len == 4096u;
+        off += len; p += len; n -= len;
+    }
+}
 
 /* Where a pager page's bytes are in the flash, for a read in place
    (x86_pager.c, DIRECT PAGES); NULL when no blob vouches for it. */
@@ -2933,6 +2995,7 @@ X86_UC_TEXT(ft_open) static void ft_open(void)
     memset(ft_hot, 0, sizeof(ft_hot));
     memset(ft_blob, 0, sizeof(ft_blob));
     memset(ft_id, 0, sizeof(ft_id));
+    memset(ft_npg, 0, sizeof(ft_npg));
     ft_next_id = FT_GENS + 1u;
     ft_gap_ms = ft_look_ms = 0;
     ft_caps_n = 0;
@@ -2963,6 +3026,7 @@ X86_UC_TEXT(ft_open) static void ft_open(void)
             break;
         }
         ft_blob[g] = b; ft_id[g] = (uint16_t)id;
+        ft_npg[g] = (uint16_t)(size >> 12);
         x86_ft_pages += (size >> 12) - 1u;
     }
 }
@@ -3052,14 +3116,10 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
                 ft_valid[pg >> 3] |= (uint8_t)(1u << (pg & 7u));
                 ft_hot[pg] = (uint8_t)gen;
             }
-        if (keep) {                 /* the pages the old blob held: its map's top */
-            const uint16_t *m = (const uint16_t *)(const void *)ft_blob[gen];
-            uint32_t top = 0;
-            for (pg = 0; pg < FT_PAGES; pg++)
-                if (m[pg] > top) top = m[pg];
-            x86_ft_pages -= top;
-        }
+        if (keep && ft_npg[gen])    /* the pages the old blob held */
+            x86_ft_pages -= ft_npg[gen] - 1u;
         ft_blob[gen] = b; ft_id[gen] = (uint16_t)id;
+        ft_npg[gen] = (uint16_t)(n + 1u);
         if (id < 0xFFFEu) ft_next_id = (uint16_t)(id + 1u);
         x86_ft_pages += n;
         x86_ft_result = 0x10000u + n;
@@ -3208,21 +3268,8 @@ static int xms_write(uint32_t off, const void *src, uint32_t bytes)
         const uint32_t pg = off >> 12, np = (off + bytes + 4095u - (off & ~4095u)) >> 12;
         const int whole = !((off | bytes) & 4095u);
         for (uint32_t i = 0; i < np && pg + i < FT_PAGES; i++) {
-            const uint32_t p = pg + i;
-            unsigned g = 0;
-            x86_pager_direct_drop(p + XMS_ALIAS_FIRST_PAGE);
-            ft_valid[p >> 3] &= (uint8_t)~(1u << (p & 7u));
-            ft_hot[p] = 0;
-            for (; whole && g < FT_GENS; g++) {
-                const uint8_t *f = ft_page(g, p);
-                if (f && memcmp((const uint8_t *)src + (i << 12), f, 4096u) == 0)
-                    break;
-            }
-            if (whole && g < FT_GENS) {
-                ft_valid[p >> 3] |= (uint8_t)(1u << (p & 7u));
-                ft_hot[p] = (uint8_t)g;
-                x86_ft_matched++;
-            }
+            x86_pager_direct_drop(pg + i + XMS_ALIAS_FIRST_PAGE);
+            ft_prove(pg + i, whole ? (const uint8_t *)src + (i << 12) : NULL);
         }
     }
 #endif
@@ -6558,6 +6605,14 @@ X86_UC_BSS(ss_keep_n) static uint32_t ss_keep_n;
 X86_UC_BSS(ss_boot) static int8_t ss_boot_slot;
 X86_UC_BSS(ss_boot_pending) static uint8_t ss_boot_pending;
 X86_UC_BSS(x86_ss_counters) volatile uint32_t x86_ss_saves, x86_ss_loads, x86_ss_refused, x86_ss_errors;
+/* Where the last save [0] and load [1] spent their milliseconds: the regions,
+   the pagefile records, the XMS store, and the rest (open files, the close).
+   A save took ~41 s on the console and a load ~26 s (2026-12-18), and which
+   part is which had never been measured. */
+X86_UC_BSS(x86_ss_ms) volatile uint32_t x86_ss_ms[2][4];
+/* Saves and loads that got no SS_BIG buffer from the heap and went 2 KB at a
+   time (gwemu's load did, 2026-12-19). */
+X86_UC_BSS(x86_ss_nobig) volatile uint32_t x86_ss_nobig;
 
 X86_UC_TEXT(x86_ss_keep) void x86_ss_keep(void *p, uint32_t bytes)
 {
@@ -6699,6 +6754,9 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     uint8_t *io = big ? big : buf;
     uint32_t iosz = big ? bsz : (uint32_t)sizeof buf;
 
+    uint32_t tm = abi->HAL_GetTick(), tn;
+    memset((void *)x86_ss_ms[0], 0, sizeof x86_ss_ms[0]);
+#define SS_LAP(d, k) (tn = abi->HAL_GetTick(), x86_ss_ms[d][k] = tn - tm, tm = tn)
     f = abi->fopen(path, "wb");
     if (!f) { x86_ss_errors++; abi->free(big); return false; }
     if (abi->fwrite(&h, 1, sizeof h, f) != sizeof h)
@@ -6706,6 +6764,7 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     for (unsigned i = 0; i < SS_NREG; i++)
         if (h.reg[i].len && !ss_xfer(f, (void *)h.reg[i].addr, h.reg[i].len, 1, big, bsz))
             goto out;
+    SS_LAP(0, 0);
     if (big) {
         /* Records gathered in the heap buffer, several per command. */
         uint32_t used = 0;
@@ -6738,6 +6797,7 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
                     goto out;
         }
     }
+    SS_LAP(0, 1);
     /* The XMS store in one sequential pass: with FF_USE_FASTSEEK 0 every
        seek walks the cluster chain from byte zero. */
     if (h.xms_bytes && ss_xms_seek0() != 0)
@@ -6751,6 +6811,7 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
         if (!ss_wr(f, io, n))
             goto out;
     }
+    SS_LAP(0, 2);
 #if X86_FOLDER
     if (h.hostfs_bytes && !ss_xfer(f, hfs, h.hostfs_bytes, 1, NULL, 0))
         goto out;
@@ -6758,6 +6819,8 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     ok = true;
 out:
     abi->fclose(f);
+    SS_LAP(0, 3);
+    if (!big) x86_ss_nobig++;
     abi->free(big);
     if (ok) x86_ss_saves++; else x86_ss_errors++;
     return ok;
@@ -6807,10 +6870,25 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     uint32_t live_tick = tick_last_ms, live_rate = rate_window_ms;
     uint32_t live_adma = audio_dma_last, live_frames = audio_frames;
     int live_aseen = audio_dma_seen;
+#if X86_FLASH_TIER
+    /* The flash is this BOOT's: the image's blob pointers name what the cache
+       held when it was saved -- another launch, maybe another title's bytes
+       since -- and its next id may already be in the cache. Keep ours; which
+       page each serves is proven again below, from the XMS bytes themselves. */
+    const uint8_t *live_blob[FT_GENS];
+    uint16_t live_id[FT_GENS], live_npg[FT_GENS], live_next = ft_next_id;
+    uint32_t live_ftp = x86_ft_pages, live_gap = ft_gap_ms, live_look = ft_look_ms;
+    uint8_t live_caps = ft_caps_n;
+    memcpy(live_blob, ft_blob, sizeof live_blob);
+    memcpy(live_id, ft_id, sizeof live_id);
+    memcpy(live_npg, ft_npg, sizeof live_npg);
+#endif
 
     /* PAST THIS POINT A SHORT READ LEAVES A HALF-LOADED MACHINE. The header
        matched, so the file is ours and whole unless the card failed. */
     bool ok = true;
+    uint32_t tm = abi->HAL_GetTick(), tn, live_ms[4];
+    memcpy(live_ms, (const void *)x86_ss_ms[0], sizeof live_ms);    /* the last save's */
     uint32_t bsz = SS_BIG;
     uint8_t *big = (uint8_t *)abi->malloc(bsz);     /* see ss_xfer */
     uint8_t *io = big ? big : buf;
@@ -6818,6 +6896,9 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     for (unsigned i = 0; i < SS_NREG && ok; i++)
         if (h.reg[i].len && !ss_xfer(f, (void *)h.reg[i].addr, h.reg[i].len, 0, big, bsz))
             ok = false;
+    memcpy((void *)x86_ss_ms[0], live_ms, sizeof live_ms);  /* the image's, gone */
+    memset((void *)x86_ss_ms[1], 0, sizeof x86_ss_ms[1]);
+    SS_LAP(1, 0);
 
     dsk_fp = live_dsk; dsk_fp2 = live_dsk2; pgf_fp = live_pgf; xms_fp = live_xms;
     cd_fp = live_cd;                    /* this session's handle on the image */
@@ -6827,6 +6908,17 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     dsk_menu = live_menu;
     tick_last_ms = live_tick; rate_window_ms = live_rate;
     audio_dma_last = live_adma; audio_frames = live_frames; audio_dma_seen = live_aseen;
+#if X86_FLASH_TIER
+    memcpy(ft_blob, live_blob, sizeof live_blob);
+    memcpy(ft_id, live_id, sizeof live_id);
+    memcpy(ft_npg, live_npg, sizeof live_npg);
+    ft_next_id = live_next; x86_ft_pages = live_ftp;
+    ft_gap_ms = live_gap; ft_look_ms = live_look; ft_caps_n = live_caps;
+    memset(ft_valid, 0, sizeof(ft_valid));      /* nothing trusted until proven */
+    memset(ft_hot, 0, sizeof(ft_hot));
+    x86_ft_ss_pages = x86_ft_ss_proved = 0;
+    ft_piece_pg = 0xFFFFFFFFu;
+#endif
     used = 0;
     for (uint32_t i = 0; i < nkeep; i++) {
         memcpy(keep[i].p, kept + used, keep[i].n);
@@ -6859,6 +6951,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
                     ok = false;
         }
     }
+    SS_LAP(1, 1);
     if (ok && h.xms_bytes && ss_xms_seek0() != 0)
         ok = false;
     for (uint32_t o = 0; o < h.xms_bytes && ok; o += iosz) {
@@ -6866,7 +6959,12 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         abi->wdog_refresh();
         if (sd_fread(io, n, f) != n || !ss_wr(xms_fp, io, n))
             ok = false;
+#if X86_FLASH_TIER
+        if (ok && x86_ft_pages)         /* 32 KB pieces, or 2 KB without the heap */
+            ft_prove_pieces(o, io, n);
+#endif
     }
+    SS_LAP(1, 2);
     if (ok && h.xms_bytes > xms_high)
         xms_high = h.xms_bytes;
 #if X86_FOLDER
@@ -6878,6 +6976,9 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     }
 #endif
     abi->fclose(f);
+    SS_LAP(1, 3);
+#undef SS_LAP
+    if (!big) x86_ss_nobig++;           /* after the image's value landed */
     abi->free(big);
 #if X86_FOLDER
     x86_hostfs_ss_loaded();             /* no restored handle owns a pool FILE */

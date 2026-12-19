@@ -2438,7 +2438,16 @@ python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # slots and XMS bytes written) and
                                          # compares all of it every 64 loops
                                          # (BAD8); after the load it must get
-                                         # 128 loops on. ~8 min: no quit in
+                                         # 128 loops on. Before saving it
+                                         # writes the XMS block to the flash
+                                         # tier (x86_ft_capture_req); the
+                                         # second boot runs on that flash
+                                         # (GwemuTarget.flash_out) with one of
+                                         # its pages changed, and after the load
+                                         # every page but that one must be valid
+                                         # (30bb8b3's core keeps the image's
+                                         # tier: the changed page too, FAIL).
+                                         # ~8 min: no quit in
                                          # its timeline, the test stops it.
                                          # --only folder|installer|sleep|
                                          # savestate runs
@@ -3313,7 +3322,9 @@ python3 scripts/console_play.py offsav      # copy /data/off.sav to build/run/co
                                             # off.sav.<timestamp>, then remove it
 python3 scripts/console_play.py savestate ELF [--shot PNG] [--keep]
                                             # time a save + load of the running game's
-                                            # state (probe hook x86_ss_request 3), then
+                                            # state (probe hook x86_ss_request 3), the
+                                            # core's own split of each (x86_ss_ms:
+                                            # regions / pagefile / XMS / rest), then
                                             # remove the test file (that RESTARTS it)
 python3 scripts/console_play.py restore-config       # LAST: verified byte for byte
 ```

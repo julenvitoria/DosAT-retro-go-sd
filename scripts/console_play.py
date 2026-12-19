@@ -692,6 +692,15 @@ def cmd_savestate(a):
         f1 = rd()["frames_rendered"]
         time.sleep(3)
         print(f"frames after the load: {f1} -> {rd()['frames_rendered']} in 3 s")
+        if "x86_ss_ms" in syms:          # the core's own split, ms
+            for i, what in enumerate(("save", "load")):
+                ms = [b.read_uint32(syms["x86_ss_ms"] + 16 * i + 4 * k)
+                      for k in range(4)]
+                print(f"{what}: regions {ms[0]} ms, pagefile {ms[1]} ms, "
+                      f"XMS {ms[2]} ms, rest {ms[3]} ms (sum {sum(ms)} ms)")
+            if "x86_ss_nobig" in syms:
+                print(f"saves/loads without the 32 KB heap buffer: "
+                      f"{b.read_uint32(syms['x86_ss_nobig'])}")
     finally:
         release(b, None)
     if a.shot:
