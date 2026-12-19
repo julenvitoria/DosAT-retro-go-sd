@@ -6732,6 +6732,13 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
         return false;
     }
     x86_pager_direct_drop_all();         /* no pointer into the flash in a state */
+    /* Guest pages in the LENT panel buffer (vsync_lock 2/3, single_enter) live
+       outside every region below: take the buffer back first, which writes
+       them to the pagefile. The PAUSE/SET menu did this before every save;
+       a save from anywhere else (x86_ss_request) left them out, and Doom's
+       state then loaded into DOS/4GW faults in a new launch (console,
+       2026-12-19: 2 of 2 such states). */
+    single_leave(abi);
     x86_dos_ss_sync();                   /* the .dsk on the card is current */
 
     memset(&h, 0, sizeof h);
@@ -6842,6 +6849,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         return false;
     }
     x86_pager_direct_drop_all();
+    single_leave(abi);                   /* the image's fb_single is 0: so is the panel */
     f = abi->fopen(path, "rb");
     if (!f) { x86_ss_errors++; return false; }
     ss_regions(cur);
