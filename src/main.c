@@ -6670,6 +6670,41 @@ X86_UC_TEXT(ss_xms_seek0) static int ss_xms_seek0(void)
 #define SS_BIG   (32u * 1024u)
 #define SS_REC   (4u + X86_PG_SIZE)         /* a pagefile record: slot, page */
 
+/*
+ * ...AND WHEN THE HEAP SAYS NO, THE SECTOR CACHE. On the console the heap
+ * never had 32 KB at a save or a load (x86_ss_nobig 1 every time,
+ * 2026-12-19): the sector cache took all of it at boot but 12 KB (see its
+ * claim in app_main), so a Doom save moved its 8 MB XMS store 2 KB per
+ * command each way -- 17-20 s of a 21 s save, 13.5 s of a 15 s load. That
+ * cache is the same AHB heap memory, and it is a READ cache: a guest write
+ * goes to the card and invalidates (x86_disk.c), so nothing in it is
+ * unwritten and emptying it loses only hits. It is emptied before the borrow
+ * and again after, since the piece bytes are left in its windows; a load
+ * empties it anyway. 8 KB at least, so a pagefile record fits.
+ */
+X86_UC_TEXT(ss_borrow) static uint8_t *ss_borrow(const gw_firmware_abi_t *abi,
+                                                 uint32_t *bsz, bool *heap)
+{
+    uint8_t *p = (uint8_t *)abi->malloc(SS_BIG);
+    *bsz = SS_BIG;
+    *heap = p != NULL;
+    if (!p && disk_cache_mem && x86_disk_cache_bytes >= 8192u) {
+        x86_disk_cache_flush();
+        p = (uint8_t *)(uintptr_t)disk_cache_mem;
+        *bsz = x86_disk_cache_bytes < SS_BIG ? x86_disk_cache_bytes & ~4095u : SS_BIG;
+    }
+    return p;
+}
+
+X86_UC_TEXT(ss_return) static void ss_return(const gw_firmware_abi_t *abi,
+                                             uint8_t *p, bool heap)
+{
+    if (heap)
+        abi->free(p);
+    else if (p)
+        x86_disk_cache_flush();
+}
+
 /* What stdio still buffers goes first, so the stream is empty and
    sd_fwrite() can hand each page to the card as one command. A page, not the
    whole piece: 4 KB writes are the size proven on the console (5,600 read
@@ -6756,8 +6791,9 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     void *hfs = x86_hostfs_ss_block(&h.hostfs_bytes, 0);
 #endif
 
-    uint32_t bsz = SS_BIG;
-    uint8_t *big = (uint8_t *)abi->malloc(bsz);
+    uint32_t bsz;
+    bool heap;
+    uint8_t *big = ss_borrow(abi, &bsz, &heap);
     uint8_t *io = big ? big : buf;
     uint32_t iosz = big ? bsz : (uint32_t)sizeof buf;
 
@@ -6765,7 +6801,7 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     memset((void *)x86_ss_ms[0], 0, sizeof x86_ss_ms[0]);
 #define SS_LAP(d, k) (tn = abi->HAL_GetTick(), x86_ss_ms[d][k] = tn - tm, tm = tn)
     f = abi->fopen(path, "wb");
-    if (!f) { x86_ss_errors++; abi->free(big); return false; }
+    if (!f) { x86_ss_errors++; ss_return(abi, big, heap); return false; }
     if (abi->fwrite(&h, 1, sizeof h, f) != sizeof h)
         goto out;
     for (unsigned i = 0; i < SS_NREG; i++)
@@ -6828,7 +6864,7 @@ out:
     abi->fclose(f);
     SS_LAP(0, 3);
     if (!big) x86_ss_nobig++;
-    abi->free(big);
+    ss_return(abi, big, heap);
     if (ok) x86_ss_saves++; else x86_ss_errors++;
     return ok;
 }
@@ -6897,8 +6933,9 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     bool ok = true;
     uint32_t tm = abi->HAL_GetTick(), tn, live_ms[4];
     memcpy(live_ms, (const void *)x86_ss_ms[0], sizeof live_ms);    /* the last save's */
-    uint32_t bsz = SS_BIG;
-    uint8_t *big = (uint8_t *)abi->malloc(bsz);     /* see ss_xfer */
+    uint32_t bsz;
+    bool heap;
+    uint8_t *big = ss_borrow(abi, &bsz, &heap);     /* see ss_xfer */
     uint8_t *io = big ? big : buf;
     uint32_t iosz = big ? bsz : (uint32_t)sizeof buf;
     for (unsigned i = 0; i < SS_NREG && ok; i++)
@@ -6987,7 +7024,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     SS_LAP(1, 3);
 #undef SS_LAP
     if (!big) x86_ss_nobig++;           /* after the image's value landed */
-    abi->free(big);
+    ss_return(abi, big, heap);
 #if X86_FOLDER
     x86_hostfs_ss_loaded();             /* no restored handle owns a pool FILE */
 #endif
