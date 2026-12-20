@@ -479,15 +479,20 @@ x86_offsets.inc: offset.c x86_cpu.h cutils.h
 #######################################
 PACK_CORE := $(GNW_CORE_SDK)/tools/pack_core.py
 
+# The pause menu's Info dialog shows this. It comes from the git tag, so a
+# build of tag vX.Y.Z says X.Y.Z (and a build past it, the tag it follows);
+# pack_core.py keeps only the leading X.Y.Z. CI needs the tags fetched.
+CORE_VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || echo NOTAG)
+
 .PHONY: pack
 pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO) $(MOD_STAMP)
-	$(V)$(ECHO) [ PACK CORE ] $(PACKED_BIN)
+	$(V)$(ECHO) [ PACK CORE ] $(PACKED_BIN) $(CORE_VERSION)
 	$(V)python3 $(PACK_CORE) \
 		--elf $(TARGET_ELF) --bin $(TARGET_BIN) \
 		--system-name "$(CORE_SYSNAME)" --dirname dos \
 		--extensions "$(CORE_EXTENSIONS)" \
 		--core-name "DosAT (TinyEMU x86)" \
-		--version 0.1.0 \
+		--version "$(CORE_VERSION)" \
 		--pad-logo $(PAD_LOGO) \
 		--header-logo $(HEADER_LOGO) \
 		--logo-invert \
