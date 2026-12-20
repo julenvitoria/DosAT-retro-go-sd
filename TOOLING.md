@@ -1151,6 +1151,24 @@ now names a run of functions.
 [`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md) is the annotated,
 prioritised reading of its output; re-run it after each batch.
 
+### The core's version (pause menu → Info)
+
+`make -f Makefile.core pack` stamps `git describe --tags --dirty` into the
+packed header (`CORE_VERSION`, printed on the `[ PACK CORE ]` line);
+`pack_core.py` keeps the leading X.Y.Z, so tag `vX.Y.Z` reads `vX.Y.Z` and a
+commit past it the tag it follows. Tag BEFORE building a release core, and CI
+checks out with `fetch-depth: 0` so it sees the tags. To check what Info will
+show without opening it, read the firmware's copy at tier 2 (address from
+`arm-none-eabi-nm $FW/gw_retro_go.elf | grep g_running_core_version`):
+
+```bash
+python3 scripts/probe.py --retrogo --sd SD.img --elf build/core/dos_core.elf \
+    --timeline timelines/open-core-info.tl --samples 3 --interval 6 \
+    --bytes 0x300045a4:3=VER
+```
+
+`timelines/open-core-info.tl` opens PAUSE → Info for a look on the console.
+
 ### `mod_pack.py` — the loadable modules (`/cores/dosat/*.BIN`)
 
 ```bash
