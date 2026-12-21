@@ -278,6 +278,18 @@ typedef enum {
      */
     X86_SET_EMS_VERSION = 16,
 
+    /*
+     * `[dos] hold_clock`: whether the guest's clocks stop while the core waits
+     * on the card (pager, XMS file). Default true (x86_clock_hold_all = 1):
+     * Dark Forces integrates gravity over the time a mission start spends
+     * paging and lands dead without it. False lets the clocks run on real time
+     * (x86_clock_hold_all = 2), for a title whose MUSIC plays on through its
+     * loads: Dune II unpacks its intro into the XMS file while the Westwood
+     * logo's melody ends, and with the clocks held its IRQ0-driven music got
+     * 64% of its ticks and dragged; with false, 97% (console, 2026-12-21).
+     */
+    X86_SET_HOLD_CLOCK = 17,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 

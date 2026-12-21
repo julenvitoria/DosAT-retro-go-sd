@@ -119,6 +119,7 @@ static const x86_cfg_key_t x86_cfg_keys[] = {
     { "ems_kb",       "dos",  X86_SET_EMS_KB,      X86_CFG_T_MEMKB   },
     { "conv_kb",      "dos",  X86_SET_CONV_KB,     X86_CFG_T_INT     },
     { "ems_version",  "dos",  X86_SET_EMS_VERSION, X86_CFG_T_INT     },
+    { "hold_clock",   "dos",  X86_SET_HOLD_CLOCK,  X86_CFG_T_BOOL    },
 
     /* ---- [sblaster] --------------------------------------------------------
      *

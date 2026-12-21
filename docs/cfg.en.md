@@ -68,6 +68,7 @@ profile for those.
 | `ems_kb` | KB, multiple of 16 | EMS of a specific size. |
 | `ems_version` | `32` / `40` | The EMS version reported (3.2 unset). **Master of Orion** needs `40`, plus `[video] vga_pages = 2` (with the default the banner choice draws over the race choice and the galaxy map is black; with `3` even the menu comes out in stripes) and `[gamepad] mouse = on` (the game is played with the mouse). |
 | `conv_kb` | `64` to `640` | Conventional memory, in KB (640 unset). Our DOS leaves more free memory than a real PC; a few games test that the wrong way round. **California Games**: `conv_kb = 600`, or it says "YOU NEED MORE MEMORY". |
+| `hold_clock` | `true` / `false` | Whether the game's clock stops while the console waits for the card (`true` if absent). Stopped, a game that moves things by elapsed time sees no huge jumps across a load: **Dark Forces** needs it, or the player dies entering the mission. But music that keeps playing through a load drags: **Dune II** unpacks its intro while the Westwood logo's melody ends, and with `true` its clock ran at 64% and the last notes stretched; with `hold_clock = false`, 97% (console, 2026-12-21). |
 
 ### `[sblaster]`
 

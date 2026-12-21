@@ -133,6 +133,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "conv_kb",      640, 64, 640 },
     /* X86_SET_EMS_VERSION: 32 or 40, as BCD digits (x86_ems_set_version) */
     { "ems_version",  32, 32, 40 },
+    /* X86_SET_HOLD_CLOCK: 1 = clocks stop on card waits (x86_clock_hold_all) */
+    { "hold_clock",   1, 0, 1 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

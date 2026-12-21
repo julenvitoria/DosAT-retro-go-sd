@@ -799,6 +799,7 @@ volatile uint32_t x86_clock_held_ms = 0;
    every ms held, with the flash reads and the whole fault service counted as
    blocked, 100 100 100 070 093 / 075 100 100 089 100 100. A probe can write 0. */
 volatile uint32_t x86_clock_hold_all = 1;    /* card time kept off the tick clocks */
+/* 2 = none of it: `[dos] hold_clock = false`, set at launch (X86_SET_HOLD_CLOCK). */
 volatile uint32_t guest_ticks_dropped = 0;  /* owed but refused (see above)  */
 volatile uint32_t guest_tick_irq_lost = 0;  /* tick IRQ the 1-deep slot ate  */
 volatile uint32_t guest_tick_divisor = 65536; /* PIT ch0 divisor in force    */
@@ -4054,6 +4055,7 @@ static void guest_reset(void)
 
     x86_dos_arena_init();
     x86_dos_arena_limit((unsigned)x86_settings_get(X86_SET_CONV_KB));
+    x86_clock_hold_all = x86_settings_get(X86_SET_HOLD_CLOCK) ? 1u : 2u;
     /* x86_ems.c lives above __MOD_EMS_START__: with `ems = false` that code
        is guest RAM by now, and calling into it is a jump into the guest
        (Lemmings BSODed here). Every EMS call from here is behind the flag. */
@@ -7534,7 +7536,9 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             {
                 uint32_t io_ms = guest_io_us / 1000u;
                 uint32_t cpu_ms = guest_cpu_us() / 1000u;
-                uint32_t cut = x86_clock_hold_all ? io_ms : io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
+                uint32_t cut = x86_clock_hold_all == 2u ? 0u      /* [dos] hold_clock = false */
+                             : x86_clock_hold_all ? io_ms
+                             : io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
                 if (cut > io_ms)
                     cut = io_ms;
                 if (cut > tdt + tstall)
