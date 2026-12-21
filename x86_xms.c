@@ -95,6 +95,13 @@ void x86_xms_set_backing(x86_xms_open_fn op, x86_xms_close_fn cl,
    its bottom in order and only the LAST one can be given back. */
 static uint16_t xms_umb_used;
 
+/* The paused move ("A MOVE THAT LETS THE MUSIC PLAY", below). */
+static struct {
+    uint8_t active, done, to_xms, err;
+    uint32_t ssp, req;                  /* SS:SP linear, DS:SI linear         */
+    uint32_t lin, off, left, len;
+} xms_p;
+
 void x86_xms_reset(void)
 {
     for (unsigned i = 0; i < X86_XMS_HANDLES; i++)
@@ -109,6 +116,7 @@ void x86_xms_reset(void)
     }
     xms_a20_local = 0;
     xms_umb_used = 0;
+    xms_p.active = 0;
     x86_xms_total_kb = xms_kb;
     x86_xms_used_kb = 0;
     x86_xms_handles_used = 0;
@@ -303,8 +311,42 @@ static void xms_store_end(void)
 static void (*xms_yield)(void);
 void x86_xms_set_yield(void (*fn)(void)) { xms_yield = fn; }
 
-static int xms_guest_run(uint32_t lin, uint32_t off, uint32_t bytes, int to_xms)
+/*
+ * A MOVE THAT LETS THE MUSIC PLAY (2026-12-21). The guest is stopped for the
+ * whole of a move, and on the card a 27 KB one is ~65 ms: Dune II unpacks its
+ * intro into XMS while the Westwood logo's melody ends, and every move held a
+ * note for as long as it took (console video vs DOSBox-X: notes 0.25-0.75 s
+ * long that should be 0.12). On a PC the music keeps going, because the timer
+ * interrupt is taken while the copy runs. So when the host says a timer tick
+ * is due (xms_pause_due) the move stops after the piece in hand, keeps where
+ * it got to in xms_p, and asks for a retry: the guest stays in the entry stub
+ * with IF set (hle_retry), takes its IRQ 0 there, and the re-executed call
+ * picks the move up again. Only when the caller had IF set and is in real mode
+ * -- a caller with interrupts off gets the whole move, as before -- and only
+ * guest<->store moves (store<->store is rare and stays whole).
+ *
+ * The resume is recognised by the stack: same SS:SP and DS:SI as the paused
+ * call. Any other XMS call that arrives meanwhile (an interrupt handler's) first
+ * finishes the paused move whole, and the paused caller then gets the result
+ * kept in xms_p -- XMS was never re-entrant, so a move is never interleaved
+ * with another call. A savestate needs nothing: a move is idempotent, and one
+ * caught half done is simply done again when the stub re-executes after a load
+ * (x86_xms_pause_clear).
+ */
+static int (*xms_pause_due)(void);
+void x86_xms_set_pause(int (*fn)(void)) { xms_pause_due = fn; }
+volatile uint32_t x86_xms_pauses;       /* moves stopped for a tick           */
+volatile uint32_t x86_xms_pause_finish; /* paused moves finished by another call */
+volatile uint8_t x86_xms_yield_req;     /* tells the frame loop: act as on HLT  */
+
+void x86_xms_pause_clear(void) { xms_p.active = 0; }
+
+/* Returns 0 done, -1 failed, 1 paused with xms_p holding the rest. */
+static int xms_guest_run_p(uint32_t *plin, uint32_t *poff, uint32_t *pbytes,
+                           int to_xms, int may_pause)
 {
+    uint32_t lin = *plin, off = *poff, bytes = *pbytes;
+    int rc = 0;
     while (bytes) {
         uint32_t page_off = lin & (X86_PG_SIZE - 1u);
         uint32_t run = X86_PG_SIZE - page_off;
@@ -315,20 +357,56 @@ static int xms_guest_run(uint32_t lin, uint32_t off, uint32_t bytes, int to_xms)
         void *p = x86_guest_ptr(lin, run);
         if (!p) {
             x86_xms_guest_errors++;
-            return -1;
+            rc = -1;
+            break;
         }
-        int rc = to_xms ? xms_wr(off, p, run) : xms_rd(off, p, run);
-        if (rc != 0) {
+        if ((to_xms ? xms_wr(off, p, run) : xms_rd(off, p, run)) != 0) {
             x86_xms_io_errors++;
-            return -1;
+            rc = -1;
+            break;
         }
         lin += run;
         off += run;
         bytes -= run;
         if (xms_yield)
             xms_yield();                /* `p` is dead from here */
+        if (bytes && may_pause && xms_pause_due && xms_pause_due()) {
+            rc = 1;
+            break;
+        }
     }
-    return 0;
+    *plin = lin; *poff = off; *pbytes = bytes;
+    return rc;
+}
+
+/* The paused move, to the end, with no pause. Sets done/err for its caller. */
+static void xms_pause_finish(void)
+{
+    int rc = 0;
+    if (xms_store_begin(1) != 0)
+        rc = -1;
+    else {
+        rc = xms_guest_run_p(&xms_p.lin, &xms_p.off, &xms_p.left, xms_p.to_xms, 0);
+        xms_store_end();
+    }
+    xms_p.done = 1;
+    xms_p.err = rc != 0;
+    x86_xms_pause_finish++;
+}
+
+static uint32_t xms_ssp(void)
+{
+    return cpu_state_ptr->segs[2].base + (cpu_state_ptr->regs[4] & 0xFFFFu);
+}
+
+/* A paused move's result, counted as the whole move was. */
+static int xms_move_result(int err, uint32_t len, int to_xms)
+{
+    if (err)
+        return xms_err(XMSE_PARITY);
+    if (to_xms) x86_xms_move_up += len; else x86_xms_move_down += len;
+    x86_xms_moves++;
+    return xms_ok();
 }
 
 /* Store to store. The only path that needs the buffer, and the only one where
@@ -384,6 +462,25 @@ static int xms_move(void)
     uint8_t st[16];
     uint32_t lin = cpu_state_ptr->segs[3].base
                    + (cpu_state_ptr->regs[6] & 0xFFFFu);
+
+    if (xms_p.active && xms_p.ssp == xms_ssp() && xms_p.req == lin) {
+        if (!xms_p.done) {
+            int rc = -1;
+            if (xms_store_begin(1) == 0) {
+                rc = xms_guest_run_p(&xms_p.lin, &xms_p.off, &xms_p.left,
+                                     xms_p.to_xms, 1);
+                xms_store_end();
+            }
+            if (rc == 1) {
+                x86_xms_pauses++;
+                x86_xms_yield_req = 1;
+                return 2;               /* still paused: retry in the stub */
+            }
+            xms_p.err = rc != 0;
+        }
+        xms_p.active = 0;
+        return xms_move_result(xms_p.err, xms_p.len, xms_p.to_xms);
+    }
 
     if (x86_guest_copy_out(st, lin, sizeof(st)) != sizeof(st)) {
         x86_xms_guest_errors++;
@@ -444,12 +541,24 @@ static int xms_move(void)
     if (sh && dh) {
         rc = xms_store_run(d_off, s_off, len);
         if (rc == 0) x86_xms_move_xx += len;
-    } else if (dh) {
-        rc = xms_guest_run(s_lin, d_off, len, 1);
-        if (rc == 0) x86_xms_move_up += len;
     } else {
-        rc = xms_guest_run(d_lin, s_off, len, 0);
-        if (rc == 0) x86_xms_move_down += len;
+        int up = dh != 0;
+        uint32_t g = up ? s_lin : d_lin, o = up ? d_off : s_off, left = len;
+        int pausable = (cpu_state_ptr->eflags & 0x200u)
+                       && !(cpu_state_ptr->cr0 & 1u)
+                       && !xms_p.active;    /* one paused move at a time */
+        rc = xms_guest_run_p(&g, &o, &left, up, pausable);
+        if (rc == 1) {
+            xms_store_end();
+            xms_p.active = 1; xms_p.done = 0; xms_p.err = 0;
+            xms_p.to_xms = (uint8_t)up;
+            xms_p.ssp = xms_ssp(); xms_p.req = lin;
+            xms_p.lin = g; xms_p.off = o; xms_p.left = left; xms_p.len = len;
+            x86_xms_pauses++;
+            x86_xms_yield_req = 1;
+            return 2;                   /* retry in the stub (hle_retry) */
+        }
+        if (rc == 0) { if (up) x86_xms_move_up += len; else x86_xms_move_down += len; }
     }
     xms_store_end();
     if (rc != 0)
@@ -465,6 +574,11 @@ int x86_xms_control(void)
     uint16_t dx = (uint16_t)cpu_state_ptr->regs[2];
     uint16_t bx = (uint16_t)cpu_state_ptr->regs[3];
     x86_xms_calls++;
+    if (xms_p.active && !xms_p.done
+        && !(func == 0x0Bu && xms_p.ssp == xms_ssp()
+             && xms_p.req == cpu_state_ptr->segs[3].base
+                             + (cpu_state_ptr->regs[6] & 0xFFFFu)))
+        xms_pause_finish();             /* never interleave two calls */
     switch (func) {
     case 0x00:                                  /* get version */
         /* 3.00, and the function set below IS the 3.0 set: the super-extended
