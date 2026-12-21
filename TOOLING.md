@@ -3001,7 +3001,13 @@ python3 tests/test_xms.py                # XMS, driven by GUEST code doing the
                                          # length, unissued handle, lock,
                                          # over-allocation). The store is a
                                          # plain RAM buffer standing in for the
-                                         # pagefile -- no card, no FatFs
+                                         # pagefile -- no card, no FatFs.
+                                         # Phase P: the RESUMABLE move -- a
+                                         # pause callback says yes after every
+                                         # piece; with IF set each 64-byte move
+                                         # stops 3 times and resumes byte-exact,
+                                         # with IF clear it never stops (seen to
+                                         # fail with the resume match broken)
 python3 tests/test_ems.py                # EMS, the MAPPED counterpart, driven
                                          # by GUEST code: open EMMXXXX0 with
                                          # INT 21h AH=3Dh -> INT 67h AH=41h for

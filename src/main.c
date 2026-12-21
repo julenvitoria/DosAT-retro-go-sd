@@ -3933,6 +3933,10 @@ static void guest_reset(void)
      * is the SAME state the tree was in before -- donation refuses, nothing is
      * lost, and pgf_result says why.
      */
+    {
+        extern void (*x86_dos_io_yield)(void);
+        x86_dos_io_yield = xms_audio_yield;     /* AH=3Fh, between pages */
+    }
     if (pgf_open_file() == 0) {
         x86_pager_set_backing(pgf_read, pgf_write);
         x86_pager_set_clean_first(XMS_ALIAS_FIRST_PAGE);
