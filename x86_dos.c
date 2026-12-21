@@ -31,6 +31,13 @@
 #include "x86_mod.h"          /* rare functions: modules on the card */
 #include "x86_dos_mod.h"      /* what a module may use from here */
 
+/* Called between the pages of an AH=3Fh read (2026-12-21): the core refills
+   the audio half the DMA has freed, if it has. A read of a few dozen KB is
+   20-30 ms on the console, longer than an audio half, and the half nobody
+   refilled played its old contents again -- the stray note at the end of Dune
+   II's Westwood logo. NULL (the harness) does nothing. */
+void (*x86_dos_io_yield)(void);
+
 /*
  * Perform INT 21h AH=4Bh, or refuse it as an unimplemented function.
  *
@@ -3658,6 +3665,8 @@ static int dos_int21_raw(uint8_t func)
                 total += n;
                 if (n < run)
                     break;
+                if (x86_dos_io_yield)
+                    x86_dos_io_yield();         /* `p` is dead from here */
                 continue;
             }
             uint8_t buf[512];
