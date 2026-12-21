@@ -950,6 +950,19 @@ static int16_t lookup_exp_table(int16_t i) {
 #endif
 }
 
+/* The same, forced inline: only the half-rate slot renderers use it (see
+   to_linear_eg). */
+static INLINE __attribute__((always_inline)) int16_t lookup_exp_inline(int16_t i) {
+    /* from andete's expressoin */
+    int16_t t = (exp_table[(i & 0xffu)] + 1024);
+    int16_t res = t >> ((i & 0x7f00) >> 8);
+#if EMU8950_LINEAR_NEG_NOT_NOT
+    return ((i & 0x8000) ? -res : res) << 1;
+#else
+    return ((i & 0x8000) ? ~res : res) << 1;
+#endif
+}
+
 static INLINE int16_t to_linear(uint16_t h, OPL_SLOT *slot, int16_t am) {
     uint16_t att;
     if (slot->eg_out >= EG_MAX) {
@@ -965,7 +978,7 @@ static INLINE int16_t to_linear(uint16_t h, OPL_SLOT *slot, int16_t am) {
  * and it touches just eg_shift/eg_rate_*), so hoisting it removes one of two
  * dependent loads per sample. eg_out must still be re-read: the envelope tick
  * inside the loop updates it. */
-static INLINE int16_t to_linear_tll(uint16_t h, OPL_SLOT *slot, uint16_t tll, int16_t am) {
+static INLINE __attribute__((always_inline)) int16_t to_linear_tll(uint16_t h, OPL_SLOT *slot, uint16_t tll, int16_t am) {
     uint16_t att;
     if (slot->eg_out >= EG_MAX) {
         return 0;
@@ -973,6 +986,22 @@ static INLINE int16_t to_linear_tll(uint16_t h, OPL_SLOT *slot, uint16_t tll, in
 
     att = min(EG_MUTE, (slot->eg_out + tll + am)) << 3;
     return lookup_exp_table(h + att);
+}
+
+/* As to_linear_tll(), with eg_out passed in: the slot render loops keep it
+   in a register (DosAT 2026-12-21). Same arithmetic, same types. `inl` is a
+   compile-time constant: the half-rate renderers (the default, in RAM_EMU)
+   inline the exp lookup; the full-rate ones keep the call, because they sit
+   in the RAM_UC segment, which had 188 B left before a 4 KB step that the
+   video arena pays for. */
+static INLINE __attribute__((always_inline)) int16_t to_linear_eg(uint16_t h, int16_t eg_out, uint16_t tll, int16_t am, int inl) {
+    uint16_t att;
+    if (eg_out >= EG_MAX) {
+        return 0;
+    }
+
+    att = min(EG_MUTE, (eg_out + tll + am)) << 3;
+    return inl ? lookup_exp_inline(h + att) : lookup_exp_table(h + att);
 }
 
 #define LOGSIN_MASK (PG_WIDTH/4 - 1)
@@ -1486,113 +1515,170 @@ static INLINE __attribute__((always_inline)) uint32_t slot_mod_linear_body(OPL *
     const uint16_t  pg_tll        = slot->tll;
     const int       pg_has_fb     = pg_pat->FB > 0;   /* modulator feedback */
     const int       pg_fb_shift   = 9 - pg_pat->FB;
+    /* ---- per-call state in registers (DosAT 2026-12-21) ------------------
+     * The loops below stored to opl->buffer / opl->mod_buffer (int16/int32)
+     * every sample, which the compiler must assume can alias the slot's int16
+     * fields -- so eg_out, pg_phase, output[] and the eg_shift mask were
+     * reloaded and re-stored per sample, and on the M7 that spilled to the
+     * stack. They are locals now and are written back once, at the end.
+     * Nothing called inside reads them: lookup_*_step() reads only the rate
+     * fields, commit_slot_update_eg_only() only writes those (mask and
+     * eg_rate_h are refreshed after it), and to_linear_eg() takes eg_out as an
+     * argument. Bit-exact: tests/test_opl_host.py. */
+    int32_t *const buf  = opl->buffer;
+    int16_t *const modb = opl->mod_buffer;
+    (void)buf; (void)modb;
+    const uint32_t pdp  = opl->pm_dphase << dsh;
+    int16_t  eg_out     = slot->eg_out;
+    uint32_t pg_phase   = slot->pg_phase;
+    uint16_t mask       = (1 << slot->eg_shift) - 1;
+    uint8_t  eg_rate_h  = slot->eg_rate_h;
+    const uint8_t pg_sl = pg_pat->SL;
+    /* The phase step for each of the PM_PG_WIDTH vibrato positions, made once
+       per call with the loop's own expression and types: one load per sample
+       instead of the vibrato row lookup, shift, multiply and two shifts.
+       Half-rate only, for the RAM_UC room reason given at to_linear_eg(). */
+    uint32_t pg_inc[PM_PG_WIDTH];
+    for (int i = 0; dsh && i < PM_PG_WIDTH; i++) {
+        int8_t pm = 0;
+        if (pg_has_pm) {
+            pm = pmrow[i];
+            pm >>= pg_pm_shift;
+        }
+        pg_inc[i] = (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
+    }
+#if EMU8950_NO_WAVE_TABLE_MAP
+    const uint16_t *const wor = slot->wav_or_table;  /* set only by register writes */
+#define SLOT_WAVE(i) ((uint16_t)(wor[((i) >> (PG_BITS - 2)) & 3] | logsin_table[(i) & LOGSIN_MASK2]))
+#else
+#define SLOT_WAVE(i) SLOT_WAVE((i))
+#endif
+    int16_t  out0       = slot->output[0];   /* feedback state */
+    int16_t  out1       = slot->output[1];
     if (slot->eg_state == ATTACK) {
         for (; s < nsamples; s++) {
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
-                if (0 < slot->eg_out && slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                if (0 < eg_out && eg_rate_h > 0 && (eg_counter & mask) == 0) {
                     uint8_t step = lookup_attack_step(slot, eg_counter);
-                    slot->eg_out += (~slot->eg_out * step) >> 3;
+                    eg_out += (~eg_out * step) >> 3;
                 }
-                if (slot->eg_out == 0) {
+                if (eg_out == 0) {
                     slot->eg_state = DECAY;
                     // todo collapse
                     request_update(slot, UPDATE_EG);
                     commit_slot_update_eg_only(slot, opl->notesel);
+                    mask = (1 << slot->eg_shift) - 1;
+                    eg_rate_h = slot->eg_rate_h;
                     nsamples = s;
                     eg_counter += (1u << dsh) - 1 - ds;   /* time still passes */
                     break;
                 }
             }
 
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
-            int16_t fm = pg_has_fb ? (slot->output[1] + slot->output[0]) >> pg_fb_shift : 0;
-            slot->output[1] = slot->output[0];
+            int16_t fm = pg_has_fb ? (out1 + out0) >> pg_fb_shift : 0;
+            out1 = out0;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
-            opl->mod_buffer[s] = slot->output[0] = to_linear_tll(get_wave_table_wrap(slot, pg_out + fm), slot, pg_tll, am);
+            modb[s] = out0 = to_linear_eg(SLOT_WAVE(pg_out + fm), eg_out, pg_tll, am, dsh);
         }
     }
     if (slot->eg_state == DECAY) {
         nsamples = nsamples_bak;
         // todo if note ends we can stop early
         for (; s < nsamples; s++) {
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
 
-                if (slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
-                    slot->eg_out = min(EG_MUTE, slot->eg_out + lookup_decay_step(slot, eg_counter));
+                if (eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                    eg_out = min(EG_MUTE, eg_out + lookup_decay_step(slot, eg_counter));
                     // todo check for decay to zero
                 }
 
                 /* Checked after EVERY chip step: a second decay step past the
                    sustain band would miss SUSTAIN and decay the note to mute. */
-                if ((slot->patch->SL != 15) && (slot->eg_out >> 4) == slot->patch->SL) {
+                if ((pg_sl != 15) && (eg_out >> 4) == pg_sl) {
                     slot->eg_state = SUSTAIN;
                     request_update(slot, UPDATE_EG);
                     commit_slot_update_eg_only(slot, opl->notesel);
+                    mask = (1 << slot->eg_shift) - 1;
+                    eg_rate_h = slot->eg_rate_h;
                     nsamples = s;
                     eg_counter += (1u << dsh) - 1 - ds;
                     break;
                 }
             }
 
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
-            int16_t fm = pg_has_fb ? (slot->output[1] + slot->output[0]) >> pg_fb_shift : 0;
-            slot->output[1] = slot->output[0];
+            int16_t fm = pg_has_fb ? (out1 + out0) >> pg_fb_shift : 0;
+            out1 = out0;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
-            opl->mod_buffer[s] = slot->output[0] = to_linear_tll(get_wave_table_wrap(slot, pg_out + fm), slot, pg_tll, am);
+            modb[s] = out0 = to_linear_eg(SLOT_WAVE(pg_out + fm), eg_out, pg_tll, am, dsh);
         }
     }
     if (slot->eg_state == SUSTAIN || slot->eg_state == RELEASE) {
         nsamples = nsamples_bak;
         for (; s < nsamples; s++) {
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
 
-                if (slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
-                    slot->eg_out = min(EG_MUTE, slot->eg_out + lookup_decay_step(slot, eg_counter));
+                if (eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                    eg_out = min(EG_MUTE, eg_out + lookup_decay_step(slot, eg_counter));
                 }
             }
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
-            int16_t fm = pg_has_fb ? (slot->output[1] + slot->output[0]) >> pg_fb_shift : 0;
-            slot->output[1] = slot->output[0];
+            int16_t fm = pg_has_fb ? (out1 + out0) >> pg_fb_shift : 0;
+            out1 = out0;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
-            opl->mod_buffer[s] = slot->output[0] = to_linear_tll(get_wave_table_wrap(slot, pg_out + fm), slot, pg_tll, am);
+            modb[s] = out0 = to_linear_eg(SLOT_WAVE(pg_out + fm), eg_out, pg_tll, am, dsh);
         }
     }
+    slot->eg_out = eg_out;
+    slot->pg_phase = pg_phase;
+    slot->output[0] = out0;
+    slot->output[1] = out1;
     return nsamples;
 }
 
@@ -1618,110 +1704,163 @@ static INLINE __attribute__((always_inline)) uint32_t slot_car_linear_alg1_body(
     const uint16_t  pg_tll        = slot->tll;
     const int       pg_has_fb     = pg_pat->FB > 0;   /* modulator feedback */
     const int       pg_fb_shift   = 9 - pg_pat->FB;
+    /* ---- per-call state in registers (DosAT 2026-12-21) ------------------
+     * The loops below stored to opl->buffer / opl->mod_buffer (int16/int32)
+     * every sample, which the compiler must assume can alias the slot's int16
+     * fields -- so eg_out, pg_phase, output[] and the eg_shift mask were
+     * reloaded and re-stored per sample, and on the M7 that spilled to the
+     * stack. They are locals now and are written back once, at the end.
+     * Nothing called inside reads them: lookup_*_step() reads only the rate
+     * fields, commit_slot_update_eg_only() only writes those (mask and
+     * eg_rate_h are refreshed after it), and to_linear_eg() takes eg_out as an
+     * argument. Bit-exact: tests/test_opl_host.py. */
+    int32_t *const buf  = opl->buffer;
+    int16_t *const modb = opl->mod_buffer;
+    (void)buf; (void)modb;
+    const uint32_t pdp  = opl->pm_dphase << dsh;
+    int16_t  eg_out     = slot->eg_out;
+    uint32_t pg_phase   = slot->pg_phase;
+    uint16_t mask       = (1 << slot->eg_shift) - 1;
+    uint8_t  eg_rate_h  = slot->eg_rate_h;
+    const uint8_t pg_sl = pg_pat->SL;
+    /* The phase step for each of the PM_PG_WIDTH vibrato positions, made once
+       per call with the loop's own expression and types: one load per sample
+       instead of the vibrato row lookup, shift, multiply and two shifts.
+       Half-rate only, for the RAM_UC room reason given at to_linear_eg(). */
+    uint32_t pg_inc[PM_PG_WIDTH];
+    for (int i = 0; dsh && i < PM_PG_WIDTH; i++) {
+        int8_t pm = 0;
+        if (pg_has_pm) {
+            pm = pmrow[i];
+            pm >>= pg_pm_shift;
+        }
+        pg_inc[i] = (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
+    }
+#if EMU8950_NO_WAVE_TABLE_MAP
+    const uint16_t *const wor = slot->wav_or_table;  /* set only by register writes */
+#define SLOT_WAVE(i) ((uint16_t)(wor[((i) >> (PG_BITS - 2)) & 3] | logsin_table[(i) & LOGSIN_MASK2]))
+#else
+#define SLOT_WAVE(i) SLOT_WAVE((i))
+#endif
     if (slot->eg_state == ATTACK) {
         for (; s < nsamples; s++) {
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
-                if (0 < slot->eg_out && slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                if (0 < eg_out && eg_rate_h > 0 && (eg_counter & mask) == 0) {
                     uint8_t step = lookup_attack_step(slot, eg_counter);
-                    slot->eg_out += (~slot->eg_out * step) >> 3;
+                    eg_out += (~eg_out * step) >> 3;
                 }
-                if (slot->eg_out == 0) {
+                if (eg_out == 0) {
                     slot->eg_state = DECAY;
                     // todo collapse
                     request_update(slot, UPDATE_EG);
                     commit_slot_update_eg_only(slot, opl->notesel);
+                    mask = (1 << slot->eg_shift) - 1;
+                    eg_rate_h = slot->eg_rate_h;
                     nsamples = s;
                     eg_counter += (1u << dsh) - 1 - ds;   /* time still passes */
                     break;
                 }
             }
 
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
             // Dead feedback stores removed (see the alg0 note).
-            opl->buffer[s] += to_linear_tll(get_wave_table_wrap(slot, pg_out), slot, pg_tll, am)
-                              + opl->mod_buffer[s];
+            buf[s] += to_linear_eg(SLOT_WAVE(pg_out), eg_out, pg_tll, am, dsh)
+                              + modb[s];
         }
     }
     if (slot->eg_state == DECAY) {
         nsamples = nsamples_bak;
         // todo if note ends we can stop early
         for (; s < nsamples; s++) {
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
 
-                if (slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
-                    slot->eg_out = min(EG_MUTE, slot->eg_out + lookup_decay_step(slot, eg_counter));
+                if (eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                    eg_out = min(EG_MUTE, eg_out + lookup_decay_step(slot, eg_counter));
                     // todo check for decay to zero
                 }
 
                 /* Checked after EVERY chip step: a second decay step past the
                    sustain band would miss SUSTAIN and decay the note to mute. */
-                if ((slot->patch->SL != 15) && (slot->eg_out >> 4) == slot->patch->SL) {
+                if ((pg_sl != 15) && (eg_out >> 4) == pg_sl) {
                     slot->eg_state = SUSTAIN;
                     request_update(slot, UPDATE_EG);
                     commit_slot_update_eg_only(slot, opl->notesel);
+                    mask = (1 << slot->eg_shift) - 1;
+                    eg_rate_h = slot->eg_rate_h;
                     nsamples = s;
                     eg_counter += (1u << dsh) - 1 - ds;
                     break;
                 }
             }
 
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
             // Dead feedback stores removed (see the alg0 note).
-            opl->buffer[s] += to_linear_tll(get_wave_table_wrap(slot, pg_out), slot, pg_tll, am)
-                              + opl->mod_buffer[s];
+            buf[s] += to_linear_eg(SLOT_WAVE(pg_out), eg_out, pg_tll, am, dsh)
+                              + modb[s];
         }
     }
     if (slot->eg_state == SUSTAIN || slot->eg_state == RELEASE) {
         nsamples = nsamples_bak;
         for (; s < nsamples; s++) {
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
 
-                if (slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
-                    slot->eg_out = min(EG_MUTE, slot->eg_out + lookup_decay_step(slot, eg_counter));
+                if (eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                    eg_out = min(EG_MUTE, eg_out + lookup_decay_step(slot, eg_counter));
                 }
             }
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
             // Dead feedback stores removed (see the alg0 note).
-            opl->buffer[s] += to_linear_tll(get_wave_table_wrap(slot, pg_out), slot, pg_tll, am)
-                              + opl->mod_buffer[s];
+            buf[s] += to_linear_eg(SLOT_WAVE(pg_out), eg_out, pg_tll, am, dsh)
+                              + modb[s];
         }
     }
+    slot->eg_out = eg_out;
+    slot->pg_phase = pg_phase;
     return nsamples;
 }
 
@@ -1747,43 +1886,86 @@ static INLINE __attribute__((always_inline)) uint32_t slot_car_linear_alg0_body(
     const uint16_t  pg_tll        = slot->tll;
     const int       pg_has_fb     = pg_pat->FB > 0;   /* modulator feedback */
     const int       pg_fb_shift   = 9 - pg_pat->FB;
+    /* ---- per-call state in registers (DosAT 2026-12-21) ------------------
+     * The loops below stored to opl->buffer / opl->mod_buffer (int16/int32)
+     * every sample, which the compiler must assume can alias the slot's int16
+     * fields -- so eg_out, pg_phase, output[] and the eg_shift mask were
+     * reloaded and re-stored per sample, and on the M7 that spilled to the
+     * stack. They are locals now and are written back once, at the end.
+     * Nothing called inside reads them: lookup_*_step() reads only the rate
+     * fields, commit_slot_update_eg_only() only writes those (mask and
+     * eg_rate_h are refreshed after it), and to_linear_eg() takes eg_out as an
+     * argument. Bit-exact: tests/test_opl_host.py. */
+    int32_t *const buf  = opl->buffer;
+    int16_t *const modb = opl->mod_buffer;
+    (void)buf; (void)modb;
+    const uint32_t pdp  = opl->pm_dphase << dsh;
+    int16_t  eg_out     = slot->eg_out;
+    uint32_t pg_phase   = slot->pg_phase;
+    uint16_t mask       = (1 << slot->eg_shift) - 1;
+    uint8_t  eg_rate_h  = slot->eg_rate_h;
+    const uint8_t pg_sl = pg_pat->SL;
+    /* The phase step for each of the PM_PG_WIDTH vibrato positions, made once
+       per call with the loop's own expression and types: one load per sample
+       instead of the vibrato row lookup, shift, multiply and two shifts.
+       Half-rate only, for the RAM_UC room reason given at to_linear_eg(). */
+    uint32_t pg_inc[PM_PG_WIDTH];
+    for (int i = 0; dsh && i < PM_PG_WIDTH; i++) {
+        int8_t pm = 0;
+        if (pg_has_pm) {
+            pm = pmrow[i];
+            pm >>= pg_pm_shift;
+        }
+        pg_inc[i] = (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
+    }
+#if EMU8950_NO_WAVE_TABLE_MAP
+    const uint16_t *const wor = slot->wav_or_table;  /* set only by register writes */
+#define SLOT_WAVE(i) ((uint16_t)(wor[((i) >> (PG_BITS - 2)) & 3] | logsin_table[(i) & LOGSIN_MASK2]))
+#else
+#define SLOT_WAVE(i) SLOT_WAVE((i))
+#endif
     if (slot->eg_state == ATTACK) {
         for (; s < nsamples; s++) {
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
-                if (0 < slot->eg_out && slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                if (0 < eg_out && eg_rate_h > 0 && (eg_counter & mask) == 0) {
                     uint8_t step = lookup_attack_step(slot, eg_counter);
-                    slot->eg_out += (~slot->eg_out * step) >> 3;
+                    eg_out += (~eg_out * step) >> 3;
                 }
-                if (slot->eg_out == 0) {
+                if (eg_out == 0) {
                     slot->eg_state = DECAY;
                     // todo collapse
                     request_update(slot, UPDATE_EG);
                     commit_slot_update_eg_only(slot, opl->notesel);
+                    mask = (1 << slot->eg_shift) - 1;
+                    eg_rate_h = slot->eg_rate_h;
                     nsamples = s;
                     eg_counter += (1u << dsh) - 1 - ds;   /* time still passes */
                     break;
                 }
             }
 
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
             // output[] holds modulator FEEDBACK state. A carrier's fm comes
             // from mod_buffer, and nothing ever reads output[] on this path,
             // so both stores were dead. Keep the value in a local instead.
-            int32_t fm = opl->mod_buffer[s];
+            int32_t fm = modb[s];
 
-            opl->buffer[s] += to_linear_tll(get_wave_table_wrap(slot, pg_out + fm), slot, pg_tll, am);
+            buf[s] += to_linear_eg(SLOT_WAVE(pg_out + fm), eg_out, pg_tll, am, dsh);
         }
     }
     if (slot->eg_state == DECAY) {
@@ -1795,44 +1977,49 @@ static INLINE __attribute__((always_inline)) uint32_t slot_car_linear_alg0_body(
                 breako();
             }
 #endif
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
 
-                if (slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
-                    slot->eg_out = min(EG_MUTE, slot->eg_out + lookup_decay_step(slot, eg_counter));
+                if (eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                    eg_out = min(EG_MUTE, eg_out + lookup_decay_step(slot, eg_counter));
                     // todo check for decay to zero
                 }
 
                 /* Checked after EVERY chip step: a second decay step past the
                    sustain band would miss SUSTAIN and decay the note to mute. */
-                if ((slot->patch->SL != 15) && (slot->eg_out >> 4) == slot->patch->SL) {
+                if ((pg_sl != 15) && (eg_out >> 4) == pg_sl) {
                     slot->eg_state = SUSTAIN;
                     request_update(slot, UPDATE_EG);
                     commit_slot_update_eg_only(slot, opl->notesel);
+                    mask = (1 << slot->eg_shift) - 1;
+                    eg_rate_h = slot->eg_rate_h;
                     nsamples = s;
                     eg_counter += (1u << dsh) - 1 - ds;
                     break;
                 }
             }
 
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
             // output[] holds modulator FEEDBACK state. A carrier's fm comes
             // from mod_buffer, and nothing ever reads output[] on this path,
             // so both stores were dead. Keep the value in a local instead.
-            int32_t fm = opl->mod_buffer[s];
+            int32_t fm = modb[s];
 
-            opl->buffer[s] += to_linear_tll(get_wave_table_wrap(slot, pg_out + fm), slot, pg_tll, am);
+            buf[s] += to_linear_eg(SLOT_WAVE(pg_out + fm), eg_out, pg_tll, am, dsh);
         }
     }
     if (slot->eg_state == SUSTAIN || slot->eg_state == RELEASE) {
@@ -1843,33 +2030,38 @@ static INLINE __attribute__((always_inline)) uint32_t slot_car_linear_alg0_body(
                 breako();
             }
 #endif
-            pm_phase = (pm_phase + (opl->pm_dphase << dsh)) & (PM_DP_WIDTH - 1);
+            pm_phase = (pm_phase + (pdp)) & (PM_DP_WIDTH - 1);
             for (int ds = 0; ds < (1u << dsh); ds++) {   /* one chip step each */
                 eg_counter++;
-                uint16_t mask = (1 << slot->eg_shift) - 1;
 
-                if (slot->eg_rate_h > 0 && (eg_counter & mask) == 0) {
-                    slot->eg_out = min(EG_MUTE, slot->eg_out + lookup_decay_step(slot, eg_counter));
+                if (eg_rate_h > 0 && (eg_counter & mask) == 0) {
+                    eg_out = min(EG_MUTE, eg_out + lookup_decay_step(slot, eg_counter));
                 }
             }
-            int8_t pm = 0;
-            if (pg_has_pm) {
-                pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-                pm >>= pg_pm_shift;
+            if (dsh) {   /* compile-time: the half-rate renderers use the table */
+                pg_phase += pg_inc[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+            } else {
+                int8_t pm = 0;
+                if (pg_has_pm) {
+                    pm = pmrow[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+                    pm >>= pg_pm_shift;
+                }
+                pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
             }
-            slot->pg_phase += (((pg_fnum3ff + pm) * pg_ml) << pg_blk >> 1) << dsh;
-            slot->pg_phase &= (DP_WIDTH - 1);
-            uint32_t pg_out = slot->pg_phase >> DP_BASE_BITS;
+            pg_phase &= (DP_WIDTH - 1);
+            uint32_t pg_out = pg_phase >> DP_BASE_BITS;
 
             uint8_t am = pg_has_am ? lfo_am[s] : 0;
             // output[] holds modulator FEEDBACK state. A carrier's fm comes
             // from mod_buffer, and nothing ever reads output[] on this path,
             // so both stores were dead. Keep the value in a local instead.
-            int32_t fm = opl->mod_buffer[s];
+            int32_t fm = modb[s];
 
-            opl->buffer[s] += to_linear_tll(get_wave_table_wrap(slot, pg_out + fm), slot, pg_tll, am);
+            buf[s] += to_linear_eg(SLOT_WAVE(pg_out + fm), eg_out, pg_tll, am, dsh);
         }
     }
+    slot->eg_out = eg_out;
+    slot->pg_phase = pg_phase;
     return nsamples;
 }
 
@@ -1887,6 +2079,7 @@ static INLINE __attribute__((always_inline)) uint32_t slot_car_linear_alg0_body(
 __attribute__((noinline)) uint32_t __not_in_flash_func(slot_mod_linear_d0)(OPL *opl, OPL_SLOT *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
     return slot_mod_linear_body(opl, slot, nsamples, eg_counter, pm_phase, 0u);
 }
+#undef SLOT_WAVE
 __attribute__((noinline, section(".ramemu_text.slot_mod_linear_d1"))) uint32_t slot_mod_linear_d1(OPL *opl, OPL_SLOT *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
     return slot_mod_linear_body(opl, slot, nsamples, eg_counter, pm_phase, 1u);
 }

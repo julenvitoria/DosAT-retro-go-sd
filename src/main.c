@@ -6754,7 +6754,10 @@ X86_UC_TEXT(ss_xfer) static bool ss_xfer(FILE *f, void *p, uint32_t n, int wr,
     return true;
 }
 
-X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
+/* In RAM_EMU, not X86_UC_TEXT (2026-12-21): the FM renderers' registers-in-
+   locals rewrite grew RAM_UC past the 4 KB step the video arena pays for, and
+   RAM_EMU had ~2 KB before its next pager frame. Cold either way. */
+__attribute__((noinline)) static bool ss_save(const char *path)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     ss_hdr_t h;
