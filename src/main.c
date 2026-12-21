@@ -7170,6 +7170,16 @@ static void xms_audio_yield(void)
     audio_pump(gw_firmware_abi(), 0);
 }
 
+#if X86_ZONES
+/* The audio zone split by source, in cycles since boot: speaker, FM
+   (x86_opl_render_mix), high-pass, Sound Blaster. Read two samples apart
+   against DWT_CYCCNT; zones say how big `audio` is, this says what it is. */
+volatile uint32_t x86_audio_cyc[4];
+#define AUD_T(i, stmt) do { uint32_t t0_ = DWT_CYCCNT; stmt; \
+                            x86_audio_cyc[i] += DWT_CYCCNT - t0_; } while (0)
+#else
+#define AUD_T(i, stmt) do { stmt; } while (0)
+#endif
 static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
 {
     if (abi->dma_counter_ptr) {
@@ -7216,7 +7226,7 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
             }
         }
 #else
-        x86_speaker_render(abuf, audio_frames, SAMPLE_RATE, amp_spk);
+        AUD_T(0, x86_speaker_render(abuf, audio_frames, SAMPLE_RATE, amp_spk));
         /* THE SOUND BLASTER IS MIXED ON TOP, AND THIS CALL IS ALSO WHAT
            ADVANCES THE DMA TRANSFER -- there is no per-instruction engine
            anywhere (x86_io.c's engine block says why). It pulls exactly the
@@ -7256,7 +7266,7 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
             x86_opl_frame_cycles = DWT_CYCCNT - t0;
         }
 #else
-        x86_opl_render_mix(abuf, audio_frames, SAMPLE_RATE, amp);
+        AUD_T(1, x86_opl_render_mix(abuf, audio_frames, SAMPLE_RATE, amp));
 #endif
 #endif
         /* WHAT WE ACTUALLY SUBMITTED, on every tier and every build. One
@@ -7266,14 +7276,14 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
            are silent; submits stuck at 0 says the frame loop never reaches
            the audio phase at all. Neither is inferable from the SB
            counters, and the difference is the whole question. */
-        x86_audio_highpass(abuf, audio_frames);
+        AUD_T(2, x86_audio_highpass(abuf, audio_frames));
 #if !X86_AUDIO_TONE
         /* The card goes in AFTER the high-pass: the filter is for the FM
            music's sub-bass, and speech kept its body without it -- the owner
            heard the MI2 talkie voices better in a build that had no filter
            (2026-11-04). */
         if (x86_mod_sb)
-            x86_sb_render_mix(abuf, audio_frames, SAMPLE_RATE, amp);
+            AUD_T(3, x86_sb_render_mix(abuf, audio_frames, SAMPLE_RATE, amp));
 #endif
         x86_audio_submits++;
         int32_t pk = 0;

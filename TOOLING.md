@@ -1515,6 +1515,17 @@ reached by hand or by a timeline `profile_all.py` does not know): asks the
 target to zero its zone counters, waits, and prints each zone's share of the
 wall. Same instrument and reader as `profile_all.py` (`scripts/common/zones.py`).
 
+### `audio_split.py` — what the `audio` zone is made of
+
+```bash
+python3 scripts/audio_split.py --elf build/run/X/dos_core.elf --seconds 10
+```
+
+For an `X86_ZONES=1` build already in the scene: reads `x86_audio_cyc[4]`
+(speaker, FM, high-pass, Sound Blaster) against `DWT_CYCCNT` twice and prints
+each source's share of the wall. Console, 2026-12-21, at volume 0: Doom E1M1
+FM 9.8%, SB 1.6%, high-pass 0.6%, speaker 0.1%; Wolf3D FM 3.0%, SB 0.
+
 ### `profile_all.py` — ONE command, one workload, one full report
 
 ```bash
