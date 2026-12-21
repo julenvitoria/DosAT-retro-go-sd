@@ -86,7 +86,11 @@
 #define X86_ZONE_FWLOOP   7   /* the firmware's common_emu_frame_loop()     */
 #define X86_ZONE_SWAP     8   /* idle: waiting for the panel swap           */
 #define X86_ZONE_CALIB    9   /* scratch, used only by the calibration loop */
-#define X86_ZONE_COUNT   10
+#define X86_ZONE_PACE    10  /* frame setup before the guest: ticks, IRQs, audio top-up */
+#define X86_ZONE_SLICE   11  /* the sub-slice loop's own glue, around GUEST/HLE */
+#define X86_ZONE_PGAGE   12  /* the pager's reference ageing pass           */
+#define X86_ZONE_TAIL    13  /* after the swap: rate windows, histograms     */
+#define X86_ZONE_COUNT   14
 
 #define X86_ZONE_STACK_MAX 8
 #define X86_ZONES_MAGIC   0x5A4F4E45u   /* 'ZONE' */

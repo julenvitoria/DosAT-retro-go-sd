@@ -1854,11 +1854,15 @@ nesting scheme and the arithmetic are in `x86_zones.h`; the short version:
 | `hle` | INT 10h/16h/1Ah/21h service, **minus** the disk I/O nested under it |
 | `disk` | the SD backend round trip only. FatFs's own cluster-chain walk is CPU work and stays in `hle` |
 | `video` | CGA render + OSK draw + CLUT push |
-| `audio` | PC-speaker render into the DMA half-buffer |
+| `audio` | everything `audio_pump()` renders -- speaker, FM (`x86_opl.c`), Sound Blaster -- at the frame end AND at every sub-slice top-up |
 | `input` | gamepad poll, retro-go's PAUSE menu, the on-screen keyboard |
 | `fwloop` | the firmware's `common_emu_frame_loop()` bookkeeping |
 | `swap` | **idle**, waiting for the panel. A big number here is HEADROOM, not cost |
-| `residual` | **UNACCOUNTED** — see below |
+| `pace` | frame setup before the guest: tick planning, IRQ arming, the top-of-frame audio refill |
+| `slice` | the sub-slice loop's own glue between `guest`/`hle` calls (tick re-plans, IRQ retries) |
+| `pgage` | the pager's reference-ageing pass (every 30 frames) |
+| `tail` | after the swap: rate windows, frame histogram |
+| `residual` | **UNACCOUNTED** — see below. Until 2026-12-21 the four zones above did not exist and the mid-frame `audio_pump()` was unbracketed: Doom read ~11% residual that was the FM/SB render (console: `audio` 11.6% once bracketed) |
 
 **Nesting is an explicit push/pop stack and every zone accumulates EXCLUSIVE
 SELF-TIME.** While a child is open its parent accumulates nothing, so nothing

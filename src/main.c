@@ -7471,6 +7471,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
            with no 0x0D) is complete now: present it. */
         x86_vga_planar_start_flush();
         X86_ZONE_EXIT();                            /* ZONES */
+        X86_ZONE_ENTER(X86_ZONE_PACE);              /* ZONES */
 
         /*
          * CLOCKS 2 AND 3, both off the same reading of the host millisecond
@@ -7893,9 +7894,11 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         if (cpu_state_ptr->pit_counter != 1u)
             x86_pit_counter_forced(run);
 
+        X86_ZONE_EXIT();                            /* ZONES: end PACE */
         FRAME_PHASE(X86_PHASE_GUEST);
         uint32_t exec_start_ms = abi->HAL_GetTick();
         uint32_t io_block_us_at_exec = io_block_us;
+        X86_ZONE_ENTER(X86_ZONE_SLICE);             /* ZONES */
         while (!guest_halted) {
             /* THE WALL-CLOCK ESCAPE. See GUEST_SLICE_WALL_MS. Checked at the
                sub-slice boundary, which costs one tick read per boundary and
@@ -7919,7 +7922,9 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
              * 8259A's whole model of one.
              */
             /* The audio half the DMA just freed, if it freed one. */
+            X86_ZONE_ENTER(X86_ZONE_AUDIO);         /* ZONES: the mid-frame top-up */
             audio_pump(abi, 0);
+            X86_ZONE_EXIT();
             poll_buttons_mid(abi);
             {
                 int got = x86_kbd_raise_irq(cpu_state_ptr);
@@ -8259,6 +8264,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             break;
         }
 
+        X86_ZONE_EXIT();                            /* ZONES: end SLICE */
         guest_exec_ms = abi->HAL_GetTick() - exec_start_ms;
         guest_io_us = io_block_us - io_block_us_at_exec;
         /* Reference ageing for the pager's victim picker (x86_pager_age). */
@@ -8269,7 +8275,9 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             static uint8_t age_frames;
             if (++age_frames >= X86_PG_AGE_FRAMES) {
                 age_frames = 0;
+                X86_ZONE_ENTER(X86_ZONE_PGAGE);   /* ZONES */
                 x86_pager_age();
+                X86_ZONE_EXIT();
             }
         }
 #if X86_PG_WSS
@@ -8502,6 +8510,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         swap_wait(abi);
 #endif
         X86_ZONE_EXIT();                            /* ZONES: end SWAP */
+        X86_ZONE_ENTER(X86_ZONE_TAIL);              /* ZONES */
         frames_rendered++;
         /* Only if the guest actually ran. This is the slice BUDGET, not a
          * retired-instruction count, and it used to be added every frame
@@ -8600,6 +8609,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         /* ZONES: close the frame. Charges the last stretch to the root, which
            is the residual, and closes the frame occurrence. */
         X86_VPROF_END(fr, frame);
+        X86_ZONE_EXIT();                            /* ZONES: end TAIL */
         X86_ZONE_FRAME_END();
     }
 }

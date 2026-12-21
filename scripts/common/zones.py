@@ -23,7 +23,7 @@ Two things this module refuses to smooth over:
 # ---- layout, mirroring x86_zones_t. Keep in step with x86_zones.h. ---------
 MAGIC = 0x5A4F4E45          # 'ZONE'
 STACK_MAX = 8
-ZONE_COUNT = 10
+ZONE_COUNT = 14
 ZONE_WORDS = 6
 ZONE_BYTES = 4 * ZONE_WORDS
 
@@ -55,6 +55,10 @@ ZONES = [
     ("fwloop", "the firmware's common_emu_frame_loop() bookkeeping"),
     ("swap", "IDLE: waiting for the panel swap (this is headroom)"),
     ("calib", "calibration scratch -- never populated in a real run"),
+    ("pace", "frame setup before the guest: ticks, IRQs, audio top-up"),
+    ("slice", "the sub-slice loop's glue between GUEST/HLE calls"),
+    ("pgage", "the pager's reference ageing pass"),
+    ("tail", "after the swap: rate windows, frame histogram"),
 ]
 RESIDUAL = 0
 IDLE_ZONES = {8}            # swap: time we had spare, not time we spent
