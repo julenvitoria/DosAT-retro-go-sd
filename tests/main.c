@@ -6552,6 +6552,36 @@ static const uint8_t xms_code_c[] = {
     0xF4,
 };
 
+/* Phase P (2026-12-21): the RESUMABLE move (x86_xms.c, "A MOVE THAT LETS THE
+   MUSIC PLAY"). The host's pause callback says yes after every piece, so with
+   IF set each 64-byte move stops three times and is picked up again by the
+   re-executed stub; with IF clear (P2) it must never stop. Its own handle, and
+   run last, so the counters every check above reads are untouched. */
+#define XMS_CODE_P1  0x3A00u
+#define XMS_CODE_P2  0x3A80u
+static const uint8_t xms_code_p1[] = {
+    0xB4, 0x09, 0xBA, 0x08, 0x00,         /* AH=09h, 8 KB                    */
+    0xFF, 0x1E, 0x00, 0x33,
+    0x89, 0x16, 0x96, 0x32,               /* keep the handle                 */
+    0x89, 0x16, 0x1A, 0x33,               /* S1 destination handle           */
+    0x89, 0x16, 0x34, 0x33,               /* S2 source handle                */
+    0xFB,                                 /* STI: the move may stop          */
+    0xB4, 0x0B, 0xBE, 0x10, 0x33, 0xFF, 0x1E, 0x00, 0x33,
+    0xA3, 0x90, 0x32,                     /* up: AX                          */
+    0xB4, 0x0B, 0xBE, 0x30, 0x33, 0xFF, 0x1E, 0x00, 0x33,
+    0xA3, 0x92, 0x32,                     /* down: AX                        */
+    0xF4,
+};
+static const uint8_t xms_code_p2[] = {
+    0xFA,                                 /* CLI: the move must not stop     */
+    0xB4, 0x0B, 0xBE, 0x30, 0x33, 0xFF, 0x1E, 0x00, 0x33,
+    0xA3, 0x94, 0x32,
+    0xB4, 0x0A, 0x8B, 0x16, 0x96, 0x32,   /* free the handle                 */
+    0xFF, 0x1E, 0x00, 0x33,
+    0xF4,
+};
+static int xmsb_pause(void) { return 1; }
+
 static void xms_put32(uint32_t off, uint32_t v)
 {
     test_ram[off + 0] = (uint8_t)v;
@@ -6759,6 +6789,39 @@ static void xms_test_run(void)
         xms_r[62] = cpu_state_dtcm.regs[0] & 0xFFFF;
         x86_pager_own_aux(X86_UMB_FIRST_PAGE, 0);
         for (int i = 0; i < 4; i++) cpu_state_dtcm.regs[i] = save[i];
+    }
+
+    /* ---- phase P: the resumable move (see xms_code_p1) ------------------ */
+    {
+        uint32_t y0 = xmsb_yields, p0 = x86_xms_pauses, ok = 0;
+        uint8_t zero[XMS_PAT_LEN];
+        memset(zero, 0, sizeof(zero));
+        memcpy(&test_ram[XMS_CODE_P1], xms_code_p1, sizeof(xms_code_p1));
+        memcpy(&test_ram[XMS_CODE_P2], xms_code_p2, sizeof(xms_code_p2));
+        x86_guest_copy_in(XMS_DST_LIN, zero, XMS_PAT_LEN);
+        x86_xms_set_pause(xmsb_pause);
+        kbd_test_reset_cpu(XMS_CODE_P1);
+        if (kbd_test_run_to_halt() == X86_EXIT_HALT) {
+            uint32_t p1 = x86_xms_pauses - p0;
+            x86_guest_copy_out(got, XMS_DST_LIN, XMS_PAT_LEN);
+            ok = (memcmp(got, pat, XMS_PAT_LEN) == 0);
+            x86_guest_copy_in(XMS_DST_LIN, zero, XMS_PAT_LEN);
+            p0 = x86_xms_pauses;
+            kbd_test_reset_cpu(XMS_CODE_P2);
+            if (kbd_test_run_to_halt() == X86_EXIT_HALT) {
+                uint32_t p2 = x86_xms_pauses - p0;
+                x86_guest_copy_out(got, XMS_DST_LIN, XMS_PAT_LEN);
+                uint32_t ok2 = (memcmp(got, pat, XMS_PAT_LEN) == 0);
+                uint32_t ax = (test_ram[XMS_RES + 0x90] == 1)
+                            + (test_ram[XMS_RES + 0x92] == 1)
+                            + (test_ram[XMS_RES + 0x94] == 1);
+                xms_r[63] = (p1 & 0xFFu) | ((p2 & 0xFFu) << 8) | (ok << 16)
+                          | (ok2 << 17) | (ax << 20);
+            }
+        }
+        x86_xms_set_pause(NULL);
+        x86_xms_yield_req = 0;
+        xmsb_yields = y0;            /* the audio-yield check counts phase A-C */
     }
 
     x86_xms_set_backing(NULL, NULL, NULL, NULL, 0);

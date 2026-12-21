@@ -114,6 +114,12 @@ void x86_xms_reset(void);
    guest pointer held: the host keeps its audio DMA fed across a long move.
    NULL, the default, is no yield. */
 void x86_xms_set_yield(void (*fn)(void));
+/* A move may stop for a timer tick when fn() says one is due (x86_xms.c, "A
+   MOVE THAT LETS THE MUSIC PLAY"); NULL, the default, never stops one. */
+void x86_xms_set_pause(int (*fn)(void));
+void x86_xms_pause_clear(void);         /* a savestate was loaded         */
+extern volatile uint8_t x86_xms_yield_req;
+extern volatile uint32_t x86_xms_pauses, x86_xms_pause_finish;
 
 /* INT 2Fh. Answers AX=4300h and AX=4310h and NOTHING else -- every other
    multiplex subfunction is left with the guest's own registers untouched,

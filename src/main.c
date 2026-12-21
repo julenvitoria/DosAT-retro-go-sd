@@ -336,6 +336,8 @@ volatile uint32_t x86_audio_submits = 0;   /* buffers handed to the SAI DMA  */
 volatile uint32_t x86_audio_blocks_missed  = 0;
 volatile uint32_t xms_audio_yields         = 0;  /* audio checks inside XMS moves */
 static void xms_audio_yield(void);
+static int xms_pause_due(void);
+static uint32_t frame_t0_ms;            /* this frame's start, for xms_pause_due */
 volatile uint32_t x86_audio_peak_last = 0; /* loudest sample, newest buffer  */
 volatile uint32_t x86_audio_peak_max = 0;  /* loudest sample, whole session  */
 volatile uint32_t x86_audio_volume = 0;    /* the launcher's own 0..255      */
@@ -3954,6 +3956,7 @@ static void guest_reset(void)
                                 ? (uint32_t)x86_settings_get(X86_SET_XMS_KB)
                                 : X86_XMS_DEFAULT_KB);
         x86_xms_set_yield(xms_audio_yield);
+        x86_xms_set_pause(xms_pause_due);
         }
     } else {
         x86_pager_set_backing(NULL, NULL);
@@ -6876,6 +6879,8 @@ out:
 
 X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
 {
+    if (x86_mod_xms)                    /* the module's code may be guest RAM */
+        x86_xms_pause_clear();          /* a paused move is redone whole */
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     ss_hdr_t h;
     ss_region_t cur[SS_NREG];
@@ -7173,6 +7178,20 @@ static void xms_audio_yield(void)
 {
     xms_audio_yields++;
     audio_pump(gw_firmware_abi(), 0);
+}
+
+/* Between the pieces of an XMS move (x86_xms_set_pause): stop the move so the
+   guest takes its timer interrupt, if this frame still owes it one or a whole
+   frame has gone by. Only for a title whose clocks run through card waits
+   ([dos] hold_clock = false): with the clocks held there is no tick to give,
+   and the move runs whole as before. x86_xms.c, "A MOVE THAT LETS THE MUSIC
+   PLAY". */
+static int xms_pause_due(void)
+{
+    if (x86_clock_hold_all != 2u)
+        return 0;
+    return tick_irqs_owed
+        || gw_firmware_abi()->HAL_GetTick() - frame_t0_ms >= 16u;
 }
 
 #if X86_ZONES
@@ -7476,6 +7495,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
 
         ss_frame();
         uint32_t frame_start_ms = abi->HAL_GetTick();
+        frame_t0_ms = frame_start_ms;
 
         FRAME_PHASE(X86_PHASE_INPUT);
         X86_ZONE_ENTER(X86_ZONE_INPUT);             /* ZONES */
@@ -8227,6 +8247,19 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 if (cpu_state_ptr->exit_reason == X86_EXIT_TERMINATE) {
                     guest_exit_reason = X86_EXIT_TERMINATE;
                     guest_halted = 1;
+                    break;
+                }
+                /* An XMS move stopped for a timer tick (xms_pause_due): the
+                   guest waits in the stub with IF set, as on a HLT. Give it
+                   the tick this frame owes, or end the frame so the next one
+                   plans the ticks the move's time has earned. */
+                if (x86_xms_yield_req) {
+                    x86_xms_yield_req = 0;
+                    arm_tick_irq();
+                    if (cpu_state_ptr->hard_int_pending) {
+                        x86_pit_counter_forced(1);
+                        continue;
+                    }
                     break;
                 }
                 continue;

@@ -98,6 +98,13 @@ def main(args):
             ("  ... DX = what is left",                 r[61], 0x1000 - 0x0C3C),
             ("AH=11h D000h: AX=1",                      r[62], 1),
 
+            # ---- phase P: the resumable move, pause said yes after every piece
+            ("IF set: each 64-byte move paused 3 times", r[63] & 0xFF, 6),
+            ("  ... and came back BYTE-EXACT",          (r[63] >> 16) & 1, 1),
+            ("IF clear: the move never paused",         (r[63] >> 8) & 0xFF, 0),
+            ("  ... and came back BYTE-EXACT",          (r[63] >> 17) & 1, 1),
+            ("  ... all three moves returned AX=1",     (r[63] >> 20) & 0xF, 3),
+
             # ---- the premise: a fold in which the seam actually exists
             ("the frames really are shuffled",          r[32], 1),
 
