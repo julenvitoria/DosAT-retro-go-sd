@@ -1526,6 +1526,13 @@ For an `X86_ZONES=1` build already in the scene: reads `x86_audio_cyc[4]`
 each source's share of the wall. Console, 2026-12-21, at volume 0: Doom E1M1
 FM 9.8%, SB 1.6%, high-pass 0.6%, speaker 0.1%; Wolf3D FM 3.0%, SB 0.
 
+It also prints **FM cycles per operator update** (`x86_opl_slots_run`, in chip
+steps). Use THAT to compare two FM renderers, never the % of wall: the share
+follows how many notes are sounding, and Wolf3D read 3.0% and 9.8% in two
+gameplay windows on the same core. Console, 2026-12-21, gameplay, same scene
+A/B: Doom 52.3 -> 39.5 cyc/update (FM 9.7% -> 7.4% of wall), Wolf3D 49.2 ->
+31.2 (registers-in-locals renderers, `tests/test_opl_host.py` bit-exact).
+
 ### `profile_all.py` — ONE command, one workload, one full report
 
 ```bash
@@ -2628,6 +2635,21 @@ python3 tests/test_audio.py              # PC-speaker wave generator, NATIVE --
                                          # by side, because a wrong pitch is
                                          # invisible in a screenshot and
                                          # unjudgeable under gwemu
+python3 tests/test_opl_host.py           # FM RENDER IS BIT-EXACT, NATIVE -- no
+                                         # target. Builds tests/host_opl.c with
+                                         # lib/emu8950 and Makefile.core's own
+                                         # EMU8950_DEFS at -Os, renders ~2.6 M
+                                         # samples of random OPL2 register
+                                         # traffic at BOTH render rates and
+                                         # compares one hash per rate with the
+                                         # v0.3.4 render. Run it after ANY
+                                         # emu8950 speed work: a near miss is
+                                         # inaudible and gwemu cannot see it.
+                                         # Prints host ns/sample (direction
+                                         # only; the console's number comes
+                                         # from audio_split.py). --negative
+                                         # adds one register write and must
+                                         # FAIL
 python3 tests/test_settings.py           # PER-TITLE SETTINGS, NATIVE -- no
                                          # target at all. Compiles
                                          # tests/host_settings.c against
