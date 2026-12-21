@@ -1533,6 +1533,15 @@ gameplay windows on the same core. Console, 2026-12-21, gameplay, same scene
 A/B: Doom 52.3 -> 39.5 cyc/update (FM 9.7% -> 7.4% of wall), Wolf3D 49.2 ->
 31.2 (registers-in-locals renderers, `tests/test_opl_host.py` bit-exact).
 
+`--timeline [--seconds N --interval S]` works on ANY build: it polls the frame
+loop's own counters without halting the core and prints one line per interval
+-- DMA halves missed, frames, DOS file calls, XMS moves, evictions, ms blocked
+on the card, OPL key-ons, guest ticks (and those dropped), OPL writes. It is
+how Dune II's Westwood logo was read (console, 2026-12-21): at the melody's end
+the title unpacks its intro into XMS, a third of the wall goes to card writes,
+and with `x86_clock_hold_all = 1` the guest got 64% of its ticks, so the music
+dragged.
+
 ### `profile_all.py` — ONE command, one workload, one full report
 
 ```bash
