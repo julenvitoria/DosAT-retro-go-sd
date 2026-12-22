@@ -2646,6 +2646,101 @@ volatile uint32_t x86_ft_look_n, x86_ft_look_heat, x86_ft_look_gap, x86_ft_looks
 volatile uint32_t x86_ft_look_caps, x86_ft_look_card;
 volatile uint32_t x86_ft_look_h1, x86_ft_look_valid;   /* not valid read once; valid */
 volatile uint32_t x86_ft_rd_pg[16], x86_ft_rd_i;
+
+/*
+ * DARK FORCES ARRIVAL WINDOW (instrument builds only; local branch df-llegada).
+ *
+ * DARK.EXE (sha1 d6d9fe71) keeps its data object at linear 0x94C000 under this
+ * core. Its timer ISR (code 0xEF6C -> 0x1F9EC) adds gravity to the player's
+ * vertical speed [D+0x6374] and moves him down [D+0x6368] on EVERY tick while
+ * [D+0x63CC] == 0, with no floor test. The player task clears that word when it
+ * starts (0x1AB3A); its per-frame update snaps him back to the floor (0x1DC43)
+ * and takes 2 x (speed - 107.0) of health past 107.0 units/s (0x1DDA1), i.e.
+ * past ~104 ticks between the clear and the first snap. This records, at every
+ * frame-loop iteration from the clear to the snap, the game's own tick count,
+ * the speed and our clocks, so the window can be split into guest work and
+ * ours. Read once at the end; the addresses are globals so --set can move them.
+ */
+volatile uint32_t x86_dfa_flag = 0x94C000u + 0x63CCu;
+volatile uint32_t x86_dfa_vel  = 0x94C000u + 0x6374u;
+volatile uint32_t x86_dfa_tick = 0x94C000u + 0x1B528u;
+volatile uint32_t x86_dfa_state;        /* 0 wait for -1, 1 armed, 2 open, 3 closed */
+volatile int32_t  x86_dfa_vmax;
+volatile uint32_t x86_dfa_n;            /* ring rows written (the last is kept)     */
+#define DFA_ROWS 64u
+#define DFA_COLS 6u                     /* HAL ms, game tick, speed, insns, held ms, io us */
+volatile uint32_t x86_dfa_ring[DFA_ROWS * DFA_COLS];
+volatile uint32_t x86_dfa_zone[2][2u * X86_ZONE_COUNT];   /* cyc lo/hi at open, close */
+
+static int dfa_rd(uint32_t lin, int32_t *v)
+{
+    uint32_t idx = lin >> FOLD_SHIFT;
+    if (idx >= FOLD_ENTRIES || ((lin + 3u) >> FOLD_SHIFT) != idx)
+        return 0;
+    uint32_t k = guest_page_table_ptr[idx];
+    if (k == FOLD_INVALID)
+        return 0;                       /* not resident: never fault from here */
+    *v = *(volatile int32_t *)x86_fold_ptr(lin, k);
+    return 1;
+}
+
+static void dfa_row(int32_t tick, int32_t vel)
+{
+    uint32_t i = x86_dfa_n < DFA_ROWS ? x86_dfa_n : DFA_ROWS - 1u;
+    volatile uint32_t *r = &x86_dfa_ring[i * DFA_COLS];
+    r[0] = gw_firmware_abi()->HAL_GetTick();
+    r[1] = (uint32_t)tick;
+    r[2] = (uint32_t)vel;
+    r[3] = guest_insns_total;
+    r[4] = x86_clock_held_ms;
+    r[5] = io_block_us;
+    if (x86_dfa_n < DFA_ROWS)
+        x86_dfa_n++;
+}
+
+static void dfa_zones(unsigned s)
+{
+    if (!x86_zones_ptr)
+        return;
+    for (unsigned z = 0; z < X86_ZONE_COUNT; z++) {
+        x86_dfa_zone[s][2u * z]      = x86_zones_ptr->z[z].cyc_lo;
+        x86_dfa_zone[s][2u * z + 1u] = x86_zones_ptr->z[z].cyc_hi;
+    }
+}
+
+static void dfa_poll(void)
+{
+    int32_t f, v = 0, t = 0;
+    if (x86_dfa_state >= 3u || !dfa_rd(x86_dfa_flag, &f))
+        return;
+    if (x86_dfa_state == 0u) {
+        if (f == -1)
+            x86_dfa_state = 1u;
+        return;
+    }
+    if (x86_dfa_state == 1u) {
+        if (f != 0)
+            return;
+        dfa_rd(x86_dfa_vel, &v);
+        dfa_rd(x86_dfa_tick, &t);
+        x86_dfa_vmax = v;
+        dfa_zones(0);
+        dfa_row(t, v);
+        x86_dfa_state = 2u;
+        return;
+    }
+    if (!dfa_rd(x86_dfa_vel, &v))
+        return;
+    dfa_rd(x86_dfa_tick, &t);
+    if (v >= x86_dfa_vmax) {
+        x86_dfa_vmax = v;
+        dfa_row(t, v);
+        return;
+    }
+    dfa_zones(1);                       /* the snap: speed fell, window closed */
+    dfa_row(t, v);
+    x86_dfa_state = 3u;
+}
 #endif
 
 static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
@@ -7234,6 +7329,9 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             guest_uptime_ms += dt;
 #if X86_FLASH_TIER
             ft_poll(dt);
+#if X86_ZONES
+            dfa_poll();
+#endif
 #endif
 
             uint32_t stalled_ms = 0;
