@@ -2667,13 +2667,16 @@ volatile uint32_t x86_ft_rd_pg[16], x86_ft_rd_i;
  */
 volatile uint32_t x86_dfa_flag = 0x94C000u + 0x63CCu;
 volatile uint32_t x86_dfa_vel  = 0x94C000u + 0x6374u;
-volatile uint32_t x86_dfa_tick = 0x94C000u + 0x1B528u;
+volatile uint32_t x86_dfa_tick = 0x94C000u + 0x1B4F0u;   /* game tick: counts gravity ticks exactly */
+volatile uint32_t x86_dfa_upd  = 0x94C000u + 0x639Cu;    /* changes once per player update          */
 volatile uint32_t x86_dfa_state;        /* 0 wait for -1, 1 armed, 2 open, 3 closed */
 volatile int32_t  x86_dfa_vmax;
 volatile uint32_t x86_dfa_n;            /* ring rows written (the last is kept)     */
 #define DFA_ROWS 64u
-#define DFA_COLS 9u                     /* HAL ms, game tick, speed, insns, held ms, io us,
-                                           pager faults, flash-tier reads, ticks we gave */
+#define DFA_COLS 15u                    /* HAL ms, game tick, speed, EXECUTED insns, held ms,
+                                           io us, pager faults, flash-tier reads, ticks we gave,
+                                           OPL status reads, OPL writes, SB commands, audio
+                                           cycles, direct flash reads, player-update tick */
 volatile uint32_t x86_dfa_ring[DFA_ROWS * DFA_COLS];
 volatile uint32_t x86_dfa_zone[2][2u * X86_ZONE_COUNT];   /* cyc lo/hi at open, close */
 
@@ -2689,19 +2692,28 @@ static int dfa_rd(uint32_t lin, int32_t *v)
     return 1;
 }
 
+volatile uint32_t x86_dfa_aud_cyc;      /* audio_pump() cycles, cumulative */
 static void dfa_row(int32_t tick, int32_t vel)
 {
+    int32_t u = 0;
+    dfa_rd(x86_dfa_upd, &u);
     uint32_t i = x86_dfa_n < DFA_ROWS ? x86_dfa_n : DFA_ROWS - 1u;
     volatile uint32_t *r = &x86_dfa_ring[i * DFA_COLS];
     r[0] = gw_firmware_abi()->HAL_GetTick();
     r[1] = (uint32_t)tick;
     r[2] = (uint32_t)vel;
-    r[3] = guest_insns_total;
+    r[3] = x86_pit_insns;
     r[4] = x86_clock_held_ms;
     r[5] = io_block_us;
     r[6] = x86_pg_faults_r + x86_pg_faults_w;
     r[7] = x86_ft_reads;
     r[8] = guest_ticks;
+    r[9] = x86_opl_status_reads;
+    r[10] = x86_opl_writes;
+    r[11] = x86_sb_cmds;
+    r[12] = x86_dfa_aud_cyc;
+    r[13] = x86_pg_direct_reads;
+    r[14] = (uint32_t)u;
     if (x86_dfa_n < DFA_ROWS)
         x86_dfa_n++;
 }
@@ -7152,6 +7164,12 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
     const uint32_t c = DWT_CYCCNT - t0;
     const uint32_t ioc = (io_block_us - io0) * x86_disk_cycles_per_us;
     audio_pump_cyc += c > ioc ? c - ioc : 0u;
+#if X86_ZONES && X86_FLASH_TIER
+    {
+        extern volatile uint32_t x86_dfa_aud_cyc;
+        x86_dfa_aud_cyc += c > ioc ? c - ioc : 0u;
+    }
+#endif
 }
 
 /*
@@ -7360,9 +7378,6 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             guest_uptime_ms += dt;
 #if X86_FLASH_TIER
             ft_poll(dt);
-#if X86_ZONES
-            dfa_poll();
-#endif
 #endif
 
             uint32_t stalled_ms = 0;
@@ -7436,6 +7451,9 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 if (cut > tstall) { tdt -= cut - tstall; tstall = 0; }
                 else              tstall -= cut;
             }
+#if X86_ZONES && X86_FLASH_TIER
+            dfa_poll();
+#endif
 
             /* --- clock 3: how many instructions this iteration may run. */
             uint32_t kips = guest_kips;
