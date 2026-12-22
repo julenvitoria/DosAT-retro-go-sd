@@ -2947,9 +2947,25 @@ fail:
    the trigger: Doom loads a level out of memory it already holds, so that fired
    once at start-up (85 pages) and never in the level. FT_GAP_MS keeps a load
    from being cut into many short writes. */
+/* A capture with the guest's clocks stopped. The flash is unreadable while it
+   writes and the guest does not run: ~25 ms a page, one to two seconds, that
+   would otherwise reach the tick clocks as one step at the next pass. Dark
+   Forces integrates gravity over such a step: with captures moved into its
+   mission load, one landed as the player appeared and he arrived at health
+   097 (console, 2026-12-22). The benchmark's re-base, for the same reason. */
+static void ft_capture_held(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    const uint32_t t0 = abi->HAL_GetTick();
+    ft_capture();
+    const uint32_t ms = abi->HAL_GetTick() - t0;
+    tick_last_ms += ms;
+    x86_clock_held_ms += ms;
+}
+
 static void ft_poll(uint32_t dt)
 {
-    if (x86_ft_capture_req) { x86_ft_capture_req = 0; ft_capture(); return; }
+    if (x86_ft_capture_req) { x86_ft_capture_req = 0; ft_capture_held(); return; }
     ft_gap_ms += dt;
     ft_look_ms += dt;
     if (ft_look_ms < 1000u)
@@ -3026,7 +3042,7 @@ static void ft_poll(uint32_t dt)
             && (n >= FT_NEW_MIN
                 || (n >= FT_HEAT_PAGES && heat >= FT_HEAT_MIN)))) {
         const uint32_t c0 = x86_ft_captures;
-        ft_capture();
+        ft_capture_held();
         ft_gap_ms = 0;
         if (x86_ft_captures != c0 && ft_caps_n != 255u)
             ft_caps_n++;
