@@ -2672,7 +2672,8 @@ volatile uint32_t x86_dfa_state;        /* 0 wait for -1, 1 armed, 2 open, 3 clo
 volatile int32_t  x86_dfa_vmax;
 volatile uint32_t x86_dfa_n;            /* ring rows written (the last is kept)     */
 #define DFA_ROWS 64u
-#define DFA_COLS 6u                     /* HAL ms, game tick, speed, insns, held ms, io us */
+#define DFA_COLS 9u                     /* HAL ms, game tick, speed, insns, held ms, io us,
+                                           pager faults, flash-tier reads, ticks we gave */
 volatile uint32_t x86_dfa_ring[DFA_ROWS * DFA_COLS];
 volatile uint32_t x86_dfa_zone[2][2u * X86_ZONE_COUNT];   /* cyc lo/hi at open, close */
 
@@ -2698,6 +2699,9 @@ static void dfa_row(int32_t tick, int32_t vel)
     r[3] = guest_insns_total;
     r[4] = x86_clock_held_ms;
     r[5] = io_block_us;
+    r[6] = x86_pg_faults_r + x86_pg_faults_w;
+    r[7] = x86_ft_reads;
+    r[8] = guest_ticks;
     if (x86_dfa_n < DFA_ROWS)
         x86_dfa_n++;
 }
