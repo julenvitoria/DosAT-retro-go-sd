@@ -2643,6 +2643,7 @@ volatile uint32_t x86_ft_refused;            /* looks with enough pages and too 
    past the gap, and the XMS pages the card served most recently. */
 volatile uint32_t x86_ft_look_n, x86_ft_look_heat, x86_ft_look_gap, x86_ft_looks;
 volatile uint32_t x86_ft_look_caps, x86_ft_look_card;
+volatile uint32_t x86_ft_look_h1, x86_ft_look_valid;   /* not valid read once; valid */
 volatile uint32_t x86_ft_rd_pg[16], x86_ft_rd_i;
 #endif
 
@@ -2995,6 +2996,14 @@ static void ft_poll(uint32_t dt)
 #if X86_ZONES
     x86_ft_look_n = n; x86_ft_look_heat = heat; x86_ft_look_gap = ft_gap_ms;
     x86_ft_look_caps = ft_caps_n; x86_ft_look_card = x86_ft_card_ms; x86_ft_looks++;
+    {
+        uint32_t h1 = 0, v = 0;
+        for (uint32_t pg = 0; pg < FT_PAGES; pg++) {
+            if (ft_is_valid(pg)) v++;
+            else if (ft_hot[pg] == 1u) h1++;
+        }
+        x86_ft_look_h1 = h1; x86_ft_look_valid = v;
+    }
 #endif
     if (x86_ft_card_ms < FT_CARD_MIN_MS) {
         if (n >= FT_NEW_MIN) x86_ft_refused++;
