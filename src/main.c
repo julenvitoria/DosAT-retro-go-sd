@@ -2949,10 +2949,12 @@ fail:
    from being cut into many short writes. */
 /* A capture with the guest's clocks stopped. The flash is unreadable while it
    writes and the guest does not run: ~25 ms a page, one to two seconds, that
-   would otherwise reach the tick clocks as one step at the next pass. Dark
-   Forces integrates gravity over such a step: with captures moved into its
-   mission load, one landed as the player appeared and he arrived at health
-   097 (console, 2026-12-22). The benchmark's re-base, for the same reason. */
+   would otherwise reach the tick clocks as one step at the next pass -- time
+   the guest did not live, re-based away as after the benchmark. It is NOT
+   the cure for Dark Forces arriving hurt at a mission start: that predates
+   it (hold-all entries 100 100 100 070 093 / 075 100 100 089 100 100) and a
+   first-launch entry with this in place still arrived at 089 (console,
+   2026-12-22; 097 without it). */
 static void ft_capture_held(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
