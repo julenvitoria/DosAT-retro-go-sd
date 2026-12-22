@@ -46,25 +46,6 @@ Each game is a folder holding its files as they are, with no disk image.
 Preparing a game step by step, and big games, CD games, several floppies or an
 installer: [**docs/discos.en.md**](docs/discos.en.md).
 
-## Games as `.dsk`
-
-Up to version 0.2.2 DosAT used `.dsk` disk images (the ones
-[DOS G&W Imager](https://julenvitoria.github.io/dos-gnw-imager/) makes). This
-core no longer opens them. To turn a `.dsk` into a folder, on the PC:
-
-```
-python3 scripts/dsk2dir.py SD MONKEY.dsk --cfg-dir FOLDER_WITH_THE_CFGS
-```
-
-It leaves `SD/dos/MONKEY/` and `SD/roms/dos/MONKEY.dos` (with `MONKEY.cfg`
-inside, if it is in `FOLDER_WITH_THE_CFGS`): copy `SD` to the root of the
-card. By hand it is the same: the `.dsk`'s files to `/dos/MONKEY/` and its
-`.cfg`, renamed to `MONKEY.dos`, to `/roms/dos/`.
-
-The `.dsk` core lives on in the
-[`nucleo-dsk`](https://github.com/julenvitoria/DosAT-retro-go-sd/tree/nucleo-dsk)
-branch and in [version 0.2.2](https://github.com/julenvitoria/DosAT-retro-go-sd/releases/tag/v0.2.2).
-
 ## Configuring a game (`.cfg`)
 
 > **A `.cfg` from elsewhere (DOS G&W Imager, another player) is a starting

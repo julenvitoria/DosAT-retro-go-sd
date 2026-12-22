@@ -18,6 +18,12 @@ off — that is what removes launcher navigation from automated testing.
 
 This replaces the mtools-in-Makefile recipe: make compiles, Python composes and
 deploys. The Makefile's SD target now calls this.
+
+The core is the FOLDER core: a title is /dos/<NAME>/ plus its launcher
+/roms/dos/<NAME>.dos. A guest .dsk passed as --rom (the test guests are built
+as floppies) is unpacked into that layout here, with scripts/dsk2dir.py, in a
+scratch folder under build/run/ that is deleted on the way out; its .cfg
+becomes the launcher's text and a CD image (.iso/.cue/.bin) travels beside it.
 """
 
 import argparse
@@ -28,11 +34,31 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from scripts.common.retrogo_config import build as build_config, rom_path  # noqa: E402
 from scripts.common.sdcard import (                                        # noqa: E402
     HardwarePhysicalSDCardManager, HardwareProbeSDCardManager,
-    QemuSDCardManager, compose, create_image,
+    QemuSDCardManager, compose, create_image, push_tree,
 )
 
 DEFAULT_CONTENT = "references/game-and-watch-retro-go-sd/sd_content"
 DEFAULT_ROM = "references/game-and-watch-retro-go-sd/roms/dos/ALLEYCAT.dsk"
+
+
+def folders_from_dsk(roms, work):
+    """Each .dsk in `roms` unpacked into `work` (dos/<NAME>/ and
+    roms/dos/<NAME>.dos); returns the list with the launchers in their place."""
+    import shutil
+    from scripts.dsk2dir import convert
+    out = []
+    for r in roms:
+        if not r.lower().endswith(".dsk"):
+            out.append(r)
+            continue
+        name = convert(r, work, cfg_dir=os.path.dirname(os.path.abspath(r)))
+        launcher = os.path.join(work, "roms", "dos", name + ".dos")
+        base = os.path.splitext(r)[0]
+        for ext in (".dosmeta", ".jpg", ".iso", ".cue", ".bin"):
+            if os.path.exists(base + ext):
+                shutil.copy(base + ext, os.path.join(work, "roms", "dos", name + ext))
+        out.append(launcher)
+    return out
 
 
 def main():
@@ -53,7 +79,9 @@ def main():
     p.add_argument("--core", default="dosat.bin", help="packed core .bin")
     p.add_argument("--core-name", default="dosat", help="-> /cores/<name>.bin")
     p.add_argument("--rom", action="append", default=None,
-                   help="guest .dsk -> /roms/<dir>/. Repeatable: pass it once "
+                   help="a title's launcher <NAME>.dos, or a guest .dsk that is "
+                        "unpacked to /dos/<NAME>/ + /roms/dos/<NAME>.dos. "
+                        "Repeatable: pass it once "
                         "per title to build a card with the whole library "
                         "(what an INTERACTIVE session wants). Defaults to one "
                         "title so an automated capture stays deterministic")
@@ -96,6 +124,14 @@ def main():
         if path and not os.path.exists(path):
             sys.exit(f"missing {path} -- build it first "
                      f"(make -f Makefile.core pack)")
+
+    import atexit
+    import shutil
+    work = os.path.join("build", "run", f"sdcard-dsk-{os.getpid()}")
+    atexit.register(shutil.rmtree, work, True)
+    if any(r.lower().endswith(".dsk") for r in args.rom):
+        os.makedirs(work, exist_ok=True)
+        args.rom = folders_from_dsk(args.rom, work)
 
     config = None
     if not args.no_config:
@@ -142,7 +178,10 @@ def main():
         compose(manager, core_bin=args.core, core_name=args.core_name,
                 rom=args.rom, rom_dir=args.rom_dir, config=config,
                 content_dir=args.content)
+        if os.path.isdir(os.path.join(work, "dos")):
+            push_tree(manager, work)
     finally:
+        shutil.rmtree(work, ignore_errors=True)
         # Only close() stops the openocd that open() started
         # (console_play.release).
         if backend is not None:

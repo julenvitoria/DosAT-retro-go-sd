@@ -13,9 +13,6 @@ shows in retro-go's list and starts the folder `/dos/MONKEY/` (see
 game starts with whatever its folder's `AUTOEXEC.BAT` says, and with the
 default buttons.
 
-The `.dsk` core (up to version 0.2.2, branch `nucleo-dsk`) reads the same text
-from `/data/dos/dosat/MONKEY.cfg`, beside `/roms/dos/MONKEY.dsk`.
-
 ## Format
 
 It is DOSBox's, so a `dosbox.conf` can be copied almost as is: sections in

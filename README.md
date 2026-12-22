@@ -46,25 +46,6 @@ Cada juego es una carpeta con sus archivos, tal cual, sin imagen de disco.
 Cómo preparar un juego paso a paso, y los grandes, de CD, de varios disquetes
 o con instalador: [**docs/discos.md**](docs/discos.md).
 
-## Juegos en `.dsk`
-
-Hasta la versión 0.2.2, DosAT usaba imágenes de disco `.dsk` (las que crea
-[DOS G&W Imager](https://julenvitoria.github.io/dos-gnw-imager/)). Este núcleo
-ya no las abre. Para pasar un `.dsk` a carpeta, en el PC:
-
-```
-python3 scripts/dsk2dir.py SD MONKEY.dsk --cfg-dir CARPETA_DE_LOS_CFG
-```
-
-Deja `SD/dos/MONKEY/` y `SD/roms/dos/MONKEY.dos` (con `MONKEY.cfg` dentro, si
-está en `CARPETA_DE_LOS_CFG`): se copia `SD` en la raíz de la tarjeta. A mano
-es lo mismo: los archivos del `.dsk` a `/dos/MONKEY/` y su `.cfg`, renombrado a
-`MONKEY.dos`, a `/roms/dos/`.
-
-El núcleo de `.dsk` sigue en la rama
-[`nucleo-dsk`](https://github.com/julenvitoria/DosAT-retro-go-sd/tree/nucleo-dsk)
-y en la [versión 0.2.2](https://github.com/julenvitoria/DosAT-retro-go-sd/releases/tag/v0.2.2).
-
 ## Configurar un juego (`.cfg`)
 
 > **Un `.cfg` de otro sitio (DOS G&W Imager, otro jugador) es un punto de

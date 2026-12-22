@@ -333,7 +333,7 @@ def main():
 
         import scripts.sdcard as sc
         core = os.path.join(tmp, "core.bin")
-        rom = os.path.join(tmp, "ROM.dsk")
+        rom = os.path.join(tmp, "ROM.dos")
         for f in (core, rom):
             open(f, "wb").close()
 

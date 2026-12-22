@@ -2,7 +2,7 @@
 
 Last truth-pass 2026-09-02 against `1f51996`. Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
 
-**This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale. **2026-12-14: the product is the FOLDER core** (`make core` = `X86_FOLDER=1`, `/roms/dos/<T>.dos` + `/dos/<T>/`); the test tiers still build and boot the `.dsk` core (`make sdcard`). The `.dsk`-only core as last released (v0.2.2) is branch `nucleo-dsk`.
+**This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale. **2026-12-22: the FOLDER core is the only core** (`/roms/dos/<T>.dos` + `/dos/<T>/`); the `.dsk` core is gone (owner: folders replace it), the tier-2 tests boot folders too (`sdcard.py` unpacks their floppy guests). The last `.dsk` core is release v0.2.2.
 
 ## TIER 2 IS BACK (2026-10-16) — it was a stale gwemu, not us
 

@@ -57,9 +57,6 @@
 #include "x86_modules.h"
 #include "x86_cd.h"       /* drive D: from a CD image (optional module) */
 #include "x86_mod.h"      /* rare functions loaded from /cores/dosat/   */
-#ifndef X86_FOLDER
-#define X86_FOLDER 0                 /* 1: the product, C: is a folder (Makefile.core) */
-#endif
 #ifndef X86_DATA_DIR
 #define X86_DATA_DIR "/data/dos/dosat"  /* folder build: side files (Makefile.core) */
 #endif
@@ -67,9 +64,7 @@
 #define X86_MOD_DIR "/cores/dosat"   /* both builds (Makefile.core) */
 #endif
 #include "x86_settings.h" /* per-title settings: the format and the policy   */
-#if X86_FOLDER
 #include "x86_hostio.h"    /* the folder mount: C: is /dos/<TITLE>/          */
-#endif
 #include "x86_cfg.h"      /* per-title settings: the DOSBox-syntax .cfg      */
 #include "x86_pad.h"      /* per-title [gamepad] mapping + typematic repeat  */
 
@@ -155,12 +150,8 @@ static char dsk_path[128];   /* /roms/dos/<name>: 256 -> 128 (2026-11-03, RAM_EM
    core puts them in X86_DATA_DIR (/data/dos/dosat/DOOM.ftd), so /roms/dos
    holds only the .dos launchers, /dos only the games' folders, and nothing
    collides with the .dsk core's DOOM.ftd. Set at the mount. */
-#if X86_FOLDER
 static char side_path[64];
 #define SIDE_PATH side_path
-#else
-#define SIDE_PATH dsk_path
-#endif
 volatile uint32_t dsk_mounted = 0;
 volatile uint32_t dsk_exec_rc = 0xFFFFFFFF;
 volatile uint32_t dsk_startup_ok = 0;
@@ -1702,32 +1693,6 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
  * Set the guest up in real mode with conventional RAM mapped flat, VRAM at the
  * video aperture, and the demo program at 0000:0100.
  */
-/*
- * Sector reads for our FatFs, served straight off the SD card.
- *
- * rg_storage_copy_file_range_to_ram reads a byte range of a file, which is
- * exactly a sector fetch, and it holds no handle open between calls -- so the
- * 1.44 MB image costs no AXI at all and any .dsk in /roms/dos works without a
- * rebuild.
- */
-/*
- * THE .dsk HANDLE IS HELD OPEN. This used to be
- * abi->rg_storage_copy_file_range_to_ram, which opens and closes the image on
- * EVERY call -- and x86_disk.c already recorded what that costs in as many
- * words: f_open is a directory walk with LFN on, f_lseek with FF_USE_FASTSEEK 0
- * walks the cluster chain from byte zero reading FAT sectors, and only then are
- * the bytes the guest asked for read.
- *
- * It is the same correction the pagefile took, for the same reasons and with
- * the same evidence behind it (see the pagefile header, and `xms_opens` as its
- * witness): FF_FS_TINY 1 means a FIL carries no private sector window, so a
- * held handle costs the FIL struct and nothing else, and FF_FS_LOCK 0 means
- * nothing was refusing the duplicate open this path took while the WRITE path
- * below had its own open on the same file.
- *
- * dsk_us_open / dsk_us_seek / dsk_us_read split the cost the way pgf_us_* does
- * for the pagefile, so "which of the three is it" stays a measurement.
- */
 static uint32_t pgf_us(uint32_t cycles);
 /*
  * ONE CARD COMMAND PER TRANSFER (reads 2026-12-03, writes 2026-12-17).
@@ -1859,7 +1824,6 @@ X86_UC_TEXT(sd_fwrite) static size_t sd_fwrite(const void *buf, size_t n, FILE *
 #else
 #define sd_fwrite(src, n, f) (gw_firmware_abi()->fwrite((src), 1, (n), (f)))
 #endif
-#if X86_FOLDER
 /* The folder mount's reads take the same one-command path (x86_hostio.c):
    with plain fread a 5,000-byte game-file read was five 1 KB card commands,
    and Kyrandia's loader is a long run of exactly those. */
@@ -1867,11 +1831,9 @@ size_t x86_sd_fread(void *buf, size_t n, void *f)
 {
     return sd_fread(buf, n, (FILE *)f);
 }
-#endif
 
 static void pgf_acc(volatile uint32_t *total, volatile uint32_t *worst,
                     uint32_t cycles);
-#if X86_FOLDER
 /* The folder mount's card time (x86_hostio.c), charged like a .dsk read: it
    goes into io_block_us, so a frame spent waiting on a game file does not
    cut the guest's slice. Uncharged, Kyrandia's load (one file read per XMS
@@ -1881,166 +1843,6 @@ volatile uint32_t hostfs_us = 0;
 void x86_hostio_charge(uint32_t cycles)
 {
     pgf_acc(&hostfs_us, NULL, cycles);
-}
-#endif
-
-volatile uint32_t dsk_opens        = 0;   /* ONE per title if this is working */
-volatile uint32_t dsk_us_open      = 0;
-volatile uint32_t dsk_us_seek      = 0;
-volatile uint32_t dsk_us_read      = 0;
-volatile uint32_t dsk_seek_us_worst = 0;
-volatile uint32_t dsk_read_us_worst = 0;
-volatile uint32_t dsk_errors       = 0;
-
-static FILE *dsk_fp;
-
-/*
- * A SECOND READ HANDLE, BECAUSE THE SEEK IS THE COST.
- *
- * The firmware's FatFs has FF_USE_FASTSEEK 0, so an fseek walks the image's
- * cluster chain -- forward from where the handle already is, or from byte
- * zero when the target is behind it. One handle serving a guest filesystem
- * alternates between the guest's FAT and directories (the start of the image)
- * and its data (anywhere), so every data read after a FAT lookup walked the
- * chain from near zero out to the data. On a 192-333 MB talkie image that is
- * most of the chain, and it showed at tier 2 as seeks costing MORE than the
- * reads (INDY4CD intro: 3.0 s of dsk_us_seek against 1.8 s of dsk_us_read).
- * On the console a walk that long outlasts a 16.7 ms audio half, which is then
- * replayed: the click at the start of a voice line, the moment MONSTER.SOU is
- * sought.
- *
- * So reads at or above DSK_META_BYTES go through a second, read-only handle
- * that stays out among the data, and the metadata lookups keep dsk_fp near the
- * start. Images under 1 MB never open it. A write goes through dsk_fp and
- * closes the second handle first -- its stdio buffer could serve the old bytes
- * -- and it reopens at the next read. A refused fopen is just one handle. The
- * state is one pointer on purpose: RAM_EMU is the guest's page pool and the
- * uncached block is full to its last 12 bytes.
- *
- * Tier 2, INDY4CD, the same 36 s with the speech scene: dsk_us_seek 3.00 s ->
- * 2.48 s. A THIRD handle (two data handles, nearest-below) measured 2.45 s:
- * no better, and 128 B more of RAM_EMU, so it is not here. gwemu does not time
- * the card, so whether the click goes is a tier-3 question.
- */
-#define DSK_META_BYTES (1u << 20)
-static FILE *dsk_fp2;
-
-static void dsk_close_extras(void)
-{
-    if (dsk_fp2) {
-        gw_firmware_abi()->fclose(dsk_fp2);
-        dsk_fp2 = NULL;
-    }
-}
-
-static void dsk_close_file(void)
-{
-    const gw_firmware_abi_t *abi = gw_firmware_abi();
-    dsk_close_extras();
-    if (dsk_fp) {
-        X86_ZONE_ENTER(X86_ZONE_DISK);
-        abi->fclose(dsk_fp);
-        X86_ZONE_EXIT();
-        dsk_fp = NULL;
-    }
-}
-
-/* "r+b": ONE handle for reads and writes both. Two handles on a file one of
-   them writes is exactly what FF_FS_LOCK 0 fails to refuse. */
-static FILE *dsk_file(const char *path)
-{
-    const gw_firmware_abi_t *abi = gw_firmware_abi();
-    if (dsk_fp)
-        return dsk_fp;
-    if (!path || !path[0])
-        return NULL;
-    X86_ZONE_ENTER(X86_ZONE_DISK);
-    uint32_t t0 = DWT_CYCCNT;
-    dsk_fp = abi->fopen(path, "r+b");
-    if (!dsk_fp)                       /* a read-only card still has to boot */
-        dsk_fp = abi->fopen(path, "rb");
-    dsk_us_open += pgf_us(DWT_CYCCNT - t0);
-    X86_ZONE_EXIT();
-    if (dsk_fp) dsk_opens++;
-    return dsk_fp;
-}
-
-static int sd_sector_read(void *ctx, void *dst, uint32_t offset, uint32_t len)
-{
-    const gw_firmware_abi_t *abi = gw_firmware_abi();
-#if X86_DSK_OPEN_PER_CALL
-    /* THE A/B ARM, and the only reason it still exists: this is what the path
-       did before the handle was held -- rg_storage_copy_file_range_to_ram,
-       which f_opens and f_closes the image around every 512-byte sector. Build
-       X86_DSK_OPEN_PER_CALL=1 to put the old cost back and read
-       x86_disk_us_total against it. */
-    X86_ZONE_ENTER(X86_ZONE_DISK);
-    size_t got = abi->rg_storage_copy_file_range_to_ram(
-        (char *)ctx, (uint8_t *)dst, offset, len, NULL);
-    X86_ZONE_EXIT();
-    if (got != len) dsk_errors++;
-    return (got == len) ? 0 : -1;
-#else
-    FILE *f = dsk_file((const char *)ctx);
-    int rc = -1;
-
-    if (!f) { dsk_errors++; return -1; }
-    /* ZONES: the DISK zone is the SD ROUND TRIP and nothing else. It nests
-       inside whatever asked for it (normally HLE), so FatFs's own cluster-chain
-       walk stays charged to HLE -- which is correct, that walk is CPU work. */
-    X86_ZONE_ENTER(X86_ZONE_DISK);
-    if (offset >= DSK_META_BYTES) {
-        if (!dsk_fp2)
-            dsk_fp2 = abi->fopen((const char *)ctx, "rb");
-        if (dsk_fp2)
-            f = dsk_fp2;
-    }
-    uint32_t t0 = DWT_CYCCNT;
-    int sought = abi->fseek(f, (long)offset, SEEK_SET);
-    uint32_t t1 = DWT_CYCCNT;
-    pgf_acc(&dsk_us_seek, &dsk_seek_us_worst, t1 - t0);
-    if (sought == 0 && sd_fread(dst, len, f) == len)
-        rc = 0;
-    pgf_acc(&dsk_us_read, &dsk_read_us_worst, DWT_CYCCNT - t1);
-    X86_ZONE_EXIT();
-    if (rc != 0) dsk_errors++;
-    return rc;
-#endif
-}
-
-/*
- * The write side of the same aperture. There is no ranged SD write in the ABI,
- * so this goes through the firmware's stdio, opening and closing per call to
- * match the read path -- the core holds no handle on the .dsk between
- * requests, which is what lets any image in /roms/dos be swapped in.
- *
- * The guest's floppy really is written. That is what a floppy does: TOPBENCH
- * leaves a `topbench.log` on it and a game leaves its save, and telling the
- * guest a write succeeded while dropping it is the failure mode this project
- * refuses everywhere else.
- */
-static int sd_sector_write(void *ctx, const void *src, uint32_t offset,
-                           uint32_t len)
-{
-    const gw_firmware_abi_t *abi = gw_firmware_abi();
-    FILE *f = dsk_file((const char *)ctx);
-    int rc = -1;
-
-    if (!f) { dsk_errors++; return -1; }
-    X86_ZONE_ENTER(X86_ZONE_DISK);          /* ZONES: see sd_sector_read */
-    dsk_close_extras();     /* their stdio buffers would serve stale bytes */
-    if (abi->fseek(f, (long)offset, SEEK_SET) == 0 &&
-        abi->fwrite(src, 1, len, f) == len)
-        rc = 0;
-    /* The guest was told the write succeeded, so it has to be on the card
-       before the next thing that could read it -- the handle is shared with
-       the read path above, and fflush is what makes the two agree through
-       stdio's buffer. */
-    if (rc == 0 && abi->fflush(f) != 0)
-        rc = -1;
-    X86_ZONE_EXIT();
-    if (rc != 0) dsk_errors++;
-    return rc;
 }
 
 /* ===========================================================================
@@ -2085,7 +1887,6 @@ X86_CD_TEXT(cd_image_read) static int cd_image_read(uint32_t off, void *dst, uin
     return rc;
 }
 
-#if X86_FOLDER
 /* The title's folder, C:: /roms/dos/DOOM.dos -> /dos/DOOM. */
 static void title_root(char *root, size_t cap)
 {
@@ -2097,7 +1898,6 @@ static void title_root(char *root, size_t cap)
         root[n++] = *b++;
     root[n] = 0;
 }
-#endif
 
 /* `name` resolved against the folder of `base` (a path with a '/'), unless it
    is rooted. 0 when it fits. */
@@ -2158,11 +1958,10 @@ X86_CD_TEXT(cd_image_path) static int cd_image_path(const char *img, char *path)
 {
     char bin[CD_PATH];
     size_t l;
-#if X86_FOLDER
     /* The image belongs in the title's folder, beside its files: `image =
        DARK.ISO` or `imgmount d C:\CD\DARK.ISO` is looked for in C: first --
        the path as given, then the bare name -- and only then beside the
-       launcher in /roms/dos, where the .dsk core kept it. A rooted name
+       launcher in /roms/dos. A rooted name
        (`/...`) is used as it is. */
     {
         const char *base = img;
@@ -2186,10 +1985,6 @@ X86_CD_TEXT(cd_image_path) static int cd_image_path(const char *img, char *path)
                               img[0] == '/' ? img : base) != 0)
             return -1;
     }
-#else
-    if (cd_join(path, CD_PATH, dsk_path, img) != 0)
-        return -1;
-#endif
     l = strlen(path);
     if (l > 4 && path[l - 4] == '.' && (path[l - 3] | 32) == 'c'
         && (path[l - 2] | 32) == 'u' && (path[l - 1] | 32) == 'e') {
@@ -2617,7 +2412,7 @@ static int pgf_write(uint32_t page, const void *src)
 
     uint32_t off = slot * X86_PG_SIZE;
     int extending = (off + X86_PG_SIZE > pgf_high_water);
-    X86_ZONE_ENTER(X86_ZONE_DISK);          /* ZONES: see sd_sector_read */
+    X86_ZONE_ENTER(X86_ZONE_DISK);          /* ZONES: the card round trip only */
     uint32_t t0 = DWT_CYCCNT;
     int sought = abi->fseek(f, (long)off, SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
@@ -3465,14 +3260,10 @@ static int exec_program(const char *cmd, const char *tail, int first)
     int rooted = 0;
     for (const char *c = cmd; *c; c++)
         if (*c == '/' || *c == '\\') rooted = 1;
-#if X86_FOLDER
     /* The current drive's own CWD, or the letter the line names: "D:/SETUP"
        off the CD, "A:/INSTALL" off the floppy folder (x86_dos.c). */
     (void)rooted;
     x86_dos_path_conv(cmd, full, sizeof(full));
-#else
-    path_join(full, sizeof(full), rooted ? "" : x86_dos_get_cwd(), cmd);
-#endif
     /* A .BAT NAMED BY THE .cfg is followed once, as AUTOEXEC.BAT's own target
        already was (parse_batch). The imager writes `DUKE1.BAT` in [autoexec]
        for Duke Nukem 1, whose DUKE1.BAT is the one line `dn1`: handed to the
@@ -3559,24 +3350,11 @@ static void resolve_program_ext(char *full, size_t cap)
     full[n] = 0;
 }
 
-/*
- * THE IMAGE BEHIND THE READER, which the OSK's disk menu can change. dsk_path
- * stays the TITLE's .dsk for the whole run: the .cfg, the pagefile and the NOR
- * snapshot are all named after it, and a swapped-in disk must not move them.
- * dsk_cur_path is the reader's ctx: dsk_path until a swap, then the menu
- * block's own path buffer.
- */
-static const char *dsk_cur_path = dsk_path;
-
 static int mount_guest_disk(void)
 {
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
         return -1;
-    /* A different title means a different image: the held handle goes first. */
-    dsk_close_file();
     strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
-    dsk_cur_path = dsk_path;
-#if X86_FOLDER
     {
         /* /roms/dos/DOOM.dos -> C: is /dos/DOOM (x86_hostfs.c). */
         char root[48];
@@ -3597,10 +3375,6 @@ static int mount_guest_disk(void)
         hostio_mkdir(X86_DATA_DIR);
         snprintf(side_path, sizeof(side_path), X86_DATA_DIR "/%s", b0);
     }
-#else
-    x86_disk_set_reader(sd_sector_read, dsk_path, ACTIVE_FILE->size);
-    x86_disk_set_writer(sd_sector_write);
-#endif
     if (f_mount(&dsk_fs, "", 1) != FR_OK)
         return -1;
     /* A partitioned image is a hard disk: the guest runs from C:. */
@@ -3610,7 +3384,7 @@ static int mount_guest_disk(void)
 }
 
 /* ---------------------------------------------------------------------------
- * The OSK's disk menu (x86_osk.h): the other .dsk images in the title's folder.
+ * The OSK's disk menu (x86_osk.h): the folders beside A:'s (a_walk, below).
  *
  * Listed through the FIRMWARE's FatFs (the ABI's f_opendir/f_readdir; this
  * file sees the firmware's ff.h, so DIR and FILINFO are its layout), in
@@ -3625,53 +3399,13 @@ static int mount_guest_disk(void)
 #define DSK_MENU_MAX  24
 #define DSK_MENU_NAME 24      /* 23 chars shown; the insert re-reads the full name */
 typedef struct {
-    char path[160];           /* the mounted image after a swap; longer refuses */
+    char path[160];           /* A:'s folder after a swap; longer refuses */
     char name[DSK_MENU_MAX][DSK_MENU_NAME];
 } dsk_menu_t;
 static dsk_menu_t *dsk_menu;
 static uint8_t dsk_menu_n;
 static int8_t  dsk_menu_cur = -1;
 volatile uint32_t dsk_swaps = 0;              /* host-readable: menu inserts done */
-
-/* Walk the title's folder. want < 0: fill the table and return the count;
-   want >= 0: stop at that image, its FILINFO in *out, and return the folder
-   prefix length (-1 if it is not there any more). */
-#if !X86_FOLDER
-static int dsk_walk(int want, FILINFO *out)
-{
-    const gw_firmware_abi_t *abi = gw_firmware_abi();
-    DIR dir;                  /* on the stack: .bss is guest frames */
-    char path[sizeof(dsk_path)];
-    unsigned dl = 0, n;
-    int seen = 0, rc = -1;
-
-    for (unsigned i = 0; dsk_path[i]; i++)
-        if (dsk_path[i] == '/')
-            dl = i;
-    memcpy(path, dsk_path, dl);
-    path[dl] = 0;
-    if (abi->f_opendir(&dir, dl ? path : "/") != FR_OK)
-        return -1;
-    while (abi->f_readdir(&dir, out) == FR_OK && out->fname[0]) {
-        n = strlen(out->fname);
-        if ((out->fattrib & (AM_DIR | AM_HID | AM_SYS)) || n < 5 ||
-            out->fname[0] == '.' || strncasecmp(out->fname + n - 4, ".dsk", 4))
-            continue;
-        if (want >= 0) {
-            if (seen++ == want) { rc = (int)dl; break; }
-            continue;
-        }
-        if (seen >= DSK_MENU_MAX)
-            break;
-        strncpy(dsk_menu->name[seen], out->fname, DSK_MENU_NAME - 1);
-        if (!strcmp(out->fname, dsk_cur_path + dl + 1))
-            dsk_menu_cur = (int8_t)seen;
-        seen++;
-    }
-    abi->f_closedir(&dir);
-    return want >= 0 ? rc : seen;
-}
-#endif
 
 /* Host buffers for the I/O layer (the SB direct-DAC FIFO): the AHB heap, like
    the disk cache and the OSK's disk table -- never RAM_EMU, which is guest
@@ -3681,7 +3415,6 @@ static void *io_alloc_ahb(uint32_t bytes)
     return (void *)gw_firmware_abi()->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_AHB, 1, bytes);
 }
 
-#if X86_FOLDER
 /*
  * THE FOLDER CORE'S DISK KEY: drive A: is a folder inside C: (`mount a
  * DISCOS\DISCO1`, x86_hostfs.c), and "changing the disk" is moving it to
@@ -3773,66 +3506,6 @@ int x86_osk_disk_insert(int i)
     dsk_swaps++;
     return 0;
 }
-#else
-int x86_osk_disk_scan(void)
-{
-    FILINFO fi;
-    int n;
-    if (!dsk_menu)
-        dsk_menu = (dsk_menu_t *)gw_firmware_abi()->mem_ctl(GW_MEM_OP_ALLOC,
-                                                    GW_MEM_AHB, 1, sizeof(dsk_menu_t));
-    dsk_menu_cur = -1;
-    n = (dsk_menu && dsk_mounted) ? dsk_walk(-1, &fi) : 0;
-    dsk_menu_n = (uint8_t)(n < 0 ? 0 : n);
-    return dsk_menu_n;
-}
-
-const char *x86_osk_disk_name(int i)
-{
-    return (i >= 0 && i < dsk_menu_n) ? dsk_menu->name[i] : "";
-}
-
-int x86_osk_disk_current(void) { return dsk_menu_cur; }
-
-int x86_osk_disk_insert(int i)
-{
-    FILINFO fi;
-    char *p;
-    int dl;
-
-    if (i == dsk_menu_cur)
-        return 0;                                /* already in */
-    if (i < 0 || i >= dsk_menu_n)
-        return -1;
-    dl = dsk_walk(i, &fi);
-    if (dl < 0 || dl + 2 + strlen(fi.fname) > sizeof(dsk_menu->path) || fi.fsize < 512)
-        return -1;
-
-    /* Everything open on the OLD volume is flushed through the OLD reader,
-       then the reader is pointed at the new image. A new image that will not
-       mount puts the title's own disk back rather than leave no disk at all. */
-    x86_dos_disk_changed();
-    dsk_close_file();
-    p = dsk_menu->path;
-    memcpy(p, dsk_path, (size_t)dl);
-    p[dl] = '/';
-    strcpy(p + dl + 1, fi.fname);
-    dsk_cur_path = p;
-    x86_disk_set_reader(sd_sector_read, p, (uint32_t)fi.fsize);
-    if (f_mount(&dsk_fs, "", 1) == FR_OK) {
-        x86_dos_cur_drive = dsk_fs.volbase ? 2 : 0;
-        dsk_menu_cur = (int8_t)i;
-        dsk_swaps++;
-        return 0;
-    }
-    dsk_close_file();
-    dsk_cur_path = dsk_path;
-    x86_disk_set_reader(sd_sector_read, dsk_path, ACTIVE_FILE->size);
-    f_mount(&dsk_fs, "", 1);
-    return -1;
-}
-
-#endif /* X86_FOLDER */
 
 /* x86_mod.c's reader: X86_MOD_DIR/<NAME>.BIN (/cores/dosat) through the firmware's stdio. */
 static int mod_read_card(const char *name, void *dst, uint32_t off, uint32_t n)
@@ -4096,7 +3769,6 @@ static void guest_reset(void)
         const char *a = x86_settings_str(X86_STR_ARGS);
         const char *d = x86_settings_str(X86_STR_CWD);
 
-#if X86_FOLDER
         /* The .cfg names the program, so AUTOEXEC.BAT is not followed -- but
            its MD lines still are: they are how scripts/dsk2dir.py gives a
            title folder its directories over the probe. Its CD is undone by
@@ -4105,10 +3777,8 @@ static void guest_reset(void)
             char bp[16], bt[4];
             (void)parse_batch("AUTOEXEC.BAT", bp, sizeof(bp), bt, sizeof(bt), 0);
         }
-#endif
         /* find_startup_program() would otherwise set the CWD itself, so the
            .cfg's has to be installed instead of it, not before it. */
-#if X86_FOLDER
         if (x86_settings_str_is_set(X86_STR_FLOPPY))
             x86_hostfs_set_a(x86_settings_str(X86_STR_FLOPPY));
         /* `d:` / `a:` in [autoexec] (x86_cfg.c): the launch starts on that
@@ -4122,9 +3792,6 @@ static void guest_reset(void)
             x86_dos_set_cwd("");
         } else
             x86_dos_set_cwd(d[0] && d[1] == ':' ? d + 2 : d);
-#else
-        x86_dos_set_cwd(d);
-#endif
         snprintf(startup, sizeof(startup), "%s", e);
         snprintf(cmdtail, sizeof(cmdtail), "%s", a);
         dsk_startup_ok = 1;
@@ -4482,7 +4149,6 @@ X86_ONCE_TEXT static int cfg_read_once(void)
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
         return 0;
     strncpy(dsk_path, ACTIVE_FILE->path, sizeof(dsk_path) - 1);
-#if X86_FOLDER
     /* The folder core's launcher IS the .cfg: /roms/dos/<T>.dos holds the
        same DOSBox-syntax text, and nothing else is looked at -- the folder
        core is meant to stand alone, so /data/dos/dosat stays the .dsk
@@ -4490,9 +4156,6 @@ X86_ONCE_TEXT static int cfg_read_once(void)
     strncpy(path, dsk_path, sizeof(path) - 1);
     path[sizeof(path) - 1] = 0;
     {
-#else
-    if (settings_path(path, sizeof(path), ".cfg", X86_CFG_DIR) == 0) {
-#endif
         /* ONE BYTE MORE than the cap: a file exactly one byte too long is
            reported TOOBIG rather than silently read as the largest legal one. */
         size_t n = settings_slurp(path, cfgbuf, sizeof(cfgbuf));
@@ -6799,9 +6462,7 @@ __attribute__((noinline)) static bool ss_save(const char *path)
         if (x86_pgf_slot_live(s))
             h.pgf_slots++;
     h.xms_bytes = xms_high;
-#if X86_FOLDER
     void *hfs = x86_hostfs_ss_block(&h.hostfs_bytes, 0);
-#endif
 
     uint32_t bsz;
     bool heap;
@@ -6867,10 +6528,8 @@ __attribute__((noinline)) static bool ss_save(const char *path)
             goto out;
     }
     SS_LAP(0, 2);
-#if X86_FOLDER
     if (h.hostfs_bytes && !ss_xfer(f, hfs, h.hostfs_bytes, 1, NULL, 0))
         goto out;
-#endif
     ok = true;
 out:
     abi->fclose(f);
@@ -6922,7 +6581,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
         memcpy(kept + used, keep[i].p, keep[i].n);
         used += keep[i].n;
     }
-    FILE *live_dsk = dsk_fp, *live_dsk2 = dsk_fp2, *live_pgf = pgf_fp, *live_cd = cd_fp;
+    FILE *live_pgf = pgf_fp, *live_cd = cd_fp;
     FILE *live_xms = xms_fp;            /* the image's would be another session's */
     dsk_menu_t *live_menu = dsk_menu;
     uint32_t live_tick = tick_last_ms, live_rate = rate_window_ms;
@@ -6959,7 +6618,7 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     memset((void *)x86_ss_ms[1], 0, sizeof x86_ss_ms[1]);
     SS_LAP(1, 0);
 
-    dsk_fp = live_dsk; dsk_fp2 = live_dsk2; pgf_fp = live_pgf; xms_fp = live_xms;
+    pgf_fp = live_pgf; xms_fp = live_xms;
     cd_fp = live_cd;                    /* this session's handle on the image */
     cd_fpos = 0xFFFFFFFFu;
     if (x86_mod_cd)
@@ -7026,22 +6685,18 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     SS_LAP(1, 2);
     if (ok && h.xms_bytes > xms_high)
         xms_high = h.xms_bytes;
-#if X86_FOLDER
     if (ok && h.hostfs_bytes) {
         uint32_t n;
         void *hfs = x86_hostfs_ss_block(&n, 1);
         if (!hfs || n != h.hostfs_bytes || !ss_xfer(f, hfs, n, 0, NULL, 0))
             ok = false;
     }
-#endif
     abi->fclose(f);
     SS_LAP(1, 3);
 #undef SS_LAP
     if (!big) x86_ss_nobig++;           /* after the image's value landed */
     ss_return(abi, big, heap);
-#if X86_FOLDER
     x86_hostfs_ss_loaded();             /* no restored handle owns a pool FILE */
-#endif
 
     x86_io_ss_loaded();
     /* The card is the truth for the .dsk: drop every cached view of it. */
@@ -7107,8 +6762,8 @@ X86_UC_TEXT(ss_frame) static void ss_frame(void)
  *                         it; the close itself answers EBADF and touches no
  *                         slot) and forget it. It runs before anything else
  *                         can fopen, so no slot is reused under a dead handle.
- * Every handle but the CD's is opened on first use (dsk_file, dsk_fp2,
- * pgf_file, xms_file, the folder's pool), and every caller seeks before it
+ * Every handle but the CD's is opened on first use (pgf_file, xms_file,
+ * the folder's pool), and every caller seeks before it
  * reads or writes, so NULL is all they need. The CD image is opened when it is
  * mounted, so it is opened again here.
  *
@@ -7122,19 +6777,16 @@ volatile uint32_t x86_sleep_flushes, x86_sleep_wakes, x86_sleep_dropped;
 static void x86_sleep_flush(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-    if (dsk_fp) abi->fflush(dsk_fp);
     if (pgf_fp) abi->fflush(pgf_fp);
     if (xms_fp) abi->fflush(xms_fp);
-#if X86_FOLDER
     x86_hostfs_sleep_flush();
-#endif
     x86_sleep_flushes++;
 }
 
 static void x86_sleep_wake(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-    FILE **held[] = { &dsk_fp, &dsk_fp2, &pgf_fp, &xms_fp, &cd_fp };
+    FILE **held[] = { &pgf_fp, &xms_fp, &cd_fp };
     int had_cd = cd_fp != NULL;
     for (unsigned i = 0; i < sizeof(held) / sizeof(held[0]); i++)
         if (*held[i]) {
@@ -7142,9 +6794,7 @@ static void x86_sleep_wake(void)
             *held[i] = NULL;
             x86_sleep_dropped++;
         }
-#if X86_FOLDER
     x86_hostfs_wake();
-#endif
     if (had_cd && x86_mod_cd)
         cd_reopen();
     x86_sleep_wakes++;
@@ -7165,9 +6815,7 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
                            x86_sleep_wake, x86_sleep_flush, NULL);
     x86_io_ss_keep();
     x86_disk_ss_keep();
-#if X86_FOLDER
     x86_hostfs_ss_keep();
-#endif
     if (load_state) {
         ss_boot_slot = save_slot;
         ss_boot_pending = 1;

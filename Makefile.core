@@ -53,25 +53,18 @@ x86_vprof.c
 # from /roms/dos/<TITLE>.dos, instead of a .dsk. The core's own FatFs goes;
 # x86_hostfs.c answers its dsk_f_* calls from the firmware's files.
 #
-# X86_FOLDER=1 IS THE PRODUCT since 2026-12-14: `make core` (Makefile) and the
-# CI build it, and it is the dosat.bin a release ships. The .dsk build (=0,
-# still the default here) is what the test tiers boot -- gwemu, the SD image
-# sdcard.py composes and every tests/*_retrogo.py are built around .dsk titles
-# -- and the budgets in tests/budgets.json are its numbers. Both are dosat.bin
-# with their modules in /cores/dosat/; only the tab and the extension differ.
-# The .dsk-only core as it last shipped (v0.2.2) is the branch nucleo-dsk.
-X86_FOLDER ?= 0
-ifeq ($(X86_FOLDER),1)
+# The core is the FOLDER core: C: is /dos/<TITLE>/ on the card and the title is
+# launched from /roms/dos/<TITLE>.dos (x86_hostfs.c, x86_hostio.c). The .dsk
+# core was dropped on 2026-12-22 (owner: folders replace it); the last one to
+# ship is v0.2.2, kept on the branch nucleo-dsk. X86_FOLDER=1 still reaches the
+# sources it shares with the tier-1 harness, which has no card and keeps its
+# guests in an in-memory FAT image (Makefile, TEST_OBJS).
+X86_FOLDER := 1
 CORE_C_SOURCES := $(filter-out lib/FatFs/ff.c lib/FatFs/ffunicode.c,$(CORE_C_SOURCES)) \
                   x86_hostfs.c x86_hostio.c
 CORE_EXTENSIONS := dos
 CORE_FILE := dosat
 CORE_SYSNAME := DosAT
-else
-CORE_EXTENSIONS := dsk
-CORE_FILE := dosat
-CORE_SYSNAME := DosAT dsk
-endif
 
 CORE_ASM_SOURCES := \
 cpu_exec.S \

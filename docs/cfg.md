@@ -12,9 +12,6 @@ sale en la lista de retro-go y que arranca la carpeta `/dos/MONKEY/` (ver
 [discos.md](discos.md)). Todo es opcional: con un `.dos` vacío el juego arranca
 con lo que diga el `AUTOEXEC.BAT` de su carpeta y con los botones por defecto.
 
-El núcleo de `.dsk` (hasta la versión 0.2.2, rama `nucleo-dsk`) lee el mismo
-texto de `/data/dos/dosat/MONKEY.cfg`, al lado de `/roms/dos/MONKEY.dsk`.
-
 ## Formato
 
 Es el de DOSBox, así que se puede copiar casi tal cual un `dosbox.conf`:

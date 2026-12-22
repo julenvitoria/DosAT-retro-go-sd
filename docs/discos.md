@@ -104,21 +104,3 @@ pones en carpetas `DISCOS\DISCO1`… con `mount a` y los cambias con la tecla
 **Juegos de LucasArts en disquetes.** `scripts/lucasarts_unpack.py` saca los
 archivos de los disquetes de instalación sin tener que instalar (ver
 [TOOLING.md](../TOOLING.md)).
-
-## Juegos que ya tienes en `.dsk`
-
-Hasta la versión 0.2.2 cada juego era una imagen de disco `.dsk`. Para pasarlo
-a carpeta, en el PC (hace falta **Python 3** y **mtools**: `sudo apt install
-mtools` en Debian/Ubuntu, `brew install mtools` en macOS, WSL en Windows):
-
-```
-python3 scripts/dsk2dir.py SD MONKEY.dsk --cfg-dir CARPETA_DE_LOS_CFG
-```
-
-Deja `SD/dos/MONKEY/` y `SD/roms/dos/MONKEY.dos` (con el `MONKEY.cfg` dentro,
-si está en `CARPETA_DE_LOS_CFG`): se copia `SD` en la raíz de la tarjeta. Con
-varios `.dsk` a la vez, ponlos todos detrás de `SD`.
-
-Sin mtools, cualquier programa que abra imágenes de disquete o de disco duro
-(7-Zip, por ejemplo) sirve para sacar los archivos a mano. El `.cfg`,
-renombrado a `.dos`, va a `/roms/dos/`.

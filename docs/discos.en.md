@@ -103,21 +103,3 @@ folder (nearly all of them look in the same place), or put them in folders
 **LucasArts games on floppies.** `scripts/lucasarts_unpack.py` takes the files
 out of the install floppies without installing (see
 [TOOLING.md](../TOOLING.md)).
-
-## Games you already have as `.dsk`
-
-Up to version 0.2.2 each game was a `.dsk` disk image. To turn one into a
-folder, on the PC (it needs **Python 3** and **mtools**: `sudo apt install
-mtools` on Debian/Ubuntu, `brew install mtools` on macOS, WSL on Windows):
-
-```
-python3 scripts/dsk2dir.py SD MONKEY.dsk --cfg-dir FOLDER_WITH_THE_CFGS
-```
-
-It leaves `SD/dos/MONKEY/` and `SD/roms/dos/MONKEY.dos` (with `MONKEY.cfg`
-inside, if it is in `FOLDER_WITH_THE_CFGS`): copy `SD` to the root of the card.
-Several `.dsk` at once: put them all after `SD`.
-
-Without mtools, any program that opens floppy or hard-disk images (7-Zip, for
-example) can take the files out by hand. The `.cfg`, renamed to `.dos`, goes
-to `/roms/dos/`.

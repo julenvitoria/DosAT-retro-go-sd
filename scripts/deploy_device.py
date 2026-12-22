@@ -52,10 +52,7 @@ def main():
                    help="push only the core; leave internal flash alone")
     p.add_argument("--no-core", action="store_true",
                    help="flash only the firmware; leave the SD card alone")
-    p.add_argument("--allow-dsk-core", action="store_true",
-                   help="push a .dsk build (X86_FOLDER=0) anyway. The console "
-                        "runs the FOLDER core; refused by default")
-    p.add_argument("--preselect", metavar="ROM.dsk",
+    p.add_argument("--preselect", metavar="TITLE.dos",
                    help="TEMPORARILY point /CONFIG at this ROM so a timeline "
                         "can be replayed from reset. The existing /CONFIG is "
                         "saved to build/CONFIG.device-backup FIRST; put it "
@@ -98,19 +95,15 @@ def main():
         sys.exit(f"missing {intflash} -- python3 scripts/build_retrogo.py")
     if not args.no_core and not os.path.exists(args.core):
         sys.exit(f"missing {args.core} -- make")
-    # THE CONSOLE RUNS THE FOLDER CORE. `make -f Makefile.core pack` builds
-    # the .dsk core by default (the test tiers boot .dsk titles), and that
-    # build registers as "DosAT dsk" and opens only .dsk files: deployed by
-    # mistake on 2026-12-14, it made every /roms/dos/*.dos preselect fail, the
-    # launcher stayed on another core's tab, and the timeline's A presses
-    # started a GameMaker title that blue-screened. The system name packed
-    # into the header says which build this is.
-    if not args.no_core and not args.allow_dsk_core:
+    # The core is the folder core. An OLD .dsk build (dropped 2026-12-22)
+    # registers as "DosAT dsk" and opens only .dsk files: deployed by mistake
+    # on 2026-12-14, it made every /roms/dos/*.dos preselect fail and the
+    # timeline's presses started another core's title. Refuse it.
+    if not args.no_core:
         with open(args.core, "rb") as fh:
             if b"DosAT dsk\0" in fh.read(4096):
-                sys.exit(f"{args.core} is the .dsk build -- the console runs "
-                         f"the folder core: make -f Makefile.core pack "
-                         f"X86_FOLDER=1 (or --allow-dsk-core)")
+                sys.exit(f"{args.core} is an old .dsk build -- the console "
+                         f"runs the folder core: make -f Makefile.core pack")
 
     from gnwmanager.gnw import GnW
     from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend

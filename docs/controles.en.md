@@ -44,11 +44,8 @@ The green **`A:`** key of the on-screen keyboard opens the list of disks:
 up/down picks, **A** puts it in place of the current one, **B** goes back. It
 is for games and installers on several floppies.
 
-- Games as folders: the floppies are folders (`DISKS\DISK1`, `DISKS\DISK2`…)
-  and the list is the folders beside the one `mount a` names (see
-  [discos.en.md](discos.en.md)).
-- The `.dsk` core (up to version 0.2.2): the list is the `.dsk` files in the
-  folder.
+The floppies are folders (`DISKS\DISK1`, `DISKS\DISK2`…) and the list is the
+folders beside the one `mount a` names (see [discos.en.md](discos.en.md)).
 
 ## Mouse
 

@@ -2014,15 +2014,14 @@ python3 scripts/dsk2dir.py OUT A.dsk B.dsk ...            # OUT/dos/A/, OUT/roms
 python3 scripts/dsk2dir.py OUT A.dsk --console            # and push it to the console
 ```
 
-`make core` (= `make -f Makefile.core pack X86_FOLDER=1`) builds the folder
-core, the product since 2026-12-14: `dosat.bin`, tab "DosAT", modules in
+`make core` (= `make -f Makefile.core pack`) builds the core -- the folder
+core, the only one since 2026-12-22: `dosat.bin`, tab "DosAT", modules in
 `/cores/dosat/`. It launches `/roms/dos/<T>.dos` with C: = `/dos/<T>/`
 (`x86_hostfs.c`). The launcher IS the .cfg: the core reads
-`/roms/dos/<T>.dos` as the title's settings and nothing else (`.cfg` files
-in `/data/dos/dosat/` belong to the .dsk core); `--cfg-dir DIR`
+`/roms/dos/<T>.dos` as the title's settings and nothing else; `--cfg-dir DIR`
 writes `DIR/<T>.cfg` into it. What it writes per title -- `<T>.ftd`,
 `<T>.dosset`, `x86page.swp`, `x86xms.swp` -- goes to `/data/dos/dosat/`
-(`X86_DATA_DIR`, beside the `.dsk` core's .cfg files), so `/roms/dos` holds only the
+(`X86_DATA_DIR`), so `/roms/dos` holds only the
 launchers and `/dos` only the games' folders. The
 probe cannot create directories, so for
 `--console` launch the `.dos` once first: the core creates a missing
@@ -2079,11 +2078,10 @@ python3 scripts/deploy_device.py                  # firmware + core
 python3 scripts/deploy_device.py --no-firmware    # core only (the inner loop)
 ```
 
-**The console runs the FOLDER core: build it with `make -f Makefile.core pack
-X86_FOLDER=1`.** The plain `pack` is the `.dsk` build the test tiers boot; it
-registers as "DosAT dsk" and opens no `.dos`, so `deploy_device.py` refuses it
-(the system name in the packed header says which build it is) unless
-`--allow-dsk-core`. `--preselect NAME` refuses a file that is not in
+**The core is the folder core** (`make -f Makefile.core pack`). An OLD `.dsk`
+build (the core dropped 2026-12-22) registers as "DosAT dsk" and opens no
+`.dos`, so `deploy_device.py` refuses it (the system name in the packed header
+says which build it is). `--preselect NAME` refuses a file that is not in
 `/roms/dos` and leaves `/CONFIG` alone: a missing title preselects nothing, the
 launcher stays on whatever tab it showed (another core's), and a timeline's
 presses act there -- 2026-12-14, a GameMaker title and a blue screen.
@@ -2437,9 +2435,9 @@ python3 tests/test_panel_restart.py      # Tier 2: scripts/common/panel.py cuts
                                          # the cure itself is not shown here.
 python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # release ships. Builds it itself
-                                         # (X86_FOLDER=1, own BUILD_DIR under
-                                         # build/run/foldt-*, so the .dsk build
-                                         # the rest use is untouched), lays a
+                                         # (own BUILD_DIR under build/run/
+                                         # foldt-*, so the checkout's
+                                         # dosat.bin is untouched), lays a
                                          # card with /roms/dos/FOLDT.dos and
                                          # /dos/FOLDT/, and the guest (tests/
                                          # guest/foldt.asm) reads, creates,
@@ -3145,14 +3143,18 @@ written to `/tmp` — it is RAM-backed on this machine.
 
 ```bash
 python3 scripts/build_retrogo.py --clean   # firmware (separate tree)
-make sdcard                                # .dsk core -> pack -> SD image
+make sdcard                                # core -> pack -> SD image
 python3 tests/test_core_retrogo.py
 ```
 
 `make sdcard` chains the core build, so the image can never be assembled around
-a stale core. It builds the **.dsk** core (`X86_FOLDER=0`): every tier-2 test
-boots `.dsk` titles. The product -- `make core`, the CI, a release -- is the
-folder core (`X86_FOLDER=1`); both are `dosat.bin` (see Makefile.core).
+a stale core. There is one core, the folder core (the `.dsk` core was dropped
+on 2026-12-22). The tier-2 test GUESTS are still built as floppy images
+(ALLEYCAT.dsk, KBDT.dsk...): `scripts/sdcard.py` unpacks each into
+`/dos/<NAME>/` + `/roms/dos/<NAME>.dos` with `scripts/dsk2dir.py` as it lays
+the card. The tier-1 harness (`make`, `test_core.elf`) has no card and keeps
+its guests in an in-memory FAT image (`x86_disk.c`, `lib/FatFs`): that is the
+only `X86_FOLDER=0` code left, and it is test-only.
 
 **`gwemu_release` does NOT rebuild the emulator bank images.** Its prep block is
 guarded by `if [ ! -f build/sdcard.img ]` and prints "QEMU images already exist

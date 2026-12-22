@@ -45,11 +45,8 @@ La tecla verde **`A:`** del teclado en pantalla abre la lista de discos:
 arriba/abajo elige, **A** lo pone en lugar del actual, **B** vuelve. Sirve para
 los juegos e instaladores de varios disquetes.
 
-- Juegos en carpeta: los disquetes son carpetas (`DISCOS\DISCO1`,
-  `DISCOS\DISCO2`…) y la lista son las que están al lado de la que monta
-  `mount a` (ver [discos.md](discos.md)).
-- Núcleo de `.dsk` (hasta la versión 0.2.2): la lista son los `.dsk` de la
-  carpeta.
+Los disquetes son carpetas (`DISCOS\DISCO1`, `DISCOS\DISCO2`…) y la lista son
+las que están al lado de la que monta `mount a` (ver [discos.md](discos.md)).
 
 ## Ratón
 
