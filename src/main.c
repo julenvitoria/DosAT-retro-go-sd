@@ -785,6 +785,10 @@ static uint32_t tick_plan_rate(uint32_t slice, uint32_t ms)  /* insns per ms */
 }
 volatile uint32_t guest_ticks = 0;          /* ticks handed to the guest     */
 volatile uint32_t x86_clock_held_ms = 0;
+/* What the hold took in a frame the card dominated beyond the card time
+   itself (see "THE GUEST'S CLOCK DOES NOT OUTRUN THE GUEST"): the frames, and
+   the whole ms added to their cut before the caps. */
+volatile uint32_t x86_clock_extra_frames = 0, x86_clock_extra_ms = 0;
 /* 1 = EVERY blocked ms is kept off the tick clocks, so they advance by what the
    guest lived and no more; 0 = the older rule (twice the excess of blocked over
    CPU time). Dark Forces entering mission 1, health on arrival, no probe
@@ -6909,7 +6913,7 @@ volatile uint32_t x86_audio_cyc[4];
 #else
 #define AUD_T(i, stmt) do { stmt; } while (0)
 #endif
-static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
+static void audio_pump_body(const gw_firmware_abi_t *abi, int frame_end)
 {
     if (abi->dma_counter_ptr) {
         uint32_t now = *(volatile uint32_t *)abi->dma_counter_ptr;
@@ -7026,6 +7030,29 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
             x86_audio_peak_max = (uint32_t)pk;
         x86_audio_volume = (uint32_t)abi->common_emu_sound_get_volume();
     }
+}
+
+/* THE AUDIO WORK, TIMED for the clock hold in the frame loop ("THE GUEST'S
+   CLOCK DOES NOT OUTRUN THE GUEST"). The DAC drains in wall time, so the FM is
+   rendered for the time the guest spent held on the card as well: host work
+   the guest did not live either, and in a frame the card dominated the hold
+   takes that share of it. Dark Forces' mission 1, 2026-12-22: 105-137 ms of
+   audio in the ~1-1.5 s from the player's spawn to the landing, a quarter to
+   a half of it for held time -- up to 10 of the ~110 ticks the spawn fall
+   integrated. */
+static uint32_t audio_pump_cyc;
+static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
+{
+    const uint32_t t0 = DWT_CYCCNT, io0 = io_block_us;
+    audio_pump_body(abi, frame_end);
+    /* Less the card time it caused itself (a Sound Blaster DMA read faulting
+       a page in): that is in io_block_us already, and inside a slice in
+       guest_io_us too, which the hold takes whole -- counted here as well it
+       was held twice. At the frame's end it is in no guest_io_us, and nothing
+       holds it, as in v0.3.7. */
+    const uint32_t c = DWT_CYCCNT - t0;
+    const uint32_t ioc = (io_block_us - io0) * x86_disk_cycles_per_us;
+    audio_pump_cyc += c > ioc ? c - ioc : 0u;
 }
 
 /*
@@ -7243,24 +7270,59 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             }
 
             /* THE GUEST'S CLOCK DOES NOT OUTRUN THE GUEST. Time the last slice
-               spent blocked on the card (pager, XMS file) beyond its own CPU
-               time is time the guest did not live: handing it over as ticks
-               makes the title see one enormous step. Dark Forces integrates
-               gravity over that step -- the first frames of a mission page
-               half the level in, the player "fell" for a second in one frame
-               and died on the spot, shield untouched (console, 2026-12-03:
-               health 000 with the wall clock, 100 with it slowed). So when
-               the card took MORE than the slice's CPU time, twice the excess
-               is kept off the tick clocks, up to all of the card time: a slice
-               that is two thirds card or more runs its clocks on what is left,
-               one that is half card or less is untouched, and so is a
-               throttled or idle guest. Held time is counted
-               (x86_clock_held_ms). Not the whole story: some entries still
-               arrive at health 071-073. */
+               spent blocked on the card (pager, XMS file, flash-tier copies,
+               the fault service) is time the guest did not live: handing it
+               over as ticks makes the title see one enormous step. Dark Forces
+               integrates gravity over that step -- the first frames of a
+               mission page half the level in, the player "fell" for a second
+               in one frame and died on the spot, shield untouched (console,
+               2026-12-03: health 000 with the wall clock, 100 with it slowed).
+               By default (x86_clock_hold_all = 1) ALL of that time is kept off
+               the tick clocks, up to the frame's own; `[dos] hold_clock =
+               false` (2) keeps none of it; 0, for a probe only, is the older
+               rule: twice the excess of card over CPU time. Held time is
+               counted (x86_clock_held_ms).
+
+               A FRAME THE CARD DOMINATED holds two things more, by default
+               (mode 1) only: the card time's sub-millisecond rest, carried in
+               us to the next such frame instead of dropped, and the share of
+               the audio rendered for the held time (see audio_pump()). Each
+               was a few of the ~110 ticks Dark Forces' spawn fall integrates;
+               left out, the player landed at gravity tick 104-112, hurt
+               (health 085 083 099 091 099; console, 2026-12-22). Held in EVERY
+               frame they landed it at tick 92, health 100 -- and, by a
+               review's arithmetic, slowed the game clock and the music ~5 % in
+               play with paging against v0.3.7. "Dominated" is the slice
+               regulator's guest_io_frames test below -- not idle, not cut at
+               the vblank, more card than CPU -- on a slice of 2 ms or more,
+               so that guest_exec_ms's whole milliseconds do not decide it.
+               Every other frame is held exactly as in v0.3.7. Counted:
+               x86_clock_extra_frames / x86_clock_extra_ms. */
             uint32_t tdt = dt, tstall = stalled_ms;
             {
-                uint32_t io_ms = guest_io_us / 1000u;
-                uint32_t cpu_ms = guest_cpu_us() / 1000u;
+                static uint32_t hold_rem_us;
+                uint32_t io_us = guest_io_us;
+                const uint32_t cpu_us = guest_cpu_us();
+                const uint32_t aud_us = pgf_us(audio_pump_cyc);
+                const uint32_t wall_us = (dt + stalled_ms) * 1000u;
+                const int card_bound = x86_clock_hold_all == 1u
+                                       && !last_slice_halted && !paint_slice_cut
+                                       && guest_exec_ms >= 2u && io_us > cpu_us;
+                audio_pump_cyc = 0;
+                if (card_bound) {
+                    uint32_t add = hold_rem_us;
+                    if (aud_us && wall_us)
+                        add += (uint32_t)((uint64_t)aud_us
+                                          * (io_us < wall_us ? io_us : wall_us) / wall_us);
+                    io_us += add;
+                }
+                uint32_t io_ms = io_us / 1000u;
+                if (card_bound) {
+                    hold_rem_us = io_us - io_ms * 1000u;
+                    x86_clock_extra_frames++;
+                    x86_clock_extra_ms += io_ms - guest_io_us / 1000u;
+                }
+                uint32_t cpu_ms = cpu_us / 1000u;
                 uint32_t cut = x86_clock_hold_all == 2u ? 0u      /* [dos] hold_clock = false */
                              : x86_clock_hold_all ? io_ms
                              : io_ms > cpu_ms ? 2u * (io_ms - cpu_ms) : 0u;
