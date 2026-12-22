@@ -2614,6 +2614,7 @@ static void pgf_close_file(void)
 #define FT_CARD_WIN 16u        /* seconds of XMS card time looked at ...          */
 #define FT_CARD_MIN_MS 800u    /* ... and how much of it makes a write worth it   */
 #define FT_GAP_MS  15000u      /* and no two writes closer than this              */
+#define FT_CARD_HEAVY_MS 3200u /* a fifth of the window on the card: no doubling  */
 /* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
    then its pages. A capture writes ONLY the pages no blob serves yet, so a new
    level costs its own pages and never a rewrite of the earlier ones. */
@@ -3009,7 +3010,18 @@ static void ft_poll(uint32_t dt)
         if (n >= FT_NEW_MIN) x86_ft_refused++;
         return;
     }
+    /* ...AND NOT WHILE THE CARD IS EATING THE TITLE ALIVE. Dark Forces'
+       first mission load (console, 2026-12-22) never ended in nine minutes:
+       a loop over ~45 pages more than the pool held them for ~120 card reads
+       each in 25 s, the card took a quarter of the wall and more, and with
+       under FT_BIG_MIN of them the write waited for the doubled gap -- 8
+       minutes after the sixth. The next launch, those pages in flash, loaded
+       in ~150 s. From a fifth of the window a write's pause (~25 ms a page) is
+       paid back in seconds, and play never gets there: DF walking was 7.6%
+       of the wall on the card, Doom ~5-10%. */
     if (n >= FT_BIG_MIN
+        || (x86_ft_card_ms >= FT_CARD_HEAVY_MS && n >= FT_HEAT_PAGES
+            && heat >= FT_HEAT_MIN)
         || (ft_gap_ms >= (FT_GAP_MS << (ft_caps_n < 5u ? ft_caps_n : 5u))
             && (n >= FT_NEW_MIN
                 || (n >= FT_HEAT_PAGES && heat >= FT_HEAT_MIN)))) {
@@ -3393,7 +3405,7 @@ static int mount_guest_disk(void)
         x86_hostfs_set_a("");
         /* What the core writes goes to the data folder, out of /dos (the
            games' folders only): /roms/dos/DOOM.dos ->
-           /data/dos/dosat/DOOM.ftd. The same folder as the .dsk core's
+           /data/dos/dosat/DOOM.ftd. The same folder as the titles'
            .cfg files, which never share a name with these. */
         hostio_mkdir(X86_DATA_DIR);
         snprintf(side_path, sizeof(side_path), X86_DATA_DIR "/%s", b0);
