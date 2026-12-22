@@ -2634,11 +2634,14 @@ volatile uint32_t x86_ft_reads;              /* pages served from flash         
 volatile uint32_t x86_ft_matched;            /* stores that proved a flash page */
 volatile uint32_t x86_ft_pages;              /* pages in all blobs in use       */
 volatile uint32_t x86_ft_capture_req;        /* probe: write 1 to capture now   */
-volatile uint32_t x86_ft_result;             /* last capture: 0x10000+n, or 1..5 */
+volatile uint32_t x86_ft_result;             /* last capture: 0x10000+n, or 1..6 */
 volatile uint32_t x86_ft_capture_ms;         /* how long the last capture took  */
 volatile uint32_t x86_ft_captures;
 volatile uint32_t x86_ft_card_ms;            /* XMS card time over the last FT_CARD_WIN s */
 volatile uint32_t x86_ft_refused;            /* looks with enough pages and too little card */
+volatile uint32_t x86_ft_bad;                /* captures whose flash did not read back as written */
+volatile uint32_t x86_ft_bad_addr;           /* first byte that differed, last bad capture */
+volatile uint32_t x86_ft_last_blob;          /* where the firmware put the last blob */
 #if X86_ZONES
 /* Why a capture did or did not happen (instrument builds only): the last look
    past the gap, and the XMS pages the card served most recently. */
@@ -2861,15 +2864,26 @@ static uint32_t ft_new_pages(uint32_t *heat)
    869; the other thirteen served 2 between them -- pages that were steady
    within one launch and different in the next -- and with every slot taken
    nothing could be learnt: 100 card reads a second, 19% of the wall, for good. */
+/* What a capture wrote, folded as it goes, to be compared with what the
+   flash holds once the firmware says it is done (see ft_capture). */
+static inline uint32_t ft_fold(uint32_t h, const uint8_t *p, uint32_t n)
+{
+    const uint32_t *w = (const uint32_t *)(const void *)p;
+    for (uint32_t i = 0; i < n / 4u; i++)
+        h = (h ^ w[i]) * 0x01000193u;
+    return h;
+}
+
 X86_UC_TEXT(ft_capture) static void ft_capture(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     struct { uint32_t w[8]; bool active; } st;       /* flash_stream_t, caller-owned */
     char key[sizeof(dsk_path) + 24];
-    uint8_t buf[512];
+    uint8_t buf[512] __attribute__((aligned(8)));
     FILE *xf = xms_file();
     uint32_t i, n = ft_new_pages(&i), pg, done = 0, id;
     unsigned gen = 0, keep = 0;
+    uint32_t h = 0x811C9DC5u;
     const uint32_t t0 = abi->HAL_GetTick();
 
     if (!ft_abi_ok(abi) || !xf) { x86_ft_result = 1; return; }
@@ -2897,6 +2911,7 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
         uint16_t *m = (uint16_t *)(void *)buf;
         for (uint32_t j = 0; j < 256u; j++)
             m[j] = FT_WANT(pg + j) ? (uint16_t)(++i) : 0u;
+        h = ft_fold(h, buf, 512u);
         if (!abi->store_data_append(&st, buf, 512u)) goto fail;
     }
     for (pg = 0; pg < FT_PAGES; pg++) {                         /* the pages */
@@ -2905,6 +2920,7 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
         for (uint32_t o = 0; o < 4096u; o += 512u) {
             size_t got = abi->fread(buf, 1, 512u, xf);
             if (got < 512u) memset(buf + got, 0, 512u - got);
+            h = ft_fold(h, buf, 512u);
             if (!abi->store_data_append(&st, buf, 512u)) goto fail;
         }
         if (!(++done & 7u))
@@ -2917,7 +2933,43 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
         for (uint32_t a = (uint32_t)b & ~31u; a < (uint32_t)b + ((n + 1u) << 12); a += 32u)
             *(volatile uint32_t *)0xE000EF5Cu = a;              /* SCB->DCIMVAC */
         __asm volatile ("dsb\n isb");
-        /* The file was the source one line ago: file == flash for each of them. */
+        x86_ft_last_blob = (uint32_t)b;
+        /* THE FLASH IS READ BACK BEFORE ANY PAGE OF IT IS TRUSTED. Pages from
+           an earlier session's blobs become valid only by a byte compare
+           (ft_prove); these were marked valid on the firmware's word alone,
+           and a blob that did not program as written would then hand the
+           guest wrong memory with no error anywhere. (Suspected on
+           2026-12-22 when Dark Forces' mission load halted on a garbage
+           sector pointer; that was the probe held open through the load, and
+           every capture of those runs read back clean.) The fold of the bytes
+           sent is compared with the fold of the window; a miss keeps every
+           page of this write off the flash. */
+        if (ft_fold(0x811C9DC5u, b, (n + 1u) << 12) != h) {
+            uint32_t o = 0;
+            if (abi->fseek(xf, 0, SEEK_SET) == 0) { /* first page that differs, for the record */
+                for (pg = 0, i = 0; pg < FT_PAGES && !o; pg++) {
+                    if (!FT_WANT(pg)) continue;
+                    i++;
+                    if (abi->fseek(xf, (long)(pg << 12), SEEK_SET) != 0) break;
+                    for (uint32_t q = 0; q < 4096u && !o; q += 512u) {
+                        size_t got = abi->fread(buf, 1, 512u, xf);
+                        if (got < 512u) memset(buf + got, 0, 512u - got);
+                        if (memcmp(buf, b + (i << 12) + q, 512u) != 0)
+                            o = (i << 12) + q + 1u;
+                    }
+                }
+            }
+            x86_ft_bad_addr = (uint32_t)b + (o ? o - 1u : 0u);
+            x86_ft_bad++;
+            /* Nothing was marked yet, and a blob this one would have replaced
+               is still in its own flash, live and unchanged: as before. */
+            if (id < 0xFFFEu) ft_next_id = (uint16_t)(id + 1u);
+            ft_dir_save();
+            x86_ft_result = 6;
+            x86_ft_capture_ms = abi->HAL_GetTick() - t0;
+            return;
+        }
+        /* The flash reads back as the file read one line ago. */
         for (pg = 0; pg < FT_PAGES; pg++)
             if (FT_WANT(pg)) {
                 ft_valid[pg >> 3] |= (uint8_t)(1u << (pg & 7u));
