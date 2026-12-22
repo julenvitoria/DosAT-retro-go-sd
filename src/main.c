@@ -2638,6 +2638,13 @@ volatile uint32_t x86_ft_capture_ms;         /* how long the last capture took  
 volatile uint32_t x86_ft_captures;
 volatile uint32_t x86_ft_card_ms;            /* XMS card time over the last FT_CARD_WIN s */
 volatile uint32_t x86_ft_refused;            /* looks with enough pages and too little card */
+#if X86_ZONES
+/* Why a capture did or did not happen (instrument builds only): the last look
+   past the gap, and the XMS pages the card served most recently. */
+volatile uint32_t x86_ft_look_n, x86_ft_look_heat, x86_ft_look_gap, x86_ft_looks;
+volatile uint32_t x86_ft_look_caps, x86_ft_look_card;
+volatile uint32_t x86_ft_rd_pg[16], x86_ft_rd_i;
+#endif
 
 static inline const uint8_t *ft_page(unsigned g, uint32_t pg)
 {
@@ -2985,6 +2992,10 @@ static void ft_poll(uint32_t dt)
     if (ft_gap_ms < FT_GAP_MS)
         return;
     n = ft_new_pages(&heat);
+#if X86_ZONES
+    x86_ft_look_n = n; x86_ft_look_heat = heat; x86_ft_look_gap = ft_gap_ms;
+    x86_ft_look_caps = ft_caps_n; x86_ft_look_card = x86_ft_card_ms; x86_ft_looks++;
+#endif
     if (x86_ft_card_ms < FT_CARD_MIN_MS) {
         if (n >= FT_NEW_MIN) x86_ft_refused++;
         return;
@@ -3028,6 +3039,9 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
         }
         for (uint32_t i = 0; i < np && pg + i < FT_PAGES; i++)
             if (!ft_is_valid(pg + i) && ft_hot[pg + i] != 255u) ft_hot[pg + i]++;
+#if X86_ZONES
+        x86_ft_rd_pg[x86_ft_rd_i++ & 15u] = off >> 12;
+#endif
     }
 #endif
     const gw_firmware_abi_t *abi = gw_firmware_abi();
