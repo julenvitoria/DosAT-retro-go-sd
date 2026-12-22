@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Turn guest .dsk images into the FOLDER layout (X86_FOLDER=1 core,
+Turn guest .dsk images into the FOLDER layout (the core's,
 x86_hostfs.c): the image's files go to <out>/dos/<NAME>/ and a launcher
 <out>/roms/dos/<NAME>.dos is written beside them, so <out> mirrors the card's
 root and can be copied onto it as it is.

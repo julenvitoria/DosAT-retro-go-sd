@@ -135,7 +135,8 @@ LDFLAGS = -mcpu=cortex-m7 -mthumb -T STM32H7B0VBTx_SDCARD.ld -Wl,--gc-sections -
 
 PROGS = test_core.elf
 
-TEST_OBJS = x86_cpu.o x86_nor.o x86_profile.o x86_probe.o x86_io.o x86_opl.o emu8950.o x86_mem.o x86_arena.o x86_pager.o x86_pgfile.o x86_seam.o x86_pmode.o x86_x87.o x86_video.o x86_video_planar.o x86_osk.o x86_mouse.o x86_hle.o x86_bios.o x86_dos.o x86_ems.o x86_xms.o x86_cd.o cga_blit.o cpu_exec.o tests/main.o hw_accel.o x86_disk.o lib/FatFs/ff.o lib/FatFs/ffunicode.o
+TEST_OBJS = x86_cpu.o x86_nor.o x86_profile.o x86_probe.o x86_io.o x86_opl.o emu8950.o x86_mem.o x86_arena.o x86_pager.o x86_pgfile.o x86_seam.o x86_pmode.o x86_x87.o x86_video.o x86_video_planar.o x86_osk.o x86_mouse.o x86_hle.o x86_bios.o x86_dos.o x86_ems.o x86_xms.o x86_cd.o cga_blit.o cpu_exec.o tests/main.o hw_accel.o x86_disk.o lib/FatFs/ff.o lib/FatFs/ffunicode.o \
+            x86_hostfs.o tests/hostio_card.o
 
 # Loadable modules (x86_mod.h): the harness links every module source in and
 # a table whose x86_mod_static_entry() points at them, so the module calls are
@@ -153,6 +154,18 @@ build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 		--out $@ --mods $(MOD_SOURCES)
 build/gen_test/x86_mod_table.o: build/gen_test/x86_mod_table.c
 	$(CC) $(CFLAGS) -I. -c $< -o $@
+
+# THE GUEST'S DOS RUNS ON FOLDERS, AS ON THE CONSOLE. The code under test is
+# built as the core is (the DOS layer's f_* renamed dsk_f_* and answered by
+# x86_hostfs.c); lib/FatFs keeps the plain f_* names and plays the
+# SD card, mounted on the image a test writes into dosfile_img
+# (tests/hostio_card.c). tests/main.c is on the card's side of that line: it
+# reads and writes the card the way the PC would.
+FF_RENAME := $(shell sed -n '/^CORE_C_DEFS += -Df_mount=/,/^$$/p' Makefile.core | grep -o -- '-Df_[a-z]*=dsk_f_[a-z]*')
+CARD_SIDE := tests/main.o tests/hostio_card.o x86_disk.o lib/FatFs/ff.o lib/FatFs/ffunicode.o
+$(filter-out $(CARD_SIDE),$(TEST_OBJS)): CFLAGS += $(FF_RENAME)
+# The card is not under test: built for size, like the harness (below).
+tests/hostio_card.o x86_disk.o lib/FatFs/ff.o lib/FatFs/ffunicode.o: CFLAGS += -Os
 
 all: $(PROGS)
 

@@ -266,11 +266,7 @@ static int cd_drive_is(uint8_t dl)
    '/' separated, upper case, no leading separator, "." and ".." resolved.
    0 when the path is not on the CD (another letter, or none while the current
    drive is the hard disk); -1 when it is on the CD but climbs out of it. */
-#if X86_FOLDER
 #define CD_PATH_INLINE
-#else
-#define CD_PATH_INLINE __attribute__((always_inline)) inline
-#endif
 static CD_PATH_INLINE int cd_path_str(const char *raw, char *out, unsigned max);
 static int cd_path(uint32_t lin, char *out, unsigned max)
 {
@@ -331,7 +327,6 @@ static CD_PATH_INLINE int cd_path_str(const char *raw, char *out, unsigned max)
     return 1;
 }
 
-#if X86_FOLDER
 /*
  * RUNNING A PROGRAM OFF THE CD (folder core). INT 21h's own file calls on D:
  * are answered below, but the program loader and EXEC read through FatFs --
@@ -386,7 +381,6 @@ void x86_cd_chdir(const char *p)
     if (cd_path_str(tmp, cd_cwd, sizeof(cd_cwd)) != 1)
         cd_cwd[0] = 0;
 }
-#endif
 
 /* ---- INT 21h ----------------------------------------------------------- */
 
@@ -448,12 +442,7 @@ int x86_cd_int21(uint8_t func)
     switch (func) {
     case 0x0E:                                      /* select drive */
         cd_cur = (dl == x86_cd_letter);
-#if X86_FOLDER
         return 0;                   /* x86_dos.c tracks A: and C: and answers */
-#else
-        x86_set_al((uint8_t)(x86_cd_letter >= 4u ? x86_cd_letter + 1u : 5u));
-        break;
-#endif
     case 0x19:                                      /* current drive */
         if (!cd_cur)
             return 0;

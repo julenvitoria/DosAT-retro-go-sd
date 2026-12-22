@@ -177,36 +177,12 @@ static int dos_open_new(const char *path, BYTE mode, uint16_t exist_err)
    entry is (dir_sect, and dir_ptr's offset in the window), not the entry: the
    window has moved on since the open, so the sector is read again unless it
    is still the one in the window. */
-#if X86_FOLDER
 /* The folder mount has no directory sectors: x86_hostfs.c finds the entry. */
 int x86_hostfs_stamp(FIL *f, uint16_t *t, uint16_t *d);
 static int dos_file_stamp(FIL *f, uint16_t *t, uint16_t *d)
 {
     return x86_hostfs_stamp(f, t, d);
 }
-#else
-static int dos_file_stamp(FIL *f, uint16_t *t, uint16_t *d)
-{
-    FATFS *fs = f->obj.fs;
-    uint8_t sec[FF_MAX_SS];
-    const uint8_t *e;
-    if (!fs || !f->dir_ptr)
-        return 0;
-    uint32_t off = (uint32_t)(f->dir_ptr - fs->win);
-    if (off > FF_MAX_SS - 32u)
-        return 0;
-    if (fs->winsect == f->dir_sect) {
-        e = fs->win + off;
-    } else {
-        if (disk_read(fs->pdrv, sec, f->dir_sect, 1) != RES_OK)
-            return 0;
-        e = sec + off;
-    }
-    *t = (uint16_t)(e[22] | (e[23] << 8));
-    *d = (uint16_t)(e[24] | (e[25] << 8));
-    return 1;
-}
-#endif
 
 
 static int dos21_ioctl(unsigned al)

@@ -169,10 +169,8 @@ static const x86_cfg_key_t x86_cfg_keys[] = {
     /* The CD drive: `[cd] image = GAME.CUE` (x86_cd.h). */
     { "image",        "cd",   X86_STR_CD,          X86_CFG_T_STR  },
     { "cycles_for",   "cpu",  X86_STR_CYCLES_FOR,  X86_CFG_T_STR  },
-#if X86_FOLDER
     /* Drive A: as a folder inside C: (folder core): `mount a DISCOS\DISCO1`. */
     { "floppy",       NULL,   X86_STR_FLOPPY,      X86_CFG_T_STR  },
-#endif
     { "use_cmdtail",  NULL,   X86_SET_USE_CMDTAIL, X86_CFG_T_BOOL },
     /* No x87 (X86_SET_FPU): its code becomes guest memory. */
     { "fpu",          "cpu",  X86_SET_FPU,         X86_CFG_T_BOOL },
@@ -453,7 +451,6 @@ static int cfg_autoexec_imgmount(const unsigned char *s, const unsigned char *e)
         }
     if (!cd || f == fe)
         return 0;
-#if X86_FOLDER
     /* The folder core keeps the path INSIDE C: (`C:\CD\GAME.ISO` ->
        `CD/GAME.ISO`): the image lives in the title's folder, and main.c's
        cd_mount_image() falls back to the bare name, then to /roms/dos. */
@@ -471,15 +468,8 @@ static int cfg_autoexec_imgmount(const unsigned char *s, const unsigned char *e)
             return 0;
         return x86_settings_str_set(X86_STR_CD, tmp, n) ? 1 : -1;
     }
-#else
-    for (b = p = f; p < fe; p++)
-        if (*p == '\\' || *p == '/' || *p == ':')
-            b = p + 1;
-    return x86_settings_str_set(X86_STR_CD, (const char *)b, (unsigned long)(fe - b)) ? 1 : -1;
-#endif
 }
 
-#if X86_FOLDER
 /*
  * THE FOLDER CORE'S DRIVES, in DOSBox's own words:
  *   `mount a DISCOS\DISCO1`  drive A: is that folder inside C: (`floppy`);
@@ -516,7 +506,6 @@ static int cfg_autoexec_drive(const unsigned char *s, const unsigned char *e)
     }
     return 0;
 }
-#endif
 
 /* Split [s, e) into a first word and a tail, and store them as entry and args.
    Returns 1 if it took. */
@@ -656,12 +645,10 @@ x86_cfg_status_t x86_cfg_parse(const unsigned char *buf, unsigned long len,
                     continue;
                 }
             }
-#if X86_FOLDER
             if (cfg_autoexec_drive(buf + ls, buf + le)) {
                 r.applied++;
                 continue;
             }
-#endif
             if (cfg_autoexec_inert(buf + ls, buf + le))
                 continue;
             {
@@ -674,7 +661,6 @@ x86_cfg_status_t x86_cfg_parse(const unsigned char *buf, unsigned long len,
                     while (p < buf + le && cfg_is_space(*p))
                         p++;
                     int ok;
-#if X86_FOLDER
                     /* `d:` then `cd SETUP`: the directory is on that drive. */
                     const char *cw = x86_settings_str(X86_STR_CWD);
                     if (x86_settings_str_is_set(X86_STR_CWD) && cw[0] && cw[1] == ':'
@@ -685,7 +671,6 @@ x86_cfg_status_t x86_cfg_parse(const unsigned char *buf, unsigned long len,
                         ok = n > 0 && n < (int)sizeof t
                              && x86_settings_str_set(X86_STR_CWD, t, (unsigned long)n);
                     } else
-#endif
                     ok = x86_settings_str_set(X86_STR_CWD, (const char *)p,
                                               (unsigned long)(buf + le - p));
                     if (!ok) {

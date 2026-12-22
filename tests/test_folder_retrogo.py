@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Tier-2 check of the FOLDER core (X86_FOLDER=1, x86_hostfs.c), the dosat.bin a
+Tier-2 check of the FOLDER core (x86_hostfs.c), the dosat.bin a
 release ships since 2026-12-14: the real core under retro-go, launched from
 /roms/dos/FOLDT.dos with C: = /dos/FOLDT/ on the gwemu SD card.
 
@@ -189,7 +189,7 @@ def build_folder_core(tmp, quiet=True):
     core_dir = os.path.join(tmp, "core")
     packed = os.path.join(tmp, "dosat.bin")
     r = subprocess.run(["make", "-f", "Makefile.core", "-j8", "pack",
-                        "X86_FOLDER=1", f"BUILD_DIR={core_dir}",
+                        f"BUILD_DIR={core_dir}",
                         f"PACKED_BIN={packed}"],
                        stdout=subprocess.DEVNULL if quiet else None,
                        stderr=subprocess.PIPE, text=True)

@@ -1,5 +1,5 @@
 /*
- * The folder mount's two halves meet here (X86_FOLDER=1): x86_hostio.c sees
+ * The folder mount's two halves meet here: x86_hostio.c sees
  * the firmware's ff.h, x86_hostfs.c the core's, so nothing in this header
  * names a FatFs type.
  */

@@ -141,9 +141,7 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
    have no wire representation at all (x86_settings.h says why). */
 static const char *const x86_setting_str_name_tbl[X86_STR_COUNT] = {
     "entry", "args", "cwd", "pre", "cd_image", "cycles_for",
-#if X86_FOLDER
     "floppy",
-#endif
 };
 
 /*

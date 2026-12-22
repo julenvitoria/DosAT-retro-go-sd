@@ -595,11 +595,13 @@ static void test_autoexec(void)
     ck_str(x86_settings_str(X86_STR_ARGS), "-w #3", "'#' in a command line is data");
 
     /* The CD image: `[cd] image`, or DOSBox's own `imgmount ... -t iso`,
-       whose HOST path is cut to the file name (the image sits beside the .dsk). */
+       whose C: path is kept as a path inside the title's folder ("C:\\" and
+       the drive letter go, '\\' becomes '/'): main.c looks for it there, then
+       for the bare name. */
     cfg("[cd]\nimage = GAME.CUE\n", &r);
     ck_str(x86_settings_str(X86_STR_CD), "GAME.CUE", "[cd] image");
     cfg("[autoexec]\nimgmount d \"C:\\juegos\\x\\Mi Juego.iso\" -t iso\nc:\nGAME.EXE\n", &r);
-    ck_str(x86_settings_str(X86_STR_CD), "Mi Juego.iso", "imgmount -t iso, quoted host path");
+    ck_str(x86_settings_str(X86_STR_CD), "juegos/x/Mi Juego.iso", "imgmount -t iso, quoted host path");
     ck_str(x86_settings_str(X86_STR_ENTRY), "GAME.EXE", "and the entry is still the game");
     ck_eq((int)r.commands, 1, "imgmount is not a command");
     cfg("[autoexec]\nIMGMOUNT D game.cue -t cdrom -fs iso\nGAME\n", &r);

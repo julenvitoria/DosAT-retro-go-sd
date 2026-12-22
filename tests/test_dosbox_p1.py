@@ -198,7 +198,9 @@ def main(args):
                  ("1B cx", 40), ("1B dx", 60), ("23 bx", 6),
                  ("1584 ax", 0x00F0), ("1584 dx", 0x0201), ("158A ax", 64),
                  ("158A dx", 0), ("154F ax", 0x4F1E), ("1D ax", 0x1D00),
-                 ("69 serial", 0x1234), ("69 label", 0x4F4E), ("69 fat", 0x3231),
+                 # "FAT32": C: is a folder, and x86_hostfs.c shows it as a
+                 # FAT32 volume of 32 KB clusters, as on the console.
+                 ("69 serial", 0x1234), ("69 label", 0x4F4E), ("69 fat", 0x3233),
                  ("440D type", 0x0105), ("440D bps", 512), ("4411n ax", 1),
                  ("440DA ax", 5), ("4402 ax", 1)):
         if w[k] != v:

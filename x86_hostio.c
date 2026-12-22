@@ -1,5 +1,5 @@
 /*
- * THE FIRMWARE SIDE OF THE FOLDER MOUNT (X86_FOLDER=1, see x86_hostfs.c).
+ * THE FIRMWARE SIDE OF THE FOLDER MOUNT (see x86_hostfs.c).
  *
  * Everything here talks to the firmware's own FatFs and stdio through the
  * ABI, and sees the FIRMWARE's ff.h (the SDK include path comes first), so

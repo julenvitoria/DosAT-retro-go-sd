@@ -3349,6 +3349,32 @@ static const uint8_t dosfile_guest_code[] = {
 
 static FATFS dosfile_fs;
 
+/* THE GUEST RUNS FROM A FOLDER, as on the console. The image a test wrote
+   into dosfile_img is the SD CARD (tests/hostio_card.c, lib/FatFs mounted on
+   it), and its root is the title's folder: the guest's C:, served by the
+   core's own x86_hostfs.c through dsk_f_mount (Makefile: the code under test
+   has its f_* renamed dsk_f_*, as in the core). */
+extern FRESULT dsk_f_mount(FATFS *fs, const TCHAR *path, BYTE opt);
+extern void x86_hostfs_set_root(const char *r);
+extern void x86_hostfs_set_a(const char *d);
+extern uint8_t x86_dos_cur_drive;
+extern void *(*x86_io_alloc)(uint32_t bytes);
+extern void *hostio_card_alloc(uint32_t bytes);
+static FATFS dos_vol;
+
+static FRESULT card_mount(void)
+{
+    FRESULT r = f_mount(&dosfile_fs, "", 1);
+    if (r != FR_OK)
+        return r;
+    if (!x86_io_alloc)
+        x86_io_alloc = hostio_card_alloc;
+    x86_hostfs_set_root("");
+    x86_hostfs_set_a("");
+    x86_dos_cur_drive = 2;
+    return dsk_f_mount(&dos_vol, "", 1);
+}
+
 /* --------------------------------------------------------------------------
  * AH=52h (list of lists) and AH=29h (parse filename into FCB), from GUEST code.
  *
@@ -7989,7 +8015,7 @@ static void dosfile_test_run(void)
 
     /* The image the host wrote into dosfile_img IS the guest's floppy. */
     x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
-    dosfile_r[36] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+    dosfile_r[36] = (uint32_t)card_mount();
 
     memcpy(&test_ram[DOSF_STR + 0x00], "TEST.INI", 9);
     memcpy(&test_ram[DOSF_STR + 0x10], "NOPE.INI", 9);
@@ -8114,7 +8140,7 @@ static void dosfcb_test_run(void)
 
     x86_disk_set_reader(dosfcb_rd, dosfile_img, DOSFILE_IMG_BYTES);
     x86_disk_set_writer(dosfcb_wr);
-    dosfile_r[36] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+    dosfile_r[36] = (uint32_t)card_mount();
 
     dosfcb_plant(DOSB_FCB1, "TEST    INI");
     dosfcb_plant(DOSB_FCB2, "TEST    INI");
@@ -8187,7 +8213,7 @@ static void cdtest_run(void)
     } else {
         x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
     }
-    cdtest_r[0] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+    cdtest_r[0] = (uint32_t)card_mount();
     cdtest_r[1] = (uint32_t)x86_cd_mount(cdtest_read, 3);
     kbd_test_reset_cpu(CDT_CODE);
     cdtest_r[2] = kbd_test_run_to_halt();
@@ -8341,7 +8367,7 @@ static void dosexec_test_run(void)
     x86_hle_install(hle_vectors, sizeof(hle_vectors));
 
     x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
-    dosexec_r[0] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+    dosexec_r[0] = (uint32_t)card_mount();
 
     kbd_test_reset_cpu(0);
     x86_dos_arena_init();
@@ -8384,7 +8410,7 @@ static void dosexec2_test_run(void)
     x86_hle_install(hle_vectors, sizeof(hle_vectors));
 
     x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
-    dosexec2_r[0] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+    dosexec2_r[0] = (uint32_t)card_mount();
 
     kbd_test_reset_cpu(0);
     x86_dos_arena_init();
@@ -8432,7 +8458,7 @@ static void dosovl_test_run(void)
     x86_hle_install(hle_vectors, sizeof(hle_vectors));
 
     x86_disk_set_memory(dosfile_img, DOSFILE_IMG_BYTES);
-    dosovl_r[0] = (uint32_t)f_mount(&dosfile_fs, "", 1);
+    dosovl_r[0] = (uint32_t)card_mount();
 
     kbd_test_reset_cpu(0);
     x86_dos_arena_init();

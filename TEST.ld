@@ -57,6 +57,13 @@ SECTIONS {
     _ebss = .;
   } > RAM_EMU
 
+  /* A module's scratch buffer (x86_cd.c cd_buf): filled before it is read,
+     so it needs no load image -- as an orphan it cost the bank 2 KB of zeros. */
+  .mods_buf (NOLOAD) : {
+    . = ALIGN(4);
+    *(.mods_*.buf)
+  } > RAM_EMU
+
   /* Hot execution loop runs from 0-wait-state ITCM. Stored in flash, copied
      in by Reset_Handler before anything branches into it. Mirrors
      STM32H7B0VBTx_SDCARD.ld, which has always placed this correctly. */

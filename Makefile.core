@@ -49,17 +49,11 @@ x86_probe.c \
 x86_zones.c \
 x86_vprof.c
 
-# THE FOLDER MOUNT (x86_hostfs.c): C: is /dos/<TITLE>/ on the card, launched
-# from /roms/dos/<TITLE>.dos, instead of a .dsk. The core's own FatFs goes;
-# x86_hostfs.c answers its dsk_f_* calls from the firmware's files.
-#
-# The core is the FOLDER core: C: is /dos/<TITLE>/ on the card and the title is
-# launched from /roms/dos/<TITLE>.dos (x86_hostfs.c, x86_hostio.c). The .dsk
-# core was dropped on 2026-12-22 (owner: folders replace it); the last one to
-# ship is v0.2.2, kept on the branch nucleo-dsk. X86_FOLDER=1 still reaches the
-# sources it shares with the tier-1 harness, which has no card and keeps its
-# guests in an in-memory FAT image (Makefile, TEST_OBJS).
-X86_FOLDER := 1
+# THE FOLDER MOUNT: C: is /dos/<TITLE>/ on the card and the title is launched
+# from /roms/dos/<TITLE>.dos. x86_hostfs.c answers the DOS layer's dsk_f_* calls
+# (renamed below) from the firmware's files through x86_hostio.c, so the core
+# carries no FatFs of its own. The .dsk core was dropped on 2026-12-22 (owner:
+# folders replace it); the last one to ship is release v0.2.2.
 CORE_C_SOURCES := $(filter-out lib/FatFs/ff.c lib/FatFs/ffunicode.c,$(CORE_C_SOURCES)) \
                   x86_hostfs.c x86_hostio.c
 CORE_EXTENSIONS := dos
@@ -355,12 +349,12 @@ $(if $(X86_PG_DONATE_RESERVE),-DX86_PG_DONATE_RESERVE=$(X86_PG_DONATE_RESERVE)u)
 
 # Backward seeks on a contiguous read-only guest file land in O(1) instead of
 # re-walking its FAT chain (lib/FatFs/ff.c f_lseek; talkie speech streaming).
-CORE_C_DEFS += -DX86_FF_CONTIG=1 -DX86_FOLDER=$(X86_FOLDER) -DX86_MOD_DIR=\"/cores/$(CORE_FILE)\" -DX86_DATA_DIR=\"/data/dos/dosat\"
+CORE_C_DEFS += -DX86_FF_CONTIG=1 -DX86_MOD_DIR=\"/cores/$(CORE_FILE)\" -DX86_DATA_DIR=\"/data/dos/dosat\"
 
-# Our FatFs interprets the guest .dsk; the firmware's FatFs (reached through
-# the SDK bridge, which maps f_* to core_f_*) reads the SD card underneath it.
-# Two instances in one binary, so ours gets its own namespace -- without this
-# they collide on every public entry point.
+# The DOS layer is written against the FatFs API, answered by x86_hostfs.c;
+# the firmware's FatFs (reached through the SDK bridge, which maps f_* to
+# core_f_*) reads the SD card underneath it. The two would collide on every
+# public entry point, so the DOS layer's calls get their own namespace.
 CORE_C_DEFS += -Df_mount=dsk_f_mount -Df_open=dsk_f_open -Df_close=dsk_f_close \
                -Df_read=dsk_f_read -Df_write=dsk_f_write -Df_lseek=dsk_f_lseek \
                -Df_opendir=dsk_f_opendir -Df_closedir=dsk_f_closedir \

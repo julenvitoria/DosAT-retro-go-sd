@@ -1,13 +1,11 @@
 /*
- * THE FOLDER MOUNT (X86_FOLDER=1): the guest's C: is a folder on the SD card
- * (/dos/<TITLE>/), not a .dsk image.
+ * THE FOLDER MOUNT: the guest's C: is a folder on the SD card (/dos/<TITLE>/).
  *
- * The DOS layer (x86_dos.c, the modules) is written against FatFs, and in the
- * .dsk build it gets the core's own FatFs, renamed dsk_f_* (Makefile.core),
- * interpreting the image. This file replaces that FatFs: the same dsk_f_*
- * entry points and the same FIL/DIR/FILINFO/FATFS types (the core's ff.h),
- * implemented on the FIRMWARE's files (x86_hostio.c). Nothing above it
- * changes, and the core loses lib/FatFs/ff.c.
+ * The DOS layer (x86_dos.c, the modules) is written against the FatFs API,
+ * renamed dsk_f_* (Makefile.core) so it cannot meet the firmware's own. This
+ * file answers it: the dsk_f_* entry points and the FIL/DIR/FILINFO/FATFS
+ * types of the core's ff.h, implemented on the FIRMWARE's files
+ * (x86_hostio.c; in the tier-1 harness, tests/hostio_card.c).
  *
  * ---- HANDLES: THE FIRMWARE HAS SIX ------------------------------------------
  * The firmware's stdio holds MAX_OPEN_FILES (6) FILEs for the whole system,

@@ -1637,7 +1637,7 @@ it is a build flag and never a default. It is what proved the cost is
 #### `X86_SDW_STRESS=N` — does a 4 KB card write arrive whole?
 
 ```bash
-make -f Makefile.core clean && make -f Makefile.core pack X86_FOLDER=1 X86_SDW_STRESS=250
+make -f Makefile.core clean && make -f Makefile.core pack X86_SDW_STRESS=250
 python3 scripts/deploy_device.py --no-firmware --preselect MONKEY.dos
 ```
 
@@ -3152,9 +3152,13 @@ a stale core. There is one core, the folder core (the `.dsk` core was dropped
 on 2026-12-22). The tier-2 test GUESTS are still built as floppy images
 (ALLEYCAT.dsk, KBDT.dsk...): `scripts/sdcard.py` unpacks each into
 `/dos/<NAME>/` + `/roms/dos/<NAME>.dos` with `scripts/dsk2dir.py` as it lays
-the card. The tier-1 harness (`make`, `test_core.elf`) has no card and keeps
-its guests in an in-memory FAT image (`x86_disk.c`, `lib/FatFs`): that is the
-only `X86_FOLDER=0` code left, and it is test-only.
+the card. The tier-1 harness (`make`, `test_core.elf`) runs the same folder
+code: it has no card, so the FAT image a test writes into `dosfile_img` PLAYS
+the card (`lib/FatFs` on it, `tests/hostio_card.c` answering `x86_hostio.h`),
+and its root is the title's folder, served to the guest by the core's own
+`x86_hostfs.c`. The code under test is built as in the core (the DOS layer's
+`f_*` renamed `dsk_f_*`, Makefile `FF_RENAME`); `tests/main.c` and the card
+are not. A guest sees C: as a FAT32 volume there, as on the console.
 
 **`gwemu_release` does NOT rebuild the emulator bank images.** Its prep block is
 guarded by `if [ ! -f build/sdcard.img ]` and prints "QEMU images already exist
