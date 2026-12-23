@@ -401,6 +401,9 @@ void x86_nor_slow_r(uint32_t bad)
 /* 1: code on a flash-tier page is brought into a frame at its first fetch.
    0: it runs in place and counts hits like a data read. From the probe. */
 volatile uint32_t x86_pg_code_promote = 1;
+#if X86_PG_PROF         /* who brings direct pages into frames: fetch, store (host = the rest) */
+volatile uint32_t x86_pgd_xhit, x86_pgd_x, x86_pgd_w;
+#endif
 
 void x86_nor_slow_x(uint32_t bad)
 {
@@ -408,6 +411,10 @@ void x86_nor_slow_x(uint32_t bad)
     if (!X86_FOLD_IS_VGA(bad) && !is_fold_miss(bad, &lin)
         && !X86_FOLD_IS_ROM(bad) && !x86_nor_attached) {
         cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, (int)x86_pg_code_promote);
+#if X86_PG_PROF
+        x86_pgd_xhit++;
+        if (cpu_state_ptr->nor_ptr != bad) x86_pgd_x++;
+#endif
         if (!cpu_state_ptr->nor_ptr)
             x86_nor_unmapped++;
         return;
@@ -521,6 +528,9 @@ void x86_nor_slow_w(uint32_t bad)
 
     if (!x86_nor_attached) {            /* a store to one: into a frame first */
         cpu_state_ptr->nor_ptr = x86_pager_direct_hit(bad, 1);
+#if X86_PG_PROF
+        x86_pgd_w++;
+#endif
         if (!cpu_state_ptr->nor_ptr)
             x86_nor_unmapped++;
         return;

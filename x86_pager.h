@@ -167,6 +167,7 @@ int x86_pager_is_direct(uint32_t page);
 void x86_pager_direct_drop(uint32_t page);
 void x86_pager_direct_drop_all(void);
 uint32_t x86_pager_direct_hit(uint32_t bad, int write);
+extern volatile uint32_t x86_pg_code_promote;   /* x86_nor.c: accesses before a flash code page gets a frame */
 extern volatile uint32_t x86_pg_direct_on, x86_pg_direct_promote, x86_pg_direct_maps,
                          x86_pg_direct_reads, x86_pg_direct_promoted, x86_pg_direct_bumped;
 /* Tell the pager which guest pages it owns. Pages outside this window are left

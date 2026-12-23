@@ -7614,7 +7614,7 @@ static void seam_test_run(void)
  * negative control is the same read fault with the switch off: a frame.
  */
 volatile uint32_t run_direct_flag = 0;
-volatile uint32_t direct_r[24] __attribute__((section(".test_bss")));
+volatile uint32_t direct_r[34] __attribute__((section(".test_bss")));
 #define DIRECT_F0_OFF (672u * 1024u)
 #define DIRECT_F1_OFF (688u * 1024u)
 static const uint8_t *direct_flash;
@@ -7655,7 +7655,7 @@ static void direct_test_run(void)
     const uint8_t *f = (const uint8_t *)0x90000000u;
     uint32_t on0 = x86_pg_direct_on, h;
 
-    for (uint32_t i = 0; i < 24; i++)
+    for (uint32_t i = 0; i < 34; i++)
         direct_r[i] = 0;
 
     /* The "flash" is the extflash window, written with a pattern: gwemu lets
@@ -7665,6 +7665,12 @@ static void direct_test_run(void)
     f += 0x200000u;
     for (uint32_t i = 0; i < 2u * 4096u; i++)
         ((uint8_t *)(uintptr_t)f)[i] = (uint8_t)(((i * 31u + (i >> 8) * 5u + 7u) & 0xFFu) | 1u);
+    /* Page B, C100:0100 -- a far routine: inc bx / mov dx,cs:[0005h] /
+       jmp short over a HLT / retf. It counts its calls and reads its own page. */
+    static const uint8_t callee[] = {
+        0x43, 0x2E, 0x8B, 0x16, 0x05, 0x00, 0xEB, 0x01, 0xF4, 0xCB,
+    };
+    memcpy((void *)(uintptr_t)(f + 0x1100u), callee, sizeof(callee));
     direct_flash = f;
     direct_r[0] = (uint32_t)(uintptr_t)f;
 
@@ -7761,6 +7767,36 @@ static void direct_test_run(void)
                    && guest_page_table[SEAM_FIRST + 1u] == FOLD_INVALID;
     direct_r[20] = (seam_peek(hi + 7u) == f[0x1007]);       /* host access: a frame */
     direct_r[21] = !x86_pager_is_direct(SEAM_FIRST + 1u);
+
+    /* CODE IN PLACE (x86_pg_code_promote). `mov cx,N / call C100:0100 / loop /
+       hlt`: every call folds the code page again, so N calls are N accesses.
+       Below the count the page stays in the flash and runs right from there;
+       past it, it is in a frame and the same routine still runs right; and at
+       1, the control, the first fetch brings it in. */
+    {
+        static const uint8_t p3[] = {
+            0xB9, 0x00, 0x00, 0x9A, 0x00, 0x01, 0x00, 0xC1, 0xE2, 0xF9, 0xF4,
+        };
+        static const struct { uint8_t promote, calls; } arm[3] = {
+            { 64, 40 }, { 64, 200 }, { 1, 3 },
+        };
+        const uint32_t cp0 = x86_pg_code_promote;
+        for (uint32_t i = 0; i < 3; i++) {
+            uint8_t prog[sizeof(p3)];
+            memcpy(prog, p3, sizeof(p3));
+            prog[1] = arm[i].calls;
+            direct_evict_ab();
+            x86_pg_code_promote = arm[i].promote;
+            direct_run(prog, sizeof(prog));
+            x86_livemap_clear();
+            direct_r[22 + 4 * i] = cpu_state_dtcm.exit_reason;              /* 6 */
+            direct_r[23 + 4 * i] = cpu_state_dtcm.regs[3] & 0xFFFFu;        /* calls */
+            direct_r[24 + 4 * i] = ((cpu_state_dtcm.regs[2] & 0xFFFFu)
+                                    == (f[0x1005] | (f[0x1006] << 8)));
+            direct_r[25 + 4 * i] = x86_pager_is_direct(SEAM_FIRST + 1u) != 0; /* 1 0 0 */
+        }
+        x86_pg_code_promote = cp0;
+    }
 
     x86_pg_direct_on = on0;
     x86_pager_set_direct(NULL);

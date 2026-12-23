@@ -1646,7 +1646,10 @@ uint32_t x86_pager_direct_hit(uint32_t bad, int write)
     if (page >= X86_PG_PAGES || !pg_flags || !(pg_flags[page] & PG_DIRECT)
         || ((guest_page_table_ptr[page] + (page << X86_PG_SHIFT)) ^ bad) >> X86_PG_SHIFT)
         return 0;
-    if (!write && pg_hot[page] < x86_pg_direct_promote && pg_hot[page] != 0xFFu) {
+    /* write: 0 a read, 1 bring it in now, n > 1 bring it in after n accesses
+       (a code page: x86_pg_code_promote). */
+    if (write != 1 && pg_hot[page] < (write ? (uint32_t)write : x86_pg_direct_promote)
+        && pg_hot[page] != 0xFFu) {
         pg_hot[page]++;
         x86_pg_direct_reads++;
         return bad;

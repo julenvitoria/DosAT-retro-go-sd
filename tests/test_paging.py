@@ -439,7 +439,7 @@ def main(args):
         ]
 
         # DIRECT PAGES: flash-tier pages read in place (x86_pager.c).
-        d = run_arm(b, syms, "run_direct_flag", "direct_r", 24)
+        d = run_arm(b, syms, "run_direct_flag", "direct_r", 34)
         if d is None:
             print("FAIL: target never ran the direct-page test")
             return False
@@ -466,6 +466,18 @@ def main(args):
             ("drop_all unmaps it",                            d[19], 1),
             ("  ... and a host access reads it from the file", d[20], 1),
             ("  ... into a frame",                            d[21], 1),
+            ("code in place: 40 calls run to HLT",            d[22], HALT),
+            ("  ... every one of them ran",                   d[23], 40),
+            ("  ... and read its own page",                   d[24], 1),
+            ("  ... still in the flash",                      d[25], 1),
+            ("200 calls, past the count, run to HLT",         d[26], HALT),
+            ("  ... every one of them ran",                   d[27], 200),
+            ("  ... and read its own page",                   d[28], 1),
+            ("  ... from a frame",                            d[29], 0),
+            ("promote 1 (control) runs to HLT",               d[30], HALT),
+            ("  ... every one of them ran",                   d[31], 3),
+            ("  ... and read its own page",                   d[32], 1),
+            ("  ... from a frame at the first fetch",         d[33], 0),
         ]
 
         bad = 0
