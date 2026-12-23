@@ -2463,11 +2463,16 @@ python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # open (READ.TXT, OUT.TXT, D:) and
                                          # read/written in a loop while its
                                          # own timeline holds POWER 0.6 s at
-                                         # 20 s and 27 s (sleep, wake) and B
-                                         # at 31 s; the loop count must move
-                                         # on after the wake, x86_sleep_wakes
-                                         # = 1. The core of 3bd80d6 parks at
-                                         # BAD4/BAD5 after waking (FAIL).
+                                         # 20 s; gwemu does not sleep, so the
+                                         # test presses B (the pause overlay)
+                                         # from the moment the loop count
+                                         # freezes until it moves on, and
+                                         # x86_sleep_flushes and _wakes must
+                                         # be 1; on a FAIL it prints PC
+                                         # samples and writes sleep-end.ppm
+                                         # (kept with --keep-temp). The core
+                                         # of 3bd80d6 parks at BAD4 after
+                                         # waking (FAIL).
                                          # Fourth, "savestate": the same guest
                                          # saves (x86_ss_request 1) with its
                                          # handles open; a second boot on that

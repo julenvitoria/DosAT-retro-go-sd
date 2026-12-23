@@ -88,9 +88,14 @@ open MUST register both callbacks of `odroid_system_emu_init()`:
 (called after `sdcard_init()` on waking, before anything else can open a
 file: `fclose()` the dead handles -- it frees the FILE and touches no slot --
 and reopen). DosAT's are `x86_sleep_flush`/`x86_sleep_wake` (src/main.c).
-gwemu sleeps and wakes on `pwr`, but a 0.1 s tap is missed while the core sits
-in HLE: hold it 0.5 s or so (under the 2 s panic reset).
-`tests/test_folder_retrogo.py --only sleep` is the proof.
+gwemu does NOT sleep: the firmware's STOP2 is one WFI, which gwemu returns
+from at the next SysTick, so the console is back as soon as the state is saved
+-- at a time that varies from run to run -- and in the pause overlay, which
+closes on a key other than POWER pressed and released. A `pwr` tap is missed
+while the core sits in HLE: hold it 0.5 s or so (under the 2 s panic reset).
+`tests/test_folder_retrogo.py --only sleep` is the proof of the file handling
+(it presses B from the moment the guest freezes until it runs again); a real
+sleep is proven on the console only.
 
 The same POWER also writes `/data/off.sav`, and the launcher's next start of
 that title RESUMES it -- in a new session. Everything a state holds that

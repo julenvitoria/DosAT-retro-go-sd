@@ -32,11 +32,16 @@ the firmware closes every file before it powers the card down, then reopens
 none (src/main.c, x86_sleep_flush/x86_sleep_wake). SLEEPT.COM
 (tests/guest/sleept.asm) holds READ.TXT, OUT.TXT and D:\README.TXT open and
 loops reading and writing them; its own timeline holds POWER 0.6 s at 20 s
-and 27 s (a tap is missed while the guest keeps the core in HLE) and B at
-31 s (the pause menu the firmware opens on waking). The loop count
-(BP) must move on after the wake with no step failed, and x86_sleep_wakes
-must be 1. The negative control that was run: the core of 3bd80d6 (no
-callbacks) parks at BAD4 or BAD5 on the first loop after waking.
+(a tap is missed while the guest keeps the core in HLE). gwemu does not
+sleep: the firmware's STOP returns at the next SysTick, so the console is
+back as soon as the state is saved, at a time no two runs share, and then
+holds the game in the pause overlay until a key other than POWER is pressed
+and released. So the test presses B from the moment the loop count (BP)
+freezes until it moves on, which it must do with no step failed;
+x86_sleep_flushes and x86_sleep_wakes must be 1. A real sleep is proven on
+the console only. The negative control that was run: the core of 3bd80d6 (no
+callbacks) parks at BAD4 on the first loop after waking (2 runs of 2 with
+this method, 2026-12-23; BAD4 or BAD5 with the old fixed timeline).
 
 A fourth, "savestate", is the launcher's resume of a POWER save in another
 session: the first boot runs SLEEPT.COM's loop with its three handles open
@@ -157,9 +162,7 @@ SLEEP_TL = """\
 4.0  press a
 5.0  press a
 20.0 hold pwr 0.6
-27.0 hold pwr 0.6
-31.0 hold b 0.3
-46.0 quit
+59.0 quit
 """
 
 
@@ -476,7 +479,7 @@ def run_scenario(args, fw, fw_root, tmp, core, elf, syms, name, lay, steps):
             dump_log(b, os.path.join(fw, "gw_retro_go.elf"), tail=30)
             return False
         if name == "sleep":
-            return sleep_wait(b, syms, t0, steps)
+            return sleep_wait(runner, b, syms, t0, steps, work)
         eax = 0
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -524,48 +527,117 @@ def run_scenario(args, fw, fw_root, tmp, core, elf, syms, name, lay, steps):
     return ok
 
 
-def sleep_wait(b, syms, t0, steps):
-    """The sleep scenario's verdict: BP (loops done) while asleep, then after
-    the wake. Times are from gwemu's start, as the timeline's are."""
+def sleep_wait(runner, b, syms, t0, steps, work):
+    """The sleep scenario's verdict: BP (loops done) before POWER, when the
+    console is back, and once the pause overlay is closed. Times are from
+    gwemu's start, as the timeline's are.
+
+    THE WAKE IS WAITED FOR, NOT TIMED. gwemu's STOP returns at the next
+    SysTick, so the console is back as soon as the firmware has saved the
+    state -- anywhere from before 27 s to after 42 s in the runs of
+    2026-12-18..22 -- and the pause overlay then holds the game until a key
+    other than POWER is pressed and released. The fixed timeline this had
+    (POWER again at 27 s, B at 31 s) met that overlay before it opened, after,
+    or slept a second time: 12 FAIL in 17 runs, none at a failed step. So B
+    is pressed from the moment the loop freezes until it moves on."""
     def regs():
         st = b.read_uint32(syms["cpu_state_ptr"])
         if not st:
             return 0, 0
         return b.read_uint32(st + 0) & 0xFFFF, b.read_uint32(st + 20) & 0xFFFF
 
+    def rd(name):
+        return b.read_uint32(syms[name]) if name in syms else -1
+
     def at(t):
         time.sleep(max(0.0, t0 + t - time.time()))
 
+    def bad(ax):
+        return (ax & 0xFFF0) == 0xBAD0
+
+    if getattr(runner, "qmp", None) is None:
+        print("FAIL: the sleep scenario presses B over QMP, which a "
+              "--stdio-gdb run does not have")
+        return False
     at(18.0)                    # running, before POWER at 20 s
     ax0, n0 = regs()
-    at(25.0)                    # asleep: the loop count is frozen
-    ax1, n1 = regs()
-    at(42.0)                    # woken at 27 s, menu closed at 31 s
-    ax2, n2 = regs()
-    wakes = b.read_uint32(syms["x86_sleep_wakes"]) if "x86_sleep_wakes" in syms else -1
-    flushes = (b.read_uint32(syms["x86_sleep_flushes"])
-               if "x86_sleep_flushes" in syms else -1)
-    dropped = (b.read_uint32(syms["x86_sleep_dropped"])
-               if "x86_sleep_dropped" in syms else -1)
-    print(f"loops: {n0} at 18 s (AX 0x{ax0:04x}), {n1} asleep at 25 s, "
-          f"{n2} at 42 s (AX 0x{ax2:04x}); x86_sleep_flushes {flushes}, "
-          f"x86_sleep_wakes {wakes}, x86_sleep_dropped {dropped}")
+    # The loop count stops at POWER and moves again only once the console is
+    # back AND the overlay closed. Asleep = no loop for 2 s after the press.
+    at(21.0)
+    last, t_last = regs()[1], time.time()
+    while time.time() < t0 + 50.0 and time.time() - t_last < 2.0:
+        n = regs()[1]
+        if n != last:
+            last, t_last = n, time.time()
+        time.sleep(0.25)
+    t_frozen = time.time() - t0
+    ax1, n1 = regs()            # the count it slept with
+    # B from then on, not from x86_sleep_wakes: a core without the callbacks
+    # has no such counter, and it is the one this must catch (BAD4/BAD5 on
+    # the first loop after the wake). A press while the firmware saves or
+    # sleeps is lost, one held across the overlay's opening is ignored by its
+    # debounce, and the next one closes it.
+    presses, t_wake = 0, None
+    ax2, n2 = ax1, n1
+    while time.time() < t0 + 55.0:
+        if t_wake is None and rd("x86_sleep_wakes") >= 1:
+            t_wake = time.time() - t0
+        ax2, n2 = regs()
+        if bad(ax2) or n2 >= n1 + 2:    # one whole loop of file work after it
+            break
+        runner.press("b", delay=1.0)    # 0.6 s held, then released
+        presses += 1
+    time.sleep(1.0)
+    ax3, n3 = regs()
+    wakes, flushes, dropped = (rd("x86_sleep_wakes"), rd("x86_sleep_flushes"),
+                               rd("x86_sleep_dropped"))
+    print(f"loops: {n0} at 18 s (AX 0x{ax0:04x}), {n1} frozen at "
+          f"{t_frozen:.1f} s, {n3} after {presses} B (AX 0x{ax3:04x}, "
+          f"{time.time() - t0:.1f} s; wake seen at "
+          f"{'%.1f s' % t_wake if t_wake is not None else 'none'}); "
+          f"x86_sleep_flushes {flushes}, x86_sleep_wakes {wakes}, "
+          f"x86_sleep_dropped {dropped}")
     ok = True
-    for ax in (ax0, ax1, ax2):
-        if (ax & 0xFFF0) == 0xBAD0:
+    for ax in (ax0, ax1, ax2, ax3):
+        if bad(ax):
             print(f"FAIL: the guest stopped at {steps.get(ax, hex(ax))}")
             ok = False
             break
     if n1 == 0:                 # the count it slept with (n0 may be 0: a slow start)
         print("FAIL: the guest was not looping before the sleep")
         ok = False
-    if wakes != 1:
-        print(f"FAIL: x86_sleep_wakes {wakes} -- the console did not sleep "
-              f"and wake once (or the core has no callback)")
+    if "x86_sleep_flushes" in syms and flushes != 1:
+        print(f"FAIL: x86_sleep_flushes {flushes} -- the files were not "
+              f"flushed once before the sleep")
         ok = False
-    if ok and n2 <= n1:
+    if "x86_sleep_wakes" in syms and wakes != 1:
+        print(f"FAIL: x86_sleep_wakes {wakes} -- the console did not sleep "
+              f"and wake once")
+        ok = False
+    if ok and n3 < n1 + 2:
         print("FAIL: the loop did not move on after the wake")
         ok = False
+    if not ok:                  # the overlay still up, or the guest stopped?
+        try:
+            r = runner.qmp.screendump(os.path.join(work, "sleep-end.ppm"))
+            if isinstance(r, dict) and "error" in r:
+                print(f"no screen: {r['error']}")
+            else:
+                print(f"screen at the end: {os.path.join(work, 'sleep-end.ppm')} "
+                      f"(kept with --keep-temp)")
+        except Exception as exc:
+            print(f"no screen: {exc}")
+        pcs = []
+        for _ in range(4):
+            try:
+                pc = b.read_register("pc")
+            except Exception:
+                break
+            pcs.append(next((f"{n}+{pc - a:#x}" for n, a in sorted(
+                syms.items(), key=lambda kv: -kv[1]) if a <= pc and pc - a < 0x1000),
+                hex(pc)))
+            time.sleep(0.5)
+        print("PC samples " + ", ".join(pcs))
     return ok
 
 
