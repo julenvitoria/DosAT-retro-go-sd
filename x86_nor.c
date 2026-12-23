@@ -399,7 +399,13 @@ void x86_nor_slow_r(uint32_t bad)
 }
 
 /* 1: code on a flash-tier page is brought into a frame at its first fetch.
-   0: it runs in place and counts hits like a data read. From the probe. */
+   0: it runs in place and counts hits like a data read. n > 1: after n folds.
+   From the probe.
+   Console, 2026-12-23, Dark Forces mission 1 turning on the spot, switched
+   live, 30 s a pass: 1 -> 3.04 M insns/s, 3.28 game frames/s (5 passes);
+   255 -> 3.17, 3.40 (3); 0 -> 3.12, 3.45 (2). Fetches bring in ~130-310 pages
+   a second at 1 and ~10-25 at 255. About +4%: real, not visible in play, so
+   the default stays until Doom, Wolf3D and Pinball Dreams 2 are compared. */
 volatile uint32_t x86_pg_code_promote = 1;
 #if X86_PG_PROF         /* who brings direct pages into frames: fetch, store (host = the rest) */
 volatile uint32_t x86_pgd_xhit, x86_pgd_x, x86_pgd_w;
