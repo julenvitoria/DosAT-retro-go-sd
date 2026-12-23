@@ -48,7 +48,7 @@ void x86_mod_reset(void)
 
 /* Code was just written through the D-cache: push it to memory, then make
    the I-side forget anything it fetched from these addresses before. */
-X86_UC_TEXT(mod_sync_caches) static void mod_sync_caches(uint8_t *p, uint32_t n)
+X86_UC_TEXT(x86_mod_sync_caches) void x86_mod_sync_caches(uint8_t *p, uint32_t n)
 {
     volatile uint32_t *const dccmvac = (volatile uint32_t *)0xE000EF68u;
     volatile uint32_t *const iciallu = (volatile uint32_t *)0xE000EF50u;
@@ -103,7 +103,7 @@ X86_UC_TEXT(mod_load) static int mod_load(unsigned m)
     if (mod_read(x86_mod_names[m], at, sizeof(h), h.image_bytes) != 0)
         return mod_refuse(m, X86_MOD_ERR_READ);
     memset(at + h.image_bytes, 0, h.bss_bytes);
-    mod_sync_caches(at, h.image_bytes + h.bss_bytes);
+    x86_mod_sync_caches(at, h.image_bytes + h.bss_bytes);
     mod_entry[m] = (x86_mod_entry_fn)(uintptr_t)h.entry;
     x86_mod_resident |= 1u << m;
     x86_mod_loads++;

@@ -347,10 +347,27 @@ static inline int is_fold_miss(uint32_t bad, uint32_t *lin)
     return 1;
 }
 
+/* A page with translated code in it (x86_jit.h) is resident with its fold entry
+   invalid on purpose. Its accesses are answered here: x86_pager_fault() would
+   count, age and charge time to every one of them. */
+static inline int watched_hit(uint32_t bad, uint32_t wr)
+{
+    uint32_t lin;
+    uint8_t *p;
+
+    if (!is_fold_miss(bad, &lin) || !(p = x86_pager_watched(lin, wr)))
+        return 0;
+    cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)p;
+    return 1;
+}
+
 void x86_nor_slow_r(uint32_t bad)
 {
     uint32_t t0 = DWT_CYCCNT;
     uint32_t lin;
+
+    if (watched_hit(bad, 0))            /* _x and _rb end here too */
+        return;
 
     /* The VGA aperture's fold sentinel. The interpreter's own trap stubs
        recognise it inline and never get here; this is for the paths that
@@ -495,6 +512,9 @@ void x86_nor_slow_w(uint32_t bad)
 {
     uint32_t t0 = DWT_CYCCNT;
     uint32_t lin;
+
+    if (watched_hit(bad, 16))           /* and so do _rmw and _rmwb */
+        return;                         /* no single store is longer than 16 */
 
     /* The aperture sentinel, as above -- but NO latch record: the adapter
        loads its read latches on a READ, and a store that overwrote the latch

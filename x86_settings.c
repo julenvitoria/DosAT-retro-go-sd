@@ -135,6 +135,9 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "ems_version",  32, 32, 40 },
     /* X86_SET_HOLD_CLOCK: 1 = clocks stop on card waits (x86_clock_hold_all) */
     { "hold_clock",   1, 0, 1 },
+    /* X86_SET_JIT, X86_SET_JIT_KB: the translator (x86_jit.h) */
+    { "jit",          0, 0, 1 },
+    { "jit_kb",        0,  0, 96 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

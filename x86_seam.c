@@ -138,6 +138,22 @@ X86_UC_TEXT(x86_seam_fixed_slack) void x86_seam_fixed_slack(uint32_t page, uint8
     fixed_slack = slack;
 }
 
+/* A granule's fold constant. A page with translated code in it (x86_jit.h) is
+   resident with its entry held invalid: FOLD_INVALID is not "not there". */
+#if X86_JIT
+X86_UC_TEXT(seam_k) static uint32_t seam_k(uint32_t page)
+{
+    uint32_t k = guest_page_table_ptr[page];
+    uint8_t *f;
+
+    if (k == FOLD_INVALID && (f = x86_pager_watched(page << FOLD_SHIFT, 0)) != 0)
+        k = FOLD_K(f, page);
+    return k;
+}
+#else
+#define seam_k(page) (guest_page_table_ptr[page])
+#endif
+
 /* Live slot count. Kept in the CPU context rather than here so the interpreter
    can test it at the loop head with one DTCM load off R8 instead of
    materialising a literal address on every guest instruction. */
@@ -190,8 +206,8 @@ void x86_seam_sync(uint32_t lin)
         x86_pager_fault(lin, 1);
     if (x86_pager_is_direct(page + 1u))
         x86_pager_fault((page + 1u) << FOLD_SHIFT, 1);
-    uint32_t k  = guest_page_table_ptr[page];
-    uint32_t k1 = guest_page_table_ptr[page + 1u];
+    uint32_t k  = seam_k(page);
+    uint32_t k1 = seam_k(page + 1u);
 
     /*
      * THE CONTIGUITY EARLY-OUT, and the reason this costs nothing on a machine
@@ -263,7 +279,7 @@ void x86_seam_sync(uint32_t lin)
             return;
         }
         seam_pool_full = 0;
-        k1 = guest_page_table_ptr[page + 1u];
+        k1 = seam_k(page + 1u);
         if (k1 == FOLD_INVALID) {
             SEAM_OVF(6);
             return;
@@ -313,7 +329,7 @@ X86_UC_TEXT(x86_seam_flush) void x86_seam_flush(void)
     x86_seam_flushes++;
     for (uint32_t s = 0; s < n; s++) {
         uint32_t nb = (seam_slot[s].page + 1u) << FOLD_SHIFT;
-        uint32_t k1 = guest_page_table_ptr[seam_slot[s].page + 1u];
+        uint32_t k1 = seam_k(seam_slot[s].page + 1u);
 
         if (k1 == FOLD_INVALID) {
             /* The neighbour went away between the pull and the push. Nothing
@@ -323,6 +339,7 @@ X86_UC_TEXT(x86_seam_flush) void x86_seam_flush(void)
             uint8_t *dst = (uint8_t *)x86_fold_ptr(nb, k1);
             for (uint32_t i = 0; i < X86_PG_SLACK; i++)
                 if (seam_slot[s].slack[i] != seam_slot[s].orig[i]) {
+                    x86_pager_watched(nb, X86_PG_SLACK);
                     dst[i] = seam_slot[s].slack[i];
                     x86_seam_writes++;
                 }
@@ -373,11 +390,11 @@ void *x86_code_reloc(uint32_t lin)
     x86_code_relocs++;
     for (uint32_t i = 0; i < sizeof(cpu_state_ptr->code_buf); i++) {
         uint32_t a = lin + i;
-        uint32_t k = guest_page_table_ptr[a >> FOLD_SHIFT];
+        uint32_t k = seam_k(a >> FOLD_SHIFT);
 
         if (k == FOLD_INVALID) {
             x86_pager_fault(a, 0);
-            k = guest_page_table_ptr[a >> FOLD_SHIFT];
+            k = seam_k(a >> FOLD_SHIFT);
             if (k == FOLD_INVALID) {
                 x86_code_reloc_faults++;
                 buf[i] = 0;

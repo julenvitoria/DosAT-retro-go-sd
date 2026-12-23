@@ -93,6 +93,7 @@
 #define X86_PAGER_H
 
 #include <stdint.h>
+#include "x86_jit.h"            /* X86_JIT, and the pages it watches */
 
 #define X86_PG_SIZE   4096u
 #define X86_PG_SHIFT  12u
@@ -234,6 +235,31 @@ uint32_t x86_pager_fault(uint32_t lin, int write);
  * and x86_seam.c counts the refusal rather than guessing.
  */
 uint8_t *x86_pager_slack(uint32_t page);
+
+/*
+ * The host address of a RESIDENT page's frame, or NULL -- also for a page of
+ * the HMA while A20 is masked, whose addresses then mean the bottom of memory.
+ * For the pages the translator watches (x86_jit.h), whose fold entry stays
+ * invalid although they are resident. Counts as a touch: a watched page never
+ * takes the reinstall fault that keeps other pages off the victim's list.
+ */
+uint8_t *x86_pager_frame(uint32_t page);
+
+/*
+ * An access to `lin` on a page the translator watches: its host address, or
+ * NULL -- not such a page, or not in a frame -- and then the caller goes on as
+ * for any other. `wr` bytes are about to be written there: the translator is
+ * told, resident or not. 0 for a read.
+ */
+#if X86_JIT
+uint8_t *x86_pager_watched(uint32_t lin, uint32_t wr);
+#else
+static inline uint8_t *x86_pager_watched(uint32_t lin, uint32_t wr)
+{
+    (void)lin; (void)wr;
+    return 0;
+}
+#endif
 
 /* Where the NOR snapshot is, so a fill can read from it. Mirrored from
    x86_nor.c rather than reached into: the two files own different halves of

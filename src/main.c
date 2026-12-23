@@ -57,6 +57,7 @@
 #include "x86_modules.h"
 #include "x86_cd.h"       /* drive D: from a CD image (optional module) */
 #include "x86_mod.h"      /* rare functions loaded from /cores/dosat/   */
+#include "x86_jit.h"      /* the translator (optional module)           */
 #ifndef X86_DATA_DIR
 #define X86_DATA_DIR "/data/dos/dosat"  /* folder build: side files (Makefile.core) */
 #endif
@@ -1226,6 +1227,9 @@ static void sound_cards_claim(const gw_firmware_abi_t *abi);
 static void arena_loan_reclaim(void);
 static void arena_loan_tick(void);
 static void mods_claim(void);
+#if X86_JIT
+static void jit_claim(const gw_firmware_abi_t *abi);
+#endif
 
 /*
  * EVERYTHING BEFORE THE POOL IS CLAIMED, in the ONCE section (x86_modules.h):
@@ -1404,6 +1408,9 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
     size_t bonus_sz = bonus_pool_size;
 
     sound_cards_claim(abi);
+#if X86_JIT
+    jit_claim(abi);
+#endif
     {
         uint8_t *probe = (uint8_t *)abi->mem_ctl(GW_MEM_OP_ALLOC,
                                                  GW_MEM_RAM, 1, 1);
@@ -2393,6 +2400,22 @@ static int xms_write(uint32_t off, const void *src, uint32_t bytes);
 #if X86_SDW_STRESS
 #include "sdw_stress.inc"
 #endif
+#ifdef X86_GW_STORE
+/* TIER 2 ONLY, a test build's (EXTRA_CFLAGS=-DX86_GW_STORE=0x92000000u): gwemu
+   takes ~0.1 s for a page of its card, and a DOS/4GW title that swaps never got
+   as far as its first picture there. Its external flash is ordinary memory: the
+   pagefile and the XMS file go into it. On the console it would be a fault. */
+static uint8_t *gw_store(uint32_t off)
+{
+    static uint8_t clean;
+    if (!clean) {
+        clean = 1;
+        memset((void *)X86_GW_STORE, 0, 10u << 20);
+    }
+    return (uint8_t *)X86_GW_STORE + off;
+}
+#define GW_PGF_BASE (8u << 20)          /* the pagefile, behind 8 MB of XMS */
+#endif
 static int pgf_write(uint32_t page, const void *src)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
@@ -2414,11 +2437,18 @@ static int pgf_write(uint32_t page, const void *src)
     int extending = (off + X86_PG_SIZE > pgf_high_water);
     X86_ZONE_ENTER(X86_ZONE_DISK);          /* ZONES: the card round trip only */
     uint32_t t0 = DWT_CYCCNT;
+#ifdef X86_GW_STORE
+    uint32_t t1 = t0;
+    memcpy(gw_store(GW_PGF_BASE + off), src, X86_PG_SIZE);
+    rc = 0;
+    (void)abi;
+#else
     int sought = abi->fseek(f, (long)off, SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&pgf_us_seek, &pgf_seek_us_worst, t1 - t0);
     if (sought == 0 && sd_fwrite(src, X86_PG_SIZE, f) == X86_PG_SIZE)
         rc = 0;
+#endif
     pgf_acc(&pgf_us_write, &pgf_write_us_worst, DWT_CYCCNT - t1);
     if (extending) pgf_ext_writes++; else pgf_inp_writes++;
     X86_ZONE_EXIT();
@@ -2459,11 +2489,18 @@ static int pgf_read(uint32_t page, void *dst)
     }
     X86_ZONE_ENTER(X86_ZONE_DISK);
     uint32_t t0 = DWT_CYCCNT;
+#ifdef X86_GW_STORE
+    uint32_t t1 = t0;
+    memcpy(dst, gw_store(GW_PGF_BASE + slot * X86_PG_SIZE), X86_PG_SIZE);
+    rc = 0;
+    (void)abi;
+#else
     int sought = abi->fseek(f, (long)(slot * X86_PG_SIZE), SEEK_SET);
     uint32_t t1 = DWT_CYCCNT;
     pgf_acc(&pgf_us_seek, &pgf_seek_us_worst, t1 - t0);
     if (sought == 0 && sd_fread(dst, X86_PG_SIZE, f) == X86_PG_SIZE)
         rc = 0;
+#endif
     pgf_acc(&pgf_us_read, NULL, DWT_CYCCNT - t1);
     X86_ZONE_EXIT();
     if (rc == 0) pgf_reads++; else pgf_errors++;
@@ -3083,6 +3120,11 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
 #endif
     }
 #endif
+#ifdef X86_GW_STORE
+    memcpy(dst, gw_store(off), bytes);
+    xms_bytes_read += bytes;
+    return 0;
+#endif
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     FILE *xf = xms_file();
     if (!xf)
@@ -3123,6 +3165,13 @@ static int xms_write(uint32_t off, const void *src, uint32_t bytes)
             ft_prove(pg + i, whole ? (const uint8_t *)src + (i << 12) : NULL);
         }
     }
+#endif
+#ifdef X86_GW_STORE
+    memcpy(gw_store(off), src, bytes);
+    if (off + bytes > xms_high)
+        xms_high = off + bytes;
+    xms_bytes_written += bytes;
+    return 0;
 #endif
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     FILE *xf = xms_file();
@@ -3581,6 +3630,8 @@ static int mod_read_card(const char *name, void *dst, uint32_t off, uint32_t n)
 static void guest_reset(void)
 {
     memset(cpu_state_ptr, 0, sizeof(X86CPUState));
+    if (x86_mod_jit)
+        x86_jit_flush();            /* its table of blocks was in there */
     cpu_state_ptr->sp_wrap = X86_SP_WRAP_16;
     /* A reset machine's system timer is at its boot divisor again. Leaving a
        previous guest's 140 Hz in place would run the next one's clock 7.7x
@@ -4174,7 +4225,7 @@ volatile uint32_t sound_opl_bytes = 0;    /* bytes the FM chip was given, 0 = no
 
 X86_UC_BSS(x86_mods_freed) volatile uint32_t x86_mods_freed;   /* bytes */
 extern uint8_t __MOD_XMS_START__[], __MOD_FPU_START__[], __MOD_SB_START__[], __MOD_EMS_START__[],
-               __MOD_CD_START__[], __MOD_ONCE_START__[];
+               __MOD_CD_START__[], __MOD_JIT_START__[], __MOD_ONCE_START__[];
 
 /*
  * THE .cfg IS READ HERE, ONCE, AND ONLY HERE (2026-12-02). It used to be
@@ -4257,15 +4308,23 @@ X86_ONCE_TEXT static void mods_claim(void)
         const int fpu_said = x86_settings_base_is_set(X86_SET_FPU);
         const int ems_said = x86_settings_base_is_set(X86_SET_EMS_KB);
         const int cd_said  = x86_settings_str(X86_STR_CD)[0] != 0;
+        const int jit_said = X86_JIT && x86_settings_base_is_set(X86_SET_JIT);
+        int jit;
 
         x86_settings_reset();
+        jit = jit_said && x86_settings_get(X86_SET_JIT);
         /* Tail first: a module goes only when every one after it has gone.
-           The CD is the tail: a title with a disc image keeps every module. */
+           The translator is the tail, and off unless asked for; the CD is next.
+           A title with either keeps every module in front of it. */
         if (cd_said) {
             x86_mod_cd = 1;
+            end = (uint32_t)__MOD_JIT_START__;
+        }
+        if (jit) {
+            x86_mod_jit = 1;
             end = (uint32_t)__MOD_ONCE_START__;
         }
-        if (!cd_said && ems_said && !x86_settings_get(X86_SET_EMS_KB)) {
+        if (!cd_said && !jit && ems_said && !x86_settings_get(X86_SET_EMS_KB)) {
             x86_mod_ems = 0;
             end = (uint32_t)__MOD_EMS_START__;
             if (sb_said && !x86_settings_get(X86_SET_SB)) {
@@ -4285,6 +4344,45 @@ X86_ONCE_TEXT static void mods_claim(void)
     x86_mods_freed = (uint32_t)&__CORE_BSS_END__ - end;
     ram_start = end;
 }
+
+#if X86_JIT
+/*
+ * THE TRANSLATOR'S MEMORY (x86_jit.h): the AHB block of the .dsk sector cache,
+ * 48 KB on the console. The folder core reads no sector, so nothing else uses
+ * it but a savestate, as its transfer buffer (ss_borrow): the translator is off
+ * meanwhile. `[cpu] jit_kb` asks for KB of RAM_EMU instead, claimed in front of
+ * the guest's frames. Both are ordinary cached memory that may be executed.
+ * No room, no translator.
+ */
+X86_UC_BSS(jit_mem) static void *jit_mem;
+X86_UC_BSS(jit_bytes) static uint32_t jit_bytes;
+X86_UC_TEXT(jit_claim) static void jit_claim(const gw_firmware_abi_t *abi)
+{
+    if (!x86_mod_jit)
+        return;
+    const uint32_t kb = (uint32_t)x86_settings_get(X86_SET_JIT_KB);
+    if (!kb)
+        return;
+    jit_bytes = (kb < 24u ? 24u : kb) * 1024u;
+    jit_mem = (void *)abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_RAM, 1, jit_bytes);
+    if (!jit_mem)
+        x86_mod_jit = 0;
+}
+/* The guest and the mode records are ready: the translator may take its entries
+   in the 32-bit one. Again after every savestate. */
+X86_UC_TEXT(jit_start) static void jit_start(void)
+{
+    if (x86_mod_jit
+        && (jit_bytes ? x86_jit_init(jit_mem, jit_bytes)
+                      : x86_jit_init((void *)(uintptr_t)disk_cache_mem, x86_disk_cache_bytes)) != 0)
+        x86_mod_jit = 0;
+}
+X86_UC_TEXT(jit_pause) static void jit_pause(void)
+{
+    if (x86_mod_jit)
+        x86_jit_off();
+}
+#endif
 
 static void sound_cards_claim(const gw_firmware_abi_t *abi)
 {
@@ -6482,7 +6580,7 @@ X86_UC_TEXT(ss_xfer) static bool ss_xfer(FILE *f, void *p, uint32_t n, int wr,
 /* In RAM_EMU, not X86_UC_TEXT (2026-12-21): the FM renderers' registers-in-
    locals rewrite grew RAM_UC past the 4 KB step the video arena pays for, and
    RAM_EMU had ~2 KB before its next pager frame. Cold either way. */
-__attribute__((noinline)) static bool ss_save(const char *path)
+__attribute__((noinline)) static bool ss_save_run(const char *path)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     ss_hdr_t h;
@@ -6593,7 +6691,7 @@ out:
     return ok;
 }
 
-X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
+X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
 {
     if (x86_mod_xms)                    /* the module's code may be guest RAM */
         x86_xms_pause_clear();          /* a paused move is redone whole */
@@ -6769,8 +6867,40 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     cga_clut_dirty = 1;
     tick_acc = 0;
     tick_irqs_owed = 0;
+#if X86_JIT
+    /* The modules came with the image, and it may hold more of them than this
+       session did (the .cfg has changed since): their code was written as data. */
+    x86_mod_sync_caches(__MOD_XMS_START__,
+                        (uint32_t)(__MOD_ONCE_START__ - __MOD_XMS_START__));
+#endif
 
     if (ok) x86_ss_loads++; else x86_ss_errors++;
+    return ok;
+}
+
+/* The translator is off from end to end: its cache is the transfer buffer, the
+   pages it watches are ordinary again in the image, and what it translated is
+   of the memory before a load. */
+X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
+{
+#if X86_JIT
+    jit_pause();
+#endif
+    const bool ok = ss_save_run(path);
+#if X86_JIT
+    jit_start();
+#endif
+    return ok;
+}
+X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
+{
+#if X86_JIT
+    jit_pause();
+#endif
+    const bool ok = ss_load_run(path);
+#if X86_JIT
+    jit_start();
+#endif
     return ok;
 }
 
@@ -7128,6 +7258,9 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
 
     guest_reset();
     guest_halted = 0;
+#if X86_JIT
+    jit_start();
+#endif
     tick_last_ms = abi->HAL_GetTick();
     tick_acc = 0;
     bda_acc = 0;
@@ -8303,6 +8436,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
          * signal. */
         if (!guest_halted)
             guest_insns_total += slice;
+#if X86_JIT
+        if (x86_mod_jit)
+            x86_jit_tick(guest_insns_total);
+#endif
         FRAME_PHASE(X86_PHASE_TAIL);
         /* Master's ONE refresh per iteration. Unconditional, so
            X86_PHASE_WDOG=0 is a control on the EXTRA refreshes and not a build

@@ -108,6 +108,10 @@ void x86_mod_reset(void);
    could not be loaded. */
 int x86_mod_call(unsigned vec, unsigned ah, unsigned al);
 
+/* [p, p+n) was written as data and is about to run: clean the D-cache over it
+   and drop the whole I-cache. */
+void x86_mod_sync_caches(uint8_t *p, uint32_t n);
+
 /* For probe.py / tests. */
 extern volatile uint32_t x86_mod_loads;       /* files read into the slot   */
 extern volatile uint32_t x86_mod_calls;       /* calls answered by a module */

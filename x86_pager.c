@@ -409,8 +409,15 @@ static int fold_is_wrapped(uint32_t page)
  * reaching the same memory through a wrapped address looking at FOLD_INVALID
  * -- an endless refault on a page that is already resident.
  */
+#if X86_JIT
+static int fold_held(uint32_t page);
+#else
+#define fold_held(page) 0
+#endif
 static void fold_install(uint32_t page, uint8_t *host)
 {
+    if (fold_held(page))
+        return;
     if (!fold_is_wrapped(page))
         guest_page_table_ptr[page] = FOLD_K(host, page); x86_code_invalidate();
     if (page < X86_HMA_PAGES && !x86_io.a20_open) {
@@ -430,6 +437,18 @@ static void fold_clear(uint32_t page)
             guest_page_table_ptr[a] = FOLD_INVALID; x86_code_invalidate();
     }
 }
+
+#if X86_JIT
+/* A page with translated code in it (x86_jit.h) is resident with its entry held
+   invalid -- and its alias's -- so that every access to it traps. */
+X86_UC_TEXT(fold_held) static int fold_held(uint32_t page)
+{
+    if (!x86_jit_watched(page))
+        return 0;
+    fold_clear(page);
+    return 1;
+}
+#endif
 
 #if X86_PG_WSS
 void x86_pager_wss_sample(void)
@@ -468,6 +487,12 @@ void x86_pager_refold(uint32_t page)
 {
     if (!guest_page_table_ptr || page >= X86_PG_PAGES)
         return;
+#if X86_JIT
+    /* The translator refolds any page it stops watching, one read in place in
+       the flash too: that entry is direct_unmap()'s to drop. */
+    if (x86_pager_is_direct(page))
+        return;
+#endif
     if (pg_flags && (pg_flags[page] & PG_RESIDENT)
         && pg_frame[page] < MAX_FRAMES) {
         uint8_t *host = frame_addr(pg_frame[page]);
@@ -1596,6 +1621,36 @@ uint8_t *x86_pager_slack(uint32_t page)
     return host ? host + X86_PG_SIZE : NULL;
 }
 
+#if X86_JIT
+X86_UC_TEXT(x86_pager_frame) uint8_t *x86_pager_frame(uint32_t page)
+{
+    if (!pg_flags || page >= X86_PG_PAGES || !(pg_flags[page] & PG_RESIDENT)
+        || (!x86_io.a20_open && page - X86_HMA_FIRST_PAGE < X86_HMA_PAGES))
+        return NULL;
+    hot_bump(page);
+#if X86_PG_WSS
+    pg_flags[page] |= PG_ACCESSED;
+#endif
+    return frame_addr(pg_frame[page]);
+}
+
+X86_UC_TEXT(x86_pager_watched) uint8_t *x86_pager_watched(uint32_t lin, uint32_t wr)
+{
+    uint8_t *f;
+
+    /* A20 masked: the 64 KB at 1 MB are the bottom of memory. */
+    if (!x86_io.a20_open
+        && (lin >> X86_PG_SHIFT) - X86_HMA_FIRST_PAGE < X86_HMA_PAGES)
+        lin -= (uint32_t)X86_HMA_FIRST_PAGE << X86_PG_SHIFT;
+    if (!x86_jit_watched(lin >> X86_PG_SHIFT))
+        return NULL;
+    if (wr)
+        x86_jit_wrote(lin, wr);
+    f = x86_pager_frame(lin >> X86_PG_SHIFT);
+    return f ? f + (lin & (X86_PG_SIZE - 1u)) : NULL;
+}
+#endif
+
 static void direct_unmap(uint32_t page)
 {
     uint32_t slot = ((guest_page_table_ptr[page] + (page << X86_PG_SHIFT))
@@ -1725,6 +1780,8 @@ static uint32_t pager_fault_inner(uint32_t lin, int write)
 #if X86_PG_WSS
             pg_flags[page] |= PG_ACCESSED;
 #endif
+            if (write)
+                x86_pager_watched(lin, 16);
             fold_install(page, host);
             return (uint32_t)(uintptr_t)host + (lin & (X86_PG_SIZE - 1u));
         }
@@ -1820,6 +1877,8 @@ static uint32_t pager_fault_inner(uint32_t lin, int write)
 #if X86_PG_WSS
     pg_flags[page] |= PG_ACCESSED;
 #endif
+    if (write)
+        x86_pager_watched(lin, 16);
     fold_install(page, host);
 #if X86_PG_PROF
     {

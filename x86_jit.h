@@ -1,0 +1,122 @@
+/*
+ * x86_jit -- a dynamic translator from 32-bit flat x86 to Thumb-2.
+ *
+ * WHAT IT IS FOR. The interpreter costs ~62-68 host cycles per guest
+ * instruction on Doom (console, 2026-12), and most of them are the fetch, the
+ * dispatch and the ModRM walk, which are the same every time the same guest
+ * bytes run. 90 % of what Doom executes in play is ~2,000 distinct guest
+ * instructions (6 KB; QEMU recordings of demo1/demo3), so a translated copy of
+ * them fits in 48 KB.
+ *
+ * WHAT IT TRANSLATES (v1). CS.D = 1, big stack, and CS, DS, ES and SS with
+ * base 0 -- the flat model of every DOS/4GW title. Anything else runs in the
+ * interpreter exactly as before; so does every instruction the translator does
+ * not know: a block ends in front of it, and the interpreter carries on from
+ * there until its next jump finds a translated block again.
+ *
+ * WHAT IT COSTS A TITLE THAT DOES NOT ASK FOR IT. Nothing: no ITCM, no DTCM and
+ * no branch. The way in is the dispatch table (DTCM, built at start-up): with
+ * the translator on, the entries of the short jumps, CALL, RET and JMP of the
+ * 32-bit record point at x86_jit_wrap instead of at their handlers.
+ *
+ * REGISTERS INSIDE A BLOCK
+ *     r3 EAX   r4 ECX   r5 EDX   r6 EBX   r7 ESP   r10 EBP   r11 ESI   r12 EDI
+ *     r8 the CPU state, r9 the fold table (as in the interpreter)
+ *     r0-r2, lr scratch
+ * (LDM/STM r8,{r3-r7,r10-r12} is the whole register file.) EFLAGS live in
+ * cpu->eflags with PF in cpu->pf_src, the interpreter's own representation, or
+ * PENDING: the host's NZCV and the kind of instruction that left it in one
+ * word, cpu->jit_fs, turned into EFLAGS only when somebody reads them.
+ *
+ * THE BUDGET. pit_counter is paid per block, on the way in, and a side exit
+ * gives back what it did not run: guest time is exactly the interpreter's.
+ *
+ * SELF-MODIFIED CODE. A page with translated code in it is WATCHED: its fold
+ * entry is held at FOLD_INVALID, so every data access to it traps into C
+ * (x86_nor.c), and a store drops the blocks it touches. An immediate the guest
+ * keeps patching (Doom's column and span steps) is read from guest memory by
+ * the block each time.
+ */
+#ifndef X86_JIT_H
+#define X86_JIT_H
+
+#ifndef X86_JIT
+#define X86_JIT 0
+#endif
+
+/* How often an address is reached before it is translated: from the
+   interpreter's jumps, and from the exits of blocks already translated. */
+#ifndef X86_JIT_HOT_WRAP
+#define X86_JIT_HOT_WRAP  32
+#endif
+#ifndef X86_JIT_HOT_LINK
+#define X86_JIT_HOT_LINK  32
+#endif
+/* ...within this many guest instructions: lukewarm code would get there in the
+   end, and push the hot code out of the cache. */
+#ifndef X86_JIT_FORGET
+#define X86_JIT_FORGET    400000u
+#endif
+
+/* Counters, a power of two: addresses share them (HOT in x86_jit.c, HOTN in
+   the glue). */
+#define X86_JIT_HOT_BITS  11
+#define X86_JIT_NHOT      (1 << X86_JIT_HOT_BITS)
+/* Hash heads of the blocks, a power of two (HASH in x86_jit.c, x86_jit_wrap). */
+#define X86_JIT_NHEAD     256
+
+#ifndef __ASSEMBLER__
+#include <stdint.h>
+
+#if X86_JIT
+
+/* [mem, mem+bytes), 16-128 KB, is the code cache: arm the entry points. 0 when
+   it is on. */
+int  x86_jit_init(void *mem, uint32_t bytes);
+/* Drop every block and stop watching every page (a savestate was loaded, the
+   guest was reset, the cache is full). */
+void x86_jit_flush(void);
+/* Take the entry points out of the dispatch table again. */
+void x86_jit_off(void);
+/* Once a frame, with the guest's instruction count: the heat of the last
+   X86_JIT_FORGET of them is forgotten. */
+void x86_jit_tick(uint32_t insns);
+
+/* The host entry (Thumb bit set) of a translation of the code at linear
+   `eip`, translating it if there is none; 0 if its first instruction is not
+   one the translator takes. */
+uint32_t x86_jit_translate(uint32_t eip);
+
+/* 1: page has translated code in it, and its fold entry must stay invalid. */
+#define X86_JIT_WPAGES 128u
+extern uint16_t *x86_jit_wpage;             /* by page mod 128; 0xFFFF free */
+static inline int x86_jit_watched(uint32_t page)
+{
+    return x86_jit_wpage && x86_jit_wpage[page & (X86_JIT_WPAGES - 1u)] == page;
+}
+
+/* [lin, lin+n) is about to be written by anybody but a translated block. */
+void x86_jit_wrote(uint32_t lin, uint32_t n);
+
+/* --- counters, from the probe --- */
+extern volatile uint32_t x86_jit_on;            /* 1 = armed                 */
+extern volatile uint32_t x86_jit_blocks;        /* translated since the flush */
+extern volatile uint32_t x86_jit_bytes;         /* host bytes in use         */
+extern volatile uint32_t x86_jit_total;         /* translations ever made    */
+extern volatile uint32_t x86_jit_flushes;       /* cache full                */
+extern volatile uint32_t x86_jit_drops;         /* blocks lost to a store    */
+extern volatile uint32_t x86_jit_slow_n;        /* accesses served in C      */
+extern volatile uint32_t x86_jit_slow_k[8];     /* of them: aperture load, store; watched
+                                                   page load, store; flash load, store;
+                                                   not resident; two granules          */
+extern volatile uint32_t x86_jit_slow_lin;      /* where the last one was    */
+extern volatile uint32_t x86_jit_stops[8];      /* why blocks ended: see .c  */
+extern volatile uint32_t x86_jit_stop_op;       /* last opcode not taken     */
+
+#else
+static inline int  x86_jit_watched(uint32_t page) { (void)page; return 0; }
+static inline void x86_jit_wrote(uint32_t lin, uint32_t n) { (void)lin; (void)n; }
+static inline void x86_jit_flush(void) {}
+#endif
+#endif /* __ASSEMBLER__ */
+#endif

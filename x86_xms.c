@@ -311,6 +311,23 @@ static void xms_store_end(void)
 static void (*xms_yield)(void);
 void x86_xms_set_yield(void (*fn)(void)) { xms_yield = fn; }
 
+/* The store is also what a locked block's pages are filled from at 8 MB. No
+   move is made while one of its own is in a frame (xms_alias_live), but one
+   with translated code in it may be out: tell the translator (x86_jit.h).
+   n is under a page. */
+#if X86_JIT
+X86_UC_TEXT(xms_jit_wrote) static void xms_jit_wrote(uint32_t off, uint32_t n)
+{
+    const uint32_t a = XMS_LINEAR_BASE + off;
+
+    if (x86_jit_watched(a >> X86_PG_SHIFT)
+        || x86_jit_watched((a + n - 1u) >> X86_PG_SHIFT))
+        x86_jit_wrote(a, n);
+}
+#else
+#define xms_jit_wrote(off, n) ((void)0)
+#endif
+
 /*
  * A MOVE THAT LETS THE MUSIC PLAY (2026-12-21). The guest is stopped for the
  * whole of a move, and on the card a 27 KB one is ~65 ms: Dune II unpacks its
@@ -360,6 +377,8 @@ static int xms_guest_run_p(uint32_t *plin, uint32_t *poff, uint32_t *pbytes,
             rc = -1;
             break;
         }
+        if (to_xms)
+            xms_jit_wrote(off, run);
         if ((to_xms ? xms_wr(off, p, run) : xms_rd(off, p, run)) != 0) {
             x86_xms_io_errors++;
             rc = -1;
@@ -422,6 +441,7 @@ static int xms_store_run(uint32_t dst, uint32_t src, uint32_t bytes)
             run = XMS_CHUNK;
         uint32_t s = back ? src + bytes - done - run : src + done;
         uint32_t d = back ? dst + bytes - done - run : dst + done;
+        xms_jit_wrote(d, run);
         if (xms_rd(s, xms_buf, run) != 0 || xms_wr(d, xms_buf, run) != 0) {
             x86_xms_io_errors++;
             return -1;

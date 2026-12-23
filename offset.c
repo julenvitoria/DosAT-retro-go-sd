@@ -109,6 +109,13 @@ int main(void)
     EMIT("CPU_V86",              offsetof(X86CPUState, v86));
     EMIT("CPU_PIC_DELTA",        offsetof(X86CPUState, pic_delta));
     EMIT("CPU_PF_SRC",           offsetof(X86CPUState, pf_src));
+    /* The translator's DTCM (x86_jit.h): the reserved TLB arrays. The first
+       1 KB is its 128-entry {EIP, host entry} table, the rest scratch words. */
+    EMIT("CPU_JIT_TAB",          offsetof(X86CPUState, tlb_read_tag));
+    EMIT("CPU_JIT_FS",           offsetof(X86CPUState, tlb_write_tag[0]));
+    EMIT("CPU_JIT_T0",           offsetof(X86CPUState, tlb_write_tag[1]));
+    EMIT("CPU_JIT_TGT",          offsetof(X86CPUState, tlb_write_tag[3]));
+    EMIT("CPU_JIT_DIRTY",        offsetof(X86CPUState, tlb_write_tag[4]));
     printf("\n    .equ %-24s, %zu\n", "CPU_STATE_SIZE", sizeof(X86CPUState));
 
     /* Device state. Separate struct, but the test harness reads it over the

@@ -126,6 +126,17 @@ X86_DOS_EXEC ?= 1
 X86_SEAM_FIX ?= 1
 X86_CODE_THREAD_UNSAFE ?= 0
 
+# THE TRANSLATOR (x86_jit.h): 32-bit flat x86 to Thumb-2, for a title that asks
+# for it (`[cpu] jit = on`). An optional module: any other title gets its code
+# back as guest memory. 0 builds the core without it.
+X86_JIT ?= 1
+# Overridable, to build the wiring against a stand-in.
+X86_JIT_C ?= x86_jit.c
+ifneq ($(X86_JIT),0)
+CORE_C_SOURCES   += $(X86_JIT_C)
+CORE_ASM_SOURCES += x86_jit_glue.S
+endif
+
 X86_PROFILE ?= 0
 
 # Frame-loop phase/zone wall-time accounting (x86_zones.h). Off by default like
@@ -327,6 +338,7 @@ $(EMU8950_DEFS) \
 $(if $(X86_PG_DONATE_RESERVE),-DX86_PG_DONATE_RESERVE=$(X86_PG_DONATE_RESERVE)u) \
 -DX86_VIDEO_DMA2D=$(X86_VIDEO_DMA2D) \
 -DX86_SEAM_FIX=$(X86_SEAM_FIX) \
+-DX86_JIT=$(X86_JIT) \
 -DX86_CODE_THREAD_UNSAFE=$(X86_CODE_THREAD_UNSAFE) \
 -DX86_DOS_PSP_SHIFT=$(X86_DOS_PSP_SHIFT) \
 -DX86_DOS_EXEC=$(X86_DOS_EXEC) \
@@ -455,6 +467,7 @@ mods: $(MOD_STAMP)
 $(BUILD_DIR)/cpu_exec.o: x86_offsets.inc x86_trace.inc cpu_exec_handlers.S \
                          cpu_exec_handlers_0f.S opcode_table.S \
                          opcode_0f_table.S
+$(BUILD_DIR)/x86_jit_glue.o: x86_offsets.inc x86_jit.h
 
 x86_offsets.inc: offset.c x86_cpu.h cutils.h
 	cc -I. -o offset_gen offset.c
@@ -496,3 +509,5 @@ $(BUILD_DIR)/x86_video_planar.o: CFLAGS += -fno-data-sections -fsection-anchors
 # module's -- so the parser's 500 B of strings moved into RAM the guest never
 # gets back (2026-12-02). Unmerged, they stay in .rodata.* beside the parser.
 $(BUILD_DIR)/x86_cfg.o: CFLAGS += -fno-merge-constants
+# The translator is a module too: the same for its constants.
+$(BUILD_DIR)/x86_jit.o: CFLAGS += -fno-merge-constants

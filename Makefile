@@ -87,6 +87,13 @@ CFLAGS += -DX86_CODE_THREAD_UNSAFE=$(X86_CODE_THREAD_UNSAFE)
 X86_PG_CODE_VETO ?= 1
 CFLAGS += -DX86_PG_CODE_VETO=$(X86_PG_CODE_VETO)
 
+# THE TRANSLATOR (x86_jit.h). The harness does not turn it on: its own bench is
+# tests/jit. 1 builds its hooks into the pager, the seam and the memory code
+# under test, as in the core, with no page ever watched (run_tests.py takes it
+# from the environment); the image then fits the flash bank by 368 B.
+X86_JIT ?= 0
+CFLAGS += -DX86_JIT=$(X86_JIT)
+
 X86_PROFILE ?= 0
 CFLAGS += -DX86_PROFILE=$(X86_PROFILE)
 
@@ -148,6 +155,9 @@ TEST_OBJS = x86_cpu.o x86_nor.o x86_profile.o x86_probe.o x86_io.o x86_opl.o emu
 # by tests/main.c so the loader itself is tested too.
 MOD_SOURCES := $(sort $(wildcard mods/*.c))
 TEST_OBJS += x86_mod.o $(MOD_SOURCES:.c=.o) build/gen_test/x86_mod_table.o
+ifneq ($(X86_JIT),0)
+TEST_OBJS += x86_jit.o x86_jit_glue.o
+endif
 mods/%.o: CFLAGS += -I.
 # The harness itself is built for size: at -O2 the tests it carries passed the
 # 256 KB of the flash bank (2026-12-17). The code under test keeps its -O2.
@@ -186,6 +196,7 @@ x86_offsets.inc: offset.c x86_cpu.h cutils.h
 
 cpu_exec.o: x86_offsets.inc cpu_exec_handlers.S cpu_exec_handlers_0f.S \
             opcode_table.S opcode_0f_table.S
+x86_jit_glue.o: x86_offsets.inc
 
 # Header dependencies. Without these, editing a header leaves every .o that
 # included it stale and the harness measures the PREVIOUS build -- which is how

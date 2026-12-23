@@ -377,6 +377,17 @@ FRESULT f_read(FIL *fp, void *buff, UINT btr, UINT *br)
         *br = got;
         return got == btr ? FR_OK : FR_DISK_ERR;
     }
+#ifdef X86_GW_FILE
+    /* TIER 2 ONLY (X86_GW_STORE, src/main.c): the title's big file, which the
+       test tool (jitgw.py) has put into the flash image, so that gwemu's slow
+       card is not what a run is spent on. */
+    if (fp->obj.objsize == *(const uint32_t *)X86_GW_FILE) {
+        memcpy(buff, (const uint8_t *)X86_GW_FILE + 4096u + fp->fptr, btr);
+        fp->fptr += btr;
+        *br = btr;
+        return FR_OK;
+    }
+#endif
     void *f = real(fp, 1);
     if (!f)
         return FR_DISK_ERR;

@@ -819,6 +819,11 @@ x86_cpu_interp_asm:
     ADDNE R12, R12, #ADDRSIZE_XOR  // ...and address size 32
     STR R12, [R8, #TABLE_BASE_OFFSET]
 
+    /* The translator's way back (x86_jit_glue.S): R10 = linear EIP, R11. */
+    .global x86_interp_new_eip
+    .type x86_interp_new_eip, %function
+    .thumb_func
+x86_interp_new_eip:
 .fetch_new_eip:
     /* R10 has just been ASSIGNED a linear EIP (RET, IRET, a far transfer, an
        interrupt): k = 0 keeps the invariant, code_end = 0 folds it below. */
@@ -1511,6 +1516,10 @@ x86_cpu_interp_asm:
     STR.W R0, [R8, #CPU_CODE_END]
     B .dispatch_go
 
+    .global x86_interp_mem_fault    /* the translator's too, with code_k = 0 */
+    .type x86_interp_mem_fault, %function
+    .thumb_func
+x86_interp_mem_fault:
 .mem_fault:
     MOV R0, #X86_EXIT_MEM_FAULT
     STR R0, [R8, #CPU_EXIT_REASON]

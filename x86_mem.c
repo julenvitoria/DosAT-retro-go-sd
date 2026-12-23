@@ -207,6 +207,13 @@ void *x86_guest_ptr(uint32_t lin, uint32_t bytes)
     if (((lin + bytes - 1u) >> FOLD_SHIFT) != idx)
         return NULL;                 /* would cross a granule */
 
+    /* Translated code in it (x86_jit.h): in a frame with its entry invalid, and
+       the caller may write. */
+    uint8_t *w = x86_pager_watched(lin, bytes);
+    if (w) {
+        x86_livemap_note(idx);
+        return w;
+    }
     uint32_t k = guest_page_table_ptr[idx];
     if (k == FOLD_INVALID) {
         /* HOST-SIDE DEMAND FAULT. The interpreter reaches the pager through its
@@ -284,7 +291,10 @@ uint32_t x86_guest_copy_out(void *dst, uint32_t lin, uint32_t bytes)
         uint32_t run = PAGE_SIZE - off;
         if (run > bytes - done)
             run = bytes - done;
-        void *p = x86_guest_ptr(lin + done, run);
+        /* Only a read: x86_guest_ptr() reports a write to such a page. */
+        void *p = x86_pager_watched(lin + done, 0);
+        if (!p)
+            p = x86_guest_ptr(lin + done, run);
         if (!p)
             break;
         memcpy(d + done, p, run);

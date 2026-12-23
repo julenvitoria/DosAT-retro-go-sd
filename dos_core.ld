@@ -62,12 +62,12 @@ SECTIONS
     . = ALIGN(4);
     /* `.text.__uc.*` (X86_UC_TEXT, x86_cpu.h) is NOT matched here: cold code
        that goes to the RAM_UC segment below, as .bss.__uc.* does. */
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text._[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.__[!u]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_settings.o) .text.__u[!c]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o) .rodata*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_jit.o *x86_jit_glue.o *x86_settings.o) .text)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_jit.o *x86_jit_glue.o *x86_settings.o) .text.[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_jit.o *x86_jit_glue.o *x86_settings.o) .text._[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_jit.o *x86_jit_glue.o *x86_settings.o) .text.__[!u]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_jit.o *x86_jit_glue.o *x86_settings.o) .text.__u[!c]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_cfg.o *x86_ems.o *x86_xms.o *x86_x87.o *x86_cd.o *x86_jit.o *x86_jit_glue.o) .rodata*)
     /* What modules use and the core alone would drop (x86_dos_mod.h). */
     KEEP(*(.mod_keep))
     /* emu8950's DECIMATED renderers (oplrate, emu8950.c _d1): only a title
@@ -99,12 +99,13 @@ SECTIONS
        debug logs go to the RAM_UC segment below. `[!_]` keeps the pattern
        from claiming them while still taking every ordinary `.bss.<name>`. */
     /* EXCLUDE_FILE binds to the ONE pattern after it, hence one line each. */
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o) .bss)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o) .bss.[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o) .bss._[!_]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o) .bss.__[!u]*)
-    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o) .bss.__u[!c]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_jit.o) .bss)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_jit.o) .bss.[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_jit.o) .bss._[!_]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_jit.o) .bss.__[!u]*)
+    *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_jit.o) .bss.__u[!c]*)
     *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o) COMMON)
+    *x86_jit.o(.bss.x86_jit_*)
     . = ALIGN(8);
 
     /* `.dtcm_bss` is a TEST.ld section name: in the bare-metal harness it
@@ -144,6 +145,10 @@ SECTIONS
     __MOD_CD_START__ = .;
     *x86_cd.o(.text .text.* .rodata*)
     *(.mods_cd.*)
+    . = ALIGN(8);
+    __MOD_JIT_START__ = .;
+    *x86_jit.o(.text .text.* .rodata* .bss .bss.*)
+    *x86_jit_glue.o(.text .text.* .rodata*)
     . = ALIGN(8);
     /* Start-up code, done with by the time the pool is claimed: always given
        to the guest (X86_ONCE_TEXT). */

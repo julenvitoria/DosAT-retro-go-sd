@@ -24,6 +24,7 @@
 #include "x86_modules.h"
 
 uint8_t x86_mod_xms = 1, x86_mod_fpu = 1, x86_mod_sb = 1, x86_mod_ems = 1, x86_mod_cd = 1;
+uint8_t x86_mod_jit;            /* 0 until a title asks for it (mods_claim) */
 #include "x86_cd.h"
 #include "x86_ems.h"
 #include "x86_mouse.h"

@@ -290,6 +290,18 @@ typedef enum {
      */
     X86_SET_HOLD_CLOCK = 17,
 
+    /*
+     * `[cpu] jit`: run 32-bit flat code through the translator (x86_jit.h).
+     * Default off, because it is paid in guest memory: the translator itself
+     * and every module in front of it (x86_modules.h). The translations go
+     * into the AHB block of the sector cache, or into `[cpu] jit_kb` KB of
+     * guest memory (24..96; 0, the default, is the AHB). Both are read before
+     * that memory is claimed, so neither has a menu row. The ids exist in a
+     * core built without it too: they are the .dosset's numbers.
+     */
+    X86_SET_JIT = 18,
+    X86_SET_JIT_KB = 19,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 

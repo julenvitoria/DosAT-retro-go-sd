@@ -187,7 +187,12 @@ def measure(elf):
         # UPPER BOUND -- see the module docstring.
         "frames_implied": max(0, headroom // PG_STRIDE),
         "frames_wanted_bytes": PG_FULL_FRAMES * PG_STRIDE,
-        "cd_module_bytes": (syms["__MOD_ONCE_START__"] - syms["__MOD_CD_START__"]
+        "lent_veneers": sorted(
+            n for n, a in syms.items() if n.endswith("_veneer")
+            and syms.get("__MOD_XMS_START__", ram_end) <= a < ram_end),
+        # The translator (x86_jit.h) sits between the CD and the start-up code.
+        "cd_module_bytes": (syms.get("__MOD_JIT_START__", syms["__MOD_ONCE_START__"])
+                            - syms["__MOD_CD_START__"]
                             if "__MOD_CD_START__" in syms else 0),
     }
 
@@ -195,6 +200,14 @@ def measure(elf):
 def check(m, thr):
     """Compare measurements to thresholds. Returns (failures, notes)."""
     fails, notes = [], []
+
+    if m["lent_veneers"]:
+        fails.append(
+            "VENEER IN LENT MEMORY: %s. The linker puts a long branch's veneer "
+            "behind the section's last input, and the modules' section ends in "
+            "start-up code that is given to the guest (dos_core.ld): the call "
+            "jumps into whatever was written there. Make it a `long_call`."
+            % ", ".join(m["lent_veneers"]))
 
     lim = thr["itcm_code_end_max"]
     if m["itcm_code_end"] > lim:
