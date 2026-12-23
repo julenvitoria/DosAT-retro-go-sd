@@ -23,7 +23,7 @@ import snap
 U32, U64 = C.c_uint32, C.c_uint64
 WHERE = ("blocks", "thunks", "x86_jit_mem and its C", "link / ret", "translate", "port / rep", "flags (x86_jit_mat)", "div", "ways in and out", "x86_jit_wrote")
 W_MEM, W_LINK, W_XLATE, W_PORT, W_FLAGS, W_DIV, W_INOUT, W_WROTE = range(2, 10)
-DOORS = {"x86_jit_mem": W_MEM, "x86_jit_memf": W_MEM, "x86_jit_link": W_LINK, "x86_jit_ret": W_LINK, "x86_jit_translate": W_XLATE, "x86_jit_port": W_PORT,
+DOORS = {"x86_jit_mem": W_MEM, "x86_jit_memf": W_MEM, "x86_jit_link": W_LINK, "x86_jit_ret": W_LINK, "x86_jit_ret_miss": W_LINK, "x86_jit_translate": W_XLATE, "x86_jit_port": W_PORT,
          "x86_jit_rep": W_PORT, "x86_jit_mat": W_FLAGS, "x86_jit_div": W_DIV, "x86_jit_wrap": W_INOUT, "x86_jit_enter": W_INOUT, "x86_jit_stop": W_INOUT,
          "x86_jit_budget": W_INOUT, "x86_jit_wrote": W_WROTE}
 BENCH_OWN = ("bench_call", "bench_enter", "bench_wrap", "x86_interp_new_eip", "bench_interp", "x86_interp_mem_fault", "bench_out", "bench_stop")
@@ -31,17 +31,25 @@ WRAPPED = [*range(0x70, 0x80), 0xC2, 0xC3, 0xE2, 0xE3, 0xE8, 0xE9, 0xEB]        
 DONE, DIFF, FLAGS_, ARM, REF, INT, WRAP = range(7)                               # bench_play.h
 WHY = {DIFF: "the two sides differ", FLAGS_: "a wrong flag that the code after it reads", ARM: "the ARM side stopped", REF: "the reference stopped",
        WRAP: "it left in a way of its own"}
-KIND = ("a jump into code with no translation", "translated code stopped here", "the slice was over")
+KIND = ("the interpreter is at a jump with no translation", "translated code went on to where there is none (yet)", "the slice was over", "AN INSTRUCTION THAT IS NOT TAKEN",
+        "a stack or segments that are not for translated code")
+CAUSE = ((0, "(a) the interpreter reached a jump with no translation (below the threshold)"), (1, "(a) translated code went on to code with no translation (below the threshold)"),
+         (3, "(b) an instruction the translator does not take, or a page it may not watch"), (2, "(c) the slice was over, or nearly"), (4, "(d) ESP not a multiple of 4, or segments that are not flat"))
+SLOW = ("aperture load", "aperture store", "watched page load", "watched page store", "flash load", "flash store", "not resident", "over a page's end, or unaligned", "?")
 
 
 class Play(C.Structure):
     _fields_ = [(n, U32) for n in "a_wrap a_call a_stop f_wrote wpage ctl ports end dtcm_end cpu o_regs o_eip o_eflags o_pf o_pit o_code_k o_vfast o_latch o_spwrap".split()] + [
-        ("o_base", U32 * 4)] + [(n, U32) for n in "gdt slice look rec2 off pit".split()] + [("at", Run), ("want", Run), ("got", Run)] + [
+        ("o_base", U32 * 4)] + [(n, U32) for n in "gdt slice look rec2 off f_tick a_stopped a_xlate pit".split()] + [("at", Run), ("want", Run), ("got", Run)] + [
         (n, U32) for n in "n diff why key kind zero window".split()] + [(n, U64) for n in "win jit interp runs refused looks undecided changed wrote".split()]
 
 
 class Icache(C.Structure):
     _fields_ = [("tag", U32 * 512), ("miss", U64), ("lines", U64)]
+
+
+class Slow(C.Structure):
+    _fields_ = [(n, U32) for n in "eip_len off kind lo hi lin".split()] + [("regs", U32 * 8), ("n", U64)]
 
 
 class StopAt(C.Structure):
@@ -79,11 +87,13 @@ def bench(name, a):
     if not f.exists(): sys.exit(f"bench: there is no {f}; `python snap.py IMAGE {f.with_suffix('')} --at 200` makes one (needs QEMU)")
     head, ram = snap.load(f)
     b = Bench(a.standin, a.cache or 48, a.stride or 4104, npages=len(ram) >> 12, strict=a.strict, extra=a.cflags.split(), opt=a.opt, modey=True)
-    L, S, O = b.lib, b.sym, b.off; p = Play(); p.o_base[:] = [O[f"SEG_{s}_BASE"] for s in ("ES", "CS", "SS", "DS")]
+    L, S, O = b.lib, b.sym, b.off; p = Play(); mine = [C.sizeof(t) for t in (bl.Bh, Play, Slow, StopAt)]
+    if list((U32 * 4).in_dll(L, "bh_play_sizes")) != mine: sys.exit(f"bench: frame.py and bench_play.h do not agree on their structures: {mine}")
+    p.o_base[:] = [O[f"SEG_{s}_BASE"] for s in ("ES", "CS", "SS", "DS")]
     for k, v in dict(a_wrap=S["bench_wrap"], a_call=b.a_call, a_stop=b.a_stop, f_wrote=S["x86_jit_wrote"], wpage=S["x86_jit_wpage"], ctl=S["bench_ctl"], ports=S["bench_ports"],
                      end=S["end"], dtcm_end=S["bench_dtcm_end"], cpu=b.cpu_addr, o_regs=O["CPU_REGS"], o_eip=O["CPU_EIP"], o_eflags=O["CPU_EFLAGS"], o_pf=O["CPU_PF_SRC"],
                      o_pit=O["CPU_PIT_COUNTER"], o_code_k=O["CPU_CODE_K"], o_vfast=O["CPU_VGA_FAST"], o_latch=O["CPU_VGA_LATCH"], o_spwrap=O["CPU_SP_WRAP"],
-                     gdt=int(head["tables"]["GDT"][0], 16), slice=a.slice, look=a.look, rec2=b.call("x86_mode_table", 1, 1)).items(): setattr(p, k, v)
+                     gdt=int(head["tables"]["GDT"][0], 16), slice=a.slice, look=a.look, rec2=b.call("x86_mode_table", 1, 1), f_tick=S.get("x86_jit_tick", 0), a_stopped=S["x86_jit_stop"] & ~1, a_xlate=S["x86_jit_translate"] & ~1).items(): setattr(p, k, v)
     b.bh.a_flushes = S["x86_jit_flushes"]; b.hold.value = b.allflags.value = 0; b.bh.arm_blocks_limit = 4000000
     (C.c_uint8 * 256).in_dll(L, "bh_wrapped")[:] = [int(i in WRAPPED) for i in range(256)]
     door, kind = ((C.c_uint8 * 65536).in_dll(L, n) for n in ("bh_door", "bh_kind")); glue = re.findall(r"^FN (\w+)", (bl.ROOT / "x86_jit_glue.S").read_text(), re.M)
@@ -95,6 +105,12 @@ def bench(name, a):
         if not 0x24000000 <= x < 0x24000000 + 131072: continue
         k = 2 if n in BENCH_OWN else 1 if n.split(".")[0] in mock else 0
         for h in range(x - 0x24000000 >> 1, min(65536, ends[i + 1] - 0x24000000 >> 1)): kind[h] = k
+    b.a_code = S.get("jit_code") or S.get("code_base"); b.a_blk = S["jit_find"] + 512 if "jit_find" in S else b.var("blk").value if "blk" in S else 0      # x86_jit.c: head[256], blk[]
+    if "cp" in S and b.a_code:                              # nothing is translated yet: what the cache starts with
+        x, end = U32.from_address(b.host(b.a_code)).value, b.var("cp").value; b.bh.far_end = end
+        while x < end and b.axi[x - 0x24000000:x - 0x24000000 + 4].tobytes() == b"\xdf\xf8\x00\xf0": x += 8     # LDR.W pc,[pc] and its word
+        b.bh.far_ret = x
+    if b.a_code and b.a_blk and "x86_jit_slow_lin" in S: b.bh.a_slow_lin, b.bh.a_slow_k, b.bh.a_blk, b.bh.a_nblk, b.bh.a_code = S["x86_jit_slow_lin"], S["x86_jit_slow_k"], b.a_blk, S["nblk"], b.a_code
     reset(b, head, ram, p)
     return b, head, ram, p
 
@@ -208,7 +224,13 @@ def run(name, a):
     U32.in_dll(L, "bh_lines_n").value = 0; p.win = 0; stops = (StopAt * 32768).in_dll(L, "bh_stops"); C.memset(stops, 0, C.sizeof(stops)); p.kind = 0; b.bh.arm_count = 1
     ok = ok and g.run(int(a.n * M), a.wall); b.bh.arm_count = 0
     jit, interp = p.jit - j0, p.interp - i0; tot = jit + interp; c = {n: v(n) - c0[n] for n in names}
-    full = L.bh_diff_all(0)
+    full = L.bh_diff_all(0); wh = np.ctypeslib.as_array((U64 * 30).in_dll(L, "bh_where")).reshape(10, 3).astype(float); mine, mock = wh[:, 0], wh[:, 1]
+    if a.brief:
+        if g.stopped or not jit: print(f"{name}: stopped early: {g.stopped}")
+        t = max(1, tot); xl = mine[4] + mock[4]; est = (mine.sum() + mock.sum()) / t + 65 * interp / t; q = U32.in_dll(L, "bh_lines_n").value; ln = np.array((U32 * 4096).in_dll(L, "bh_lines")[:q] or [0]); ic = (Icache * 2).in_dll(L, "bh_ic")
+        print(f"BRIEF {name} {b.cache_kb} {tot / M:.2f} {c['total'] / t * M:.0f} {c['flushes'] / t * M:.1f} {xl / t:.2f} {100 * jit / t:.2f} {est:.2f} {(mine.sum() + mock.sum() - xl) / t:.2f} {g.bad + (full != 0xFFFFFFFF)} "
+              f"{ln.mean():.0f} {1000 * ic[1].miss / t:.1f}" + (f" {b.var('x86_jit_heat').value}" if "x86_jit_heat" in b.sym else ""))
+        return g.bad + (full != 0xFFFFFFFF)
     print(f"\n{name}: {tot / M:.2f} M guest instructions of play after {(j0 + i0) / M:.2f} M of warm-up; {b.bh.v.flips - f0} frames drawn, {g.ticks - t0} ticks, "
           f"{g.dos.reads} reads of {g.dos.name} ({g.dos.bytes >> 10} KB); {time.time() - g.t0:.0f} s")
     if g.stopped: print(f"  it stopped early: {g.stopped}")
@@ -216,12 +238,11 @@ def run(name, a):
           + ("equal" if full == 0xFFFFFFFF else f"DIFFERS at {full:08x}") + f"; {p.looks} wrong dead flags followed, {p.undecided} still alive after {a.look} instructions")
     if not tot or not jit: return g.bad + 1
     print(f"  translated code ran {100 * jit / tot:.2f} % of them, {jit / max(1, p.runs - r0):.0f} per way in; the interpreter {100 * interp / tot:.2f} %")
-    wh = np.ctypeslib.as_array((U64 * 30).in_dll(L, "bh_where")).reshape(10, 3).astype(float); mine, mock = wh[:, 0], wh[:, 1]
     print(f"  ARM instructions per guest instruction that translated code ran (cache of {b.cache_kb} KB):")
     for i, n in enumerate(WHERE):
         if wh[i].any(): print(f"    {mine[i] / jit:7.3f}  {n:24s}" + (f" {1000 * wh[i, 2] / jit:8.2f} times per 1,000" if wh[i, 2] else "") + (f"   (+ {mock[i] / jit:.3f} in the bench's stand-ins for the core)" if mock[i] else ""))
     print(f"    {mine.sum() / jit:7.3f}  in all" + f"   (+ {mock.sum() / jit:.3f} in stand-ins)")
-    cap = b.cache_kb * 1024 - (int(b.var('code_base').value) - bl.CACHE_BASE) if "code_base" in b.sym else 0
+    cap = b.cache_kb * 1024 - (U32.from_address(b.host(b.a_code)).value - bl.CACHE_BASE) if b.a_code else 0
     print(f"  translations: {c['total']} here, {v('total')} since the start; flushes {c['flushes']} / {v('flushes')}; blocks lost to a store {c['drops']} / {v('drops')}; "
           f"accesses served in C {c['slow_n']}; the interpreter's writes to watched pages {p.wrote - w0}")
     print(f"  cache in use at the end: {v('bytes')} bytes of code in {v('blocks')} blocks" + (f", of {cap} (the rest of the {b.cache_kb} KB is tables)" if cap else ""))
@@ -229,12 +250,25 @@ def run(name, a):
     if n: print(f"  32-byte lines of translated code touched per 100,000 guest instructions: {w.mean():.0f} on average = {w.mean() / 32:.1f} KB ({w.min()} to {w.max()}, {n} windows)")
     ic = (Icache * 2).in_dll(L, "bh_ic")
     print(f"  I-cache model (16 KB, 2 ways, 32-byte lines, LRU), misses per 1,000 guest instructions: {1000 * ic[0].miss / tot:.2f} translated code alone, {1000 * ic[1].miss / tot:.2f} with the glue and the C")
-    ah = np.ctypeslib.as_array((U64 * 131072).in_dll(L, "bh_ahist")).reshape(65536, 2); by = Counter(); times = Counter(); text = [x for x in b.by_addr if x[0] >= 0x24000000]
-    for i in np.nonzero(ah[:, 1])[0]:
-        x = 0x24000000 + 2 * int(i); at, n = text[bisect.bisect_right(text, (x, "\x7f")) - 1]; by[n] += int(ah[i, 0]); times[n] += int(ah[i, 1]) if at == x else 0
+    by, times = by_function(b, np.ctypeslib.as_array((U64 * 131072).in_dll(L, "bh_ahist")).reshape(65536, 2))
     print("  outside the blocks, by function (ARM instructions per 1,000 guest instructions, calls per 1,000):")
     for n, k in by.most_common(a.top): print(f"    {1000 * k / jit:9.2f}  {1000 * times[n] / jit:8.2f}  {n}")
+    if c["total"]:
+        xh = np.ctypeslib.as_array((U64 * 131072).in_dll(L, "bh_xhist")).reshape(65536, 2); xby, xtimes = by_function(b, xh); allx = sum(xby.values())
+        print(f"  the translator by function ({allx / c['total']:.0f} ARM instructions per translation: how many here, share, calls per translation, instructions per call):")
+        for n, k in xby.most_common(2 * a.top): print(f"    {k / c['total']:9.1f}  {100 * k / allx:5.1f} %  {xtimes[n] / c['total']:7.2f}  {k / max(1, xtimes[n]):7.1f}  {n}")
+    way = [(n, by[n], times[n]) for n in ("x86_jit_wrap", "x86_jit_wanted", "x86_jit_enter", "jit_leave", "x86_jit_stop", "x86_jit_budget", "x86_jit_mat") if n in by]
+    print(f"  the ways in and out, ARM instructions per guest instruction of the whole run: " + ", ".join(f"{n} {k / tot:.3f} ({1000 * t / tot:.1f} times per 1,000)" for n, k, t in way) + f"; {sum(k for _, k, _ in way) / tot:.3f} in all")
+    slow_report(b, L, a, tot, c)
     st = sorted((s for s in stops if s.insns), key=lambda s: -s.insns)
+    print("  what the interpreter ran, by cause (share of all guest instructions, times):")
+    for k, n in CAUSE:
+        q = [s for s in stops if s.kind == k and s.n]
+        if q: print(f"    {100 * sum(s.insns for s in q) / tot:6.2f} %  {sum(s.n for s in q):8d}  {n}")
+    ops = Counter(); cnt = Counter()
+    for s in stops:
+        if s.kind == 3 and s.n: m = opname(b, s.eip); ops[m] += s.insns; cnt[m] += s.n
+    if ops: print("    (b) by instruction: " + "; ".join(f"{m} {100 * v / tot:.3f} % ({cnt[m]})" for m, v in ops.most_common(10)))
     print("  what the interpreter ran, by where it had to take over (share of all guest instructions, times, instructions each time):")
     for s in st[:a.top]: print(f"    {100 * s.insns / tot:6.3f} %  {s.n:7d}  {s.insns / max(1, s.n):7.1f}  {s.eip:08x}  {(b.insn(s.eip) or type('q', (), {'text': '??'})).text:34s} {KIND[s.kind]}")
     hot_blocks(b, L, a, jit)
@@ -242,11 +276,72 @@ def run(name, a):
     return g.bad + (full != 0xFFFFFFFF)
 
 
+def by_function(b, hist):
+    """(ARM instructions, calls) by function, of a histogram of basic blocks."""
+    by = Counter(); times = Counter(); text = [x for x in b.by_addr if x[0] >= 0x24000000]
+    for i in np.nonzero(hist[:, 1])[0]:
+        x = 0x24000000 + 2 * int(i); at, n = text[bisect.bisect_right(text, (x, "\x7f")) - 1]; by[n] += int(hist[i, 0]); times[n] += int(hist[i, 1]) if at == x else 0
+    return by, times
+
+
+def sweep(a):
+    """The same play with several hot thresholds and cache sizes, two processes at a time."""
+    import concurrent.futures as cf, subprocess
+    me = Path(__file__).with_name("bench.py"); jobs = [(h, k, s) for k in a.kb for h in a.hot for s in a.snap]
+
+    def one(j):
+        h, k, s = j; w = h.split(","); d = [f"-D{n}={v}" for n, v in zip(("X86_JIT_HOT_WRAP", "X86_JIT_HOT_LINK", "X86_JIT_FORGET"), w)] if h != "-" else []
+        r = subprocess.run([sys.executable, str(me), "frame", s, "--brief", "-n", str(a.n), "--warm", str(a.warm), "--cache", str(k), "--slice", str(a.slice), f"--cflags={' '.join([*a.cflags.split(), *d])}"], capture_output=True, text=True)
+        l = next((l for l in r.stdout.splitlines() if l.startswith("BRIEF")), None); note = [l for l in r.stdout.splitlines() if "early" in l or "FAILURE" in l]
+        return j, l.split()[2:] if l else None, note or ([] if l else [r.stdout[-300:] + r.stderr[-300:]])
+    head = f"{'recording':9s} {'KB':>3s} {'WRAP,LINK,FORGET':18s} {'transl/M':>8s} {'flush/M':>7s} {'translate':>9s} {'in transl.':>10s} {'rest':>6s} {'ESTIMATE':>8s} {'lines':>5s} {'I$ miss':>7s}  failures"
+    print("ARM instructions per guest instruction of the whole run; ESTIMATE = all of them + 65 for each one left to the interpreter\n" + head); mean = {}
+    with cf.ThreadPoolExecutor(2) as ex:
+        for (h, k, s), v, note in ex.map(one, jobs):
+            if v:
+                kb, n, tr, fl, xl, share, est, rest, bad, lines, ic, *heat = v; mean.setdefault((k, h), []).append(float(est))
+                print(f"{s:9s} {k:3d} {h:18s} {tr:>8s} {fl:>7s} {xl:>9s} {share + ' %':>10s} {rest:>6s} {est:>8s} {lines:>5s} {ic:>7s}  {bad}" + (f"  T = {heat[0]} at the end" if heat else ""))
+            for l in note: print("    " + l)
+            sys.stdout.flush()
+    print("mean ESTIMATE of the recordings:"); [print(f"  {k:3d} KB  {h:18s} {sum(e) / len(e):7.2f}" + (f"   ({len(e)} of {len(a.snap)})" if len(e) < len(a.snap) else "")) for (k, h), e in sorted(mean.items(), key=lambda x: (x[0][0], sum(x[1]) / len(x[1])))]
+
+
+def opname(b, eip):
+    """The mnemonic and what its operands are: `mov sreg,m16`."""
+    i = b.insn(eip)
+    if not i: return f"?? {b.gmem[eip]:02x}"
+    sreg = ("es", "cs", "ss", "ds", "fs", "gs"); r = lambda o: ("sreg" if i.i.reg_name(o.reg) in sreg else f"r{8 * o.size}") if o.type == X.X86_OP_REG else f"m{8 * o.size}" if o.type == X.X86_OP_MEM else "imm"
+    return f"{i.mn} {','.join(r(o) for o in i.ops)}".strip()
+
+
+def slow_report(b, L, a, tot, c):
+    """x86_jit_slow_k[], and which guest instructions they come from."""
+    if not b.bh.a_slow_k: return
+    sl = [s for s in (Slow * 4096).in_dll(L, "bh_slows") if s.n]; by = Counter()
+    for s in sl: by[s.kind] += s.n
+    print("  accesses served in C, per 1,000 guest instructions: " + ("; ".join(f"{SLOW[k]} {1000 * n / tot:.2f}" for k, n in by.most_common()) or "none"))
+    one = {}
+    for s in sl:                                            # the same guest instruction in several blocks
+        e, end = s.eip_len & 0xFFFFFF, (s.eip_len & 0xFFFFFF) + (s.eip_len >> 24); hit = None; r = list(s.regs)
+        while e < end and hit is None:
+            i = b.insn(e)
+            if i is None: break
+            for o in i.ops:
+                if o.type == X.X86_OP_MEM:
+                    g = lambda q: r[RN.index(i.i.reg_name(q))] if q and i.i.reg_name(q) in RN else 0
+                    if (g(o.mem.base) + g(o.mem.index) * o.mem.scale + o.mem.disp & 0xFFFFFF) == s.lin: hit = e
+            e += i.size
+        k = (hit if hit is not None else -(s.eip_len & 0xFFFFFF), s.kind); q = one.setdefault(k, [0, s.lo, s.hi]); q[0] += s.n; q[1] = min(q[1], s.lo); q[2] = max(q[2], s.hi)
+    for (e, k), (n, lo, hi) in sorted(one.items(), key=lambda x: -x[1][0])[:max(3, a.top // 2)]:
+        t = f"{e:08x}  {b.insn(e).text}" if e >= 0 else f"somewhere in the block {-e:08x}"
+        print(f"    {1000 * n / tot:7.3f}  {SLOW[k]:20s} {lo:06x}-{hi:06x}  {t}")
+
+
 def hot_blocks(b, L, a, jit):
     """The blocks where the ARM instructions go. By the word in front of each entry: its guest address."""
-    if "blk" not in b.sym: return
+    if not b.a_code or not b.a_blk: return
     ch = np.ctypeslib.as_array((U64 * 131072).in_dll(L, "bh_chist")).reshape(65536, 2); slow = np.ctypeslib.as_array((U32 * 65536).in_dll(L, "bh_slow"))
-    base, tab, n = (b.var(x).value for x in ("code_base", "blk", "nblk")); rd = lambda x: int.from_bytes(b.axi[x - 0x24000000:x - 0x24000000 + 4].tobytes(), "little"); bs = []
+    base, tab, n = U32.from_address(b.host(b.a_code)).value, b.a_blk, b.var("nblk").value; rd = lambda x: int.from_bytes(b.axi[x - 0x24000000:x - 0x24000000 + 4].tobytes(), "little"); bs = []
     for i in range(n):
         e = tab + 12 * i; eip, ln, at = rd(e) & 0xFFFFFF, rd(e) >> 24, base + 2 * (rd(e + 4) & 0xFFFF)
         if ln and rd(at - 4) != eip: print("  (the hottest blocks: the translator's block table is not as this test knows it)"); return
@@ -255,6 +350,10 @@ def hot_blocks(b, L, a, jit):
     for i, (at, eip, ln) in enumerate(bs):
         lo, hi = at - bl.CACHE_BASE >> 1, (bs[i + 1][0] if i + 1 < len(bs) else bl.CACHE_BASE + b.var("x86_jit_bytes").value + base - bl.CACHE_BASE) - bl.CACHE_BASE >> 1
         rows.append((int(ch[lo:hi, 0].sum()), int(ch[lo, 1]), eip, ln, 2 * (hi - lo), int(slow[lo:hi].sum())))
+    live = [r for r in rows if r[3]]; once = len(set().union(*(range(r[2], r[2] + r[3]) for r in live))) if live else 0; allg = sum(r[3] for r in live)
+    atj = [r for r in live if b.insn(r[2]) and b.insn(r[2]).mn[0] == "j"]
+    print(f"  what is in the cache at the end: {len(live)} blocks, {allg} guest bytes in {sum(r[4] for r in live)} bytes of ARM code; {once} different guest bytes, so {100 * (allg - once) / max(1, allg):.0f} % is there more than once; "
+          f"{len(atj)} blocks start AT a jump ({sum(r[4] for r in atj)} bytes)")
     rows.sort(reverse=True); allc = sum(r[0] for r in rows) or 1
     print("  the hottest blocks since the last flush (share of the ARM instructions in blocks, times entered, ARM instructions each time, guest instructions, bytes, slow accesses each time):")
     for k, t, eip, ln, sz, sl in rows[:a.top]:

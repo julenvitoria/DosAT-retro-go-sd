@@ -18,19 +18,28 @@
  * By basic block, as Unicorn runs them (one that is left half way by a fault
  * counts whole; an instruction an IT skips counts). WHERE it is: in translated
  * code, in a thunk next to it (reached by a BL from a block), or in the
- * translator's glue and C, by the door it went through last. */
+ * translator's glue and C, by the door it went through last. The jumps to the
+ * glue at the start of the cache count as ways in and out, the copy of
+ * x86_jit_ret there as link / ret. */
 enum { W_BLOCK, W_THUNK, W_MEM, W_LINK, W_XLATE, W_PORT, W_FLAGS, W_DIV, W_INOUT, W_WROTE, W_N };
 EXPORT uint64_t bh_where[W_N][3];               /* instructions of the translator's, of the mock core's; times entered */
 EXPORT uint8_t  bh_door[AHIST_N];               /* by half-word of the bench ELF: 1 + W_* where a door is */
 EXPORT uint8_t  bh_kind[AHIST_N];               /* 0 the translator's, 1 the mock core's, 2 the bench's own: not counted */
 EXPORT uint64_t bh_ahist[AHIST_N][2];           /* the same, by the basic block's start: instructions, times */
+EXPORT uint64_t bh_xhist[AHIST_N][2];           /* ... of the work behind x86_jit_translate's door only */
 EXPORT uint64_t bh_chist[AHIST_N][2];           /* by half-word of the code cache, since the last flush */
 EXPORT uint32_t bh_slow[AHIST_N];               /* slow accesses by the site's half-word in the code cache, the same */
+/* The accesses served in C, by block and place in it: the guest's registers and
+   the address of the last one are enough to tell which instruction it is. */
+typedef struct { uint32_t eip_len, off, kind, lo, hi, lin, regs[8]; uint64_t n; } slow_t;
+#define SLOW_N 4096u
+EXPORT slow_t bh_slows[SLOW_N];
+static struct { uint32_t on, eip_len, off, regs[8], k[8]; } s_now;
 #define IC_SETS 256u                            /* 16 KB, 2 ways, 32-byte lines, LRU */
 typedef struct { uint32_t tag[IC_SETS][2]; uint64_t miss, lines; } icache_t;
 EXPORT icache_t bh_ic[2];                       /* 0 fed with translated code only, 1 with everything */
 static uint64_t line_seen[64];                  /* of the code cache, this window */
-static uint32_t w_prev_end, w_prev_in, w_thunk, w_ctx = W_INOUT, w_gen;
+static uint32_t w_prev_end, w_prev_in, w_thunk, w_ctx = W_INOUT, w_gen, w_door;
 
 static inline void ic_touch(icache_t *c, uint32_t line)
 {
@@ -45,6 +54,34 @@ static void ic_drop(uint32_t line)              /* 0: everything */
         if (!line) memset(bh_ic[i].tag, 0, sizeof bh_ic[i].tag);
         else for (int w = 0; w < 2; w++) if (bh_ic[i].tag[line & (IC_SETS - 1u)][w] == line) bh_ic[i].tag[line & (IC_SETS - 1u)][w] = 0;
 }
+#define AX32(a) (*(uint32_t *)(axi + ((a) - AXI_BASE)))
+static void slow_begins(uc_engine *uc, uint32_t site)           /* site: half-words from cache_lo */
+{
+    static int id[] = { UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_R12 };
+    if (!bh.a_slow_k || !bh.a_blk) return;
+    const uint32_t at = site - ((AX32(bh.a_code) - bh.cache_lo) >> 1), n = AX32(bh.a_nblk); uint32_t best = NONE, code = 0;
+    for (uint32_t i = 0; i < n; i++) {                          /* {eip | len << 24, u16 code, u16 next, sum} */
+        const uint32_t c = AX32(bh.a_blk + 12u * i + 4u) & 0xFFFFu;
+        if (c <= at && (best == NONE || c > code)) { best = i; code = c; }
+    }
+    if (best == NONE) return;
+    s_now.on = 1; s_now.eip_len = AX32(bh.a_blk + 12u * best); s_now.off = at - code;
+    for (int i = 0; i < 8; i++) uc_reg_read(uc, id[i], &s_now.regs[i]);
+    memcpy(s_now.k, axi + (bh.a_slow_k - AXI_BASE), 32);
+}
+static void slow_ends(void)
+{
+    const uint32_t lin = AX32(bh.a_slow_lin); uint32_t kind = 8, h = (s_now.eip_len * 0x9E3779B1u ^ s_now.off * 0x85EBCA6Bu) >> 20;
+    for (uint32_t i = 0; i < 8u; i++) if (AX32(bh.a_slow_k + 4u * i) != s_now.k[i]) kind = i;
+    s_now.on = 0;
+    for (uint32_t i = 0; i < SLOW_N; i++, h = (h + 1u) & (SLOW_N - 1u)) {
+        slow_t *s = &bh_slows[h];
+        if (s->n && (s->eip_len != s_now.eip_len || s->off != s_now.off || s->kind != kind)) continue;
+        if (!s->n) { s->eip_len = s_now.eip_len; s->off = s_now.off; s->kind = kind; s->lo = s->hi = lin; }
+        s->n++; s->lin = lin; if (lin < s->lo) s->lo = lin; if (lin > s->hi) s->hi = lin;
+        memcpy(s->regs, s_now.regs, 32); return;
+    }
+}
 static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
 {
     if (pc < AXI_BASE || pc - AXI_BASE >= bh.axi_bytes || size > 4096u) return;
@@ -52,15 +89,17 @@ static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
     const int in = pc >= bh.cache_lo && pc < bh.cache_hi;
     for (; h < e; k++) h += (*h & 0xE000u) == 0xE000u && (*h & 0x1800u) ? 2 : 1;
     if (in) {
+        if (s_now.on) slow_ends();
         const uint32_t i = (pc - bh.cache_lo) >> 1, gen = *(uint32_t *)(axi + (bh.a_flushes - AXI_BASE));
         if (gen != w_gen) { w_gen = gen; memset(bh_chist, 0, sizeof bh_chist); memset(bh_slow, 0, sizeof bh_slow); }
-        if (!w_prev_in) w_thunk = 0;
+        const int far = pc < bh.far_end;
+        if (!w_prev_in || far) w_thunk = 0;
         else {
             const uint16_t *q = (const uint16_t *)(axi + (w_prev_end - AXI_BASE)) - 2;
-            if (pc != w_prev_end && (q[0] & 0xF800u) == 0xF000u && (q[1] & 0xD000u) == 0xD000u) { w_thunk = 1; bh_where[W_THUNK][2]++; }
+            if (w_prev_end >= bh.far_end && pc != w_prev_end && (q[0] & 0xF800u) == 0xF000u && (q[1] & 0xD000u) == 0xD000u) { w_thunk = 1; bh_where[W_THUNK][2]++; }
             else if (w_thunk && q[1] == 0x4770u) w_thunk = 0;
         }
-        bh_where[w_thunk ? W_THUNK : W_BLOCK][0] += k; bh_chist[i][0] += k; bh_chist[i][1]++;
+        bh_where[far ? pc < bh.far_ret ? W_INOUT : W_LINK : w_thunk ? W_THUNK : W_BLOCK][0] += k; bh_chist[i][0] += k; bh_chist[i][1]++;
         for (uint32_t l = pc >> 5; l <= (pc + size - 1u) >> 5; l++) {
             const uint32_t n = l - (bh.cache_lo >> 5);
             line_seen[(n >> 6) & 63u] |= 1ull << (n & 63u); ic_touch(&bh_ic[0], l); ic_touch(&bh_ic[1], l);
@@ -69,13 +108,15 @@ static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
         const uint32_t i = (pc - AXI_BASE) >> 1, d = i < AHIST_N ? bh_door[i] : 0u, kind = i < AHIST_N ? bh_kind[i] : 2u;
         if (d && !(d == 1u + W_FLAGS && !w_prev_in)) {
             w_ctx = d - 1u; bh_where[w_ctx][2]++;
+            if (w_ctx != W_FLAGS && w_ctx != W_WROTE) w_door = pc;      /* on the way out the flags are made last */
             if (w_ctx == W_MEM && w_prev_in) {
                 uint32_t lr; uc_reg_read(uc, UC_ARM_REG_LR, &lr); lr -= 5u + bh.cache_lo;
-                if (lr < 2u * AHIST_N) bh_slow[lr >> 1]++;
+                if (lr < 2u * AHIST_N) { bh_slow[lr >> 1]++; slow_begins(uc, lr >> 1); }
             }
         }
         if (kind < 2u) {
             bh_where[w_ctx][kind] += k; bh_ahist[i][0] += k; bh_ahist[i][1]++;
+            if (w_ctx == W_XLATE) { bh_xhist[i][0] += k; bh_xhist[i][1]++; }
             for (uint32_t l = pc >> 5; l <= (pc + size - 1u) >> 5; l++) ic_touch(&bh_ic[1], l);
         }
     }
@@ -83,19 +124,22 @@ static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
 }
 EXPORT void bh_count_reset(void)
 {
-    memset(bh_where, 0, sizeof bh_where); memset(bh_ahist, 0, sizeof bh_ahist); memset(bh_chist, 0, sizeof bh_chist); memset(bh_slow, 0, sizeof bh_slow);
-    memset(line_seen, 0, sizeof line_seen); bh_ic[0].miss = bh_ic[1].miss = bh_ic[0].lines = bh_ic[1].lines = 0;
+    memset(bh_where, 0, sizeof bh_where); memset(bh_xhist, 0, sizeof bh_xhist); memset(bh_ahist, 0, sizeof bh_ahist); memset(bh_chist, 0, sizeof bh_chist); memset(bh_slow, 0, sizeof bh_slow);
+    memset(bh_slows, 0, sizeof bh_slows); memset(line_seen, 0, sizeof line_seen); bh_ic[0].miss = bh_ic[1].miss = bh_ic[0].lines = bh_ic[1].lines = 0;
 }
 
 /* ---- playing ---------------------------------------------------------------- */
 enum { PLAY_DONE = 0, PLAY_DIFF, PLAY_FLAGS, PLAY_ARM, PLAY_REF, PLAY_INT, PLAY_WRAP };
 enum { D_EIP = 1, D_REGS = 2, D_FLAGS = 4, D_MEM = 8, D_CARD = 16, D_PORTS = 32, D_SLACK = 64, D_STRICT = 128, D_LATCH = 256 };
-enum { K_WRAP = 0, K_EXIT = 1, K_BUDGET = 2 };  /* why the interpreter is at work */
+enum { K_WRAP = 0, K_EXIT = 1, K_BUDGET = 2, K_STOP = 3, K_STATE = 4 };  /* why the interpreter is at work */
 typedef struct {
     uint32_t a_wrap, a_call, a_stop, f_wrote, wpage, ctl, ports, end, dtcm_end;     /* ARM addresses */
     uint32_t cpu, o_regs, o_eip, o_eflags, o_pf, o_pit, o_code_k, o_vfast, o_latch, o_spwrap, o_base[4]; /* ES CS SS DS */
     uint32_t gdt, slice, look, rec2;                            /* rec2: R2 at the wrap */
     uint32_t off;                                               /* 1: the reference alone */
+    uint32_t f_tick;                                            /* x86_jit_tick(), once a slice; 0 = there is none */
+    uint32_t a_stopped, a_xlate;                                /* x86_jit_stop: the way out in front of an instruction not taken;
+                                                                   x86_jit_translate: nothing came of it, that is the first one */
     uint32_t pit;                                               /* what is left of the slice */
     run_t    at, want, got; uint32_t n, diff, why;              /* `at`: before the run that failed */
     uint32_t key, kind;                                         /* the interpreter's present stretch: where, why */
@@ -104,6 +148,7 @@ typedef struct {
     uint64_t win, jit, interp, runs, refused, looks, undecided, changed, wrote;
 } play_t;
 typedef struct { uint32_t eip, kind; uint64_t n, insns; } stopat_t;
+EXPORT const uint32_t bh_play_sizes[4] = { sizeof(ctl_t), sizeof(play_t), sizeof(slow_t), sizeof(stopat_t) };   /* as frame.py has them? */
 #define STOPS_N 32768u
 EXPORT stopat_t bh_stops[STOPS_N];
 EXPORT uint32_t bh_lines[4096], bh_lines_n;     /* lines of the code cache touched in each window */
@@ -297,20 +342,25 @@ EXPORT int bh_play(play_t *p, uint64_t n)
     x_noseg = 2;
     while (p->jit + p->interp < end) {
         run_t *r = &p->at;
-        if (!p->pit) p->pit = p->slice;
+        if (!p->pit) {                                          /* a frame of src/main.c: one slice, then the tick */
+            p->pit = p->slice;
+            if (p->f_tick && !p->off && play_call(p, p->f_tick, (uint32_t)(p->jit + p->interp), 0)) return p->why = PLAY_ARM;
+        }
         if (!skip && !p->off && r->eip < bh.npages * 4096u && bh_wrapped[gmem[r->eip]]) {
             uint32_t m = 0; play_save(p);
             const int k = play_arm(p, p->pit, &m);
             if (k == 3) {
                 skip = 1; p->refused++;
-                if (p->kind != K_EXIT || p->key != r->eip) { p->key = r->eip; p->kind = K_WRAP; stop_slot(p->key, K_WRAP)->n++; }
+                const uint32_t kind = p->pit < 40u ? K_BUDGET : r->regs[4] & 3u || DT32(p->cpu + p->o_base[0]) || DT32(p->cpu + p->o_base[1]) || DT32(p->cpu + p->o_base[2])
+                                    || DT32(p->cpu + p->o_base[3]) || DT32(p->cpu + p->o_spwrap) ? K_STATE : bh.arm_count && w_door == p->a_xlate ? K_STOP : K_WRAP;
+                if ((p->kind != K_EXIT && p->kind != K_STOP) || p->key != r->eip) { p->key = r->eip; p->kind = kind; stop_slot(p->key, kind)->n++; }
                 continue;
             }
             p->runs++;
             if (play_judge(p, k, m, p->pit, 0)) return p->why;
             p->jit += m; p->pit -= m; *r = p->want;
             play_advance(p);
-            p->key = r->eip; p->kind = p->pit < 40u ? K_BUDGET : K_EXIT; stop_slot(p->key, p->kind)->n++;
+            p->key = r->eip; p->kind = bh.arm_count && (w_door == p->a_stopped || w_door == p->a_xlate) ? K_STOP : p->pit < 40u ? K_BUDGET : K_EXIT; stop_slot(p->key, p->kind)->n++;
             p->zero = m ? 0 : p->zero + 1; skip = p->zero > 2;  /* it would hand the same jump back for ever */
             continue;
         }

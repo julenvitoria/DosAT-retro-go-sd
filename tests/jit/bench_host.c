@@ -70,6 +70,10 @@ typedef struct {
     struct bench_vga v;                         /* v.on: the ports pick the planes (bench.py frame) */
     uint32_t latch;                             /* ... the window offset last read */
     uint32_t arm_count, a_flushes;              /* 1 = count as bench_play.h says; where x86_jit_flushes is */
+    uint32_t a_slow_lin, a_slow_k, a_blk, a_nblk, a_code;       /* x86_jit_slow_lin, _k[8], the block table, its length,
+                                                   the cache's start (a pointer); 0 = not known */
+    uint32_t far_ret, far_end;                  /* the cache starts with jumps to the glue, then (far_ret) a copy of
+                                                   x86_jit_ret, then (far_end) thunks and blocks; 0 = nothing there */
 } ctl_t;
 
 EXPORT ctl_t   bh;

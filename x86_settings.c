@@ -137,7 +137,7 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "hold_clock",   1, 0, 1 },
     /* X86_SET_JIT, X86_SET_JIT_KB: the translator (x86_jit.h) */
     { "jit",          0, 0, 1 },
-    { "jit_kb",        0,  0, 96 },
+    { "jit_kb",        0,  0, 128 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

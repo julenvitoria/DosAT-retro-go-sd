@@ -7,14 +7,14 @@ the two and prints a reproducer.
 State: `St(regs[8], eip, eflags)`, EFLAGS always complete (PF included; the
 translator's pf_src is converted on the way in and out). AF is never compared.
 """
-import ctypes as C, os, re, struct, subprocess, sys
+import ctypes as C, fcntl, os, re, struct, subprocess, sys, zlib
 from pathlib import Path
 import numpy as np
 import capstone as cs
 from capstone import x86 as X
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = Path(os.environ.get("JIT_BENCH_SRC") or HERE.parents[1])     # where x86_jit.c is: another one, to try a variant of it
 RN = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
 CF, PF, AF, ZF, SF, TF, IF, DF, OF = 1, 4, 0x10, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800
 ARITH = CF | PF | ZF | SF | OF
@@ -56,6 +56,11 @@ def sh(cmd):
     return r.stdout
 
 
+def put(f, text):
+    """Not touched if it says that already: another bench may be reading it."""
+    if not f.exists() or f.read_text() != text: t = f.with_suffix(".new"); t.write_text(text); t.rename(f)
+
+
 def tool(name):
     g = os.environ.get("GCC_PATH", "")
     if g and "15.2" in g:
@@ -65,11 +70,17 @@ def tool(name):
 
 
 def build(standin=0, extra=(), opt="-Os"):
-    """(ELF, host .so). standin: 0 the real translator, 1 the toy, 2 the toy with its bug."""
-    import unicorn
+    """(ELF, host .so). standin: 0 the real translator, 1 the toy, 2 the toy with its bug. Each set of
+    flags has its own ELF, and one build runs at a time: several benches can run side by side."""
     B = build_dir(); B.mkdir(parents=True, exist_ok=True)
-    U = Path(unicorn.__file__).resolve().parent
-    so, elf = B / "bench_host.so", B / (f"standin{standin}.elf" if standin else "bench.elf")
+    with open(B / "lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX); return _build(B, standin, extra, opt)
+
+
+def _build(B, standin, extra, opt):
+    import unicorn
+    U = Path(unicorn.__file__).resolve().parent; tag = f"-{zlib.crc32(' '.join([opt, *extra]).encode()):08x}" if extra or opt != "-Os" else ""
+    so, elf = B / "bench_host.so", B / (f"standin{standin}{tag}.elf" if standin else f"bench{tag}.elf")
     src = HERE / "bench_host.c"
     if not so.exists() or so.stat().st_mtime < max((HERE / n).stat().st_mtime for n in ("bench_host.c", "bench_ctl.h", "bench_play.h")):
         lib = next((U / "lib").glob("libunicorn.so*"))
@@ -77,13 +88,13 @@ def build(standin=0, extra=(), opt="-Os"):
     trans = [HERE / "standin.c"] if standin else [ROOT / "x86_jit.c", ROOT / "x86_jit_glue.S"]
     srcs = [HERE / "bench_main.c", HERE / "bench_glue.S", *trans]
     deps = srcs + [HERE / "bench.ld", HERE / "bench_ctl.h", ROOT / "offset.c", ROOT / "x86_cpu.h", ROOT / "x86_jit.h"]
-    stamp = B / (elf.name + ".flags"); flags = " ".join([opt, *extra])
-    if elf.exists() and stamp.exists() and stamp.read_text() == flags and all(d.stat().st_mtime < elf.stat().st_mtime for d in deps):
+    stamp = B / (elf.name + ".flags"); flags = " ".join([opt, *extra, *(f"{d}:{d.stat().st_mtime_ns}:{d.stat().st_size}" for d in deps)])   # changed, not newer: an older file can come back
+    if elf.exists() and stamp.exists() and stamp.read_text() == flags:
         return elf, so
     sh(["cc", "-DX86_JIT=1", "-DX86_JIT_BENCH=1", f"-I{ROOT}", "-o", B / "offset_gen", ROOT / "offset.c"])
-    (B / "x86_offsets.inc").write_text(sh([B / "offset_gen"]))
+    put(B / "x86_offsets.inc", sh([B / "offset_gen"]))
     core = re.search(r"^int x86_div64\(.*?^}\n", (ROOT / "x86_cpu.c").read_text(), re.S | re.M)       # the core's own, not a copy
-    (B / "core_bits.c").write_text('#include <stddef.h>\n#include <stdint.h>\n#include "cutils.h"\n#include "x86_cpu.h"\n' + core.group(0))
+    put(B / "core_bits.c", '#include <stddef.h>\n#include <stdint.h>\n#include "cutils.h"\n#include "x86_cpu.h"\n' + core.group(0))
     if not standin: srcs = [*srcs, B / "core_bits.c"]
     sh([tool("arm-none-eabi-gcc"), "-mcpu=cortex-m7", "-mthumb", "-mfloat-abi=soft", opt, "-Wall", "-g", "-DX86_JIT=1", "-DX86_JIT_BENCH=1",
         "-DIS_LITTLE_ENDIAN", "-D_GNU_SOURCE", "-DCONFIG_X86EMU", *(["-DX86_STANDIN_BUG=1"] if standin == 2 else []), *extra,
@@ -106,7 +117,9 @@ class Bh(C.Structure):
         ("port_n", C.c_uint32 * 2), ("dirty_n", C.c_uint32 * 2), ("arm_insns_on", C.c_uint32), ("strict", C.c_uint32),
         ("arm_insns", C.c_uint64 * 4)] + [(n, C.c_uint32) for n in
         "cache_lo cache_hi arm_blocks_limit slack_addr slack_pc strict_n strict_kind strict_addr strict_pc stop_code_writes track_reads vfast_on".split()] + [
-        ("vfast", C.c_uint32 * 5), ("v", Vga), ("latch", C.c_uint32), ("arm_count", C.c_uint32), ("a_flushes", C.c_uint32)]
+        ("vfast", C.c_uint32 * 5), ("v", Vga), ("latch", C.c_uint32), ("arm_count", C.c_uint32), ("a_flushes", C.c_uint32),
+        ("a_slow_lin", C.c_uint32), ("a_slow_k", C.c_uint32), ("a_blk", C.c_uint32), ("a_nblk", C.c_uint32), ("a_code", C.c_uint32),
+        ("far_ret", C.c_uint32), ("far_end", C.c_uint32)]
 
 
 class Ctl(C.Structure):

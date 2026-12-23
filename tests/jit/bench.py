@@ -22,6 +22,9 @@ arm-none-eabi-gcc 15.2. Scratch: build/run/jit/bench (JIT_BENCH_DIR).
                                      the scratch folder, by name): the translator as
                                      the console runs it, checked at every exit, and
                                      what it costs in counts (frame.py)
+  bench.py sweep SNAP... [--kb 48 64] [--hot 32,32,400000 ...]
+                                     `frame` in one line for each cache size and
+                                     X86_JIT_HOT_WRAP,HOT_LINK,FORGET
   bench.py one --at VA --code HEX --regs "8 hex words" --fl HEX
                                      one case again (every report prints its line)
 
@@ -607,6 +610,9 @@ def main():
     p.add_argument("--slice", type=int, default=10000, help="pit_counter at the start of a slice"); p.add_argument("--tick", type=int, default=60000, help="guest instructions per tick of the game's clock")
     p.add_argument("--tick-at", type=H, help="the address of that clock (found by itself)"); p.add_argument("--look", type=int, default=64, help="instructions a wrong dead flag is followed for")
     p.add_argument("--top", type=int, default=15); p.add_argument("--picture", action="store_true", help="NAME.png in the scratch folder: the screen at the end"); p.add_argument("--wall", type=float, default=50, help="seconds each part may take")
+    p.add_argument("--brief", action="store_true", help="one line, for `sweep`")
+    p = sp.add_parser("sweep", parents=[c]); p.add_argument("snap", nargs="+"); p.add_argument("--kb", type=int, nargs="+", default=[48, 64]); p.add_argument("--hot", nargs="+", default=["-"], help="WRAP,LINK,FORGET (x86_jit.h); - = as they are")
+    p.add_argument("-n", type=float, default=2); p.add_argument("--warm", type=float, default=1.5); p.add_argument("--slice", type=int, default=10000)
     p = sp.add_parser("one", parents=[c]); p.add_argument("--at", type=H, default=0x110000); p.add_argument("--code", required=True)
     p.add_argument("--regs", default="1 2 3 200000 3e4000 3e4010 200100 200200"); p.add_argument("--fl", default="202")
     p.add_argument("--allflags", type=int, default=1); p.add_argument("--vga", default="0", help="1, or FIRST+DISTANCE/ORDER: the flat card, as reports print it")
@@ -614,6 +620,7 @@ def main():
     a = ap.parse_args()
     if a.cmd == "self": sys.exit(t_self(a))
     if a.cmd == "frame": sys.exit(t_frame(a))
+    if a.cmd == "sweep": import frame; frame.sweep(a); return
     b = Bench(a.standin, a.cache or 128, a.stride or 8192, strict=a.strict, extra=a.cflags.split(), opt=a.opt)
     sys.exit(1 if {"blocks": t_blocks, "forms": t_forms, "one": t_one}[a.cmd](b, a) else 0)
 

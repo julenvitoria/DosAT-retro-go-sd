@@ -47,15 +47,15 @@
 /* How often an address is reached before it is translated: from the
    interpreter's jumps, and from the exits of blocks already translated. */
 #ifndef X86_JIT_HOT_WRAP
-#define X86_JIT_HOT_WRAP  32
+#define X86_JIT_HOT_WRAP  16
 #endif
 #ifndef X86_JIT_HOT_LINK
-#define X86_JIT_HOT_LINK  32
+#define X86_JIT_HOT_LINK  16
 #endif
 /* ...within this many guest instructions: lukewarm code would get there in the
    end, and push the hot code out of the cache. */
 #ifndef X86_JIT_FORGET
-#define X86_JIT_FORGET    400000u
+#define X86_JIT_FORGET    100000u
 #endif
 
 /* Counters, a power of two: addresses share them (HOT in x86_jit.c, HOTN in

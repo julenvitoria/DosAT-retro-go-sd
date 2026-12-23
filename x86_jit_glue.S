@@ -110,19 +110,21 @@ FN x86_jit_wrap
     EOR.W R1, R3, R3, LSR #10
     UBFX  R1, R1, #0, #X86_JIT_HOT_BITS
     LDRB  R4, [R5, R1]
+    CMP   R4, #(X86_JIT_HOT_WRAP - 1)
+    BHS.N 5f
     ADDS  R4, R4, #1
     STRB  R4, [R5, R1]
-    CMP   R4, #X86_JIT_HOT_WRAP
-    BHS.N 5f
 3:  LDR   R5, =opcode_table_32      @ the interpreter's own handler
     LDR.W PC, [R5, R0, LSL #2]
 
 4:  /* Somebody wrote next to translated code: settle that first. */
-    PUSH  {R0-R3}
+    PUSH  {R0, R2}
     BL    x86_jit_settle
-    POP   {R0-R3}
-    B.N   2b
-5:  PUSH  {R0, R2, R3, R4}
+    POP   {R0, R2}
+    B.N   x86_jit_wrap              @ from the start: R3-R5 and R12 are gone
+5:  CMP   R4, #255                  @ C has tried and could not
+    BEQ.N 3b
+    PUSH  {R0, R2, R3, R4}
     MOV   R0, R3
     BL    x86_jit_wanted            @ host entry or 0
     MOV   R1, R0
