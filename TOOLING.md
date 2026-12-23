@@ -50,6 +50,11 @@ extflash[0:4 MB], written on every build):
 bank from the image's reset vector; under gwemu a bank-2 image is started from
 bank 2's vector (the unpatched stock bank 1 cannot jump there), and on hardware
 it is flashed to bank 2, leaving the patched stock firmware in bank 1 alone.
+That jump is written while the CPU is still halted at reset: `EmuBackend.open()`
+does not resume gwemu (gnwmanager's `GDBBackend.open()` does, and the jump then
+sent a firmware already booting back to its reset handler -- 7 of 38 boots of
+the console's own v2.0.0-rc2-6 build hung, 2026-12-23). A copy of a firmware
+whose bank-1 image carries the firmware's own vectors boots from either bank.
 
 ### `budget_gate.py` — the one command that fails when a budget regressed
 
@@ -3565,7 +3570,7 @@ Importable support only — no CLIs.
 
 | Module | Purpose |
 |---|---|
-| `target.py` | `Image` (what boots) + `GwemuTarget`/`HardwareTarget` (where). One launch path for every tier. Also `timeline_quit_time(path)`: a test that polls longer than the timeline's `quit` outlives gwemu, and the dropped GDB link looks like a target fault. Derive waits from it; never hardcode. `GwemuTarget.card_out = PATH` copies the run's card there when it stops (gwemu writes to its own copy, which `stop()` deletes): a second boot on what the first left (tests/test_folder_retrogo.py `savestate`). `flash_out = PATH` does the same with the external flash, for a core that writes the firmware's flash cache (the ScummVM repo's `tools/test/gwemu_sd_onecmd.py`; that gwemu writes back into its copy is what that test proves). Under gwemu a small `write_uint32` goes out low byte last and alone, so a flag the target polls is set once (`EmuBackend`). `HardwareTarget.start()` parses `--timeline` BEFORE it opens the probe and stops its own openocd when anything after `open()` fails: 18 callers `start()` outside the try whose finally stops them (`tests/test_probe_release.py`). |
+| `target.py` | `Image` (what boots) + `GwemuTarget`/`HardwareTarget` (where). One launch path for every tier. Also `timeline_quit_time(path)`: a test that polls longer than the timeline's `quit` outlives gwemu, and the dropped GDB link looks like a target fault. Derive waits from it; never hardcode. `GwemuTarget.card_out = PATH` copies the run's card there when it stops (gwemu writes to its own copy, which `stop()` deletes): a second boot on what the first left (tests/test_folder_retrogo.py `savestate`). `flash_out = PATH` does the same with the external flash, for a core that writes the firmware's flash cache (the ScummVM repo's `tools/test/gwemu_sd_onecmd.py`; that gwemu writes back into its copy is what that test proves). Under gwemu a small `write_uint32` goes out low byte last and alone, so a flag the target polls is set once (`EmuBackend`). `EmuBackend.open()` leaves gwemu HALTED as `-S` started it (gnwmanager's `GDBBackend.open()` resumes): the TIME-pin check and the bank-2 jump act at reset, and `_start` resumes after them. `HardwareTarget.start()` parses `--timeline` BEFORE it opens the probe and stops its own openocd when anything after `open()` fails: 18 callers `start()` outside the try whose finally stops them (`tests/test_probe_release.py`). |
 | `elf.py` | `get_symbols`, `nearest_symbol` |
 | `panel.py` | `restart(backend)` / `reset_and_halt(backend)`: reset the console with the panel's 1.8 V and 3.3 V cut first, as the firmware does before a hot boot. A reset with the panel still powered sometimes leaves it WHITE, and no capture shows it. Every script that restarts the console uses it; never a bare `reset_and_halt()` + `resume()` |
 | `sdcard.py` | Three SD destinations (image / probe / mounted) plus `compose()`, which lays out what the firmware needs |

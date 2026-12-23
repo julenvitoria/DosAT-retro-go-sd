@@ -113,6 +113,27 @@ class EmuBackend(GDBBackend):
         else:
             super().write_uint32(addr, val)
 
+    def open(self):
+        """Connect, and leave the CPU HALTED the way gwemu started it (-S).
+
+        GDBBackend.open() resumes the target "to match physical probe
+        behavior". Under gwemu that started the firmware the moment the backend
+        connected, so GwemuTarget._start ran its reset-time steps against a
+        firmware already booting: _check_time_pin read a GPIO the firmware was
+        driving, and _boot_bank2's register writes -- each one halting and
+        resuming a target the backend believed was running -- sent a firmware
+        that had run for milliseconds back to its reset handler, with SysTick
+        and its peripherals half set up. On the console's own bank-2 build
+        (v2.0.0-rc2-6, 2026-12-23) 7 of 38 boots hung in HAL_Delay or hard-
+        faulted that way, against 0 of 28 entering through bank 1's vectors.
+        _start resumes once those steps are done.
+        """
+        self.resume = lambda: None      # shadows the resume GDBBackend.open() sends
+        try:
+            return super().open()
+        finally:
+            del self.resume
+
 
 class GDBPipeBackend(EmuBackend):
     """GDB remote protocol over pipes, for sandboxes that deny local sockets."""
@@ -130,7 +151,7 @@ class GDBPipeBackend(EmuBackend):
             # The normal backend deliberately tolerates a stub without
             # qSupported. Pipe transport has the same compatibility rule.
             pass
-        self.resume()
+        # Left HALTED, like EmuBackend.open(): GwemuTarget._start resumes.
         return self
 
 
