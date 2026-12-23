@@ -107,6 +107,18 @@ and Doom resumed from off.sav died "W_ReadLump: only read 0" (console,
 `--only savestate` is the proof. A state from before that cannot resume a
 folder title's open files.
 
+The AHB heap's LAYOUT is this session's too (gwemu, 2026-12-23). The launcher
+allocates before the core does, so a title opened from the launcher gets its
+AHB blocks ~2.2 KB higher than the same title resumed straight after a Power
+off, and fw-nuevo (rc2-9) puts every block 40 bytes higher than the console's
+rc2-6. The region table cannot see the AHB, so such states were ACCEPTED with
+the image's `x86_cga_expand` and `disk_cache_mem`: CGA drew through a table
+that was not there (Alley Cat black after Power off -> power on, striped after
+a load across firmwares), and the save buffer borrowed from the sector cache
+pointed outside its block. Both are kept now, with the cache's geometry and
+the SDK's `_impure_ptr`. **Anything the firmware hands out at boot that a
+static points to must be registered with `x86_ss_keep()`.**
+
 That save is also why POWER in Doom left the panel dark for about a minute
 before the console slept (2026-12-18): 9.4 MB went through stdio's 1 KB
 buffer, one card command per KB, and the pagefile and XMS copies read 1 KB

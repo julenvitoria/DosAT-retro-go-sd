@@ -248,6 +248,11 @@ void x86_disk_ss_keep(void)
     x86_ss_keep(&win_data, sizeof win_data);
     x86_ss_keep(&file_ctx, sizeof file_ctx);
     x86_ss_keep(&mem_base, sizeof mem_base);
+    /* ...and its size: the AHB heap this boot had room for. The image's count
+       with this boot's smaller block would run the windows off its end. */
+    x86_ss_keep(&win_n, sizeof win_n);
+    x86_ss_keep((void *)&x86_disk_cache_bytes, sizeof x86_disk_cache_bytes);
+    x86_ss_keep((void *)&x86_disk_cache_ok, sizeof x86_disk_cache_ok);
 }
 
 void x86_disk_set_memory(const void *base, uint32_t bytes)

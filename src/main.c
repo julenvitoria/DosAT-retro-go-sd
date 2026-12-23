@@ -6869,6 +6869,24 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
     x86_io_ss_keep();
     x86_disk_ss_keep();
     x86_hostfs_ss_keep();
+    /* WHAT THE FIRMWARE HANDED OUT AT THIS BOOT, NOT THE SAVED MACHINE'S
+       (gwemu, 2026-12-23). The AHB heap is laid out by the firmware, and the
+       layout moves: fw-nuevo put every AHB block 40 bytes higher than the
+       console's firmware, and the console's firmware alone puts them ~2.2 KB
+       lower when a game is resumed straight after a Power off than when it
+       was opened from the launcher. The region table cannot see the AHB, so
+       such a state was ACCEPTED with the image's pointers: CGA drew through
+       an expansion table that was not there (Alley Cat striped after a load
+       across firmwares, black after Power off -> power on), and the save
+       buffer borrowed from the sector cache pointed 40 bytes outside its
+       block. _impure_ptr is the firmware's reent (gw_core_bridge.c): the
+       same address in both firmwares today, kept so a third need not be. */
+    {
+        extern struct _reent *_impure_ptr;
+        x86_ss_keep((void *)&disk_cache_mem, sizeof disk_cache_mem);
+        x86_ss_keep(&x86_cga_expand, sizeof x86_cga_expand);
+        x86_ss_keep(&_impure_ptr, sizeof _impure_ptr);
+    }
     if (load_state) {
         ss_boot_slot = save_slot;
         ss_boot_pending = 1;
