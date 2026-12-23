@@ -6677,6 +6677,13 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     if (x86_mod_cd)
         x86_cd_ss_loaded();             /* its sector cache is this session's too */
     dsk_menu = live_menu;
+    /* The image's count names ITS session's list. A session that has not
+       opened the disk menu yet has no list at all (dsk_menu NULL): with the
+       image's count the OSK draws names out of address 0 and an insert copies
+       a path there, over the interpreter (review, 2026-12-23). Empty, the menu
+       shows nothing until it is opened again, which scans this session's. */
+    if (!dsk_menu)
+        dsk_menu_n = 0;
     tick_last_ms = live_tick; rate_window_ms = live_rate;
     audio_dma_last = live_adma; audio_frames = live_frames; audio_dma_seen = live_aseen;
 #if X86_FLASH_TIER
