@@ -293,11 +293,20 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
             b.write_uint32(syms["x86_ft_capture_req"], 1)
             wait_for(lambda: b.read_uint32(syms["x86_ft_result"]), 120, 1.0)
             res = b.read_uint32(syms["x86_ft_result"])
+            caps = (b.read_uint32(syms["x86_ft_captures"])
+                    if "x86_ft_captures" in syms else 0)
             print(f"first boot: flash capture result 0x{res:x}, "
+                  f"{caps} capture(s), "
                   f"{b.read_uint32(syms['x86_ft_pages'])} pages in flash, "
                   f"{ft_valid_pages(b, syms)} valid, blob 0 at "
                   f"0x{b.read_uint32(syms['ft_blob']):08x}")
-            if res < 0x10000 or not ft_valid_pages(b, syms):
+            # THE TIER CAN BEAT THE REQUEST. Its own rule (ft_poll) writes a
+            # blob once FT_NEW_MIN pages are hot, and the block is 32 pages,
+            # exactly FT_NEW_MIN. Then the request finds nothing new (result
+            # 2: fewer than FT_HEAT_PAGES) with the block already in flash.
+            # A battery under host load did that, 2026-12-23.
+            took = res >= 0x10000 or (res == 2 and caps >= 1)
+            if not took or not ft_valid_pages(b, syms):
                 print("FAIL: the XMS block never reached the flash tier, so "
                       "the load below proves nothing about it")
                 return False
