@@ -234,7 +234,7 @@ extern volatile uint32_t x86_ems_handles_used;
 extern volatile uint32_t x86_ems_calls;          /* INT 67h calls serviced   */
 extern volatile uint32_t x86_ems_maps;           /* AH=44h, a page mapped    */
 extern volatile uint32_t x86_ems_map_fails;      /* a map we could not back  */
-extern volatile uint32_t x86_ems_pinned_pages;   /* 4 KB pages pinned NOW    */
+extern volatile uint32_t x86_ems_pinned_pages;   /* window granules mapped NOW: a page in two windows counts twice */
 extern volatile uint32_t x86_ems_last_err;       /* last AH returned failing */
 extern volatile uint32_t x86_ems_unhandled;      /* last AH we do not have   */
 

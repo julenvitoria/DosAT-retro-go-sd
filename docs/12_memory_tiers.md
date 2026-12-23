@@ -957,7 +957,7 @@ The third veto is `frame_is_code(f, p)`: the frame is refused when
 Alignment alone is not the test. The tier-1 harness runs its programs from
 `test_ram`, which also holds its pool, and an "any page-aligned address" match
 vetoed the very victims `test_paging` names. EMS windows, the only other way
-to fold a frame, are pinned while mapped (but see the pin bitmap below). The counters are `x86_pg_code_veto` and
+to fold a frame, are pinned while mapped (see the EMS item below). The counters are `x86_pg_code_veto` and
 `x86_pg_code_veto_pages` (faulting page << 16 | code page). The proof is case
 13 of `tests/test_seam.py`'s code arm, and `--frame-negative` reproduces the
 Dark Forces product.
@@ -972,15 +972,25 @@ also spared the same-index frame of each other page-aligned extent.
 
 The audit that went with it found no other stale host pointer across a fault
 in the interpreter. It confirmed three problems of another kind. None has
-been seen in a title, and they are not fixed:
+been seen in a title:
 - `x86_pager_unlend_slot()` evicts pinned EMS backing pages while the EMS
   window entries still point at the frames. `x86_pg_lend_pinned` counts it.
-- One EMS page mapped in two windows loses its pin when either window
-  unmaps: pins are one bit per page, not a count. A window then folds a
-  frame the picker may take. If code runs from that window, this is the
-  same failure as above.
+  Not fixed.
+- One EMS page mapped in two windows lost its pin when either window
+  unmapped: pins are one bit per page, not a count. A window then folded a
+  frame the picker could take. If code runs from that window, this is the
+  same failure as above. A window sliding one page at a time (0-3, then 1-4)
+  passes through that state on every step. FIXED: `ems_unmap_window()` only
+  unpins a page no other window shows (`ems_shown_elsewhere()`, keyed on
+  the global page). The unwind of a failed map stays unconditional: a page
+  another window shows is pinned and resident, so its map cannot fail. The
+  proof is phases F-G of `tests/test_ems.py`: the shared page keeps its pin,
+  a second handle's page with the same number does not, and freeing both
+  handles leaves no backing page pinned. `--negative`
+  (`-DX86_EMS_PIN_SHARED=0`) shows the pin gone and the window reading other
+  frames after a squeeze.
 - `LGDT`/`LIDT` check 4 bytes of a 6-byte operand at the seam; `SXDT` checks
-  8.
+  8. Not fixed.
 
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 

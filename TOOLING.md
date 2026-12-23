@@ -3033,7 +3033,26 @@ python3 tests/test_ems.py                # EMS, the MAPPED counterpart, driven
                                          # makes the mapped page evict and the
                                          # readback go wrong, and one flipped
                                          # byte through the window is detected.
-                                         # RAM store, no card, no FatFs
+                                         # Phase F: ONE page in TWO windows,
+                                         # then the window slides on (0-3 ->
+                                         # 1-4 does it every step): the page
+                                         # one window left must stay pinned for
+                                         # the other, the page no window shows
+                                         # must not (control), and the window
+                                         # must still show its frames after two
+                                         # squeezes. F2/F3: a second handle's
+                                         # page 1, shown then unmapped, IS
+                                         # unpinned (the key is the global
+                                         # page); G frees both and no backing
+                                         # page stays pinned. RAM store, no
+                                         # card, no FatFs
+python3 tests/test_ems.py --negative     # the same arm built with
+                                         # -DX86_EMS_PIN_SHARED=0 (the unmap
+                                         # that unpins a page another window
+                                         # still shows): passes only when the
+                                         # pin is gone AND the window lost its
+                                         # frames. Forces --clean and ends with
+                                         # `make clean`
 python3 tests/test_seam.py --stack-seam   # GRADE the straddling PUSH/POP arm
                                          # instead of merely reporting it. It
                                          # FAILS on today's tree: PUSH_V/POP_V

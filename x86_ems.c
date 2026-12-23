@@ -138,13 +138,44 @@ static uint32_t ems_free_pages(void)
  * saying so. That is the exact shape of the eviction bug x86_pager.h records as
  * "5 evictions producing 26,329 wrong bytes with cow_lost == 0 throughout".
  */
+/* ONE LOGICAL PAGE MAY BE SHOWN IN SEVERAL WINDOWS AT ONCE, AND THE PIN IS ONE
+ * BIT, NOT A COUNT. AH=44h allows the same page in two physical pages, and a
+ * window that slides one page at a time (pages 0-3 shown, then 1-4) passes
+ * through exactly that state on every step: window 0 moves onto the page
+ * window 1 shows, then window 1 moves on -- and its unmap cleared the bit
+ * window 0 still relied on. The page was then an ordinary victim while
+ * window 0's fold entries pointed at its frame, and the next squeeze handed
+ * that frame to another page: the guest reads another page's bytes through
+ * the window, the same failure the order-of-steps argument above exists to
+ * prevent. So a window only lets go of a page no OTHER window still shows,
+ * and the key is the GLOBAL page: two handles each have a logical page 1.
+ * A map restore (AH=4Eh/4Fh/50h) applies windows one at a time and passes
+ * through the same state. X86_EMS_PIN_SHARED 0 is the negative control for
+ * tests/test_ems.py: the unconditional unpin this replaced. */
+#ifndef X86_EMS_PIN_SHARED
+#define X86_EMS_PIN_SHARED 1
+#endif
+static int ems_shown_elsewhere(uint32_t w, uint16_t gpage)
+{
+#if X86_EMS_PIN_SHARED
+    for (uint32_t v = 0; v < X86_EMS_WINDOWS; v++)
+        if (v != w && win_lpage[v] != EMS_NO_PAGE && win_gpage[v] == gpage)
+            return 1;
+#else
+    (void)w; (void)gpage;
+#endif
+    return 0;
+}
+
 static void ems_unmap_window(uint32_t w)
 {
     if (win_lpage[w] == EMS_NO_PAGE)
         return;
     uint32_t back = X86_EMS_BACK_PAGE + win_gpage[w] * X86_EMS_SUBPAGES;
+    int keep = ems_shown_elsewhere(w, win_gpage[w]);
     for (uint32_t s = 0; s < X86_EMS_SUBPAGES; s++) {
-        x86_unpin_pages(back + s, 1);
+        if (!keep)
+            x86_unpin_pages(back + s, 1);
         if (x86_ems_pinned_pages)
             x86_ems_pinned_pages--;
         /* Back to the open-bus filler. NOT FOLD_INVALID: an unmapped EMS window
@@ -176,6 +207,10 @@ static int ems_map_window(uint32_t w, uint16_t handle, uint16_t lpage,
                refusal costs nothing permanent, and say so LOUDLY -- a half
                mapped window that reported success is the failure this project
                keeps hitting. */
+            /* Unconditional, unlike ems_unmap_window(): a page another
+               window shows is pinned and resident, so x86_guest_ptr() cannot
+               fail on it, and this unwind only ever sees a page no other
+               window shows. */
             for (uint32_t u = 0; u < s; u++) {
                 x86_unpin_pages(back + u, 1);
                 if (x86_ems_pinned_pages)

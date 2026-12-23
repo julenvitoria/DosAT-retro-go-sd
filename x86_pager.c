@@ -923,8 +923,8 @@ X86_UC_TEXT(clean_redirect) static uint32_t clean_redirect(uint32_t best, uint32
  * test_ram, which holds the pool) makes some frame look page-aligned against
  * code_k, and that veto moved test_paging's victims. An EMS window is the one
  * other way to fold a frame, and its backing pages are pinned while mapped
- * (one page shown in two windows loses its pin when either unmaps: docs/12
- * §9i, not fixed). code_k
+ * (a page shown in two windows keeps its pin until neither shows it:
+ * x86_ems.c, ems_shown_elsewhere). code_k
  * is never stale in the way that matters: it is rewritten at every fold, and
  * while the dispatch is folding a code page that is not resident it holds
  * FOLD_INVALID, which matches no frame. A flash-mapped code page has no frame

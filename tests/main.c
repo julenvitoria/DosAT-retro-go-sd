@@ -6876,7 +6876,7 @@ static void xms_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_ems_flag = 0;
-volatile uint32_t ems_r[56];
+volatile uint32_t ems_r[67];
 
 /* All three regions come out of the arena arm's 160 KB (512-672 KB): the arms
    never run at the same time and test_ram has no spare, which is the same
@@ -6913,6 +6913,10 @@ static int emsb_write(uint32_t slot, const void *src)
 #define EMS_CODE_C  0x4600u
 #define EMS_CODE_D  0x4800u
 #define EMS_CODE_E  0x4A00u
+#define EMS_CODE_F  0x4C00u
+#define EMS_CODE_G  0x4D00u
+#define EMS_CODE_F2 0x4E00u
+#define EMS_CODE_F3 0x4E80u
 
 /* ---- phase A: detect, allocate, map, WRITE THROUGH THE WINDOW, remap ----
  * Results are words at EMS_RES + 2*n; the index in each comment is that n.
@@ -7078,6 +7082,65 @@ static const uint8_t ems_code_e[] = {
     0xF4,
 };
 
+/* Phase F: ONE logical page in TWO windows, then the window slides on.
+   Allocate 3; window 0 <- 0, window 1 <- 1, window 0 <- 1 (both show page 1),
+   window 1 <- 2 -- the step whose unmap of page 1 used to clear the pin window
+   0 still relied on. Every AH ORed into CL -> EMS_RES+0x40 (ems_r[56]), the
+   handle -> EMS_RES+0x42 for phase G. */
+static const uint8_t ems_code_f[] = {
+    0x30, 0xC9,                                 /* XOR CL,CL                */
+    0xB4, 0x43, 0xBB, 0x03, 0x00, 0xCD, 0x67,   /* AH=43h BX=3              */
+    0x08, 0xE1, 0x89, 0xD5,                     /* OR CL,AH; BP = handle    */
+    0xB8, 0x00, 0x44, 0x31, 0xDB, 0x89, 0xEA, 0xCD, 0x67,  /* w0 <- 0      */
+    0x08, 0xE1,
+    0xB8, 0x01, 0x44, 0xBB, 0x01, 0x00, 0x89, 0xEA, 0xCD, 0x67,  /* w1 <- 1 */
+    0x08, 0xE1,
+    0xB8, 0x00, 0x44, 0xBB, 0x01, 0x00, 0x89, 0xEA, 0xCD, 0x67,  /* w0 <- 1 */
+    0x08, 0xE1,
+    0xB8, 0x01, 0x44, 0xBB, 0x02, 0x00, 0x89, 0xEA, 0xCD, 0x67,  /* w1 <- 2 */
+    0x08, 0xE1,
+    0x88, 0x0E, 0x40, 0x50,                     /* [5040h] = CL             */
+    0x89, 0x2E, 0x42, 0x50,                     /* [5042h] = BP             */
+    0xF4,
+};
+
+/* Phases F2/F3: the key is the GLOBAL page. A second handle has a logical
+   page 1 too; show it in window 2 while window 0 shows the first handle's
+   page 1, then unmap window 2 (AH=44h BX=FFFFh): that page is shown nowhere
+   and must be unpinned. Two runs, the live-pointer ring cleared between them
+   as the core's frame loop clears it at every return to the guest. AH ORed
+   into CL -> EMS_RES+0x46 / +0x4C, the handle -> EMS_RES+0x48. */
+static const uint8_t ems_code_f2[] = {
+    0x30, 0xC9,                                 /* XOR CL,CL                */
+    0xB4, 0x43, 0xBB, 0x02, 0x00, 0xCD, 0x67,   /* AH=43h BX=2              */
+    0x08, 0xE1, 0x89, 0xD6,                     /* OR CL,AH; SI = handle    */
+    0xB8, 0x02, 0x44, 0xBB, 0x01, 0x00, 0x89, 0xF2, 0xCD, 0x67,  /* w2 <- 1 */
+    0x08, 0xE1,
+    0x88, 0x0E, 0x46, 0x50,                     /* [5046h] = CL             */
+    0x89, 0x36, 0x48, 0x50,                     /* [5048h] = SI             */
+    0xF4,
+};
+static const uint8_t ems_code_f3[] = {
+    0x8B, 0x36, 0x48, 0x50,                     /* SI = [5048h]             */
+    0x30, 0xC9,                                 /* XOR CL,CL                */
+    0xB8, 0x02, 0x44, 0xBB, 0xFF, 0xFF, 0x89, 0xF2, 0xCD, 0x67,  /* w2 off  */
+    0x08, 0xE1,
+    0x88, 0x0E, 0x4C, 0x50,                     /* [504Ch] = CL             */
+    0xF4,
+};
+
+/* Phase G: free both handles. AX -> EMS_RES+0x44 (ems_r[62]) and +0x4A
+   (ems_r[65]). */
+static const uint8_t ems_code_g[] = {
+    0x8B, 0x16, 0x42, 0x50,                     /* DX = [5042h]             */
+    0xB4, 0x45, 0xCD, 0x67,                     /* AH=45h                   */
+    0xA3, 0x44, 0x50,                           /* [5044h] = AX             */
+    0x8B, 0x16, 0x48, 0x50,                     /* DX = [5048h]             */
+    0xB4, 0x45, 0xCD, 0x67,                     /* AH=45h                   */
+    0xA3, 0x4A, 0x50,                           /* [504Ah] = AX             */
+    0xF4,
+};
+
 /* Squeeze the pool. Logical pages 2..5 only: 0 is the one under test and 1 is
    the unpinned control, and touching either would rewrite the very bytes the
    arm is about to check. */
@@ -7152,6 +7215,10 @@ static void ems_test_run(void)
     memcpy(&test_ram[EMS_CODE_C], ems_code_c, sizeof(ems_code_c));
     memcpy(&test_ram[EMS_CODE_D], ems_code_d, sizeof(ems_code_d));
     memcpy(&test_ram[EMS_CODE_E], ems_code_e, sizeof(ems_code_e));
+    memcpy(&test_ram[EMS_CODE_F], ems_code_f, sizeof(ems_code_f));
+    memcpy(&test_ram[EMS_CODE_G], ems_code_g, sizeof(ems_code_g));
+    memcpy(&test_ram[EMS_CODE_F2], ems_code_f2, sizeof(ems_code_f2));
+    memcpy(&test_ram[EMS_CODE_F3], ems_code_f3, sizeof(ems_code_f3));
     memcpy(&test_ram[EMS_NAME + 0x40], "TESTNAME", 8);
 
     /* ---- phase A -------------------------------------------------------- */
@@ -7270,6 +7337,86 @@ static void ems_test_run(void)
        phase B -- the CORRUPTED one. The clean reading was saved before the
        byte was flipped; the corrupted one is ems_r[33]'s business alone. */
     ems_r[13] = r13_clean;
+
+    /* ---- phase F: one page in two windows, then the window slides on ----
+       The pin is ONE BIT per backing page and AH=44h may show a page in two
+       windows. After the slide window 0 shows logical page 1 and window 1 has
+       just let go of it; page 1 must still be pinned (ems_r[57]), page 0 --
+       which no window shows any more -- must not be (ems_r[58], the control
+       that the unmap still unpins at all), and two squeezes later window 0's
+       fold entries must still resolve to page 1's backing frames (ems_r[59]),
+       with the squeeze seen to bite (ems_r[60]) and nothing exhausted
+       (ems_r[61]). Then F2/F3 (ems_r[63], [64]) and G, which frees both
+       handles (ems_r[62], [65]) and must leave NO backing page pinned
+       (ems_r[66]): x86_ems_pinned_pages counts mapped window granules, so it
+       cannot see a pin that was kept and never released. Sentinels first: a
+       phase that never ran fails loudly. */
+    for (uint32_t i = 56; i < 67; i++)
+        ems_r[i] = 0xFFFFFFFFu;
+    kbd_test_reset_cpu(EMS_CODE_F);
+    if (kbd_test_run_to_halt() == X86_EXIT_HALT) {
+        ems_r[56] = test_ram[EMS_RES + 0x40];
+        int pinned = 1, freed = 1, shows = 1;
+        for (uint32_t s = 0; s < EMS_SUBS; s++) {
+            uint32_t b = x86_ems_frame_back(EMS_FRAME_IDX + s);
+            if (b == 0 || !x86_page_is_pinned(b))
+                pinned = 0;
+            if (b < X86_EMS_BACK_PAGE + EMS_SUBS
+                || x86_page_is_pinned(b - EMS_SUBS))
+                freed = 0;
+        }
+        ems_r[57] = pinned;
+        ems_r[58] = freed;
+
+        uint32_t ev0 = x86_pg_evictions, ex0 = x86_pg_exhausted;
+        ems_pressure();
+        ems_pressure();
+        for (uint32_t s = 0; s < EMS_SUBS; s++) {
+            uint32_t page = EMS_FRAME_IDX + s;
+            uint32_t b = x86_ems_frame_back(page);
+            uint32_t eb = b ? guest_page_table[b] : FOLD_INVALID;
+            if (eb == FOLD_INVALID
+                || x86_fold_ptr(b << 12, eb)
+                   != x86_fold_ptr(page << 12, guest_page_table[page]))
+                shows = 0;
+        }
+        ems_r[59] = shows;
+        ems_r[60] = (x86_pg_evictions > ev0);
+        ems_r[61] = (x86_pg_exhausted == ex0);
+
+        x86_livemap_clear();
+        kbd_test_reset_cpu(EMS_CODE_F2);
+        if (kbd_test_run_to_halt() == X86_EXIT_HALT) {
+            uint32_t b2 = x86_ems_frame_back(EMS_FRAME_IDX + 2u * EMS_SUBS);
+            int held = (b2 != 0);
+            for (uint32_t s = 0; s < EMS_SUBS && held; s++)
+                if (!x86_page_is_pinned(b2 + s))
+                    held = 0;
+            x86_livemap_clear();
+            kbd_test_reset_cpu(EMS_CODE_F3);
+            if (kbd_test_run_to_halt() == X86_EXIT_HALT) {
+                ems_r[63] = test_ram[EMS_RES + 0x46] | test_ram[EMS_RES + 0x4C];
+                int gone = 1;
+                for (uint32_t s = 0; s < EMS_SUBS; s++)
+                    if (x86_page_is_pinned(b2 + s))
+                        gone = 0;
+                ems_r[64] = (uint32_t)(held && gone);
+            }
+        }
+    }
+    x86_livemap_clear();
+    kbd_test_reset_cpu(EMS_CODE_G);
+    if (kbd_test_run_to_halt() == X86_EXIT_HALT) {
+        ems_r[62] = (uint32_t)(test_ram[EMS_RES + 0x44]
+                               | (test_ram[EMS_RES + 0x45] << 8));
+        ems_r[65] = (uint32_t)(test_ram[EMS_RES + 0x4A]
+                               | (test_ram[EMS_RES + 0x4B] << 8));
+        int none = 1;
+        for (uint32_t i = 0; i < EMS_STORE_SLOTS; i++)
+            if (x86_page_is_pinned(X86_EMS_BACK_PAGE + i))
+                none = 0;
+        ems_r[66] = (uint32_t)none;
+    }
 
     ems_r[38] = x86_ems_pinned_pages;   /* deallocate released every pin */
     ems_r[39] = x86_pg_io_errors + emsb_fail;

@@ -35,10 +35,27 @@ plus the guest's own refusals: a physical page out of range, a logical page out
 of range, an unissued handle and an unimplemented function each have to come
 back with the documented AH code.
 
+ONE PAGE IN TWO WINDOWS (phase F). AH=44h may show one logical page in two
+windows, and a window sliding one page at a time (0-3, then 1-4) does it on
+every step. The pin is ONE BIT per backing page, so the unmap of either window
+used to clear the pin the other still relied on, and the next squeeze could
+hand that frame to another page under the window. Phase F maps 0 and 1, moves
+window 0 onto page 1, moves window 1 on to page 2, and asserts page 1 is still
+pinned, page 0 (shown nowhere now) is not -- the control that an unmap still
+unpins -- and that window 0 still resolves to page 1's frames after two
+squeezes. Phases F2/F3 show a SECOND handle's page 1 in window 2 and unmap it:
+the key is the global page, so it must be unpinned while window 0 shows the
+first handle's page 1. Phase G frees both handles and asserts no backing page
+is left pinned, which x86_ems_pinned_pages (mapped window granules) cannot
+see. --negative builds -DX86_EMS_PIN_SHARED=0, the unconditional unpin, and
+expects the pin to be gone and window 0 on other frames.
+
 The store is a plain RAM buffer standing in for the pagefile, exactly as the
 pager and XMS arms' do, so the whole interface is proved with no card, no FatFs
 and no firmware.
 """
+import os
+import subprocess
 import sys
 import time
 
@@ -76,7 +93,8 @@ def main(args):
                 return False
 
         time.sleep(0.5)
-        r = run_arm(b, syms, "run_ems_flag", "ems_r", 56)
+        r = run_arm(b, syms, "run_ems_flag", "ems_r", 67)
+        neg = getattr(args, "negative", False)
         if r is None:
             print("FAIL: target never ran the EMS test")
             return False
@@ -159,6 +177,24 @@ def main(args):
             ("4.0: AH=45h freed it",                   r[53] >> 8, 0x00),
             ("IOCTL 4402h EMMXXXX0: 6 bytes read",     r[54], 6),
             ("  ... the EMM's ID word 0023h",          r[55], 0x0023),
+
+            # ---- phase F: one page in two windows, then the window slides on
+            ("F: allocate 3 and four AH=44h maps, every AH", r[56], 0x00),
+            ("F: THE PAGE WINDOW 1 LEFT, STILL SHOWN IN WINDOW 0,"
+             " IS STILL PINNED",                       r[57], 0 if neg else 1),
+            ("  ... control: the page NO window shows was unpinned", r[58], 1),
+            ("  ... window 0 still shows that page's frames"
+             " after two squeezes",                    r[59], 0 if neg else 1),
+            ("  ... the squeezes really evicted",      r[60], 1),
+            ("  ... x86_pg_exhausted did not move",    r[61], 1),
+            ("F2/F3: a second handle, AH=43h and AH=44h map/unmap,"
+             " every AH",                              r[63], 0x00),
+            ("  ... ITS page 1, pinned while shown, UNPINNED once shown"
+             " nowhere (window 0 shows the first handle's page 1)",
+                                                       r[64], 1),
+            ("G: AH=45h freed phase F's handle",       r[62] >> 8, 0x00),
+            ("  ... and the second one",               r[65] >> 8, 0x00),
+            ("  ... and NO backing page is left pinned", r[66], 1),
         ]
 
         bad = 0
@@ -181,5 +217,23 @@ if __name__ == "__main__":
     import argparse
     p = argparse.ArgumentParser(description=__doc__)
     add_runner_args(p)
+    p.add_argument("--negative", action="store_true",
+                   help="expect the SHARED-PAGE defect: builds with "
+                        "-DX86_EMS_PIN_SHARED=0, the unmap that unpins a page "
+                        "another window still shows (--clean is forced)")
     args = p.parse_args()
-    sys.exit(0 if main(args) else 1)
+    if args.negative:
+        # The control has to be a different BUILD, and a stale object file
+        # would silently make it the same one.
+        os.environ["X86_EMS_PIN_SHARED"] = "0"
+        args.clean = True
+    ok = False
+    try:
+        ok = main(args)
+    finally:
+        if args.negative:
+            # make does not see -D flags either: leave no negative objects
+            # behind for the next default build to link.
+            subprocess.run(["make", "clean"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+    sys.exit(0 if ok else 1)
