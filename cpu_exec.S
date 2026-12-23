@@ -592,8 +592,9 @@
         STRH \src, [\ptr]
 98:
         .pushsection .itcram_hot.norslow, "ax", %progbits
-99:     MVNS.W \ptr, \t, LSL #18       @ zero: offset 0x3FFF of its chunk
-        BEQ 97f
+99:     MVN.W \ptr, \t                 @ NOT first: a shifted one has its low
+        LSLS \ptr, \ptr, #18          @ bits clear and is never all ones
+        BEQ 97f                       @ zero: offset 0x3FFF of its chunk
         LSRS \ptr, \t, #14
         ADD.W \ptr, R8, \ptr, LSL #2
         LDR.W \ptr, [\ptr, #CPU_VGA_FAST]
