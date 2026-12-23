@@ -901,6 +901,58 @@ X86_UC_TEXT(clean_redirect) static uint32_t clean_redirect(uint32_t best, uint32
     return same;
 }
 
+/* THE FRAME THE INTERPRETER IS EXECUTING FROM is not a victim while it is.
+ *
+ * R10 is a host pointer into the code granule's frame, and cpu->code_k is that
+ * frame's host base less the linear base the code was folded through. A trap
+ * taken INSIDE an instruction runs the fault, and so this picker, before the
+ * handler has fetched the rest of the instruction: 69/6B IMUL, C0/C1, F6/F7
+ * TEST and 0F A4/AC read their immediate through R10 after the memory operand.
+ * Handing the code frame to the faulting page gave the immediate that page's
+ * bytes at the same offset, and nothing else was wrong -- the evict clears the
+ * fold, so the next dispatch folds again and the following instruction is
+ * right. Dark Forces, mission 1 load, 2026-12-22/23: imul eax,[eax+1Ch],0A4h
+ * multiplied by 0x7D2400BF, two halves of pointers out of the sector table the
+ * operand had just faulted in, and the walk stopped at a MEM_FAULT at
+ * 0148:008D4158 in three loads of six with nothing attached, and five in five
+ * with a probe session held open through the load.
+ *
+ * A match is "code_k folds the page this frame holds, or that page's A20
+ * alias, onto this frame". Alignment alone is not enough: any region mapped
+ * with one k across the pool (the tier-1 harness runs its programs from
+ * test_ram, which holds the pool) makes some frame look page-aligned against
+ * code_k, and that veto moved test_paging's victims. An EMS window is the one
+ * other way to fold a frame, and its backing pages are pinned while mapped
+ * (one page shown in two windows loses its pin when either unmaps: docs/12
+ * §9i, not fixed). code_k
+ * is never stale in the way that matters: it is rewritten at every fold, and
+ * while the dispatch is folding a code page that is not resident it holds
+ * FOLD_INVALID, which matches no frame. A flash-mapped code page has no frame
+ * to take; an instruction staged into DTCM (x86_code_reloc) has its bytes
+ * already. A false match costs one extra frame of choice and nothing else.
+ *
+ * X86_PG_CODE_VETO 0 is the negative control for tests/test_seam.py
+ * --frame-negative and nothing else. */
+#ifndef X86_PG_CODE_VETO
+#define X86_PG_CODE_VETO 1
+#endif
+volatile uint32_t x86_pg_code_veto = 0;
+volatile uint32_t x86_pg_code_veto_pages = 0;
+
+#if X86_PG_CODE_VETO
+static int frame_is_code(uint32_t f, uint32_t p)
+{
+    const uint8_t *h = frame_addr(f);
+    if (!h || !cpu_state_ptr)
+        return 0;
+    const uint32_t lin = (uint32_t)(uintptr_t)h - cpu_state_ptr->code_k;
+    if (lin & (X86_PG_SIZE - 1u))
+        return 0;
+    const uint32_t g = lin >> X86_PG_SHIFT;
+    return g == p || (p < X86_HMA_PAGES && g == X86_HMA_FIRST_PAGE + p);
+}
+#endif
+
 static uint32_t evict_one(uint32_t exclude_page)
 {
     uint32_t best = NO_FRAME, best_hot = 0x100u;
@@ -931,9 +983,20 @@ static uint32_t evict_one(uint32_t exclude_page)
         if (pg_hot[p] >= best_hot && !(is_same && pg_hot[p] < same2_hot))
             continue;
         /* The two vetoes. Pinned is display storage; the ring is a raw host
-           pointer nobody will hand back. Both are in x86_arena.h. */
+           pointer nobody will hand back. Both are in x86_arena.h. All three
+           vetoes stay ABOVE the same/same2 bookkeeping below: code loaded
+           above 1 MB is typically an unchanged FILE page, which the clean
+           redirect would otherwise pick as `same`. */
         if (x86_page_is_pinned(p) || x86_livemap_holds(p))
             continue;
+#if X86_PG_CODE_VETO
+        /* And the third: the code frame (frame_is_code, above). */
+        if (frame_is_code(f, p)) {
+            x86_pg_code_veto++;
+            x86_pg_code_veto_pages = (exclude_page << 16) | p;
+            continue;
+        }
+#endif
         /* WITHOUT A PAGEFILE, ONLY A DROPPABLE PAGE MAY GO.
          *
          * src/main.c wires no backing store today, and evicting a modified

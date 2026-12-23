@@ -3108,6 +3108,33 @@ python3 tests/test_seam.py --code-negative
                                          # inverting the exit reason would have
                                          # made the control fire for the wrong
                                          # reason.
+                                         # The default run also checks case 13,
+                                         # THE CODE GRANULE'S FRAME: two frames,
+                                         # three pages, the code page the
+                                         # coldest, and the guest's
+                                         # imul eax,[eax+1Ch],0A4h faults its
+                                         # operand in. It must compute 19*0A4h
+                                         # and x86_pg_code_veto must move. The
+                                         # default run cannot tell "the veto
+                                         # saved C" from "C was not the
+                                         # coldest" (the counter moves either
+                                         # way): --frame-negative is the proof,
+                                         # so run it after any change to the
+                                         # picker or to the case.
+python3 tests/test_seam.py --frame-negative
+                                         # case 13's negative control: builds
+                                         # with X86_PG_CODE_VETO=0 (--clean is
+                                         # forced), the picker that may hand the
+                                         # frame the interpreter executes from
+                                         # to the faulting page; the IMUL then
+                                         # takes its immediate off the operand's
+                                         # page (19*7D2400BFh). Dark Forces'
+                                         # mission 1 MEM_FAULT, 2026-12-23.
+                                         # All three negative runs end with
+                                         # `make clean`: make does not see -D
+                                         # flags, and run_tests.py reuses the
+                                         # objects, so a control's build left
+                                         # behind would be tested as the fix.
 python3 tests/test_core_retrogo.py       # tier 2
 python3 tests/test_timeline.py           # tier 2: replays a timeline through
                                          # the HARDWARE player (shadow word at

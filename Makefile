@@ -82,6 +82,10 @@ CFLAGS += -DX86_SEAM_FIX=$(X86_SEAM_FIX)
 # fold to every fetch site without first proving the instruction fits in it.
 X86_CODE_THREAD_UNSAFE ?= 0
 CFLAGS += -DX86_CODE_THREAD_UNSAFE=$(X86_CODE_THREAD_UNSAFE)
+# 0 builds the pager WITHOUT the code-frame veto: tests/test_seam.py
+# --frame-negative only (x86_pager.c, frame_is_code).
+X86_PG_CODE_VETO ?= 1
+CFLAGS += -DX86_PG_CODE_VETO=$(X86_PG_CODE_VETO)
 
 X86_PROFILE ?= 0
 CFLAGS += -DX86_PROFILE=$(X86_PROFILE)

@@ -425,6 +425,8 @@ extern volatile uint32_t x86_pg_wb_us_worst;
 extern volatile uint32_t x86_pg_wb_us_total;    /* TOTAL time in writeback    */
 extern volatile uint32_t x86_pg_io_errors;
 extern volatile uint32_t x86_pg_exhausted;      /* no victim could be found   */
+extern volatile uint32_t x86_pg_code_veto;      /* victims refused: the frame the interpreter executes from */
+extern volatile uint32_t x86_pg_code_veto_pages; /* the last: faulting page << 16 | code page */
 extern volatile uint32_t x86_pg_unmapped;       /* faults outside our window  */
 extern volatile uint32_t x86_pg_donated;        /* frames given to the arena  */
 extern volatile uint32_t x86_pg_donate_bytes;   /* bytes the arena took       */

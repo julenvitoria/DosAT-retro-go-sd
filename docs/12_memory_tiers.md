@@ -938,6 +938,50 @@ back to their owner -- 9 in Prehistorik 2. After one the guest has that many
 fewer than the arithmetic says, and a SHRINK comes later than written or not at
 all. `x86_pg_frames_total` is the true count.
 
+### 9i. The code frame is not a victim (2026-12-23)
+
+**A trap inside an instruction runs the picker before the handler has read
+the rest of the instruction.** `69`/`6B` IMUL, `C0`/`C1`, `F6`/`F7` TEST and
+`0F A4`/`AC` read their immediate through R10 after the memory operand's trap.
+`evict_one()` vetoed the faulting page, pinned pages and the livemap ring, so
+under pressure it could hand R10's frame to the faulting page, and the
+immediate then came out of that page at the same offset. Nothing else went
+wrong: the eviction clears the fold, so the next dispatch folds again. In
+Dark Forces' mission 1 load, `imul eax,[eax+1Ch],0A4h` multiplied by
+0x7D2400BF, and the wall walk stopped at a MEM_FAULT at 0148:008D4158. That
+happened in 3 of 6 loads with no probe attached, and in 5 of 5 with a probe
+session held open through the load. The probe was blamed for it at first.
+
+The third veto is `frame_is_code(f, p)`: the frame is refused when
+`cpu->code_k` folds the page it holds, or that page's A20 alias, onto it.
+Alignment alone is not the test. The tier-1 harness runs its programs from
+`test_ram`, which also holds its pool, and an "any page-aligned address" match
+vetoed the very victims `test_paging` names. EMS windows, the only other way
+to fold a frame, are pinned while mapped (but see the pin bitmap below). The counters are `x86_pg_code_veto` and
+`x86_pg_code_veto_pages` (faulting page << 16 | code page). The proof is case
+13 of `tests/test_seam.py`'s code arm, and `--frame-negative` reproduces the
+Dark Forces product.
+
+It was a cost as well as a bug. On the console, `x86_pg_code_veto` reached
+~17,000 in one mission-1 load, ~400 a second in the stalled phase. The counter
+moves whenever the sweep meets the code frame before a colder candidate, so it
+bounds the averted evictions from above rather than counting them. The load
+reached play ~115 s after the briefing, against ~155 s on v0.3.7. Those
+figures are from the first form of the check, the alignment match. That form
+also spared the same-index frame of each other page-aligned extent.
+
+The audit that went with it found no other stale host pointer across a fault
+in the interpreter. It confirmed three problems of another kind. None has
+been seen in a title, and they are not fixed:
+- `x86_pager_unlend_slot()` evicts pinned EMS backing pages while the EMS
+  window entries still point at the frames. `x86_pg_lend_pinned` counts it.
+- One EMS page mapped in two windows loses its pin when either window
+  unmaps: pins are one bit per page, not a count. A window then folds a
+  frame the picker may take. If code runs from that window, this is the
+  same failure as above.
+- `LGDT`/`LIDT` check 4 bytes of a 6-byte operand at the seam; `SXDT` checks
+  8.
+
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 
 After §9g a page read is ~1.6 ms and there are 100-200 of them a second in

@@ -35,6 +35,17 @@ straddle at each of those positions, the third with the opcode as the granule's
 LAST byte. Its negative control is a DIFFERENT build to arm 3's:
 -DX86_CODE_THREAD_UNSAFE=1 keeps the threading and drops the proof.
 
+THE CODE GRANULE'S FRAME is the code arm's case 13. A trap inside an
+instruction runs the pager before the handler has fetched the rest of the
+instruction, and 69/6B IMUL, C0/C1, F6/F7 TEST and 0F A4/AC read their
+immediate through R10 after the memory operand. A picker that hands R10's frame
+to the faulting page gives the immediate that page's bytes: Dark Forces'
+mission 1 load stopped at a MEM_FAULT in 3 of 6 loads (console, 2026-12-22/23).
+Two frames, three pages, the code page made the coldest; the guest's IMUL must
+compute 19 * 0A4h. Its negative control is -DX86_PG_CODE_VETO=0, the picker
+without the veto, which must compute 19 * 7D2400BFh -- the bytes at the
+immediate's offset in the operand's page.
+
 Run:
     python3 tests/test_seam.py                # arms 1 and 2 + the code arm
     python3 tests/test_seam.py --negative     # arm 3, needs a -DX86_SEAM_FIX=0
@@ -42,9 +53,13 @@ Run:
     python3 tests/test_seam.py --code-negative
                                               # the code-stream control, needs a
                                               # -DX86_CODE_THREAD_UNSAFE=1 build
+    python3 tests/test_seam.py --frame-negative
+                                              # the code-frame control, needs a
+                                              # -DX86_PG_CODE_VETO=0 build
 """
 import argparse
 import os
+import subprocess
 import sys
 import time
 
@@ -177,6 +192,32 @@ def code_seam(b, syms, negative):
     return ok
 
 
+def code_frame(b, syms, negative):
+    """Case 13: the code granule's frame, wanted by a fault inside the
+    instruction. `negative` is for a -DX86_PG_CODE_VETO=0 build: the picker
+    takes the code frame and the IMUL multiplies by the operand page's bytes."""
+    print("the code granule's frame, faulted for inside the instruction "
+          "(case 13):")
+    r = run_code_arm(b, syms, 13)
+    if r is None:
+        print("  FAIL: target never ran code case 13")
+        return False
+    ok = check(" the setup: code and other resident, operand paged out", r[6], 1)
+    ok &= check(" guest ran to HLT", r[0], HALT)
+    ok &= check(" the pagefile took no failed I/O", r[9], 0)
+    ok &= check(" no exhaustion", r[5], 0)
+    if negative:
+        ok &= check(" imul eax,[eax+1Ch],0A4h took the operand page's bytes",
+                    r[1], r[3])
+        print(f"     (evictions {r[4]}, vetoes {r[7]}, eip {r[10]:#x})")
+        return ok
+    ok &= check(" imul eax,[eax+1Ch],0A4h", r[1], r[2])
+    good = r[7] > 0
+    print(f"  {'PASS' if good else 'FAIL'}:  the picker refused the code "
+          f"frame: x86_pg_code_veto moved by {r[7]} (evictions {r[4]})")
+    return ok and good
+
+
 def main(args):
     runner = build_and_create_runner(args)
     ok = True
@@ -191,9 +232,15 @@ def main(args):
                 return False
         time.sleep(0.5)
 
+        # ---- the code granule's frame (case 13) ------------------------
+        ok &= code_frame(b, syms, args.frame_negative)
+        if args.frame_negative:
+            print("PASS" if ok else "FAIL")
+            return ok
+
         # ---- the code-stream seam -------------------------------------
-        # Runs first: it reinstalls the fold itself and leaves the granules
-        # unmapped again, so the operand arms below are unaffected.
+        # Runs before the operand arms: it reinstalls the fold itself and
+        # leaves the granules unmapped again, so they are unaffected.
         ok &= code_seam(b, syms, args.code_negative)
         if args.code_negative:
             # The operand arms are not what this build perturbs, and running
@@ -323,7 +370,15 @@ if __name__ == "__main__":
                         "-DX86_CODE_THREAD_UNSAFE=1, which threads the opcode "
                         "granule's fold to every fetch WITHOUT proving the "
                         "instruction fits in it (--clean is forced)")
+    p.add_argument("--frame-negative", action="store_true",
+                   help="expect the CODE-FRAME defect: builds with "
+                        "-DX86_PG_CODE_VETO=0, the pager that may evict the "
+                        "frame the interpreter executes from (--clean is "
+                        "forced)")
     a = p.parse_args()
+    if a.frame_negative:
+        os.environ["X86_PG_CODE_VETO"] = "0"
+        a.clean = True
     if a.code_negative:
         os.environ["X86_CODE_THREAD_UNSAFE"] = "1"
         a.clean = True
@@ -332,4 +387,16 @@ if __name__ == "__main__":
         # would silently make it the same one.
         os.environ["X86_SEAM_FIX"] = "0"
         a.clean = True
-    sys.exit(0 if main(a) else 1)
+    negative_build = a.negative or a.code_negative or a.frame_negative
+    ok = False
+    try:
+        ok = main(a)
+    finally:
+        # And the same stale-object rule the other way round: make does not
+        # see -D flags, and run_tests.py (like every run without --clean)
+        # reuses the objects, so a negative build left behind would be tested
+        # next as if it were the fix. It goes on the way out.
+        if negative_build:
+            subprocess.run(["make", "clean"], check=False,
+                           stdout=subprocess.DEVNULL)
+    sys.exit(0 if ok else 1)

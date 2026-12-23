@@ -7919,8 +7919,99 @@ static void code_seam_poke_prog(void)
     }
 }
 
+/* ---- case 13: THE CODE GRANULE'S FRAME, taken by a fault INSIDE the
+ * instruction ---------------------------------------------------------------
+ *
+ * A fold-site read that traps runs the pager in the middle of the instruction,
+ * and some handlers fetch the rest of it -- an immediate -- through R10 only
+ * after that access: 69/6B IMUL, C0/C1, F6/F7 TEST, 0F A4/AC. A picker that
+ * hands R10's frame to the faulting page gives the immediate that page's bytes
+ * at the same offset. Dark Forces' mission 1 load, 2026-12-22/23: imul
+ * eax,[eax+1Ch],0A4h multiplied by 0x7D2400BF out of its sector table and the
+ * walk stopped at a MEM_FAULT, in three loads of six on the console.
+ *
+ * Two frames, three pages: code C, data D, other O. D is written and pushed to
+ * the pagefile, C and O are resident, and C is made strictly COLDER than O --
+ * so the picker's first choice for D's fault is the code frame. The guest runs
+ * imul eax,[eax+1Ch],0A4h / hlt in a 32-bit segment with [eax+1Ch] = 19 in D,
+ * and D holds 0x7D2400BF at the immediate's own offset. Right: 19 * 0A4h.
+ * The old picker: 19 * 7D2400BFh. -DX86_PG_CODE_VETO=0 is that picker
+ * (tests/test_seam.py --frame-negative). */
+static void code_frame_test_run(void)
+{
+    const uint32_t c = SEAM_FIRST << 12, d = (SEAM_FIRST + 1u) << 12,
+                   o = (SEAM_FIRST + 2u) << 12;
+    static const uint8_t prog[8] = { 0x69, 0x40, 0x1C, 0xA4, 0, 0, 0, 0xF4 };
+    static const uint8_t wrong[4] = { 0xBF, 0x00, 0x24, 0x7D };
+
+    for (uint32_t i = 0; i < 16; i++)
+        code_seam_r[i] = 0;
+    uint32_t ev0 = x86_pg_evictions, ex0 = x86_pg_exhausted, ve0 = x86_pg_code_veto;
+    uint32_t pf0 = pgf_fail;
+
+    x86_pager_reset();
+    x86_livemap_clear();
+    x86_pager_set_backing(pgf_read, pgf_write);
+    pgf_first_slot = SEAM_FIRST;
+    x86_pager_own(SEAM_FIRST, 3);
+    x86_pager_add_frames(test_ram + SEAM_LOW_OFF, X86_PG_POOL_BYTES(2));
+    for (uint32_t i = 0; i < 3; i++)
+        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+
+    /* D: the operand, and what a fetch off the wrong page returns. */
+    seam_poke(d + 0x2C, 19);
+    code_seam_emit(d + 0x103, wrong, 4);
+    /* C: the program, its immediate at +103h. */
+    code_seam_emit(c + 0x100, prog, 8);
+    /* D colder than C, then O in: D goes to the pagefile. Every poke noted
+       its page in the live-pointer ring (eight slots), which would veto C and
+       D by accident; the core clears it before every entry to the guest. */
+    x86_pager_decay();
+    x86_pager_note_eip(c);
+    x86_livemap_clear();
+    seam_poke(o, 0x55);
+    /* C colder than O: the picker's first choice is the code frame. */
+    x86_pager_decay();
+    x86_pager_note_eip(o);
+    code_seam_r[6] = x86_pager_slack(SEAM_FIRST) != NULL
+                     && x86_pager_slack(SEAM_FIRST + 2u) != NULL
+                     && x86_pager_slack(SEAM_FIRST + 1u) == NULL;
+
+    memset(&cpu_state_dtcm, 0, sizeof(cpu_state_dtcm));
+    cpu_state_dtcm.sp_wrap = X86_SP_WRAP_16;
+    for (int i = 0; i < 6; i++)
+        cpu_state_dtcm.segs[i].limit = 0xFFFFFFFF;
+    cpu_state_dtcm.segs[X86_CPU_SEG_CS].flags |= 0x40;      /* D: 32-bit */
+    cpu_state_dtcm.regs[0] = d + 0x10;                      /* [eax+1Ch] = D+2Ch */
+    cpu_state_dtcm.eip = c + 0x100;
+    cpu_state_dtcm.pit_reload  = 0xFFFFFFFF;
+    cpu_state_dtcm.pit_counter = 0xFFFFFFFF;
+    x86_livemap_clear();
+    x86_cpu_interp_asm();
+
+    code_seam_r[0] = cpu_state_dtcm.exit_reason;            /* 6 = HLT */
+    code_seam_r[1] = cpu_state_dtcm.regs[0];
+    code_seam_r[2] = 19u * 0xA4u;
+    code_seam_r[3] = 19u * 0x7D2400BFu;                     /* off D's page */
+    code_seam_r[4] = x86_pg_evictions - ev0;
+    code_seam_r[5] = x86_pg_exhausted - ex0;
+    code_seam_r[7] = x86_pg_code_veto - ve0;
+    code_seam_r[8] = code_seam_case;
+    code_seam_r[9] = pgf_fail - pf0;
+    code_seam_r[10] = cpu_state_dtcm.eip;
+
+    x86_pager_set_backing(NULL, NULL);
+    x86_pager_reset();
+    for (uint32_t i = 0; i < 3; i++)
+        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+}
+
 static void code_seam_test_run(void)
 {
+    if (code_seam_case == 13) {
+        code_frame_test_run();
+        return;
+    }
     static const uint16_t start_ip[13] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE,
                                            0x0F80, 0x0F80, 0x0FE0, 0x0200, 0x1010, 0x0D00,
                                            0x0F80, 0x0F80, 0x0300 };
