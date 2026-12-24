@@ -2289,7 +2289,8 @@ python3 tests/jit/bench.py sweep demo1 demo3 --kb 48 64 96   # one line per cach
 Run `self` and `forms --strict` after any change to `x86_jit*`, and `forms` once
 more with `--cflags=-DX86_JIT_WATCH_ALL=0x200` (data next to code; a few "not
 taken" of part `p` are right there). `--parts` picks the parts: `w` is addresses
-past 16 MB, `p` code and data in one page that comes and goes. The recordings are
+past 16 MB, `s` what a review found (the window in the DTCM, many patched operands,
+a store into the block's own code), `p` code and data in one page that comes and goes. The recordings are
 those of `record.py`, below; one without a `rec` step counts whole. `frame` wants the
 title's data file: from the disk image, or `IMG.wad` beside it (a link to the file in
 the game's folder will do) once the image is gone.

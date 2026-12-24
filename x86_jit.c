@@ -1202,6 +1202,13 @@ static uint8_t *frame_in(uint32_t page)
     return f;
 }
 
+static uint32_t in_smc(uint32_t lin, uint32_t n)
+{
+    for (uint32_t i = 0; i < nsmc; i++)
+        if (lin >= smc[i].lin && lin + n <= smc[i].lin + smc[i].n)
+            return 1;
+    return 0;
+}
 static void smc_add(uint32_t lin, uint32_t n)
 {
     for (uint32_t i = 0; i < nsmc; i++)
@@ -1267,11 +1274,10 @@ static uint32_t block_at(uint32_t i, uint32_t lin, uint32_t n)
 static uint32_t changed(uint32_t lin, uint32_t n)
 {
     uint32_t any = 0;
-    for (uint32_t i = 0; i < nsmc; i++)
-        if (lin >= smc[i].lin && lin + n <= smc[i].lin + smc[i].n) {
-            dyn_refresh(lin, n);
-            return 0;
-        }
+    if (in_smc(lin, n)) {
+        dyn_refresh(lin, n);
+        return 0;
+    }
     if (!mask_hit(lin, n))
         return 0;
     for (uint32_t i = 0; (i = block_at(i, lin, n)) < nblk; i++) {
@@ -1364,7 +1370,8 @@ typedef struct {
 static Stub     st[(MAXI + 1u) * 2u];
 static uint32_t nst, cur_eip;
 static uint16_t *cur_entry;
-static struct { uint16_t *site; uint32_t lin; } lits[8];
+#define NLIT 8u                                 /* x86_jit_translate cuts a block there */
+static struct { uint16_t *site; uint32_t lin; } lits[NLIT];
 static uint32_t nlit;
 
 static Stub *stub(uint32_t type, uint32_t cond, uint32_t i)
@@ -1542,9 +1549,9 @@ static uint32_t ea(const JI *j)
 /* r1 = the fold constant of `lin`'s page: host = r1 + lin. Returns the condition
    under which that is not so -- the page is not plain memory, or the access may
    run over its end (any unaligned one is sent the slow way). lr. The index is
-   saturated, not masked: an address past 16 MB finds the table's last entry,
-   which is never memory, one past 2 GB its first, held invalid for this
-   (x86_jit_watched), and C wraps them as the interpreter does. */
+   saturated, not masked: an address past 16 MB finds the table's last entry, one
+   past 2 GB its first, both held invalid for this (x86_jit_watched: the last page
+   is memory with 8 MB of XMS), and C wraps them as the interpreter does. */
 static uint32_t xlate(uint32_t lin, uint32_t size, const JI *k)
 {
     const uint32_t konst = k && k->base == NR && k->index == NR && !k->dispdyn;
@@ -2499,7 +2506,7 @@ static void emit_stubs(void)
 static uint32_t lone;
 uint32_t x86_jit_translate(uint32_t eip)
 {
-    uint32_t n = 0, cur = eip, njcc = 0, why, live, len, page = ~0u;
+    uint32_t n, cur, njcc, nd, why, live, len, page;
     Blk *b;
 
     if (!x86_jit_wpage || eip >> 24)
@@ -2509,7 +2516,10 @@ uint32_t x86_jit_translate(uint32_t eip)
     if (CPU_DIRTY)
         x86_jit_settle();
 
-    win_n = 0;
+again:
+    win_n = n = njcc = nd = 0;
+    cur = eip;
+    page = ~0u;
     for (;;) {
         JI *j = &ji[n];
         if (n == MAXI) {
@@ -2532,8 +2542,9 @@ uint32_t x86_jit_translate(uint32_t eip)
             x86_jit_stop_op = j->opc;
             break;
         }
-        if ((j->immdyn || j->dispdyn) && ndyn + n >= NDYN) {
-            why = 0;
+        nd += (j->immdyn != 0) + (j->dispdyn != 0);
+        if (nd > NLIT || (nd && ndyn + nd > NDYN)) {
+            why = nd > NLIT;                    /* the rest is the next block's; the list is full */
             break;
         }
         n++;
@@ -2546,6 +2557,19 @@ uint32_t x86_jit_translate(uint32_t eip)
         if (lone || j->op == J_LOOP || (j->op == J_JCC && (j->t <= j->eip || ++njcc == 4u))) {
             why = 1;
             break;
+        }
+    }
+    /* A store into this block's own code further on. The block would run what was
+       there when it was made (drop() keeps it from being entered, not from going
+       on): what is written there is read at run time from the start. A store
+       through a register is not seen here: the first two after a change run the
+       old one (docs/16). */
+    for (uint32_t i = 0; i < n; i++) {
+        const JI *j = &ji[i];
+        if (j->mem == M_DST && j->base == NR && j->index == NR && !j->dispdyn
+            && j->disp + j->size > j->eip + j->len && j->disp < cur && !in_smc(j->disp, j->size)) {
+            smc_add(j->disp, j->size);
+            goto again;
         }
     }
     x86_jit_stops[why]++;
@@ -2929,7 +2953,10 @@ static uint16_t *near_thunk(uint32_t size, uint32_t rm, uint32_t load)
         dpi(A_SUB, 1, 15, 1, modimm(0x8F000000u)); /* not mapped, or the ROM */
         j1 = cp;
         H(0);
-        dpi(A_SUB, 1, 15, 1, modimm(0xA0000000u)); /* the aperture */
+        /* The aperture. This is the CONSTANT, host - lin, and X86_FOLD_VGA_MIN is for
+           the address: 0x9FF6.... with the window in the DTCM, as the console has it.
+           In place in the flash it is below 0x94000000 with 64 MB of it. */
+        dpi(A_SUB, 1, 15, 1, modimm(0x9F000000u));
     }
     j2 = cp;
     H(0);
@@ -3227,8 +3254,10 @@ uint32_t x86_jit_rep_c(const uint16_t *info)
                 break;
             if (!stos) {
                 s = plain(si, 0);
-                /* the second lookup may have taken the first one's frame */
-                if (!s || plain(di, 1) != d)
+                /* the second lookup may have taken the first one's frame, and the
+                   third the second one's */
+                if (!s || plain(di, 1) != d
+                    || si + guest_page_table_ptr[(si >> 12) & 0xFFFu] != (uint32_t)(uintptr_t)s)
                     break;
             }
             if (stos) {
@@ -3291,6 +3320,7 @@ int x86_jit_init(void *mem, uint32_t bytes)
     nsmc = smc_n = 0;
     x86_jit_flush();
     x86_pager_refold(0);                        /* watched from here on */
+    x86_pager_refold(X86_JIT_LAST);
     x86_jit_on = 1;
 #ifndef X86_JIT_BENCH
     arm(1);
@@ -3309,6 +3339,7 @@ void x86_jit_off(void)
     x86_jit_wpage = 0;
     x86_jit_wpg = 0;
     x86_pager_refold(0);
+    x86_pager_refold(X86_JIT_LAST);
     x86_jit_on = 0;
 }
 
