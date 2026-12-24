@@ -2265,6 +2265,55 @@ python3 tests/test_alu_fuzz.py --group widemem     # the same with a MEMORY oper
 python3 tests/test_alu_fuzz.py --group flagcc      # SETcc / Jcc straight after each kind of 32-bit instruction
 python3 tests/test_alu_fuzz.py --group carrychain  # CF handed on to RCL/RCR/ADC/SBB (CMP; RCL -- Dark Forces' atan2)
 
+### `tests/jit/bench.py` — the translator, on the PC
+
+Links the real translator ([`docs/16`](docs/16_translator.md)) with a mock of the
+core, runs it under Unicorn (Cortex-M7) and compares it with Unicorn x86 after
+every block: registers, flags, memory, card, ports. Not in `run_tests.py`: it
+needs no gwemu, and its long tests want recordings of a title in play.
+
+```bash
+python3 tests/jit/bench.py self          # the bench finds the bugs of a toy translator
+python3 tests/jit/bench.py forms -n 6000 # every instruction form, then random code
+python3 tests/jit/bench.py blocks demo1  # every block a recorded title ran
+python3 tests/jit/bench.py frame demo1   # a stretch of play as the console runs it,
+                                         # and what it costs (counts, NOT time)
+python3 tests/jit/bench.py frame demo3 --cache 96 --pool 60 --strict
+                                         # a test: only 60 pages in memory at a time
+python3 tests/jit/bench.py sweep demo1 demo3 --kb 48 64 96   # one line per cache size
+```
+
+Run `self` and `forms --strict` after any change to `x86_jit*`, and `forms` once
+more with `--cflags=-DX86_JIT_WATCH_ALL=0x200` (data next to code; a few "not
+taken" of part `p` are right there). `--parts` picks the parts: `w` is addresses
+past 16 MB, `p` code and data in one page that comes and goes. The recordings are
+those of `record.py`, below.
+
+### `tests/record/record.py` and `tests/pager/replay.py` — a title's memory traffic, on the PC
+
+`record.py` runs a title under QEMU at the console's speed and records either every
+block and access (for `bench.py blocks` and `sweep`, and `anal.py`: how much code
+covers how much of the run, which instructions, which flags are used) or, with
+`--pages`, the 4 KB pages touched, minutes of it, with a hash of what is in each.
+`replay.py` builds `x86_pager.c` ITSELF for the PC, feeds it such a recording and
+adds up what the console charges for a page copied from the flash, read from the card
+or written to it: a rule, a weight or a number of frames can be tried in seconds.
+`tests/jit/snap.py` takes the memory image `bench.py frame` starts from.
+
+```bash
+python3 tests/record/record.py demo1.img L1 --pages --steps "run 100; rec 300 1000; shot end; quit"
+python3 tests/pager/replay.py L1 --frames 144 161 --rule 0 1       # x86_pg_rule; copies in the flash
+python3 tests/pager/replay.py L1 --flash 0 --window 20             # none yet; a line every 20 M insns
+python3 tests/record/record.py doom.img W --steps "run 140; key up 4000; rec 12 60; quit"
+python3 tests/record/anal.py build/run/jit/qemu/W --top 20
+```
+
+Needs `qemu-system-i386` and a disk image that starts the title by itself, in
+`build/run/jit/qemu`. **Its answers are guesses to be measured**: the guest under
+QEMU has a real DOS beside it, a few pages more than ours, and a rule near the
+edge of what fits looks worse there than it is (`docs/12` §9k). Recordings and
+images hold a title's code: scratch, never in git.
+
 ### `tests/test_alu_fuzz.py` — the arithmetic, graded against Unicorn
 
 `test_opcodes.py` is hand-written and therefore only covers behaviours somebody
@@ -3490,6 +3539,31 @@ python3 scripts/console_play.py restore-config       # LAST: verified byte for b
   before the subcommand.
 - Captures read 256 palette entries; the `screenshot.py` default makes a
   256-colour title look dark grey.
+
+### The same stretch of play under several settings — `demo_ab.py`
+
+Doom, Doom II, Heretic and Hexen replay a recorded demo as fast as they can
+(`-timedemo`), the same frames every time: frames/s, instructions/s, the card's
+share and where the PC was (`DWT_PCSR`, no halts), one line per arm.
+
+```bash
+python3 scripts/demo_ab.py DOOM --first 100 --last 500 \
+    --arm "core=build/rel" --arm "core=build/x" --arm "cpu.jit=on cpu.jit_kb=96"
+python3 scripts/demo_ab.py --restore     # after a run that was cut
+```
+
+An arm is any of: `core=DIR` (kept for the arms after it), `section.key=value` lines
+of the `.cfg`, and **`x86_NAME=N`, a word of the core written with the probe as
+soon as it is up** (`x86_pg_rule=0`). Compare arms of the SAME core, and play the
+first one again at the end: the copies a title makes in the flash survive between
+launches, and the first arm pays for them. It also prints the pages moved for every
+1,000 instructions. Under gwemu that is a count one can use, with two warnings: no
+flash copy is ever made there, and its clock runs several times faster for each
+instruction, so whatever the pager does by the clock it does more often.
+
+It keeps the console's `/CONFIG`, core, modules and the title's `.dos`, and puts
+them back and reads them again at the end. `--gwemu --card DIR` tests the tool
+itself (tier 2: never a speed).
 
 ### Replaying a timeline on REAL HARDWARE
 

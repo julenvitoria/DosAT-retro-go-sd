@@ -6,7 +6,7 @@ play, for `bench.py frame`.
 
 Runs IMG (a raw disk image that starts the title by itself, such as
 build/run/jit/qemu/demo1.img) under qemu-system-i386 for --at million guest
-instructions (counted by build/run/jit/qemu/traza.so, as gira.py does), stops
+instructions (counted by tests/record/blocks.c, as record.py does), stops
 it where EIP is in flat 32-bit code above 1 MB, and writes NAME.snap: zlib of
 the RAM, after a JSON line with the registers. Needs no display and no network;
 the disk image is opened with snapshot=on and never written.
@@ -14,16 +14,19 @@ the disk image is opened with snapshot=on and never written.
 import argparse, json, mmap, os, re, socket, struct, subprocess, sys, time, zlib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "record"))
+import record
 
-def snap(img, out, at=200.0, mem=9, keys=(), wall=170.0, qemu_dir=None, log=print):
-    img = Path(img).resolve(); out = Path(out).resolve(); q = Path(qemu_dir or img.parent)
+
+def snap(img, out, at=200.0, mem=9, keys=(), wall=170.0, log=print):
+    img = Path(img).resolve(); out = Path(out).resolve()
     ctlf, sock, ram = (Path(f"{out}.{x}") for x in ("ctl", "mon", "ram"))
     ctlf.write_bytes(b"\0" * 4096); fd = os.open(ctlf, os.O_RDWR); ctl = mmap.mmap(fd, 4096); os.close(fd)
     if sock.exists(): sock.unlink()
     p = subprocess.Popen(["qemu-system-i386", "-accel", "tcg", "-m", str(mem), "-icount", "shift=8,sleep=off", "-display", "none", "-vga", "std",
         "-serial", "none", "-parallel", "none", "-net", "none", "-audiodev", "none,id=a0", "-device", "sb16,audiodev=a0", "-device", "adlib,audiodev=a0",
         "-drive", f"file={img},format=raw,if=ide,snapshot=on", "-monitor", f"unix:{sock},server,nowait",
-        "-plugin", f"{q}/traza.so,ctl={ctlf},out={out}", "-no-reboot", "-S"], cwd=str(out.parent), stderr=subprocess.DEVNULL)
+        "-plugin", f"{record.plugin('blocks')},ctl={ctlf},out={out}", "-no-reboot", "-S"], cwd=str(out.parent), stderr=subprocess.DEVNULL)
     t0 = time.time(); insns = lambda: struct.unpack_from("<Q", ctl, 0)[0]
     try:
         s = socket.socket(socket.AF_UNIX)

@@ -45,7 +45,9 @@ def build_dir():
 
 def qemu_dir():
     """The folder of the recordings and of their disk images: build/run/jit/qemu."""
-    return next((p / "qemu" for p in build_dir().parents if (p / "qemu" / "anal.py").exists()), build_dir().parent / "qemu")
+    sys.path.insert(0, str(HERE.parent / "record"))
+    from record import folder
+    return folder()
 
 
 def sh(cmd):

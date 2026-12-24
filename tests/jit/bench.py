@@ -269,7 +269,7 @@ def one_run(b, j, st, entry, nbytes, budget=1000000, what="", x86_done=None, fla
 
 # ---------------------------------------------------------------- test 1
 def load_blocks(prefixes):
-    sys.path.insert(0, str(bl.qemu_dir()))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "record"))
     from anal import load, decode
     best = {}; runs = Counter()
     for p in prefixes:
