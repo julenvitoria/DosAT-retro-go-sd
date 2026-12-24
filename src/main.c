@@ -2981,6 +2981,7 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
     ft_key(key, sizeof(key), id);
     x86_ahb_free = (uint32_t)abi->mem_ctl(GW_MEM_OP_FREE_SIZE, GW_MEM_AHB, 0, 0);
     if (!ft_index_give(abi)) { x86_ft_result = 6; return; }
+    abi->audio_clear_buffers();     /* or the DMA replays its last half all along */
     ft_bar(0);
     if (!abi->store_data_begin(&st, key, (n + 1u) << 12)) { x86_ft_result = 3; goto out; }
     for (pg = 0, i = 0; pg < FT_PAGES; pg += 256u) {            /* the map */
