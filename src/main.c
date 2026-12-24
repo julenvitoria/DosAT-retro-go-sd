@@ -2914,7 +2914,11 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
     struct { uint32_t w[8]; bool active; } st;       /* flash_stream_t, caller-owned */
     char key[sizeof(dsk_path) + 24];
     uint8_t buf[512];
+#ifdef X86_GW_STORE
+    FILE *xf = (FILE *)1;               /* not opened: gw_store() below */
+#else
     FILE *xf = xms_file();
+#endif
     uint32_t i, n = ft_new_pages(&i), pg, done = 0, id;
     unsigned gen = 0, keep = 0;
     const uint32_t t0 = abi->HAL_GetTick();
@@ -2948,9 +2952,16 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
     }
     for (pg = 0; pg < FT_PAGES; pg++) {                         /* the pages */
         if (!FT_WANT(pg)) continue;
+#ifndef X86_GW_STORE
         if (abi->fseek(xf, (long)(pg << 12), SEEK_SET) != 0) goto fail;
+#endif
         for (uint32_t o = 0; o < 4096u; o += 512u) {
+#ifdef X86_GW_STORE
+            const size_t got = 512u;
+            memcpy(buf, gw_store((pg << 12) + o), 512u);
+#else
             size_t got = abi->fread(buf, 1, 512u, xf);
+#endif
             if (got < 512u) memset(buf + got, 0, 512u - got);
             if (!abi->store_data_append(&st, buf, 512u)) goto fail;
         }
@@ -3133,6 +3144,7 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
 #ifdef X86_GW_STORE
     memcpy(dst, gw_store(off), bytes);
     xms_bytes_read += bytes;
+    xms_us_read += 1600u * ((bytes + 4095u) >> 12);     /* the console's price: ft_poll() goes by it */
     return 0;
 #endif
     const gw_firmware_abi_t *abi = gw_firmware_abi();
@@ -8233,13 +8245,32 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
 #endif
         {
             static uint8_t age_frames;
+            uint32_t now = abi->HAL_GetTick();
+#ifdef X86_GW_STORE
+            /* TIER 2: the pager's clock by what the console would have spent,
+               in cycles / 1024: 62 for an instruction, 45 k for a page out of
+               the flash, 450 k for one out of the card, 980 k for one written.
+               By gwemu's own a picture lasts ten times as long, and which page
+               is "not used lately" is another question. */
+            static uint32_t gw_at, gw_ms;
+            const uint32_t spent = (uint32_t)((62ull * guest_insns_total + 45000ull * x86_ft_reads
+                                               + 450000ull * (x86_pg_fill_file - x86_ft_reads)
+                                               + 980000ull * x86_pg_wb_file) >> 10);
+            if (spent - gw_at < 4557u) {
+                now = gw_ms;                /* the same millisecond: no look */
+                age_frames--;
+            } else {                        /* one pass of the loop, 60 a second */
+                gw_at = spent - gw_at < 4u * 4557u ? gw_at + 4557u : spent;
+                now = gw_ms += 17u;
+            }
+#endif
             if (++age_frames >= X86_PG_AGE_FRAMES) {
                 age_frames = 0;
                 X86_ZONE_ENTER(X86_ZONE_PGAGE);   /* ZONES */
                 x86_pager_age();
                 X86_ZONE_EXIT();
             } else {
-                x86_pager_look(abi->HAL_GetTick());
+                x86_pager_look(now);
             }
         }
 #if X86_PG_WSS
