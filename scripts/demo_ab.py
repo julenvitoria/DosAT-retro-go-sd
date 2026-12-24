@@ -73,7 +73,9 @@ CNT = ZERO[1:] + (
     "ft_us_read", "hostfs_us", "x86_pg_evictions", "x86_pg_faults_r", "x86_pg_frames_total",
     "x86_pg_fill_file", "x86_ft_reads", "x86_pg_wb_file", "x86_pg_direct_reads", "x86_pg_looks",
     "x86_jit_on", "x86_jit_total", "x86_jit_flushes", "x86_jit_drops", "x86_jit_bytes",
-    "x86_jit_blocks", "x86_jit_slow_n", "x86_seam_overflow", "x86_disk_cache_bytes")
+    "x86_jit_blocks", "x86_jit_slow_n", "x86_seam_overflow", "x86_disk_cache_bytes",
+    "x86_audio_submits", "x86_audio_blocks_missed", "x86_ft_captures")
+STOP = 20           # audio halves missed between two looks: a third of a second, a stop (a flash capture), not a hiccup
 # Read once, at the end of an arm or where the guest stopped: is it healthy?
 SAYS = ("guest_halted", "x86_mouse_ev_raised", "x86_mouse_ev_done", "x86_ft_captures", "x86_ft_result",
         "x86_ft_pages", "x86_ahb_free", "ft_index", "x86_disk_cache_bytes", "x86_audio_submits",
@@ -162,7 +164,7 @@ def play(b, core, a, png, pokes=()):
     presses = sorted((float(q.split(":")[0]), q.split(":")[1], float(q.split(":")[2]) if q.count(":") > 1 else .3)
                      for q in a.press.split(",") if q)
     side = "right"
-    code, flips = (0, 0), 0
+    code, flips, missed, jumps = (0, 0), 0, 0, []
     while True:
         t = time.monotonic() - t0
         if pokes and b.read_uint32(S["core_ready"]) == 1:
@@ -190,6 +192,7 @@ def play(b, core, a, png, pokes=()):
         if first is None:
             if flips < 1 << 30 and (by_time if a.secs else flips >= a.first):
                 first = counters(b, S); tf = t
+                missed = first["x86_audio_blocks_missed"]
                 if "jit_code" in S:
                     base = b.read_uint32(S["jit_code"])     # 0 = off. Its memory: [cpu] jit_kb, or the AHB block
                     code = (base, base and (b.read_uint32(S["jit_bytes"]) or b.read_uint32(S["x86_disk_cache_bytes"])))
@@ -197,6 +200,9 @@ def play(b, core, a, png, pokes=()):
             else:
                 time.sleep(.25)
             continue
+        now = b.read_uint32(S["x86_audio_blocks_missed"])
+        if now != missed:
+            jumps.append(now - missed); missed = now
         if (t >= tf + a.secs) if a.secs else (flips >= a.last):
             last = counters(b, S)
             break
@@ -210,6 +216,7 @@ def play(b, core, a, png, pokes=()):
     for pc, n in pcs.items():
         by[core.where(pc, code)] += n
     last["health"] = health(b, S)
+    last["jumps"] = jumps
     shot(b, S, png)
     return first, last, by
 
@@ -225,7 +232,7 @@ def shot(b, S, png):
 
 
 def report(label, first, last, by):
-    well = last.pop("health")
+    well, jumps = last.pop("health"), last.pop("jumps")
     d = {k: (last[k] - first[k]) & 0xFFFFFFFF for k in last}
     w = d["guest_uptime_ms"] / 1000 or 1
     card = sum(d.get(k, 0) for k in ("xms_us_read", "xms_us_write", "pgf_us_read", "pgf_us_write",
@@ -249,6 +256,10 @@ def report(label, first, last, by):
         f"{r['frames']} guest pages   ({r['secs']} s)\n     translator {r['jit']}")
     say(f"  pages per 1,000 instructions: copied from the flash {pg['flash']}, read from the card {pg['card']}, "
         f"written to it {pg['written']}; read in place {pg['in_place']}; {d.get('x86_pg_looks', 0)} looks")
+    stops = [j for j in jumps if j >= STOP]
+    r["sound"] = dict(played=d["x86_audio_submits"], twice=sum(jumps) - sum(stops), stops=stops)
+    say(f"  sound: {r['sound']['twice']} halves of {r['sound']['played']} played twice ({r['sound']['twice'] / w:.2f} a second)"
+        f", and {len(stops)} stops of {[round(j / 60, 1) for j in stops]} s; {d['x86_ft_captures']} flash captures")
     tot = sum(by.values())
     if tot:
         r["pc"] = {k: round(100 * v / tot, 2) for k, v in by.most_common(60)}

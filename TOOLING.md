@@ -1705,7 +1705,8 @@ never reaches the audio phase.
 `x86_audio_blocks_missed` counts DMA halves (one `dma_counter` tick per
 800-sample half) played without a refill -- each one a click. The refill is
 `audio_pump()` in `src/main.c`: it runs at every guest sub-slice boundary
-(the frame is cut into `AUDIO_CHUNK_DIV` runs for it) and at the audio phase,
+(the frame is cut into `AUDIO_CHUNK_DIV` runs for it, `AUDIO_CHUNK_DIV_CARD`
+while the title waits for the card a lot) and at the audio phase,
 and renders only when `dma_counter` moved, so it is exactly one block per
 half however long frames are. Timing, so **tier 3 only** -- under gwemu the
 number means nothing. On silicon it should stay near 0 at every CPU rung;
@@ -3581,6 +3582,9 @@ launch: to compare start-ups, and one of each is not enough). It also prints the
 1,000 instructions. Under gwemu that is a count one can use, with two warnings: no
 flash copy is ever made there, and its clock runs several times faster for each
 instruction, so whatever the pager does by the clock it does more often.
+
+The `sound` line counts the audio halves the DMA played twice in the stretch, and
+apart the long stops (20 halves or more between two looks: a capture to the flash).
 
 Each arm ends with a `health` line: did the guest stop, the mouse events raised and
 handled, the flash captures and their last result, what is left of the AHB heap,
