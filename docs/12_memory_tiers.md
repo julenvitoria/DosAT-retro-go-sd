@@ -1099,6 +1099,22 @@ card reads since their last store (`FT_HEAT_MIN`). Console, three walks: card
 9.5-9.8% -> 3.1-5.6% of the wall, 2.11-2.12 M -> 2.16-2.24 M insns/s; the
 captures are 11-25 pages, 0.4-1 s each.
 
+**The firmware needs 4,132 bytes of its own heap for it (2026-12-24).** The AHB
+heap is shared: the sector cache's claim at start-up, then 8 KB of sound buffers,
+a 1 KB buffer for each open file, and the firmware's flash index for as long as a
+lookup or a capture lasts. **Without room for the index it asserts: a blue
+screen.** v0.3.9 claimed 64 KB when that heap had 78,000 bytes free, which it has
+when a title starts straight from `/CONFIG` (gwemu), and left 14.6 KB for all the
+rest: Dark Forces, loading, had 3,632 when its first capture came (gwemu, a test
+build that makes captures; never seen on the console). `ft_index` now holds 4,160
+bytes from before the claim and gives them back for each lookup and capture; with
+none to give there is no capture (`x86_ft_result` = 6) and a later look tries
+again. The claim comes down to 48 KB, which costs a title nothing: a folder title
+never reads through the sector cache (`disk_read()` is not even linked), and a
+savestate borrows 32 KB of it at most. 26.9 KB stay free: `x86_ahb_free`, the
+largest block left after the claim, then at each capture. `test_core_retrogo`
+fails under 16 KB.
+
 **Not done:** skipping the card write when a page matches (the savestate path
 would have to read flash); Dark Forces and any title but Doom; audio during a
 write; what the progress box looks like in text/EGA modes.
