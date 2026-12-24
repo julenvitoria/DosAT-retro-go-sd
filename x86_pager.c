@@ -1907,7 +1907,7 @@ static uint32_t pager_fault_inner(uint32_t lin, int write)
         direct_unmap(page);
         hot_bump(page);
         x86_pg_direct_promoted++;
-    } else if (!write && x86_pg_direct_on && backing_direct
+    } else if (!write && x86_pg_direct_on && backing_direct && !x86_jit_held(page)
                && (pg_flags[page] & PG_TIER_MASK) == PG_TIER_FILE) {
         const uint8_t *fp = backing_direct(page);
         if (fp) {

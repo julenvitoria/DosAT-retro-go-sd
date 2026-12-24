@@ -52,7 +52,8 @@ the ways in and out. In short:
   change use the old bytes. No title does it (searched in eight of them).
 - **Pages 0 and FFFh are always watched**: an address over 2 GB, or over 16 MB, comes
   to their entries, and C cuts it to 24 bits as the interpreter does. With 8 MB of XMS
-  the last one is the guest's.
+  the last one is the guest's. Nor are those two read in place in the flash
+  (`x86_jit_held()`).
 - **Back in the interpreter**, its code fetch from a watched page traps every time.
   The trap stub finds the page in the translator's own table and does not go
   through C (`MEM_TRAP_R_CODE`, `x86_jit_wpg`).

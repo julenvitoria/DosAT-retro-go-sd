@@ -635,6 +635,19 @@ def part_s(b, a, s, r, t0):
                 want = (new + (0 if tail == "bd" else st.r[reg])) & 0xFFFFFFFF
                 if not (got.eip == L or got.r[reg] == want): wrong(f"a store of {size} into the block's own code, {len(mid)} bytes on: {RN[reg]} {got.r[reg]:08x}, want {want:08x} ({n} instructions, eip {got.eip:x}, L {L:x})")
                 b.restore(); b.call("x86_jit_flush"); entry, nb = translate(b, at)
+    # the same with a loop in the way, translated before: its block has the number for a constant, and must go
+    for st_, size in ((b"\x89\x05", 4), (b"\x66\x89\x05", 2), (b"\x88\x05", 1)):    # mov [T+2],eax ; cmp ecx,edx ; Z: adc ebx,0 ; T: add ebp,i ; dec esi ; jnz Z
+        at = s.LO + 0x8000 + 64 * size; Z = at + len(st_) + 6; i32 = r.getrandbits(31); b.call("x86_jit_flush"); word("nsmc").value = word("smc_n").value = 0
+        b.put(at, st_ + gen.le(Z + 5, 4) + b"\x39\xD1\x83\xD3\x00\x81\xC5" + gen.le(i32, 4) + b"\x4E\x75\xF4" + b"\xF4" * 16)
+        if not b.translate(Z): wrong("the loop is not taken"); continue
+        st = rnd_state(r, at); st.r[6] = 5; e0 = st.r[5]; new = i32 & ~((1 << 8 * size) - 1) | st.r[0] & ((1 << 8 * size) - 1); e = b.translate(at)
+        while e and st.eip in (at, Z, Z + 9):
+            st, n = b.enter(e, st, 1000); s.runs += 1; s.insns += n
+            if st.eip == Z + 3: st.r[5] = (st.r[5] + sum(int(b.axi[b.frame_off(Z + 5 + i)]) << 8 * i for i in range(4))) & 0xFFFFFFFF; st.eip = Z + 9   # half a number: the interpreter's
+            e = b.translate(st.eip)
+        want = (e0 + 5 * new) & 0xFFFFFFFF; s.snips += 1
+        if st.r[6] or st.r[5] != want: wrong(f"a store of {size} into a loop further on: ebp {st.r[5]:08x}, want {want:08x}, esi {st.r[6]}, eip {st.eip:x}")
+        b.restore()
     b.resident[0xFFF] = 1; b.call("x86_pager_refold", 0xFFF)
     if b.fold[0xFFF] != 0x80000000: wrong("the last page's entry is not held invalid")
     b.resident[0xFFF] = 0; b.call("x86_pager_refold", 0xFFF); b.call("x86_jit_flush")

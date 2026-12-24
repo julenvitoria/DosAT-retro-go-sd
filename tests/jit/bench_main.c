@@ -99,6 +99,7 @@ uint8_t *x86_pager_frame(uint32_t page)
     return page < bench_ctl.npages && bench_resident[page] ? (uint8_t *)(uintptr_t)frame_of(page) : 0;
 }
 
+void x86_pager_direct_drop(uint32_t page) { (void)page; }
 void x86_pager_refold(uint32_t page)
 {
     if (page >= FOLD_ENTRIES || (bench_ctl.vga && page >= 0xA0 && page < 0xB0)) return;
