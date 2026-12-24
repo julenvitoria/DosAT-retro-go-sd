@@ -3623,9 +3623,13 @@ F=build/run/fw                  # bank images of the console's own firmware, its
 python3 scripts/menu_tour.py WOLF3D --core build/rel --gwemu --card /run/media/me/SD \
     --firmware-dir $F --content $F/sd/                       # tier 2, first
 python3 scripts/menu_tour.py "ABADIA CRIMEN PC" --core build/rel --press start --then b
-python3 scripts/menu_tour.py DOOM --core build/rel --flips 100 --settle 3 \
+python3 scripts/menu_tour.py DOOM --core build/rel --flips 100 --settle 20 \
     --heap 0x30004538,0x30007508
 ```
+
+A title that is copying to the flash (Doom's first minute, 2-3 s each time) reads no
+buttons: the tour presses PAUSE up to three times, and waits for the copy to end before
+it says that the flash index's reserve is missing.
 
 On the console the card goes back as `demo_ab.py` leaves it. It refuses a title that
 already has slots, because it saves in the first one, and removes what it made. POWER is

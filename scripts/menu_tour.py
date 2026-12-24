@@ -61,7 +61,7 @@ def tour(b, core, a, label, png, pokes):
         for k in names.split(",") if names else []:
             press(k); time.sleep(1.5)
 
-    def until(what, test, limit):
+    def until(what, test, limit, last=True):
         t = time.time()
         while time.time() - t < limit:
             if test():
@@ -69,7 +69,8 @@ def tour(b, core, a, label, png, pokes):
                 return True
             time.sleep(.3)
         say(f"  {what}: NO, {limit} s")
-        bad.append(what)
+        if last:
+            bad.append(what)
         return False
 
     def frames():
@@ -104,13 +105,23 @@ def tour(b, core, a, label, png, pokes):
 
     def well(lent):
         h = d.health(b, S)
-        if "ft_index" in S and bool(h["ft_index"]) == lent:
+        if "ft_index" not in S:
+            return
+        t = time.time()                 # a flash capture has it for its 2-3 s
+        while bool(h["ft_index"]) == lent and time.time() - t < 8:
+            time.sleep(1); h["ft_index"] = rd("ft_index")
+        if bool(h["ft_index"]) == lent:
             say(f"  the flash index's reserve should {'be lent now' if lent else 'be held again'}")
             bad.append("reserve")
 
     def menu(downs, name):
-        press("pause")
-        if not until("PAUSE stops it, and its menu is up", menu_up, 40):
+        # .15 s, and the title may be in a flash capture (2-3 s) or in a burst of
+        # page faults, where nobody reads the buttons: Doom's first minute on the console
+        for left in (2, 1, 0):
+            press("pause")
+            if until("PAUSE stops it, and its menu is up", menu_up, 40 if a.gwemu else 10, not left):
+                break
+        else:
             look("no-menu", True)
             return False
         time.sleep(1)
