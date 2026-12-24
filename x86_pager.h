@@ -152,6 +152,9 @@ int  x86_pager_add_frames(void *base, uint32_t bytes);
 /* Drop every frame and every page's state. */
 void x86_pager_reset(void);
 void x86_pager_set_backing(x86_pg_read_fn rd, x86_pg_write_fn wr);
+/* For the reader above, when the page is in memory already (the flash): memcpy of
+   a page, and the pager gets its hash with it instead of making it afterwards. */
+void x86_pager_copy_page(void *dst, const void *src);
 
 /* DIRECT PAGES (x86_pager.c): a FILE page read in place from memory-mapped
    flash, with no frame. `fn` answers with where the page's bytes are, or NULL. */
@@ -426,6 +429,9 @@ void x86_pager_look(uint32_t now_ms);
    2026-12-04 (any unchanged XMS page first). Live: write it with the probe. */
 extern volatile uint32_t x86_pg_rule, x86_pg_w_flash, x86_pg_w_card;
 extern volatile uint32_t x86_pg_looks;          /* looks taken for that */
+#if X86_PG_SWEEP_CHECK
+extern volatile uint32_t x86_pg_sweep_n, x86_pg_sweep_bad, x86_pg_sweep_len[2];
+#endif
 void x86_pager_policy_enable(int on);
 void x86_pager_policy_reset(void);
 /* Floor, margin and quiet period. The harness scales them to an 8-frame pool;

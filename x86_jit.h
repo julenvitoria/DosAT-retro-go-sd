@@ -111,6 +111,17 @@ static inline int x86_jit_watched(uint32_t page)
    with code in them. cpu_exec.S and watch_thunk() know the layout. */
 typedef struct { uint32_t tag, k; uint64_t mask; } x86_jit_wpg_t;
 extern x86_jit_wpg_t *x86_jit_wpg;
+/* The host address of `lin`, in a watched page that the table has; 0: ask the
+   pager (x86_pager_watched). Whoever stores there calls x86_jit_wrote() first. */
+static inline uint8_t *x86_jit_known(uint32_t lin)
+{
+    const x86_jit_wpg_t *g = x86_jit_wpg;
+
+    if (!g)
+        return 0;
+    g += (lin >> 12) & (X86_JIT_WPAGES - 1u);
+    return g->tag == lin >> 12 ? (uint8_t *)(uintptr_t)(g->k + lin) : 0;
+}
 
 /* [lin, lin+n) is about to be written by anybody but a translated block. */
 void x86_jit_wrote(uint32_t lin, uint32_t n);

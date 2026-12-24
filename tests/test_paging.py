@@ -160,7 +160,7 @@ def main(args):
         ]
 
         # ---- demand paging, driven by guest instructions -------------------
-        p = run_arm(b, syms, "run_pager_flag", "pager_r", 123)
+        p = run_arm(b, syms, "run_pager_flag", "pager_r", 126)
         if p is None:
             print("FAIL: target never ran the pager test")
             return False
@@ -355,6 +355,9 @@ def main(args):
             ("  ... and nothing has been written",      p[116], 0),
             ("four looks unused: it goes, written",     p[117], 0x100),
             ("  ... and comes back as it was changed",  p[118], 1),
+            ("a sweep that stops early: other victims", p[123], 0),
+            ("  ... in over a thousand of them",        p[124], 1),
+            (f"  ... some do stop ({p[125]} frames in 10)", p[125] < 10, True),
         ]
 
         # ---- the HMA: backed when A20 is open, aliased when it is not ------

@@ -147,8 +147,8 @@ X86_UC_TEXT(seam_held) static __attribute__((noinline)) uint32_t seam_held(uint3
 
     return f ? FOLD_K(f, page) : FOLD_INVALID;
 }
-/* The call only for a missing entry: x86_code_reloc() asks sixteen times an
-   instruction, 15,000 instructions a second in Wolf3D. */
+/* The call only for a missing entry: x86_code_reloc() stages 15,000
+   instructions a second in Wolf3D. */
 static inline uint32_t seam_k(uint32_t page)
 {
     const uint32_t k = guest_page_table_ptr[page];
@@ -371,8 +371,8 @@ X86_UC_TEXT(x86_seam_flush) void x86_seam_flush(void)
  * NOR-backed page, which is exactly where a boot stub or an XIP'd overlay
  * executes. A refusal there would be a wrong INSTRUCTION, not a wrong operand.
  *
- * So the instruction is STAGED instead: sixteen bytes, each folded on its own,
- * copied into DTCM, and code_k re-pointed at the buffer. Every fetch site is
+ * So the instruction is STAGED instead: sixteen bytes, each through its own
+ * page's entry, copied into DTCM, and code_k re-pointed at the buffer. Every fetch site is
  * then byte-identical to the fast path -- `LDR code_k` + `ADD R10` -- and there
  * is no per-site slow path anywhere in the interpreter. The buffer is only
  * read, never written, so nothing has to be pushed back at the boundary; the
@@ -393,16 +393,21 @@ void *x86_code_reloc(uint32_t lin)
     X86_VPROF_BEGIN(rl);
 
     x86_code_relocs++;
-    for (uint32_t i = 0; i < sizeof(cpu_state_ptr->code_buf); i++) {
-        uint32_t a = lin + i;
+    /* One fold a page, two pages at the most. It was one a byte, and in a page
+       with translated code each of the sixteen went through the pager. */
+    for (uint32_t i = 0, run; i < sizeof(cpu_state_ptr->code_buf); i += run) {
+        const uint32_t a = lin + i;
         uint32_t k = seam_k(a >> FOLD_SHIFT);
 
+        run = (1u << FOLD_SHIFT) - (a & ((1u << FOLD_SHIFT) - 1u));
+        if (run > sizeof(cpu_state_ptr->code_buf) - i)
+            run = sizeof(cpu_state_ptr->code_buf) - i;
         if (k == FOLD_INVALID) {
             x86_pager_fault(a, 0);
             k = seam_k(a >> FOLD_SHIFT);
             if (k == FOLD_INVALID) {
-                x86_code_reloc_faults++;
-                buf[i] = 0;
+                x86_code_reloc_faults += run;
+                memset(buf + i, 0, run);
                 continue;
             }
         }
@@ -422,7 +427,7 @@ void *x86_code_reloc(uint32_t lin)
            two sister walks below/above use x86_fold_ptr for this reason and
            this one was missed. CLAUDE.md's rule, and the pager's slack prime
            is the incident that produced it. */
-        buf[i] = *(const volatile uint8_t *)x86_fold_ptr(a, k);
+        memcpy(buf + i, x86_fold_ptr(a, k), run);
     }
 
     cpu_state_ptr->code_k = (uint32_t)(uintptr_t)buf - lin;

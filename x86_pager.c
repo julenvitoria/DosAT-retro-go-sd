@@ -193,6 +193,7 @@ static struct { uint32_t first, count; } aux_win[AUX_WINDOWS];
 /* The clock hand. One index, not a list: see the policy note in x86_pager.h. */
 static uint32_t victim_hand;
 static uint32_t evict_hashed;   /* frame + 1 whose hash clean_redirect() matched a moment ago; 0 none */
+static uint32_t price_top;      /* evict_by_price(): no page is over it until the next look; 0 not known */
 
 /* The extent currently lent to the arena, so it can be taken back exactly. */
 volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
@@ -233,6 +234,7 @@ void x86_pager_reset(void)
     }
     memset(extents, 0, sizeof(extents));
     extent_count = frame_count = free_count = 0;
+    price_top = 0;
 #if X86_PG_WSS
     /* The sampler's history belongs to the guest that made it: left standing,
        the next title's reserve was the LAST title's working set until two of
@@ -551,6 +553,7 @@ static void look(uint32_t shift)
             fold_clear(page);
     }
     look_no++;
+    price_top = 0;
 }
 
 void x86_pager_age(void)
@@ -594,6 +597,7 @@ void x86_pager_decay(void)
     for (uint32_t i = 0; i < X86_PG_PAGES; i++)
         pg_hot[i] >>= 1;
     look_no++;
+    price_top = 0;
 }
 
 /* ---- filling a fresh frame ---------------------------------------------- */
@@ -705,7 +709,8 @@ volatile uint32_t x86_pg_direct_maps, x86_pg_direct_reads, x86_pg_direct_promote
 /* Once or twice per fault. It sat in ITCM while RAM_EMU had no room; ITCM is
    the scarcer of the two now (2026-11-21), so it is back here. */
 #define PGH_ROT(h) (((h) << 15) | ((h) >> 17))
-__attribute__((noinline)) static uint32_t file_hash(const uint8_t *p)
+/* `copy`, a constant: copy the page to `d` too. */
+static inline __attribute__((always_inline)) uint32_t page_hash(const uint32_t *w, uint32_t *d, int copy)
 {
     /* FOUR LANES (2026-12-04). One murmur chain is five dependent operations
        a word: 18.8 k cycles a page on the console, twice per fill, 3.7% of
@@ -715,23 +720,60 @@ __attribute__((noinline)) static uint32_t file_hash(const uint8_t *p)
        four of them run side by side on a dual-issue core. A hash from an
        older core in a savestate simply fails to match: the page is written
        back once, which is the safe direction. */
-    const uint32_t *w = (const uint32_t *)(const void *)p;
     uint32_t h0 = 0x9E3779B9u, h1 = 0x85EBCA6Bu, h2 = 0xC2B2AE35u, h3 = 0x27D4EB2Fu, h;
     PGP_T0(pt);
     for (uint32_t i = 0; i < X86_PG_SIZE / 4u; i += 4u) {
         /* The rotate (free on ARM: an operand shift) carries a difference
            DOWN. A multiply only carries up: without it two words of a lane
            that each flip their top bit cancel. */
-        h0 = (PGH_ROT(h0) ^ w[i])      * 0xCC9E2D51u;
-        h1 = (PGH_ROT(h1) ^ w[i + 1u]) * 0x1B873593u;
-        h2 = (PGH_ROT(h2) ^ w[i + 2u]) * 0x9E3779B1u;
-        h3 = (PGH_ROT(h3) ^ w[i + 3u]) * 0x85EBCA77u;
+        uint32_t w0, w1, w2, w3;
+#ifdef __arm__
+        /* The words in this order, whatever the compiler would like better: a
+           cache line is asked for from the word that missed, and one that starts
+           in the middle is two reads for the flash. */
+        if (copy)
+            __asm__ volatile ("ldrd %0, %1, [%4]\n\tldrd %2, %3, [%4, #8]"
+                              : "=&r" (w0), "=&r" (w1), "=&r" (w2), "=&r" (w3)
+                              : "r" (w + i) : "memory");
+        else
+#endif
+            w0 = w[i], w1 = w[i + 1u], w2 = w[i + 2u], w3 = w[i + 3u];
+        if (copy) {
+            d[i] = w0;
+            d[i + 1u] = w1;
+            d[i + 2u] = w2;
+            d[i + 3u] = w3;
+        }
+        h0 = (PGH_ROT(h0) ^ w0) * 0xCC9E2D51u;
+        h1 = (PGH_ROT(h1) ^ w1) * 0x1B873593u;
+        h2 = (PGH_ROT(h2) ^ w2) * 0x9E3779B1u;
+        h3 = (PGH_ROT(h3) ^ w3) * 0x85EBCA77u;
     }
     h = h0 ^ ((h1 << 7) | (h1 >> 25)) ^ ((h2 << 15) | (h2 >> 17)) ^ ((h3 << 23) | (h3 >> 9));
     h ^= h >> 16; h *= 0x85EBCA6Bu;
     h ^= h >> 13; h *= 0xC2B2AE35u;
     PGP_ADD(x86_pgp_hash, pt);
     return h ^ (h >> 16);
+}
+__attribute__((noinline)) static uint32_t file_hash(const uint8_t *p)
+{
+    return page_hash((const uint32_t *)(const void *)p, NULL, 0);
+}
+
+/* A PAGE OUT OF THE FLASH, AND ITS HASH ON THE WAY. The core waits for the flash
+   at every line of the copy (~290 cycles for 32 bytes) and has the time; the hash
+   was one more walk through the page after it. pager_fault_inner() looks here for
+   the hash of what it has just had read. */
+static const void *hashed_at;
+static uint32_t hashed;
+void x86_pager_copy_page(void *dst, const void *src)
+{
+    if ((uintptr_t)dst & 3u) {                  /* an XMS move, to anywhere */
+        memcpy(dst, src, X86_PG_SIZE);
+        return;
+    }
+    hashed = page_hash((const uint32_t *)src, (uint32_t *)dst, 1);
+    hashed_at = dst;
 }
 static uint32_t hash_get(uint32_t f)
 {
@@ -1035,6 +1077,15 @@ static int frame_is_code(uint32_t f, uint32_t p)
  * prices (docs/12 §9k): standing at the start of E1M1 they are the same; in the
  * demos, which walk whole levels, page traffic falls by two thirds. NOT MEASURED
  * ON THE CONSOLE YET: write 0 to x86_pg_rule for the old rule, live.
+ *
+ * THE SWEEP STOPS AT THE FIRST PAGE THAT NONE CAN BEAT (`price_top`). Between two
+ * looks a price only falls -- a page is touched and is young again -- and a page
+ * that has just come in is as cheap as can be, so the best of one sweep is the
+ * most that the next one can find. The same victims for a sixth to a half of the
+ * frames gone through (Doom's recordings, tests/pager). Not when a veto ends
+ * before the look does: that page then waits for it, twice in 1,000 with the
+ * translator, whose code pages nobody sees used. X86_PG_SWEEP_CHECK=1 makes a
+ * whole sweep too, each time, and counts the ones that found another page.
  */
 #ifndef X86_PG_RULE
 #define X86_PG_RULE 1
@@ -1043,40 +1094,67 @@ volatile uint32_t x86_pg_rule = X86_PG_RULE;
 volatile uint32_t x86_pg_w_flash = 16, x86_pg_w_card = 4;   /* a changed page: 1 */
 volatile uint32_t x86_pg_looks;
 
-static uint32_t evict_by_price(uint32_t exclude_page)
+#if X86_PG_SWEEP_CHECK                      /* tests/test_paging.py: see below */
+volatile uint32_t x86_pg_sweep_n, x86_pg_sweep_bad, x86_pg_sweep_len[2];
+static uint32_t sweep_all;
+#endif
+/* The page to go: the first one from the hand of those with the highest price.
+   `enough`: no page has a higher one; 0: not known. */
+static inline uint32_t sweep(uint32_t exclude_page, uint32_t enough, uint32_t *price, uint32_t *clean)
 {
     const uint32_t w_flash = x86_pg_w_flash, w_card = x86_pg_w_card;
-    uint32_t best, clean;
+    uint32_t best = NO_FRAME, top = 0;
+
+    for (uint32_t i = 0; i < frame_count; i++) {
+        uint32_t f = victim_hand + i;
+#if X86_PG_SWEEP_CHECK
+        x86_pg_sweep_len[sweep_all]++;
+#endif
+        if (f >= frame_count)
+            f -= frame_count;
+        const uint32_t p = frame_page[f];
+        if (p >= X86_PG_PAGES || p == exclude_page || !(pg_flags[p] & PG_RESIDENT))
+            continue;
+        const uint32_t c = (pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
+                           == (PG_TIER_FILE | PG_FILE_SAME);
+        uint32_t s = 2u * (uint8_t)(look_no - frame_seen[f]) + 1u;
+        if (c)
+            s *= frame_cheap[f] ? w_flash : w_card;
+        if (s <= top || x86_page_is_pinned(p) || x86_livemap_holds(p))
+            continue;                   /* the vetoes are evict_one()'s */
+#if X86_PG_CODE_VETO
+        if (frame_is_code(f, p)) {
+            x86_pg_code_veto++;
+            x86_pg_code_veto_pages = (exclude_page << 16) | p;
+            continue;
+        }
+#endif
+        best = f;
+        top = s;
+        *clean = c;
+        if (enough && s >= enough)
+            break;
+    }
+    *price = top < w_flash ? w_flash : top;
+    return best;
+}
+
+static uint32_t evict_by_price(uint32_t exclude_page)
+{
+    uint32_t best, clean = 0;
 
     do {
-        uint32_t top = 0;
-        best = NO_FRAME;
-        clean = 0;
-        for (uint32_t i = 0; i < frame_count; i++) {
-            uint32_t f = victim_hand + i;
-            if (f >= frame_count)
-                f -= frame_count;
-            const uint32_t p = frame_page[f];
-            if (p >= X86_PG_PAGES || p == exclude_page || !(pg_flags[p] & PG_RESIDENT))
-                continue;
-            const uint32_t c = (pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
-                               == (PG_TIER_FILE | PG_FILE_SAME);
-            uint32_t s = 2u * (uint8_t)(look_no - frame_seen[f]) + 1u;
-            if (c)
-                s *= frame_cheap[f] ? w_flash : w_card;
-            if (s <= top || x86_page_is_pinned(p) || x86_livemap_holds(p))
-                continue;               /* the vetoes are evict_one()'s */
-#if X86_PG_CODE_VETO
-            if (frame_is_code(f, p)) {
-                x86_pg_code_veto++;
-                x86_pg_code_veto_pages = (exclude_page << 16) | p;
-                continue;
-            }
+#if X86_PG_SWEEP_CHECK
+        uint32_t price, c, all;
+        sweep_all = 1;
+        all = sweep(exclude_page, 0, &price, &c);
+        sweep_all = 0;
 #endif
-            best = f;
-            top = s;
-            clean = c;
-        }
+        best = sweep(exclude_page, price_top, &price_top, &clean);
+#if X86_PG_SWEEP_CHECK
+        x86_pg_sweep_n++;
+        x86_pg_sweep_bad += all != best;
+#endif
         if (best == NO_FRAME)
             return NO_FRAME;
         /* "Unchanged" is a flag until the hash has been checked; a page that
@@ -1761,6 +1839,8 @@ X86_UC_TEXT(x86_pager_watched) uint8_t *x86_pager_watched(uint32_t lin, uint32_t
         return NULL;
     if (wr)
         x86_jit_wrote(lin, wr);
+    if ((f = x86_jit_known(lin)) != 0)
+        return f;
     f = x86_pager_frame(lin >> X86_PG_SHIFT);
     return f ? f + (lin & (X86_PG_SIZE - 1u)) : NULL;
 }
@@ -1952,12 +2032,13 @@ static uint32_t pager_fault_inner(uint32_t lin, int write)
     {
         uint32_t ff0 = x86_pg_fill_file;
         PGP_T0(pt_fl);
+        hashed_at = NULL;
         fill_frame(page, host);
         PGP_ADD(x86_pgp_fill, pt_fl);
         /* Filled from its pagefile slot, and only then: remember what the
            slot holds, so an eviction that finds it unchanged writes nothing. */
         if (x86_pg_fill_file != ff0 && frame_hash) {
-            hash_set(f, file_hash(host));
+            hash_set(f, hashed_at == host ? hashed : file_hash(host));
             pg_flags[page] |= PG_FILE_SAME;
             frame_cheap[f] = backing_direct && backing_direct(page);
         } else {
@@ -2090,6 +2171,7 @@ X86_UC_TEXT(x86_pager_flush_slot) int x86_pager_flush_slot(unsigned s)
             hash_set(f, file_hash(frame_addr(f)));
             pg_flags[page] |= PG_FILE_SAME;
             frame_cheap[f] = 0;             /* the flash's copy is of before */
+            price_top = 0;
         }
     }
     return 0;

@@ -1121,6 +1121,39 @@ own time on an instruction, so whatever the pager does by the clock it does ten
 times as often for the same work, and there the old rule looks better than on the
 console.
 
+### 9l. The same choices for less work (2026-12-24, NOT MEASURED ON THE CONSOLE)
+
+With the translator Doom throws out 1,580 pages a second (console, `jit_kb = 112`, 15.5
+frames/s) and 21 % of the wall is the copy of the next one out of the flash, which the
+flash bus sets. Around it the profile had another 8 % that did not need to be there:
+
+- **The sweep** (§9k) went through every frame, 118 to 130 of them, for each page.
+  Between two looks a price only falls and a page that comes in has the lowest, so the
+  best price of one sweep is a ceiling for the next: it stops at the first page that
+  has it (`price_top`). A look, a decay or a flush of the slots forgets it. With the
+  recordings of Doom (`tests/pager/replay.py`, column `sweep`) 16 to 58 frames of 100
+  are gone through, and the page is the same one but in 4 cases of 1,000 at most, all
+  of them with `--share` (a page of code that was vetoed a moment before).
+- **The hash** that says later whether a page changed was a second walk through the
+  4 KB just copied. `x86_pager_copy_page()` makes it on the way: the core waits for
+  the flash at every line. It reads the four words of a line in order, because a line
+  asked for from its middle is two reads for the flash.
+- **`x86_code_reloc()`** (the instruction that begins in the last 15 bytes of a page)
+  folded each of its 16 bytes on its own. With the translator that page is watched,
+  its entry is INVALID, and every one of them was a call to `x86_pager_frame()`,
+  which lives in RAM_UC, **uncached**: some 56,000 calls a second in Doom. Now it is
+  one fold a page.
+- **`x86_jit_known()`**: a watched page that the translator's own table has is not
+  asked of the pager again (`x86_pager_watched`, `watched_hit`, `page_host`).
+
+**The lesson**: what goes in RAM_UC (`X86_UC_TEXT`) was chosen when it was rare. The
+translator made four of those functions hot. Count the calls with `jit = on` before
+putting one there.
+
+`X86_PG_SWEEP_CHECK=1` (the harness has it) makes a whole sweep beside each one that
+stops early and counts the times they differ: `pager_sweep_arm()` in
+`tests/test_paging.py`.
+
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 
 After §9g a page read is ~1.6 ms and there are 100-200 of them a second in

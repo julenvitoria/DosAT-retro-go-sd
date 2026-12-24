@@ -3170,7 +3170,7 @@ static int xms_read(uint32_t off, void *dst, uint32_t bytes)
                    untouched (console, 2026-12-05, 4 entries of 5). */
                 const uint32_t t0 = DWT_CYCCNT;
                 for (i = 0; i < np; i++)
-                    memcpy((uint8_t *)dst + (i << 12), ft_page(ft_hot[pg + i], pg + i), 4096u);
+                    x86_pager_copy_page((uint8_t *)dst + (i << 12), ft_page(ft_hot[pg + i], pg + i));
                 x86_ft_reads += np;
                 pgf_acc(&ft_us_read, NULL, DWT_CYCCNT - t0);
                 return 0;

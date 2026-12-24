@@ -86,6 +86,9 @@ CFLAGS += -DX86_CODE_THREAD_UNSAFE=$(X86_CODE_THREAD_UNSAFE)
 # --frame-negative only (x86_pager.c, frame_is_code).
 X86_PG_CODE_VETO ?= 1
 CFLAGS += -DX86_PG_CODE_VETO=$(X86_PG_CODE_VETO)
+# A whole sweep beside every one that stops early (x86_pager.c, price_top):
+# tests/test_paging.py compares the two.
+CFLAGS += -DX86_PG_SWEEP_CHECK=1
 
 # THE TRANSLATOR (x86_jit.h). The harness does not turn it on: its own bench is
 # tests/jit. 1 builds its hooks into the pager, the seam and the memory code

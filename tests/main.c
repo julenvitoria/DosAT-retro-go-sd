@@ -204,7 +204,7 @@ volatile uint32_t run_arena_flag = 0;
 volatile uint32_t arena_r[32];
 
 volatile uint32_t run_pager_flag = 0;
-volatile uint32_t pager_r[123];
+volatile uint32_t pager_r[126];
 
 /* The pagefile, as a plain RAM buffer.
  *
@@ -5756,6 +5756,64 @@ static void pager_price_arm(void)
     x86_pg_direct_on = direct;
 }
 
+/* The sweep for it stops early and must find the page that a whole one does
+   (price_top): twelve frames for 32 pages, 28 of them with a copy in the flash,
+   touched and now and then changed at random, with a look every 64 or so. */
+#define SWEEP_PAGES 32u
+static int sweep_read(uint32_t slot, void *dst)
+{
+    memset(dst, (int)slot | 1, 4096);
+    return 0;
+}
+static int sweep_write(uint32_t slot, const void *src)
+{
+    (void)slot; (void)src;
+    return 0;
+}
+static const uint8_t *sweep_direct(uint32_t page)
+{
+    return page & 7u ? test_ram : NULL;
+}
+static void pager_sweep_arm(void)
+{
+    const uint32_t rule = x86_pg_rule, direct = x86_pg_direct_on;
+    uint32_t was[SWEEP_PAGES], r = 1;
+
+    x86_arena_reset();
+    x86_pager_reset();
+    x86_pager_set_backing(sweep_read, sweep_write);
+    x86_pager_set_direct(sweep_direct);
+    x86_pager_own(PGT_FIRST, SWEEP_PAGES);
+    x86_pager_add_frames(test_ram + PGT_MEM_OFF, X86_PG_POOL_BYTES(12u));
+    for (uint32_t i = 0; i < SWEEP_PAGES; i++) {
+        was[i] = guest_page_table[PGT_FIRST + i];
+        guest_page_table[PGT_FIRST + i] = FOLD_INVALID;
+    }
+    x86_pg_rule = 1;
+    x86_pg_direct_on = 0;
+    for (uint32_t p = 0; p < SWEEP_PAGES; p++)
+        memset(price_touch(p, 1), 0x40, 4096);      /* in the file from now on */
+    x86_pg_sweep_n = x86_pg_sweep_bad = x86_pg_sweep_len[0] = x86_pg_sweep_len[1] = 0;
+    for (uint32_t i = 0; i < 3000u; i++) {
+        r = r * 1103515245u + 12345u;
+        const uint32_t n = r >> 20;             /* two in three: a window that moves */
+        uint8_t *h = price_touch(((r >> 16) % 3u ? n % 14u + i / 200u : n) % SWEEP_PAGES, 0);
+        if (h && !(r >> 26))
+            h[n]++;                             /* changed, and nobody was told */
+        if (!(r >> 10 & 63u))
+            x86_pager_decay();
+    }
+    pager_r[123] = x86_pg_sweep_bad;                                    /* 0 */
+    pager_r[124] = x86_pg_sweep_n > 1000u;                              /* 1 */
+    pager_r[125] = x86_pg_sweep_len[0] * 10u / x86_pg_sweep_len[1];     /* tenths */
+    x86_pager_reset();
+    for (uint32_t i = 0; i < SWEEP_PAGES; i++)
+        guest_page_table[PGT_FIRST + i] = was[i];
+    x86_pager_set_direct(NULL);
+    x86_pg_rule = rule;
+    x86_pg_direct_on = direct;
+}
+
 
 /* ===========================================================================
  * THE DONATION POLICY -- the loop, both ways, and its negative controls.
@@ -6389,6 +6447,7 @@ static void pager_test_run(void)
 
     pager_lend_arm();
     pager_price_arm();
+    pager_sweep_arm();
     pager_policy_arms();
 
     x86_pager_set_backing(NULL, NULL);

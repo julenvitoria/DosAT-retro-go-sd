@@ -163,7 +163,7 @@ int main(int c, char **a)
     }
     loading = 0;
 
-    double t0 = 0, T0 = 0, tw = 0, Tw = 0, frame = 0, w[3] = {0};
+    double t0 = 0, T0 = 0, tw = 0, Tw = 0, frame = 0, w[3] = {0}, len[2] = {0}, sweeps = 0;
     t = 0;
     uint32_t loops = 0, code = 0, looks = 0;
     for (size_t i = 0; i < nv; i++) {
@@ -178,6 +178,8 @@ int main(int c, char **a)
             tw = t; Tw = T; w[0] = n.flash; w[1] = n.card; w[2] = n.wrote;
         }
         if (T >= frame) {                       /* src/main.c, once a frame of the loop */
+            len[0] += x86_pg_sweep_len[0], len[1] += x86_pg_sweep_len[1], sweeps += x86_pg_sweep_n;
+            x86_pg_sweep_len[0] = x86_pg_sweep_len[1] = x86_pg_sweep_n = 0;
             frame = T + HZ / 60;
             if (++loops % AGE_LOOPS == 0) x86_pager_age(); else x86_pager_look((uint32_t)(T / (HZ / 1000)));
         }
@@ -188,7 +190,8 @@ int main(int c, char **a)
         for (uint32_t m = v[i][1]; k == 0 && m > 1 && direct_now(p); m--) touch(p, 0, 0, v[i][2]);
     }
     const double q = 1000 / (t - t0), all = (T - T0) / (t - t0);
-    printf("%.1f %.1f %.3f %.3f %.4f %.1f %.2f %u %u\n", all, all - cyc, n.flash * q, n.card * q, n.wrote * q, n.direct * q,
-           n.back * q, x86_pg_looks - looks, x86_pg_io_errors + x86_pg_exhausted);
+    printf("%.1f %.1f %.3f %.3f %.4f %.1f %.2f %u %u %.0f %.0f %.1f\n", all, all - cyc, n.flash * q, n.card * q, n.wrote * q, n.direct * q,
+           n.back * q, x86_pg_looks - looks, x86_pg_io_errors + x86_pg_exhausted,
+           sweeps ? len[0] / sweeps : 0, sweeps ? len[1] / sweeps : 0, sweeps ? 1000. * x86_pg_sweep_bad / sweeps : 0);
     return 0;
 }

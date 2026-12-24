@@ -388,7 +388,10 @@ static const uint8_t *page_host(uint32_t page, int fault)
     const uint32_t k = guest_page_table_ptr[page & 0xFFFu];
     if (!(k >> 31))
         return (const uint8_t *)(uintptr_t)(k + (page << 12));
-    const uint8_t *f = x86_pager_frame(page);
+    const uint8_t *f = x86_jit_known(page << 12);
+    if (f)
+        return f;
+    f = x86_pager_frame(page);
     if (f || !fault)
         return f;
     return (const uint8_t *)(uintptr_t)x86_pager_fault(page << 12, 1);
@@ -1194,7 +1197,10 @@ void x86_jit_gone(uint32_t page)
 /* A watched page's frame, and where its data is from now on. */
 static uint8_t *frame_in(uint32_t page)
 {
-    uint8_t *f = x86_pager_frame(page);
+    uint8_t *f = x86_jit_known(page << 12);
+    if (f)
+        return f;
+    f = x86_pager_frame(page);
     if (f) {
         wpg[page & (X86_JIT_WPAGES - 1u)].tag = page;
         wpg[page & (X86_JIT_WPAGES - 1u)].k = (uint32_t)(uintptr_t)f - (page << 12);

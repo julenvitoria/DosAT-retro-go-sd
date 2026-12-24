@@ -8,8 +8,11 @@ read and a card write (PRICES in replay.c).
 
 One line for each combination: cycles per guest instruction in all, the pager's
 part, and for every 1,000 instructions the pages copied from the flash, read
-from the card and written to it. RECORDING is OUT of `tests/record/record.py
---pages`.
+from the card and written to it. `sweep`: the frames that x86_pager.c went
+through for each page it threw out, of those a whole sweep would have, and in how
+many of 1,000 the whole one finds another page: one that could not go a moment
+before, the code's (with --share: its page is not seen to be used). RECORDING is
+OUT of `tests/record/record.py --pages`.
 
 Frames are those left for EXTENDED memory: 132 in v0.3.9's Doom, 144 less the
 dozen our DOS keeps below 1 MB (replay.c, LOW).
@@ -37,7 +40,7 @@ def build(cflags):
     WORK.mkdir(parents=True, exist_ok=True)
     exe = WORK / f"replay-{os.getpid()}"
     r = subprocess.run(["cc", "-O3", "-w", "-no-pie", "-fno-pic", f"-I{ROOT}", "-DCONFIG_X86EMU", "-DIS_LITTLE_ENDIAN",
-                        *cflags.split(), "-o", exe, Path(__file__).with_name("replay.c"), ROOT / "x86_pager.c"],
+                        "-DX86_PG_SWEEP_CHECK=1", *cflags.split(), "-o", exe, Path(__file__).with_name("replay.c"), ROOT / "x86_pager.c"],
                        capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[-3000:])
@@ -57,7 +60,7 @@ def main():
     a = p.parse_args()
     exe = build(a.cflags)
     try:
-        print("recording    frames rule flash |   cycles   pager | copied   read    written  in place | looks")
+        print("recording    frames rule flash |   cycles   pager | copied   read    written  in place | looks | sweep")
         for r, fl, n, rule in itertools.product(a.recording, a.flash, a.frames, a.rule):
             f = Path(r) if r.endswith(".pag") else folder() / f"{r}.pag"
             q = subprocess.run([exe, f, str(n), str(rule), str(a.share), str(a.cycles), str(fl)]
@@ -67,7 +70,7 @@ def main():
             *win, last = q.stdout.splitlines()
             print("\n".join(win), end="\n" if win else "")
             v = last.split()
-            print(f"{f.stem:12s} {n:6d} {rule:4d} {fl:5d} | {v[0]:>8s} {v[1]:>7s} | {v[2]:>6s} {v[3]:>6s} {v[4]:>10s} {v[5]:>9s} | {v[7]}"
+            print(f"{f.stem:12s} {n:6d} {rule:4d} {fl:5d} | {v[0]:>8s} {v[1]:>7s} | {v[2]:>6s} {v[3]:>6s} {v[4]:>10s} {v[5]:>9s} | {v[7]:>5s} | {v[9]} of {v[10]}, {v[11]}"
                   + (f"  ERRORS {v[8]}" if v[8] != "0" else ""))
     finally:
         exe.unlink(missing_ok=True)

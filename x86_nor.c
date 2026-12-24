@@ -355,7 +355,15 @@ static inline int watched_hit(uint32_t bad, uint32_t wr)
     uint32_t lin;
     uint8_t *p;
 
-    if (!is_fold_miss(bad, &lin) || !(p = x86_pager_watched(lin, wr)))
+    if (!is_fold_miss(bad, &lin))
+        return 0;
+#if X86_JIT
+    if (!wr && (p = x86_jit_known(lin)) != 0) {
+        cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)p;
+        return 1;
+    }
+#endif
+    if (!(p = x86_pager_watched(lin, wr)))
         return 0;
 #if X86_JIT
     /* Code is fetched from it again and again: next time without C
