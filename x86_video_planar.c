@@ -592,10 +592,9 @@ void x86_vga_modey_set_pages(void *p1, void *p2)
  * ball dropped to the flippers).
  *
  * Flat is the plain map, chunk = a >> 14: the aperture, the two extra pages
- * and the cache, in that order, 16,384 offsets each. Only the cache is short
- * (X86_MODEY_CACHE_MAX), so the top 768 offsets of the card -- below the last
- * row of a 256 KB card's worth of scrolling -- have no storage. It needs both
- * extra pages; with fewer it is not turned on.
+ * and the cache, in that order, 16,384 offsets each (X86_MODEY_CACHE_MAX; less
+ * only if the arena was short, and then the top of the card has no storage). It
+ * needs both extra pages; with fewer it is not turned on.
  */
 volatile uint32_t x86_vga_modey_flat;
 
@@ -822,9 +821,10 @@ int x86_vga_slow_access(uint32_t lin, int write)
 
 /* Where flat offset `a` lives, or NULL. Plane-major cell pointer, as vga_cell.
    The fourth chunk is its own page when one was funded (vga_pages = 3), and
-   the off-screen cache otherwise -- which is 768 offsets short, and Epic
-   Pinball parks the backgrounds of its dot-matrix messages exactly there:
-   56 K lost stores and the messages left their dots on the table. */
+   the off-screen cache otherwise -- which was 768 offsets short until
+   X86_MODEY_CACHE_MAX grew to the whole chunk. Epic Pinball parks the
+   backgrounds of its dot-matrix messages exactly there (56 K lost stores, and
+   the messages left their dots on the table), and Doom its disk icon's. */
 static inline uint8_t *modey_flat_cell(uint32_t a)
 {
     uint32_t c = (a >> 14) & 3u, o = a & 0x3FFFu;

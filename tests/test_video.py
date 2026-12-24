@@ -1571,7 +1571,7 @@ def modeyfit_checks(b, syms):
     if not wait_flag(b, syms["run_modeyfit_flag"], 0, "Mode Y fit arm hung"):
         return False
     r = [b.read_uint32(syms["modeyfit_r"] + 4 * i) for i in range(16)]
-    top = MODEY_CACHE_BASE + r[4]
+    top = min(MODEY_CACHE_BASE + r[4], WINDOW_OFFSETS)
     print(f"  claims={r[0]}{r[1]} largest_before={r[2]} mode={r[3]:#04x} "
           f"cache={r[4]} (0x{MODEY_CACHE_BASE:04x}..0x{top - 1:04x}) "
           f"cga_held={r[5]} largest_after={r[6]} | back: mode={r[7]:#04x} "
@@ -1587,13 +1587,18 @@ def modeyfit_checks(b, syms):
     if r[3] != 0x13:
         print(f"FAIL: mode 13h was not adopted (mode {r[3]:#x})")
         return False
-    if top != WINDOW_OFFSETS:
+    if top < WINDOW_OFFSETS:
         print(f"FAIL: the cache is {r[4]} plane offsets and reaches "
               f"0x{top:04x}, not 0x{WINDOW_OFFSETS:04x}. Everything from there "
               f"to the top of the window is DISCARDED, and Wolfenstein 3D "
               f"writes cached pictures over that whole range -- measured "
               f"0xEF00..0xFFFF under gwemu. {4 * r[4]} bytes is not enough; "
               f"{4 * (WINDOW_OFFSETS - MODEY_CACHE_BASE)} is.")
+        return False
+    if r[4] != WINDOW_OFFSETS // 4:
+        print(f"FAIL: the cache is {r[4]} plane offsets, and on the flat card "
+              f"it is the whole fourth chunk, {WINDOW_OFFSETS // 4}: without "
+              f"them Doom's status bar has 16 x 5 black points in its corner.")
         return False
     if r[5]:
         print("FAIL: the CGA claim is still held while 13h is up, so the "
@@ -1622,8 +1627,8 @@ def modeyfit_checks(b, syms):
               f"down is what makes a tight arena degrade instead of refuse.")
         return False
     print(f"PASS: Mode Y cache 8,192 -> {r[4]} plane offsets ({4 * r[4]} B) "
-          f"covering 0x{MODEY_CACHE_BASE:04x}..0x{top - 1:04x}, the whole "
-          f"off-screen window; CGA lent and returned blank; a tight arena "
+          f"covering 0x{MODEY_CACHE_BASE:04x}..0x{top - 1:04x} and, on "
+          f"the flat card, the whole fourth chunk; CGA lent and returned blank; a tight arena "
           f"degrades to {r[12]} offsets rather than refusing the mode")
     b.write_uint32(syms["run_planar_flag"], 3)
     wait_flag(b, syms["run_planar_flag"], 0, "planar unmap hung")

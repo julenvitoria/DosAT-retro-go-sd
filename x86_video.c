@@ -1712,9 +1712,13 @@ volatile uint32_t x86_vga_ega_card_offsets;
  *
  * The maximum is what the mode can ADDRESS, not what a title wants: the A
  * segment decodes 64 KB per plane, so 0xC300 + 0x3D00 lands exactly on 0x10000
- * and there is nothing above it to cache.
+ * and there is nothing above it to cache. ON THE FLAT CARD, though, this block
+ * is the whole fourth chunk, 0xC000-0xFFFF (modey_flat_cell), and with 0x3D00
+ * its last 768 offsets had no storage: Doom keeps there what was under its disk
+ * icon, and put 16 x 5 black points back in the corner of the status bar. 0x4000
+ * is the same 16 pages of arena, so it is asked for in both layouts.
  */
-#define X86_MODEY_CACHE_MAX   0x3D00u       /* 0x10000 - X86_MODEY_CACHE */
+#define X86_MODEY_CACHE_MAX   0x4000u       /* one flat chunk; 0x10000 - X86_MODEY_CACHE is less */
 #define MODEY_OFFS_PER_PAGE   (X86_ARENA_PAGE / 4u)
 
 /* The NEGATIVE CONTROL for the fit: pin the cache back to the fixed 8,192
@@ -1732,11 +1736,9 @@ static uint32_t modey_fit_offsets(void)
                                    4u * X86_MODEY_CACHE_OFFSETS)
                ? X86_MODEY_CACHE_OFFSETS : 0u;
 
-    /* The FIRST try is the exact maximum, not the maximum rounded DOWN to a
-       page. 0x3D00 offsets is 62,464 bytes, which the arena rounds up to 16
-       pages internally; masking down first asks for 15,360 offsets instead and
-       leaves the top 256 offsets of the window uncached -- measured as 256
-       discarded stores at 0xFF00..0xFFFF with 16 KB of arena still free. */
+    /* 64 KB when they fit, then a page less at a time: 15,360 offsets, the next
+       size, leave the top 256 of the three-page layout uncached -- measured as
+       256 discarded stores at 0xFF00..0xFFFF. */
     uint32_t off = X86_MODEY_CACHE_MAX;
 
     while (off >= MODEY_OFFS_PER_PAGE) {

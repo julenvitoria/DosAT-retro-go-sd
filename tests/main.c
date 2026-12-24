@@ -1384,7 +1384,7 @@ static void modeyfit_test_run(void)
 
     x86_video_set_mode(0x13);
     modeyfit_r[3] = x86_video_mode();                       /* 0x13 */
-    modeyfit_r[4] = x86_vga_modey_cache_offs;               /* 15,616 */
+    modeyfit_r[4] = x86_vga_modey_cache_offs;               /* 16,384 */
     modeyfit_r[5] = x86_arena_held(X86_ARENA_ID_CGA);       /* 0: lent */
     modeyfit_r[6] = x86_arena_largest;
 
@@ -1414,7 +1414,7 @@ static void modeyfit_test_run(void)
     x86_video_set_mode(0x03);
     x86_video_set_mode(0x13);
     modeyfit_r[11] = x86_video_mode();                      /* still 0x13 */
-    modeyfit_r[12] = x86_vga_modey_cache_offs;              /* < 15,616, > 0 */
+    modeyfit_r[12] = x86_vga_modey_cache_offs;              /* < 16,384, > 0 */
 
     x86_arena_reset();
     x86_video_init(cga_test_vram, cga_test_palette);
