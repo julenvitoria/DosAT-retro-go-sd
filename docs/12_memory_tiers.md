@@ -1061,7 +1061,9 @@ console would have spent, `X86_GW_STORE` in `src/main.c`):
 | Doom, launch to its first picture, two runs each | 64,600 / 45,300 | 4,400 / 11,600 |
 | Heretic, its first 70 M instructions | 35,400 | 3,100 |
 
-Nearly all of the old rule's are card reads: at 1.6 ms, over a minute of Doom's start.
+Those are first launches, with no copy in the flash: nearly all of the old rule's are
+card reads, 1.6 ms each. On a later launch many come from the flash, at a tenth of
+that, and the gain is smaller by as much. NOT MEASURED on the console.
 
 So **in play the two are even, and the gain is in the loads**. Do not expect frames
 per second from it; expect a shorter start and a shorter level load, and measure
