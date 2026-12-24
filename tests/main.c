@@ -204,7 +204,7 @@ volatile uint32_t run_arena_flag = 0;
 volatile uint32_t arena_r[32];
 
 volatile uint32_t run_pager_flag = 0;
-volatile uint32_t pager_r[119];
+volatile uint32_t pager_r[123];
 
 /* The pagefile, as a plain RAM buffer.
  *
@@ -225,9 +225,12 @@ static int pgf_read(uint32_t slot, void *dst)
     pgf_reads++;
     return 0;
 }
+static uint32_t pgf_room = ~0u;             /* writes until the card is full */
 static int pgf_write(uint32_t slot, const void *src)
 {
     if (slot - pgf_first_slot >= PGF_SLOTS) { pgf_fail++; return -1; }
+    if (!pgf_room) return -1;
+    if (pgf_room != ~0u) pgf_room--;
     memcpy(test_ram + PGF_OFF + (slot - pgf_first_slot) * 4096u, src, 4096u);
     pgf_writes++;
     return 0;
@@ -5659,6 +5662,24 @@ static void pager_lend_arm(void)
     x86_pager_unlend_slot(3);
     pager_r[109] = x86_pg_frames_total;                 /* 1: three of the pool's went */
     pager_r[110] = (x86_pager_reclaim_from_arena() == 0) ? x86_pg_frames_total : 0u; /* 4 */
+
+    /* The loan written out ahead of an unlend (x86_pager_flush_slot): refused by a
+       file with room for one page of the four, it lets nothing go; with room for
+       all, the unlend that follows has nothing left to write. */
+    lend_pool();
+    x86_pager_lend_slot(3, a, an);
+    bad = lend_walk(1);
+    uint32_t wb = x86_pg_evictions;
+    pgf_room = 1u;
+    pager_r[119] = (uint32_t)-x86_pager_flush_slot(3) | (x86_pg_evictions - wb) << 8;     /* 1 */
+    pgf_room = ~0u;
+    wb = x86_pg_wb_file;
+    pager_r[120] = (uint32_t)-x86_pager_flush_slot(3) | (x86_pg_wb_file - wb) << 8; /* 300h */
+    wb = x86_pg_wb_file;
+    x86_pager_unlend_slot(3);
+    pager_r[121] = x86_pg_wb_file - wb;                 /* 0 */
+    memset(a, 0xEE, an);
+    pager_r[122] = bad + lend_walk(0);                  /* 0 */
 }
 
 

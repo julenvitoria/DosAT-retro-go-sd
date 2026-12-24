@@ -242,6 +242,12 @@ def translate(b, eip):
     return e, (n1 - n0 if n1 > n0 else n1)
 
 
+def ref_lacks(b):
+    """F6 /1 and F7 /1 are TEST again, as on every chip; Unicorn calls them invalid (its error 10)."""
+    c = b.prist[b.xr.bad_eip:b.xr.bad_eip + 16].tobytes().lstrip(b"\x66\x67\x26\x2e\x36\x3e\x64\x65")
+    return b.xr.uc_err == 10 and c[0] in (0xF6, 0xF7) and c[1] >> 3 & 7 == 1
+
+
 def one_run(b, j, st, entry, nbytes, budget=1000000, what="", x86_done=None, flags=ARITH, keep=False):
     """ARM from st, reference for as many instructions, compare. x86_done: (n, state)
     the reference already ran from st. Returns (ok, n) or (None, 0) for a bad state.
@@ -256,7 +262,7 @@ def one_run(b, j, st, entry, nbytes, budget=1000000, what="", x86_done=None, fla
     if x86_done and x86_done[0] == n: exp = x86_done[1]
     else:
         b.restore(1); b.lib.bh_seed(0, b.ctl.in_seed); exp, status = b.x86(st, n)
-        if status in (BADMEM, CODEWRITE): b.restore(); return None, 0        # further on than the state was checked for
+        if status in (BADMEM, CODEWRITE) or status == ERR and ref_lacks(b): b.restore(); return None, 0        # further on than the state was checked for
         if status != OK:
             why = f"it ran {n} instructions, the reference stops after {b.xr.count}, " + (
                 f"in front of `{(b.insn(exp.eip) or type('q', (), {'text': '??'})).text}`, which writes a segment register" if status == SEG
@@ -274,13 +280,15 @@ def load_blocks(prefixes):
     best = {}; runs = Counter()
     for p in prefixes:
         if not Path(p + ".bbs").exists(): p = str(bl.qemu_dir() / p)
-        for x in load(p):
-            if not x[5]: continue
-            runs[x[0]] += x[5]
-            if x[0] not in best or x[5] > best[x[0]][5]: best[x[0]] = x
+        rec = load(p); c = 5 if any(x[5] for x in rec) else 4               # no `rec` step in it: the whole run
+        for x in rec:
+            if not x[c]: continue
+            runs[x[0]] += x[c]
+            if x[0] not in best or x[c] > best[x[0]][c]: best[x[0]] = x
     out = []; n16 = 0
     for va, x in best.items():
-        if va < 0x100000 or decode(x)[0] != 32: n16 += runs[va] * x[1]; continue
+        # 16-bit code, and the BIOS's own over the bench's 7 MB, which no title runs
+        if va < 0x100000 or va + len(x[7]) > 0x700000 or decode(x)[0] != 32: n16 += runs[va] * x[1]; continue
         out.append((va, x[1], runs[va], x[6], x[7]))
     out.sort(key=lambda t: -t[1] * t[2])
     return out, n16
@@ -716,7 +724,7 @@ def main():
     p.add_argument("--tick-at", type=H, help="the address of that clock (found by itself)"); p.add_argument("--look", type=int, default=64, help="instructions a wrong dead flag is followed for")
     p.add_argument("--top", type=int, default=15); p.add_argument("--picture", action="store_true", help="NAME.png in the scratch folder: the screen at the end"); p.add_argument("--wall", type=float, default=50, help="seconds each part may take")
     p.add_argument("--list", type=int, default=0, help="the ARM code of the N costliest blocks and thunks"); p.add_argument("--brief", action="store_true", help="one line, for `sweep`")
-    p = sp.add_parser("sweep", parents=[c]); p.add_argument("snap", nargs="+"); p.add_argument("--kb", type=int, nargs="+", default=[48, 64]); p.add_argument("--hot", nargs="+", default=["-"], help="WRAP,LINK,FORGET (x86_jit.h); - = as they are")
+    p = sp.add_parser("sweep", parents=[c]); p.add_argument("snap", nargs="+"); p.add_argument("--kb", type=int, nargs="+", default=[48, 64]); p.add_argument("--hot", nargs="+", default=["-"], help="WRAP,LINK,FORGET,STRAIGHT (x86_jit.h); - = as they are")
     p.add_argument("-n", type=float, default=2); p.add_argument("--warm", type=float, default=1.5); p.add_argument("--slice", type=int, default=10000)
     p = sp.add_parser("one", parents=[c]); p.add_argument("--at", type=H, default=0x110000); p.add_argument("--code", required=True)
     p.add_argument("--regs", default="1 2 3 200000 3e4000 3e4010 200100 200200"); p.add_argument("--fl", default="202")

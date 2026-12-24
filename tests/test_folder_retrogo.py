@@ -59,6 +59,11 @@ cannot start on a fresh extflash.bin instead: the card's flash-cache index
 then names a blob that is not there, and a capture in that boot never
 returns (the firmware sits in HAL_GPIO_ReadPin).
 
+Then a third boot on that card with the state cut to half and the card full:
+the load must be refused with nothing touched (x86_ss_refused), a save must fail
+and leave no file, and the guest go on parked after both. The core of 00cc549
+loads the half (FAIL).
+
 The free-space step only checks that clusters stay at 32 KB or under: the
 gwemu card is 128 MB, so the 32 GB overflow Master of Orion hit (c752134)
 cannot happen here, and undoing that fix still passes. The negative control
@@ -74,6 +79,7 @@ import struct
 import atexit
 import copy
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -86,6 +92,7 @@ from scripts.common.elf import get_symbols                            # noqa: E4
 from scripts.common.rglog import dump_log                             # noqa: E402
 from scripts.common import tier2_media                                # noqa: E402
 from scripts.common.iso9660 import build_iso                          # noqa: E402
+from scripts.common.sdcard import QemuSDCardManager                   # noqa: E402
 
 CORE_MAGIC = 0x54494E59
 STEP = {0xBAD1: "open READ.TXT", 0xBAD2: "read READ.TXT",
@@ -439,6 +446,74 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
     if ok and not (n3 >= n2 + 128 and n2 >= n1):
         print("FAIL: after the load the loop did not go on from where it was saved"
               " through a whole memory check")
+        ok = False
+    return ok and run_cut(boot, sd2, work, syms)
+
+
+SAV = "::/roms/dos/dosat_ss_test.sav"       # ss_test_path in src/main.c
+
+
+def run_cut(boot, sd2, work, syms):
+    """Third boot, on the first one's card with its state cut to half and the
+    card filled up: loading that must be refused with nothing touched, and a save
+    with no room for it must fail without leaving a file or hurting the game."""
+    sd3, sd4 = os.path.join(work, "sd3.img"), os.path.join(work, "sd4.img")
+    os.rename(sd2, sd3)
+    spec = QemuSDCardManager(sd3).spec
+    sav, fill = os.path.join(work, "cut.sav"), os.path.join(work, "fill.bin")
+
+    def mtool(*a, check=True):
+        return subprocess.run(a, check=check, capture_output=True, text=True)
+    mtool("mcopy", "-n", "-i", spec, SAV, sav)
+    size = os.path.getsize(sav)
+    os.truncate(sav, size // 2)
+    mtool("mcopy", "-o", "-i", spec, sav, SAV)
+    free = int("".join(re.search(r"([\d ]+) bytes free", mtool(
+        "mdir", "-i", spec, "::/").stdout).group(1).split()))
+    with open(fill, "wb") as f:
+        f.truncate(free - 200 * 1024)
+    mtool("mcopy", "-i", spec, fill, "::/FILL.BIN")
+    os.remove(fill)
+
+    runner = boot(sd3)
+    runner.card_out = sd4
+    try:
+        runner.start()
+        b = runner.backend
+        if not wait_for(lambda: b.read_uint32(syms["core_ready"]) and
+                        guest_regs(b, syms)[0] == 0x5A5A, 60):
+            print(f"FAIL: third boot: the guest never parked at 5A5Ah "
+                  f"(AX 0x{guest_regs(b, syms)[0]:04x})")
+            return False
+        wait_for(lambda: b.read_uint32(syms["frames_rendered"]) >= 5, 30)
+
+        def now():
+            return [b.read_uint32(syms["x86_ss_" + n])
+                    for n in ("loads", "saves", "refused", "errors")]
+
+        def ask(what):
+            n0 = now()
+            b.write_uint32(syms["x86_ss_request"], what)
+            wait_for(lambda: now() != n0, 200, 1.0)
+            d = [y - x for x, y in zip(n0, now())]
+            f0, i0 = b.read_uint32(syms["frames_rendered"]), b.read_uint32(syms["guest_insns_total"])
+            alive = wait_for(lambda: b.read_uint32(syms["frames_rendered"]) > f0 + 5 and
+                             b.read_uint32(syms["guest_insns_total"]) != i0, 40)
+            return d, alive and guest_regs(b, syms)[0] == 0x5A5A
+        cut, cut_ok = ask(2)
+        full, full_ok = ask(1)
+    finally:
+        runner.stop()
+    left = mtool("mdir", "-i", QemuSDCardManager(sd4).spec, SAV, check=False).returncode == 0
+    print(f"third boot: a state of {size} bytes cut to half: loads, saves, refused, "
+          f"errors {cut}, the game goes on: {bool(cut_ok)}; a save on a full card: "
+          f"{full}, goes on: {bool(full_ok)}, a file is left: {left}")
+    ok = True
+    if cut != [0, 0, 1, 0] or not cut_ok:
+        print("FAIL: a state cut short was not refused untouched")
+        ok = False
+    if full != [0, 0, 0, 1] or not full_ok or left:
+        print("FAIL: a save on a full card did not fail cleanly")
         ok = False
     return ok
 

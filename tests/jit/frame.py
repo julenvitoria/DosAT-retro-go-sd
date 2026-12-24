@@ -208,12 +208,14 @@ class Game:
 
 
 def find_tick(g, b):
-    """The dword the game waits on: what `mov eax,[x] ; ret` reads, when nothing but waiting is left."""
+    """The dword the game waits on: what `mov eax,[x] ; ret` or `cmp dword [x],n` reads, when nothing but waiting is left."""
     g.p.off = 1; ok = g.run(4_000_000, 20); g.p.off = 0; n = b.bh.trace_i; tr = b.trace; c = Counter()
     if not ok and g.stopped and "is not played" in g.stopped: print("  while looking for the clock: " + g.stopped)
     for i in range(1, min(n, 60000)):
         e = int(tr[(n - i) & 65535])
-        if e < len(b.gmem) - 16 and b.gmem[e] == 0xA1 and b.gmem[e + 5] == 0xC3: c[int.from_bytes(b.gmem[e + 1:e + 5].tobytes(), "little")] += 1
+        if e >= len(b.gmem) - 16: continue
+        if b.gmem[e] == 0xA1 and b.gmem[e + 5] == 0xC3: c[int.from_bytes(b.gmem[e + 1:e + 5].tobytes(), "little")] += 1
+        elif b.gmem[e] == 0x83 and b.gmem[e + 1] == 0x3D: c[int.from_bytes(b.gmem[e + 2:e + 6].tobytes(), "little")] += 1       # Dark Forces: cmp dword [x],2
     return c.most_common(1)[0][0] if c else None
 
 
@@ -310,7 +312,7 @@ def sweep(a):
     me = Path(__file__).with_name("bench.py"); jobs = [(h, k, s) for k in a.kb for h in a.hot for s in a.snap]
 
     def one(j):
-        h, k, s = j; w = h.split(","); d = [f"-D{n}={v}" for n, v in zip(("X86_JIT_HOT_WRAP", "X86_JIT_HOT_LINK", "X86_JIT_FORGET"), w)] if h != "-" else []
+        h, k, s = j; w = h.split(","); d = [f"-D{n}={v}" for n, v in zip(("X86_JIT_HOT_WRAP", "X86_JIT_HOT_LINK", "X86_JIT_FORGET", "X86_JIT_STRAIGHT"), w)] if h != "-" else []
         r = subprocess.run([sys.executable, str(me), "frame", s, "--brief", "-n", str(a.n), "--warm", str(a.warm), "--cache", str(k), "--slice", str(a.slice), f"--cflags={' '.join([*a.cflags.split(), *d])}"], capture_output=True, text=True)
         l = next((l for l in r.stdout.splitlines() if l.startswith("BRIEF")), None); note = [l for l in r.stdout.splitlines() if "early" in l or "FAILURE" in l]
         return j, l.split()[2:] if l else None, note or ([] if l else [r.stdout[-300:] + r.stderr[-300:]])

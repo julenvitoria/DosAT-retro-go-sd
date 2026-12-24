@@ -3,6 +3,8 @@
 play, for `bench.py frame`.
 
   snap.py IMG NAME [--at 200] [--mem 9] [--keys "up 4000"]
+          [--steps "run 170; key ret 200; run 90"]      menus first (record.py's
+                       steps: million instructions, key and milliseconds), then --at
 
 Runs IMG (a raw disk image that starts the title by itself, such as
 build/run/jit/qemu/demo1.img) under qemu-system-i386 for --at million guest
@@ -18,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "record"))
 import record
 
 
-def snap(img, out, at=200.0, mem=9, keys=(), wall=170.0, log=print):
+def snap(img, out, at=200.0, mem=9, keys=(), steps="", wall=170.0, log=print):
     img = Path(img).resolve(); out = Path(out).resolve()
     ctlf, sock, ram = (Path(f"{out}.{x}") for x in ("ctl", "mon", "ram"))
     ctlf.write_bytes(b"\0" * 4096); fd = os.open(ctlf, os.O_RDWR); ctl = mmap.mmap(fd, 4096); os.close(fd)
@@ -41,7 +43,7 @@ def snap(img, out, at=200.0, mem=9, keys=(), wall=170.0, log=print):
             return b.decode(errors="replace")
 
         def hmp(c): s.sendall((c + "\n").encode()); return rd()
-        rd(); pend = list(keys)
+        rd(); pend = []
 
         def go(m):
             end = insns() + int(m * 1e6); hmp("cont")
@@ -50,7 +52,11 @@ def snap(img, out, at=200.0, mem=9, keys=(), wall=170.0, log=print):
                 if p.poll() is not None or time.time() - t0 > wall: raise RuntimeError("QEMU did not get there")
                 time.sleep(0.0005)
             hmp("stop")
-        go(at)
+        for x in (x.split() for x in steps.split(";") if x.strip()):
+            if x[0] == "run": go(float(x[1]))
+            elif x[0] == "key": pend.append(" ".join(x[1:]))
+            else: raise SystemExit("steps: run N, or key K MS")
+        pend += keys; go(at)
         for _ in range(400):
             t = hmp("info registers"); g = lambda n: int(re.search(rf"\b{n}\s*=\s*([0-9a-fA-F]+)", t).group(1), 16)
             cs = re.search(r"CS =(\w+) (\w+) (\w+) (\w+)", t).groups(); eip = g("EIP")
@@ -81,11 +87,20 @@ def load(path):
 
 def data_file(img):
     """(name, bytes) of the biggest .WAD on the image (or the biggest file of all): what a game reads in play."""
+    if not Path(img).exists():                          # deleted since: the file itself, IMG.wad (a link to the game's folder will do)
+        w = Path(f"{img}.wad").resolve(); return w.name, w.read_bytes()
     f = open(img, "rb"); m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ); base = struct.unpack_from("<I", m, 0x1C6)[0] * 512
     bps, spc, res, nf, nroot, _, _, spf = struct.unpack_from("<HBHBHHBH", m, base + 11); fat = base + res * bps; root = fat + nf * spf * bps; data = root + nroot * 32; cl = spc * bps
 
+    n16, n32 = struct.unpack_from("<H", m, base + 19)[0], struct.unpack_from("<I", m, base + 32)[0]
+    fat12 = ((n16 or n32) * bps - (data - base)) // cl < 4085
+
+    def after(c):
+        if not fat12: return struct.unpack_from("<H", m, fat + 2 * c)[0]
+        w = struct.unpack_from("<H", m, fat + c * 3 // 2)[0]; w = w >> 4 if c & 1 else w & 0xFFF; return w | 0xF000 if w >= 0xFF0 else w
+
     def chain(c):
-        while 2 <= c < 0xFFF0: yield data + (c - 2) * cl; c = struct.unpack_from("<H", m, fat + 2 * c)[0]
+        while 2 <= c < 0xFFF0: yield data + (c - 2) * cl; c = after(c)
 
     def files(d, path):
         for i in range(0, len(d), 32):
@@ -111,5 +126,5 @@ def playpal(wad):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("img"); ap.add_argument("name"); ap.add_argument("--at", type=float, default=200); ap.add_argument("--mem", type=int, default=9)
-    ap.add_argument("--keys", action="append", default=[])
-    a = ap.parse_args(); snap(a.img, a.name, a.at, a.mem, a.keys)
+    ap.add_argument("--keys", action="append", default=[]); ap.add_argument("--steps", default=""); ap.add_argument("--wall", type=float, default=170)
+    a = ap.parse_args(); snap(a.img, a.name, a.at, a.mem, a.keys, a.steps, a.wall)

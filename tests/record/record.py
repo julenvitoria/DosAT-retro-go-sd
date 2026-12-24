@@ -19,6 +19,8 @@ steps (times in MILLIONS of guest instructions):
   key K MS     press key K for MS milliseconds of guest time (HMP sendkey)
   rec M N      record up to N million records during M million instructions
   shot NAME    screen capture to OUT-NAME.png
+--steps - takes them from stdin, one a line, as they come (a FIFO: look at a
+shot, then decide; the machine is stopped in between). Give it a long --wall.
 """
 import argparse, mmap, os, socket, struct, subprocess, sys, time
 from pathlib import Path
@@ -89,7 +91,7 @@ def main():
         while insns() < end and p.poll() is None and time.time() - t0 < a.wall: time.sleep(0.002)
         hmp("stop")
     try:
-        for st in [x.split() for x in a.steps.split(";") if x.strip()]:
+        for st in (x.split() for x in (sys.stdin if a.steps == "-" else a.steps.split(";")) if x.strip()):
             if st[0] == "run": go(float(st[1]))
             elif st[0] == "key": pend.append(f"sendkey {st[1]} {st[2]}")
             elif st[0] == "shot": shot(st[1])

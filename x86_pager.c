@@ -2072,6 +2072,29 @@ X86_UC_TEXT(x86_pager_lend_slot) int x86_pager_lend_slot(unsigned s, void *base,
 int x86_pager_lend(void *base, uint32_t bytes) { return x86_pager_lend_slot(0, base, bytes); }
 int x86_pager_unlend(void) { return x86_pager_unlend_slot(0); }
 
+/* Write what the guest changed in slot `s` and keep it all: -1 if a page could not
+   be written (a full card), with nothing let go. evict_frame() drops a page whether
+   its write worked or not, so a caller that can still refuse asks here first. */
+X86_UC_TEXT(x86_pager_flush_slot) int x86_pager_flush_slot(unsigned s)
+{
+    if (s >= LEND_SLOTS || !lend_out[s])
+        return 0;
+    for (uint32_t f = lend_first[s]; f < lend_first[s] + lend_count[s]; f++) {
+        const uint32_t page = frame_page[f], errors = x86_pg_io_errors;
+        if (page == NO_FRAME || !frame_dirty(f))
+            continue;
+        writeback(page, frame_addr(f));
+        if (x86_pg_io_errors != errors)
+            return -1;
+        if (frame_hash) {                   /* evict_frame() will not write it again */
+            hash_set(f, file_hash(frame_addr(f)));
+            pg_flags[page] |= PG_FILE_SAME;
+            frame_cheap[f] = 0;             /* the flash's copy is of before */
+        }
+    }
+    return 0;
+}
+
 X86_UC_TEXT(x86_pager_unlend_slot) int x86_pager_unlend_slot(unsigned s)
 {
     uint32_t e, pinned = 0;
