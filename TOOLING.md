@@ -2314,6 +2314,7 @@ walked by hand, looking at each `shot`.
 python3 tests/record/record.py demo1.img L1 --pages --steps "run 100; rec 300 1000; shot end; quit"
 python3 tests/pager/replay.py L1 --frames 132 145 --rule 0 1       # x86_pg_rule; copies in the flash
 python3 tests/pager/replay.py L1 --flash 0 --window 20             # none yet; a line every 20 M insns
+python3 tests/pager/replay.py L1 --flash 0 --runs 30 7.5           # audio halves played twice, by the length of a run
 python3 tests/record/record.py doom.img W --steps "run 140; key up 4000; rec 12 60; quit"
 python3 tests/record/anal.py build/run/jit/qemu/W --top 20
 ```
