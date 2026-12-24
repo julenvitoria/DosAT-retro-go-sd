@@ -2289,8 +2289,8 @@ python3 tests/jit/bench.py rolls DARK.EXE # which of its written-out loops becom
 ```
 
 Run `self` and `forms --strict` after any change to `x86_jit*`, and `forms` once
-more with `--cflags=-DX86_JIT_WATCH_ALL=0x200` (data next to code; a few "not
-taken" of part `p` are right there). `--parts` picks the parts: `w` is addresses
+more with `--cflags=-DX86_JIT_WATCH_ALL=0x200` (data in watched pages; the total must
+be 0 there too). `--parts` picks the parts: `w` is addresses
 past 16 MB, `s` what a review found (the window in the DTCM, many patched operands,
 a store into the block's own code), `p` code and data in one page that comes and goes, `r` loops written out. The recordings are
 those of `record.py`, below; one without a `rec` step counts whole. `frame` wants the

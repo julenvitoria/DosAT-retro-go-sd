@@ -120,8 +120,9 @@ the rest jumps, constants and flags.
   memory, card and ports after each one; `frame` does it for whole stretches of
   Doom. ~70,000 cases a run, 0 differences, 3,000 of them with code and data in
   one page and that page thrown out in between. It also runs with every data page
-  watched (`--cflags=-DX86_JIT_WATCH_ALL=0x200`), where a few of those cases say
-  "not taken": the pages of the two parts share a slot, and that is allowed.
+  watched (`--cflags=-DX86_JIT_WATCH_ALL=0x200`): 0 differences. Until 2026-12-24 that
+  run put its code in slots of those pages, where the translator takes none, and its
+  sequences tested nothing.
 - `tests/jit/bench.py blocks` runs every block a title was recorded running
   (`tests/record/record.py`).
 - Tier 2, with the picture looked at: Doom, Doom II, Heretic, Hexen's own demo,

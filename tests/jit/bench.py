@@ -378,6 +378,7 @@ class Snips:
     LO, HI = 0x110000, 0x190000      # the first 64 KB over 1 MB are the A20 alias: never translated
 
     def __init__(self, b, a, r):
+        if "WATCH_ALL" in a.cflags: self.LO, self.HI = 0x140000, 0x180000       # not the slots of the data pages it watches
         self.b, self.a, self.r = b, a, r; self.at = self.LO; self.j = Judge(b, a)
         self.runs = self.insns = self.bad_states = self.snips = self.wraps = self.host = 0; self.vga = 0; b.hold.value = 1
 
@@ -509,13 +510,13 @@ def part_p(b, a, s, r, t0):
     that has a translation, by a site that is used to data; and the pager takes the page out in between:
     it comes back in another frame, and what the translator remembers of the old one is wrong.
     An INSTRUCTION stored over twice at the same place is not taken any more (hit(), x86_jit.c): counted."""
-    j = s.j; r0, bad0 = s.runs, j.bad; b.call("x86_jit_flush"); b.lib.bh_x86_flush(); page = 0x110000; ev0 = b.ctl.evictions; over = dropped = left = case = 0
+    j = s.j; r0, bad0 = s.runs, j.bad; b.call("x86_jit_flush"); b.lib.bh_x86_flush(); page = s.LO; ev0 = b.ctl.evictions; over = dropped = left = case = 0
     for op, forms in P_OPS.items():
         for code, size in forms:
             for base in (0, 1, 2, 3, 5, 6, 7):
                 for disp in (0, r.randrange(-60, 60) * 4):
                     if j.full(): return
-                    page = 0x110000 if page >= 0x180000 else page + 0x1000; b.call("x86_jit_flush")
+                    page = s.LO if page + 0x1000 >= 0x180000 else page + 0x1000; b.call("x86_jit_flush")
                     data = r.choice([q for q in ((0, 1, 2, 3) if size == 1 else (0, 1, 2, 3, 6, 7)) if q != base])
                     imm = gen.le(r.getrandbits(8 * size), size) if op == "mov i" else b""
                     S = page + 0x100; B = page + 0x800 + 64 * (case // 100); case += 1; pre = b"\x39\xC0" if r.random() < .5 else b""      # cmp eax,eax: live flags over it
@@ -719,7 +720,7 @@ def part_r(b, a, s, r, t0):
     from its copy to past the end, in slices of any length, and the reference goes along; what follows the loop reads the
     flags. Then the bytes of a copy change: by the loop's own stores, or by somebody else."""
     j = s.j; r0, bad0, i0 = s.runs, j.bad, s.insns; hold, alls = b.hold.value, b.allflags.value; b.hold.value = b.allflags.value = 0
-    rolls, ins = b.var("x86_jit_rolls"), b.var("x86_jit_roll_ins"); m0, e0 = rolls.value, ins.value; cases = left = lost = over = 0; at = 0x110000
+    rolls, ins = b.var("x86_jit_rolls"), b.var("x86_jit_roll_ins"); m0, e0 = rolls.value, ins.value; cases = left = lost = over = 0; at = s.LO
     def go(st, end, what, moves=()):
         """From st to `end`."""
         nonlocal over
@@ -770,7 +771,7 @@ def part_r(b, a, s, r, t0):
         if own:                                         # add eax,n ; mov [edi+..],cl on the n of the copy twenty before
             body = [_plain(r) for _ in range(r.randrange(1, 4))]; plain = b"".join(body); ln = len(plain) + 9; base = {6: 0, 7: 0x5000}
             copy = lambda i: plain + b"\x83\xC0\x05" + b"\x88\x8F" + gen.le(at + (i - 20) * ln + len(plain) + 2 - 0x5000, 4)
-        code = b"".join(copy(i) for i in range(k)); ln = len(copy(0)); at = 0x110000 + r.randrange(0x1000) if at + len(code) > 0x180000 else (at + 0x1000 & ~0xFFF) + r.randrange(0x1000)
+        code = b"".join(copy(i) for i in range(k)); ln = len(copy(0)); at = s.LO + r.randrange(0x1000) if (at + 0x2000 & ~0xFFF) + len(code) > 0x180000 else (at + 0x1000 & ~0xFFF) + r.randrange(0x1000)
         if own: code = b"".join(copy(i) for i in range(k))
         b.call("x86_jit_flush"); b.restore(); b.put(at, code + tail); end = at + len(code) + 6; pages = (at >> 12, end + 32 >> 12)
         what = f"written out: {k} copies of {ln} bytes, {step:+d} each" + (", which write on themselves" if own else ""); n0 = rolls.value
