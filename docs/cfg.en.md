@@ -33,8 +33,8 @@ matter.
 |---|---|---|
 | `cycles` | `max`, or a number | CPU speed in thousands of instructions per second, as in DOSBox. Rounded to the nearest profile in the table below, except with `[video] vsync_lock = 1`: then the exact number is used (for example `1800`) until you pick another profile in the menu. |
 | `cpu_profile` | `0` … `5` | The profile by its number, directly. |
-| `jit` | `true` / `false` | **Experimental.** Translates the game's code to the console's instead of interpreting it. Only for 32-bit games (DOS/4GW: Doom, Doom II, Heretic, Hexen, Dark Forces, DOS Rally, Gabriel Knight, Simon the Sorcerer 2); in any other it does nothing and takes memory. `false` if absent. |
-| `jit_kb` | `0`, or `24` to `128` | With `jit = true`, KB of the game's memory for the translated code. `0` (the default) uses a block the game never sees. |
+| `jit` | `true` / `false` | The **translator**: turns the game's code into the console's instead of interpreting it one instruction at a time. Only for 32-bit games (the DOS/4GW ones). Meant for **Doom** and the games of its engine (Doom II, Heretic, Hexen), with `jit = true` and `jit_kb = 96`: Doom goes from 6.7 to 15.6 frames per second at the start of a level and from 5.9 to 9.1 over a whole recorded game (console, 2026-12-24). **Not worth it in Dark Forces**: it works, but the game needs the memory it takes more. In 16-bit games (Wolfenstein 3D, the pinballs, the old ones) it does nothing and takes memory: leave it out. `false` if absent. |
+| `jit_kb` | `0`, or `24` to `128` | With `jit = true`, KB of the game's memory that hold the translated code. `0` (the default) uses 48 KB that would otherwise be the game's as well; with `96` Doom runs faster. |
 
 Profiles (the same as the retro-go menu, PAUSE/SET → CPU Speed):
 

@@ -34,8 +34,8 @@ igual.
 | `cpu_profile` | `0` … `5` | El perfil por su número, directamente. |
 | `cycles_for` | `PROGRAMA número` | Una segunda velocidad solo para un programa que arranca el propio juego, y para lo que ese programa arranque; al salir de él vuelve la velocidad de antes. El nombre va sin carpeta: `PINBALL.EXE` solo vale para ese, y `PINBALL` vale para cualquier extensión. Para los lanzadores que llevan dos juegos que piden velocidades distintas: en **Pinball Fantasies Deluxe**, `cycles = 3000` y `cycles_for = PINBALL.EXE 2000` dejan Pinball Fantasies (F1, `PINBALL.EXE`) a 2000, como siempre, y Pinball Mania (F2, `PINBALL.COM`) a 3000. |
 | `fpu` | `true` / `false` | El coprocesador matemático (x87). Con `false` el juego no lo tiene, como un 386 sin 387, y su código se devuelve al juego como memoria (ver «Memoria que se puede ganar» más abajo). Solo para juegos que no hacen cuentas con decimales: los que solo comprueban si hay coprocesador lo verán ausente y seguirán. Sin la clave vale `true`. |
-| `jit` | `true` / `false` | **En pruebas.** Traduce el código del juego a código de la consola en vez de interpretarlo. Solo sirve para los juegos de 32 bits (los de DOS/4GW: Doom, Doom II, Heretic, Hexen, Dark Forces, DOS Rally, Gabriel Knight, Simon the Sorcerer 2); en los demás no hace nada y ocupa memoria. Sin la clave vale `false`. |
-| `jit_kb` | `0`, o de `24` a `128` | Con `jit = true`, los KB de la memoria del juego que se usan para el código traducido. Con `0` (lo que vale sin la clave) se usa un hueco que el juego no ve. |
+| `jit` | `true` / `false` | El **traductor**: pasa el código del juego a código de la consola en vez de interpretarlo instrucción a instrucción. Solo sirve para los juegos de 32 bits (los de DOS/4GW). Pensado para **Doom** y los de su motor (Doom II, Heretic, Hexen), con `jit = true` y `jit_kb = 96`: Doom pasa de 6,7 a 15,6 imágenes por segundo al empezar un nivel y de 5,9 a 9,1 en una partida grabada entera (consola, 2026-12-24). En **Dark Forces no compensa**: funciona, pero la memoria que ocupa le hace más falta al juego. En los de 16 bits (Wolfenstein 3D, los pinball, los antiguos) no hace nada y quita memoria: no lo pongas. Sin la clave vale `false`. |
+| `jit_kb` | `0`, o de `24` a `128` | Con `jit = true`, los KB de la memoria del juego que se usan para guardar el código traducido. Con `0` (lo que vale sin la clave) usa 48 KB que si no serían también del juego; con `96` Doom va más deprisa. |
 
 Perfiles (los mismos que el menú de retro-go, PAUSE/SET → CPU Speed):
 
@@ -209,35 +209,38 @@ INSTALL
 ## Memoria que se puede ganar
 
 Partes del núcleo que un juego puede no necesitar. Si su `.cfg` las quita, el
-código de esas partes se le da al juego como memoria (unos 4 KB por página).
-Van en una pila y **solo se libera una si también se liberan todas las de
-detrás**:
+código de esas partes se le da al juego como memoria, en páginas de 4 KB. Van
+en una pila y **solo se libera una si también se liberan todas las de detrás**:
 
 | Orden | Parte | Se quita con | Tamaño |
 |---|---|---|---|
-| 5 (siempre fuera si no se pide) | Unidad de CD | no poner `[cd]` | 6,5 KB |
-| 4 | EMS | `[dos] ems = false` | 2 KB |
+| 6 (siempre fuera si no se pide) | Traductor | no poner `[cpu] jit` | 49 KB |
+| 5 (siempre fuera si no se pide) | Unidad de CD | no poner `[cd]` | 7 KB |
+| 4 | EMS | `[dos] ems = false` | 3,3 KB |
 | 3 | Sound Blaster | `[sblaster] sbtype = none` | 3,7 KB |
-| 2 | Coprocesador | `[cpu] fpu = false` | 2,7 KB |
-| 1 | XMS | `[dos] xms = false` | 2,2 KB |
+| 2 | Coprocesador | `[cpu] fpu = false` | 5 KB |
+| 1 | XMS | `[dos] xms = false` | 3,1 KB |
 
-Páginas que tiene el juego (medido en el emulador del PC con Alley Cat). La
-memoria del juego empieza en una frontera de 4 KB, así que solo se gana una
-página cuando lo liberado cruza una de esas fronteras:
+Un juego con el traductor (`jit = true`) se queda por tanto con todas las demás,
+las use o no.
 
-| Qué quita el `.cfg` | Páginas |
+Páginas que tiene el juego (medido en el emulador del PC con Alley Cat,
+2026-12-24):
+
+| Qué dice el `.cfg` | Páginas |
 |---|---|
-| Nada | 157 |
-| `ems = false` | 157 |
-| `ems = false` y `sbtype = none` | 158 |
-| `ems`, `sbtype` y `fpu = false` | 159 |
-| Las cuatro | 160 (los 640 KB enteros) |
+| Nada | 172 |
+| `ems = false` | 173 |
+| `ems = false` y `sbtype = none` | 174 |
+| `ems`, `sbtype` y `fpu = false` | 175 |
+| Las cuatro | 176 |
+| `jit = true` | 138 |
 
-Ejemplo: un juego antiguo que no usa ni memoria extra, ni Sound Blaster, ni
-decimales (Alley Cat, Rick Dangerous…) puede llevar las cuatro líneas. Un juego
-que necesita la Sound Blaster (los pinball) solo puede quitar el EMS. Quitar
-algo que el juego sí usa lo deja sin esa parte, igual que en un PC que no la
-tuviera.
+Los 640 KB de un PC son 160 páginas: a un juego antiguo le caben enteros sin
+quitar nada. Las cuatro líneas solo merecen la pena en un juego que use mucha
+memoria extra (XMS o EMS) y no necesite alguna de esas partes. Uno que necesita
+la Sound Blaster (los pinball) solo puede quitar el EMS. Quitar algo que el
+juego sí usa lo deja sin esa parte, igual que en un PC que no la tuviera.
 
 ## Opciones de los propios juegos (sonido, vídeo…)
 

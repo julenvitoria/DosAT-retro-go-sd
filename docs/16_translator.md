@@ -1,6 +1,6 @@
 # The translator: 32-bit flat x86 to Thumb-2
 
-State: branch `traductor`, 2026-12-24. **Off by default** (`[cpu] jit`). Measured on
+State: in the core since v0.4.0 (2026-12-24). **Off by default** (`[cpu] jit`). Measured on
 the console that day (§7): **Doom's demo goes from 6.7 to 15.6 frames a second**;
 Dark Forces gains nothing. Everything below §7 that is not marked *console* comes
 from the PC or from gwemu, and says nothing about speed on silicon.
@@ -180,9 +180,8 @@ python3 scripts/demo_ab.py DOOM --first 60 --last 460 --arm "core=NEW" \
     --arm "cpu.jit=on" --arm "cpu.jit=on cpu.jit_kb=96" --arm "cpu.jit=off"
 ```
 
-If it is merged some day: a line in `CLAUDE.md` (*any C code that writes guest
-memory must tell the translator*, `x86_jit_wrote()`), and a test that fails when one
-of those calls is taken out.
+Still wanted: a test that fails when one of the calls to `x86_jit_wrote()` is taken
+out (the rule is in `CLAUDE.md`).
 
 ## 7. What the console said (2026-12-24, its firmware of 22 December)
 

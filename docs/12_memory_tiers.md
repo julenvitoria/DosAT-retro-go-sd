@@ -1022,10 +1022,11 @@ file whose buffer it could not allocate one byte at a time.
 
 `-DX86_NO_AHB_FRAMES` builds the core without it, to compare. The tests are the
 lend arms of `tests/test_paging.py` and `tests/test_ems.py`; under gwemu, Doom
-saved and loaded a state with the block lent. **The gain is not measured on the
-console yet**, and an earlier try of the same idea bought nothing in Dark Forces
-(2026-12-05: 8 more frames, evictions 480-520 -> 437 a second, instructions per
-second unchanged). What it should buy is the frames that the translator costs.
+saved and loaded a state with the block lent. **By itself its gain is not measured
+on the console** (together with the rule of §9k it is, there), and an earlier try of
+the same idea bought nothing in Dark Forces (2026-12-05: 8 more frames, evictions
+480-520 -> 437 a second, instructions per second unchanged). What it should buy is
+the frames that the translator costs.
 
 **The pool no longer starts on a page boundary.** It did because frames were
 4,096 bytes once; at 4,104 only the first could be on one, and rounding up threw
@@ -1198,7 +1199,7 @@ pages read from the card twice with no store between and served by no blob, and
 load" — fired once at Doom's start-up with 85 pages and never in the level,
 because Doom loads a level out of memory it already holds.
 
-**Numbers (tier 3, manual capture of 933 pages, 13 s):** same launch 1.23 →
+**Numbers (tier 3, manual capture of 933 pages, 13 s by hand -- the counter says ~23 ms a page, 137 pages in 3.2 s, 2026-12-24):** same launch 1.23 →
 1.71–1.75 M insns/s, card 30% → 3–4% of wall; a NEW launch with the blob
 already there matched 875/933 and ran 1.54–1.60 M against ~1.30, card 7–12%,
 card bytes read up to the level 110 MB → 31 MB. **The automatic trigger with

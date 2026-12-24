@@ -421,7 +421,7 @@ def gwemu(a, arms, run=None):
                                 core.bin, "--rom", a.any_rom, "--content", a.content], capture_output=True, text=True)
             if r.returncode:
                 sys.exit(r.stdout[-400:] + r.stderr[-400:])
-            subprocess.run(["mcopy", "-s", "-i", img + "@@1M", folder, "::/dos/"], check=True)
+            subprocess.run(["mcopy", "-s", "-o", "-i", img + "@@1M", folder, "::/dos/"], check=True)
             m = QemuSDCardManager(img)
             open(cfg, "w", encoding="latin-1").write(entry(text, sets, a.cmd))
             m.push_file(cfg, f"roms/dos/{a.title}.dos")

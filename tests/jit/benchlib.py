@@ -429,7 +429,8 @@ class Bench:
             if i is None: break
             read |= i.tests & ~dead
             if i.mn[0] == "j" or i.mn.split()[-1] in ("call", "ret", "retf", "iretd", "int", "loop", "loope", "loopne"): break
-            if i.ops and i.ops[-1].type == X.X86_OP_REG and i.mn in SHL + ("rol", "ror", "rcl", "rcr", "shld", "shrd"): break
+            if i.ops and i.ops[-1].type == X.X86_OP_REG and i.mn in SHL + ("rol", "ror", "rcl", "rcr", "shld", "shrd"):
+                eip += i.size; continue         # a count of 0 keeps them all: it ends nothing, and hides nothing
             d, un = flag_effect(i, regs); dead |= (d | un) & ~read; eip += i.size
         return dead
 

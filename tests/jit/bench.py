@@ -460,7 +460,8 @@ def part_v(b, a, s, r, t0):
             s.arm_vga(*(rnd_vga(r) if r.random() < .75 else (r.randrange(2),)))
             for _ in range(50):
                 st = rnd_state(r, at)
-                if solve(b, st, at + len(pre), target(size)): break
+                if solve(b, st, at + len(pre), target(size)) and not st.r[4] & 3: break
+            st.r[4] &= ~3                       # the way in refuses any other ESP (x86_jit_wrap)
             return st
         if s.snips % 8 == 0: b.call("x86_jit_flush")        # room for new thunks: there are only so many
         n0 = j.bad; s.go(None, pre + code + post, f"pixel store {name}", max(4, a.k * 3 // 2), state)
@@ -578,6 +579,9 @@ def t_forms(b, a):
     b.lib.bh_x86_keep_clean(1)
     r = random.Random(a.seed); fill(b, a.seed); s = Snips(b, a, r); j = s.j; b.seed(a.seed); t0 = time.time()
     b.allflags.value = 1; refused = []; bad_forms = Counter(); names = [n for n in gen.FORMS if not a.match or a.match in n]
+    # Two random pointers can add up to an address of the code itself. The reference counts an instruction that
+    # writes over its own block twice (it starts it again): such a state is thrown away. Part p is about those.
+    b.code_page[s.LO >> 12:s.HI >> 12] = 1; b.bh.stop_code_writes = 1
     if "a" in a.parts:                                   # every form by itself
         for n in names:
             b0 = j.bad; none = 0
@@ -623,6 +627,7 @@ def t_forms(b, a):
         print(f"sequences: {s.runs - r0} runs, {s.insns - i0} instructions, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
     if "v" in a.parts and (not a.match or "vga" in a.match): part_v(b, a, s, r, t0)
     if "w" in a.parts and not a.match: part_w(b, a, s, r, t0)
+    b.bh.stop_code_writes = 0
     if "p" in a.parts and not a.match: part_p(b, a, s, r, t0)
     print(f"total: {s.snips} snippets, {s.runs} runs, {s.insns} guest instructions, {j.bad} MISMATCHES, {j.masked} differed only in undefined flags, "
           f"{j.tainted} read one, {s.bad_states} states thrown away, {s.host / 1024:.0f} KB of ARM code made, {s.wraps} address wraps, {time.time() - t0:.1f} s")

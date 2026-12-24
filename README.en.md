@@ -87,9 +87,16 @@ time   = f5           ; TIME: F5 (in Monkey Island, save game)
   `[video]`, which lends them the panel's second buffer as memory (18 more
   pages). For **Doom** add `vga_stride = 16384` as well: without it the status
   bar shows stripes or no background at the start of every level (it costs
-  about 10% of speed).
+  about 10% of speed). **Doom, Doom II, Heretic and Hexen** also take the
+  translator (`jit`): Doom runs between one and a half times and a little over
+  twice as fast. It is not worth it in Dark Forces, leave it out there.
 
   ```ini
+  [cpu]
+  cycles = max
+  jit    = true         ; Doom, Doom II, Heretic and Hexen; not Dark Forces
+  jit_kb = 96
+
   [video]
   vga_pages  = 2
   vsync_lock = 2

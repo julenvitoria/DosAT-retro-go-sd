@@ -88,8 +88,16 @@ time   = f5           ; TIME: F5 (en Monkey Island, guardar partida)
   `vsync_lock = 2`, que les presta el segundo búfer de pantalla como memoria
   (18 páginas más). En **Doom** pon también `vga_stride = 16384`: sin ella la
   barra de estado sale con rayas o sin fondo al empezar cada nivel.
+  **Doom, Doom II, Heretic y Hexen** llevan además el traductor (`jit`): Doom
+  va entre una vez y media y algo más del doble de rápido. En Dark Forces no
+  compensa, déjalo sin poner.
 
   ```ini
+  [cpu]
+  cycles = max
+  jit    = true         ; Doom, Doom II, Heretic y Hexen; no en Dark Forces
+  jit_kb = 96
+
   [video]
   vga_pages  = 2
   vsync_lock = 2
