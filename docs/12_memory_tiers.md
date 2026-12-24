@@ -1231,6 +1231,16 @@ card reads since their last store (`FT_HEAT_MIN`). Console, three walks: card
 9.5-9.8% -> 3.1-5.6% of the wall, 2.11-2.12 M -> 2.16-2.24 M insns/s; the
 captures are 11-25 pages, 0.4-1 s each.
 
+**The firmware needs 4,132 bytes of its own heap for it (2026-12-24)**, and
+asserts without them: `ft_index` keeps them, §9j. They are lent, too, to the
+firmware's menu and to POWER while the key is down and until the call returns
+(the list of saves takes 2.1 KB, each file 1 KB), and to a sound buffer of ours
+that finds no room (`io_alloc_ahb()`). After the claim 26.9 KB stay free in
+gwemu, 18.1 on the console (its firmware of 22 December 2026): `x86_ahb_free`,
+the largest block left then, and again at each capture. `test_core_retrogo`
+fails under 16 KB. In play, on the console: Another World 7.0 KB, Dune II,
+Indiana Jones 4 and Doom 7.5 (`demo_ab.py --heap`).
+
 **Not done:** skipping the card write when a page matches (the savestate path
 would have to read flash); Dark Forces and any title but Doom; audio during a
 write; what the progress box looks like in text/EGA modes.
