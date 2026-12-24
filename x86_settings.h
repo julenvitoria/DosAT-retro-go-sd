@@ -295,7 +295,7 @@ typedef enum {
      * Default off, because it is paid in guest memory: the translator itself
      * and every module in front of it (x86_modules.h). The translations go
      * into the AHB block of the sector cache, or into `[cpu] jit_kb` KB of
-     * guest memory (24..96; 0, the default, is the AHB). Both are read before
+     * guest memory (24..128; 0, the default, is the AHB). Both are read before
      * that memory is claimed, so neither has a menu row. The ids exist in a
      * core built without it too: they are the .dosset's numbers.
      */

@@ -1,9 +1,9 @@
 /*
  * standin.c -- a toy translator with the interface of x86_jit.c, to prove the
  * bench itself (bench.py --standin): MOV r32,r32, MOV r32,imm32, ADD r32,r32
- * and JMP rel8, one block per call, no cache management. X86_STANDIN_BUG=1
- * makes ADD wrong (SUB flags, off by one) so that the bench can be seen to
- * catch it. Never part of a core.
+ * and JMP rel8, one block per call. X86_STANDIN_BUG=1 makes ADD wrong (SUB
+ * flags, off by one), 2 leaves the instruction cache as it was, so that the
+ * bench can be seen to catch it. Never part of a core.
  */
 #include <stdint.h>
 #include <string.h>
@@ -22,6 +22,7 @@ static const uint8_t HR[8] = { 3, 4, 5, 6, 7, 10, 11, 12 };
 int x86_jit_init(void *mem, uint32_t bytes) { base = out = mem; lim = base + bytes / 2; memset(wpage, 0xFF, sizeof wpage); return 0; }
 void x86_jit_flush(void) { out = base; x86_jit_bytes = 0; memset(wpage, 0xFF, sizeof wpage); }
 void x86_jit_wrote(uint32_t lin, uint32_t n) { (void)lin; (void)n; }
+void x86_jit_gone(uint32_t page) { (void)page; }
 
 static void e16(uint32_t v) { *out++ = (uint16_t)v; }
 static void e32(uint32_t v) { e16(v >> 16); e16(v); }
@@ -29,6 +30,13 @@ static void movi(int rd, uint32_t v)
 {
     for (int t = 0; t < 2; t++, v >>= 16)
         e32((t ? 0xF2C00000u : 0xF2400000u) | ((v >> 12) & 15) << 16 | ((v >> 11) & 1) << 26 | ((v >> 8) & 7) << 12 | rd << 8 | (v & 255));
+}
+static void sync_code(uint32_t from, uint32_t to)
+{
+    for (uint32_t x = from & ~31u; x < to; x += 32u) *(volatile uint32_t *)0xE000EF64u = x;            /* DCCMVAU */
+#if X86_STANDIN_BUG != 2
+    for (uint32_t x = from & ~31u; x < to; x += 32u) *(volatile uint32_t *)0xE000EF58u = x;            /* ICIMVAU */
+#endif
 }
 uint32_t x86_jit_translate(uint32_t eip)
 {
@@ -42,7 +50,7 @@ uint32_t x86_jit_translate(uint32_t eip)
         else if ((c[0] & 0xF8) == 0xB8) { uint32_t v; memcpy(&v, c + 1, 4); movi(HR[c[0] & 7], v); eip += 5; }
         else if (c[0] == 0x01 && c[1] >= 0xC0) {
             int d = HR[c[1] & 7], s = HR[(c[1] >> 3) & 7];
-#if X86_STANDIN_BUG
+#if X86_STANDIN_BUG == 1
             e32(0xF1000001u | s << 16 | s << 8);                                /* add s,s,#1 */
 #endif
             e32(0xEB100000u | d << 16 | d << 8 | s);                            /* adds.w d,d,s */
@@ -63,7 +71,7 @@ uint32_t x86_jit_translate(uint32_t eip)
     movi(0, n); movi(10, eip);
     extern void standin_out(void); movi(1, (uint32_t)(uintptr_t)standin_out); e16(0x4708);
     while ((uintptr_t)out & 3) e16(0xBF00);
-    x86_jit_bytes = (uint32_t)((uint8_t *)out - (uint8_t *)base);
+    x86_jit_bytes = (uint32_t)((uint8_t *)out - (uint8_t *)base); sync_code((uint32_t)(uintptr_t)start, (uint32_t)(uintptr_t)out);
     wpage[(pc >> 12) & (X86_JIT_WPAGES - 1u)] = (uint16_t)(pc >> 12);
     guest_page_table_ptr[(pc >> 12) & 0xFFF] = FOLD_INVALID;
     return (uint32_t)(uintptr_t)start | 1u;

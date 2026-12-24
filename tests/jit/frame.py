@@ -100,8 +100,8 @@ def bench(name, a):
     if not f.exists(): sys.exit(f"bench: there is no {f}; `python snap.py IMAGE {f.with_suffix('')} --at 200` makes one (needs QEMU)")
     head, ram = snap.load(f)
     b = Bench(a.standin, a.cache or 48, a.stride or 4104, npages=len(ram) >> 12, strict=a.strict, extra=a.cflags.split(), opt=a.opt, modey=True)
-    L, S, O = b.lib, b.sym, b.off; p = Play(); mine = [C.sizeof(t) for t in (bl.Bh, Play, Slow, StopAt, Mat, Cost)]
-    if list((U32 * 6).in_dll(L, "bh_play_sizes")) != mine: sys.exit(f"bench: frame.py and bench_play.h do not agree on their structures: {mine}")
+    L, S, O = b.lib, b.sym, b.off; p = Play(); mine = [C.sizeof(t) for t in (bl.Bh, Play, Slow, StopAt, Mat, Cost, bl.Ctl)]
+    if list((U32 * 7).in_dll(L, "bh_play_sizes")) != mine: sys.exit(f"bench: frame.py and bench_play.h do not agree on their structures: {mine}")
     p.o_base[:] = [O[f"SEG_{s}_BASE"] for s in ("ES", "CS", "SS", "DS")]
     for k, v in dict(a_wrap=S["bench_wrap"], a_call=b.a_call, a_stop=b.a_stop, f_wrote=S["x86_jit_wrote"], wpage=S["x86_jit_wpage"], ctl=S["bench_ctl"], ports=S["bench_ports"],
                      end=S["end"], dtcm_end=S["bench_dtcm_end"], cpu=b.cpu_addr, o_regs=O["CPU_REGS"], o_eip=O["CPU_EIP"], o_eflags=O["CPU_EFLAGS"], o_pf=O["CPU_PF_SRC"],
@@ -136,7 +136,7 @@ def reset(b, head, ram, p):
     b.prist[:] = 0; b.prist[:len(ram)] = np.frombuffer(ram, np.uint8); L.bh_load(0, b.npages); L.bh_clean(); L.bh_x86_keep_clean(0); L.bh_x86_flush()
     if L.bh_x86_segs(H(head["tables"]["GDT"][0]), H(head["tables"]["GDT"][1]), H(g["CS"][0]), H(g["DS"][0]), H(g["ES"][0]), H(g["SS"][0])): sys.exit("bench: the snapshot's segments do not load")
     for i in (0, 4, 5): (C.c_uint8 * 0x40000).from_address(L.bh_ptr(4 if i == 0 else 5))[:] = bytes(0x40000)
-    b.axi[FRAMES - 0x24000000 + 4096 * b.stride + 0x10000:][:0x40000] = 0
+    b.axi[FRAMES - 0x24000000 + bl.NFRAMES * b.stride + 0x10000:][:0x40000] = 0
     b.flat_state(); b.arm_vga(1); v = b.bh.v; v.seq_i, v.mask, v.gc_i, v.wmode, v.crtc_i, v.start, v.flips = 2, 15, 5, 0, 12, 0, 0; b.bh.latch = 0; b.bh.vfast[:] = [0] * 5
     b.seed(1); p.at.regs[:] = [R[n] for n in RN]; p.at.eip, p.at.eflags = R["eip"], R["efl"]
     p.pit = p.jit = p.interp = p.runs = p.refused = p.looks = p.undecided = p.changed = p.wrote = p.zero = p.win = p.key = p.kind = 0
@@ -234,6 +234,7 @@ def run(name, a):
     else: g.tick = a.tick_at
     v = lambda n: b.var("x86_jit_" + n).value; names = ("total", "flushes", "drops", "slow_n"); p.window = 100000
     ok = True
+    if a.pool: b.ctl.pool = a.pool; b.call("bench_reset", 0)            # nothing is in memory yet; the reference does not need it to be
     if a.skip: p.off = 1; ok = g.run(int(a.skip * M)); p.off = 0
     ok = ok and g.run(int(a.warm * M), a.wall)
     c0 = {n: v(n) for n in names}; j0, i0, r0, w0, t0, f0, l0 = p.jit, p.interp, p.runs, p.wrote, g.ticks, b.bh.v.flips, L.bh_count_reset()
@@ -252,6 +253,7 @@ def run(name, a):
     if g.stopped: print(f"  it stopped early: {g.stopped}")
     print(f"  {g.bad} FAILURES in {p.runs} runs of translated code (registers, flags, memory, card and ports after each); all of memory at the end: "
           + ("equal" if full == 0xFFFFFFFF else f"DIFFERS at {full:08x}") + f"; {p.looks} wrong dead flags followed, {p.undecided} still alive after {a.look} instructions")
+    if a.pool: print(f"  the pager: {a.pool} pages in memory at a time; since the start {b.ctl.evictions} went out, {b.ctl.evictions * 1000 / max(1, p.jit + p.interp):.2f} per 1,000 guest instructions (the counts below have that work in them)")
     if not tot or not jit: return g.bad + 1
     print(f"  translated code ran {100 * jit / tot:.2f} % of them, {jit / max(1, p.runs - r0):.0f} per way in; the interpreter {100 * interp / tot:.2f} %")
     print(f"  ARM instructions per guest instruction that translated code ran (cache of {b.cache_kb} KB):")
@@ -261,7 +263,7 @@ def run(name, a):
     cap = b.cache_kb * 1024 - (U32.from_address(b.host(b.a_code)).value - bl.CACHE_BASE) if b.a_code else 0
     print(f"  translations: {c['total']} here, {v('total')} since the start; flushes {c['flushes']} / {v('flushes')}; blocks lost to a store {c['drops']} / {v('drops')}; "
           f"accesses served in C {c['slow_n']}; the interpreter's writes to watched pages {p.wrote - w0}")
-    print(f"  cache in use at the end: {v('bytes')} bytes of code in {v('blocks')} blocks" + (f", of {cap} (the rest of the {b.cache_kb} KB is tables)" if cap else ""))
+    print(f"  cache in use at the end: {v('bytes')} bytes of code in {v('blocks')} blocks" + (f", of {cap}" if cap else ""))
     if "jit_find" in b.sym: print(f"  the most blocks at a time: {U32.in_dll(L, 'bh_most_blocks').value} of the {b.nblk_max} there is room for (x86_jit.c, NBLK: the core has fewer than the bench)")
     n = U32.in_dll(L, "bh_lines_n").value; w = np.array((U32 * 4096).in_dll(L, "bh_lines")[:n])
     if n: print(f"  32-byte lines of translated code touched per 100,000 guest instructions: {w.mean():.0f} on average = {w.mean() / 32:.1f} KB ({w.min()} to {w.max()}, {n} windows)")
@@ -386,10 +388,11 @@ OPS = {1: "byte", 2: "word", 4: "dword"}; HOST = {3: "eax", 4: "ecx", 5: "edx", 
 
 
 def thunk_name(k):
-    """A row of thunk[] in x86_jit.c: vga_thunk(), near_thunk(), far_thunk()."""
+    """A row of thunk[] in x86_jit.c: vga_thunk(), near_thunk(), far_thunk(), watch_thunk()."""
     size, rt, rm = k & 0xFF, k >> 8 & 0xFF, k >> 16; r = lambda x: f"r{x}" + (f"={HOST[x]}" if x in HOST else ""); w = OPS.get(size & 7, "?")
-    return (f"near_thunk, {w} load, address in {r(rm)}" if size & 0x80 else f"near_thunk, {w} store, address in {r(rm)}" if size & 0x40 else f"far_thunk, {w}, address in {r(rm)}" if size & 0x20
-            else f"vga_thunk, {w} store of {r(rt)}, address in {r(rm)}")
+    what = f"{w} {'load' if size & 0x80 else 'store'}, address in {r(rm)}"
+    if size & 0x10: return f"watch_thunk, {what}" + (", flags kept" if size & 0x20 else "")
+    return f"near_thunk, {what}" if size & 0xC0 else f"far_thunk, {w}, address in {r(rm)}" if size & 0x20 else f"vga_thunk, {w} store of {r(rt)}, address in {r(rm)}"
 
 
 MIX = ("the guest's own work", "budget", "memory: which page", "memory: its table", "memory: the test", "flags kept or fetched", "constants", "parts of registers", "addresses", "jumps", "other fields of the CPU")

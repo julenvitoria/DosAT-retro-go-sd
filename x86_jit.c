@@ -1179,10 +1179,11 @@ static void watch(uint32_t lin, uint32_t len)
 }
 static int mask_hit(uint32_t lin, uint32_t n)
 {
-    for (uint32_t a = lin & ~63u; a < lin + n; a += 64u)
-        if (x86_jit_watched(a >> 12)
-            && (wpg[(a >> 12) & (X86_JIT_WPAGES - 1u)].mask >> ((a >> 6) & 63u)) & 1u)
+    for (uint32_t a = lin & ~63u; a < lin + n; a += 64u) {
+        const uint32_t page = a >> 12, i = page & (X86_JIT_WPAGES - 1u);
+        if (x86_jit_wpage[i] == page && (wpg[i].mask >> ((a >> 6) & 63u)) & 1u)
             return 1;
+    }
     return 0;
 }
 
@@ -1543,7 +1544,8 @@ static uint32_t ea(const JI *j)
    under which that is not so -- the page is not plain memory, or the access may
    run over its end (any unaligned one is sent the slow way). lr. The index is
    saturated, not masked: an address past 16 MB finds the table's last entry,
-   which is never memory, and C wraps it as the interpreter does. */
+   which is never memory, one past 2 GB its first, held invalid for this
+   (x86_jit_watched), and C wraps them as the interpreter does. */
 static uint32_t xlate(uint32_t lin, uint32_t size, const JI *k)
 {
     const uint32_t konst = k && k->base == NR && k->index == NR && !k->dispdyn;
@@ -1590,7 +1592,8 @@ static void store(const JI *j, uint32_t rt)
 /*
  * THE STACK. ESP is a multiple of 4 for as long as translated code runs: the way
  * in checks it (x86_jit_wrap), and an instruction that could change that is
- * followed by a test that leaves (esp_loose()). A push, a pop, a call and a
+ * followed by a test that leaves (esp_loose()); LEAVE, which uses the new value
+ * itself, tests it first and leaves undone. A push, a pop, a call and a
  * return then need no alignment test, and a run of them one lookup.
  */
 static void push(uint32_t rt)                   /* not r0, r1, nor ESP */
@@ -1623,8 +1626,6 @@ static uint32_t esp_loose(const JI *j)
         return !j->mem && j->rd == 4u && j->size != 1u;
     case J_MOVX: case J_IMUL: case J_POP: case J_BSWAP:
         return j->rd == 4u;
-    case J_LEAVE:
-        return 1;
     default:
         return 0;
     }
@@ -2232,10 +2233,15 @@ static void emit(JI *j, uint32_t i, uint32_t n)
                 pop(HR[r]);
         }
         break;
-    case J_LEAVE:
+    case J_LEAVE: {                             /* EBP is nobody's: looked at before the pop */
+        dpr(A_ORR, 1, 0, 15, HR[5], LSL, 30);
+        Stub *s = stub(ST_BAIL, NE, i);
+        s->gb = (uint8_t)(n - i);
+        s->t = j->eip;
         movr(R_SP, HR[5]);
         pop(HR[5]);
         break;
+    }
     case J_SETCC:
         c = flags_cond(j->alu);
         H(0xBF00u | c << 4 | (c & 1u ? 0u : 8u) | 4u);      /* ITE */
@@ -3284,6 +3290,7 @@ int x86_jit_init(void *mem, uint32_t bytes)
     ways_out();
     nsmc = smc_n = 0;
     x86_jit_flush();
+    x86_pager_refold(0);                        /* watched from here on */
     x86_jit_on = 1;
 #ifndef X86_JIT_BENCH
     arm(1);
@@ -3300,6 +3307,7 @@ void x86_jit_off(void)
     x86_jit_flush();
     arm(0);
     x86_jit_wpage = 0;
+    x86_pager_refold(0);
     x86_jit_on = 0;
 }
 

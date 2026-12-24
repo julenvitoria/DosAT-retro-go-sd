@@ -55,6 +55,10 @@ static inline void bench_vga_store(const struct bench_vga *v, uint8_t *card, uin
         if (v->mask >> pl & 1u) card[4u * off + pl] = v->wmode == 1u ? card[4u * (latch & 0xFFFFu) + pl] : (uint8_t)val;
 }
 
+/* A page has two frames, `page` and `page + BENCH_OTHER`: when the pager takes it
+   out it changes to the other one, and garbage stays in the one it had. */
+#define BENCH_OTHER 4096u
+
 struct bench_ctl {
     uint32_t kind;                  /* 0 call done, 1 new_eip, 2 mem_fault, 3 the interpreter's own handler */
     uint32_t sp, r8, r9;            /* as the run left them */
@@ -64,6 +68,8 @@ struct bench_ctl {
     uint32_t port_n, in_seq, in_seed;
     uint32_t faults, slow_r, slow_w, slow_bad, vga_stores;
     uint32_t bad_lin;               /* the last address with no memory behind it */
+    uint32_t pool, evictions;       /* pages resident at most, 0 = all of them; pages the pager has taken out */
+    volatile uint32_t move;         /* a page's number written here: bench_host.c puts it in its other frame */
     struct bench_vga v;             /* v.on: the ports pick the planes (bench.py frame) */
 };
 #endif

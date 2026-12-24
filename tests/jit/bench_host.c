@@ -93,15 +93,16 @@ EXPORT uint32_t bh_wlog_n;
 EXPORT uint8_t  bh_wrapped[256];                /* opcodes the dispatch gives to x86_jit_wrap */
 
 /* A0000-AFFFF is one block of 64 KB behind the frames, as the console's aperture is. */
-#define APERTURE    (bh.frames + GPAGES * bh.stride)
+#define APERTURE    (bh.frames + 2u * BENCH_OTHER * bh.stride)
 #define IS_VGA(p)   ((p) - 0xA0u < 16u)
-#define FRAME(p)    (axi + (IS_VGA(p) ? APERTURE + ((p) - 0xA0u) * 4096u : bh.frames + (p) * bh.stride) - AXI_BASE)
+#define FRAME(p)    (axi + (IS_VGA(p) ? APERTURE + ((p) - 0xA0u) * 4096u : bh.frames + ((p) + (moved && moved[p] ? BENCH_OTHER : 0u)) * bh.stride) - AXI_BASE)
 
 #define CARD        (APERTURE + 0x10000u)       /* the flat Mode Y card: 64 K cells of 4 planes */
 #define CARD_BYTES  0x40000u
 
 static uc_engine *X, *A;
 static uint8_t *gmem, *prist, *dtcm, *axi;
+static uint8_t *moved;                          /* bench_moved[] of bench_main.c: which of its two frames a page is in */
 static uint8_t *cardx, *cardp;                  /* the reference's card, the pristine one */
 static uint8_t card_pg[2][CARD_BYTES >> 12];     /* which 4 KB of it were written */
 static uint32_t card_dirty[2];
@@ -311,7 +312,9 @@ static inline void it_clear(uc_engine *uc)
 }
 static uint32_t a_blocks, a_pc;
 static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size), ic_drop(uint32_t line);       /* bench_play.h */
-static uint8_t  line_state[1 << 16];            /* strict: per 32-byte line of the cache: 1 dirty D, 2 stale I */
+static uint8_t  hw_state[1 << 18];              /* strict: per half-word of the cache: 1 written and not cleaned since,
+                                                   2 not invalidated since. By half-word and not by line: the padding
+                                                   in front of a thunk dirties a line of code that is good as it is. */
 
 static void a_block(uc_engine *uc, uint64_t addr, uint32_t size, void *u)
 {
@@ -330,8 +333,8 @@ static void a_code(uc_engine *uc, uint64_t addr, uint32_t size, void *u)
     bh.arm_insns[in ? 0 : 1]++;
     if (!bh.strict || a < AXI_BASE || a - AXI_BASE >= bh.axi_bytes) return;
     uint16_t h = *(uint16_t *)(axi + (a - AXI_BASE)); int rn = -1; uint32_t off = 0;
-    if (in) for (uint32_t l = (a - bh.cache_lo) >> 5; l <= (a + size - 1 - bh.cache_lo) >> 5; l++)
-        if (line_state[l]) strict(line_state[l] & 1 ? 1 : 2, a, a);          /* 1 not cleaned, 2 not invalidated */
+    if (in) for (uint32_t l = (a - bh.cache_lo) >> 1; l <= (a + size - 1 - bh.cache_lo) >> 1; l++)
+        if (hw_state[l]) strict(hw_state[l] & 1 ? 1 : 2, a, a);              /* 1 not cleaned, 2 not invalidated */
     if ((h & 0xFE00) == 0xE800) rn = h & 15;                                 /* LDM/STM/LDRD/STRD/EX/TBB */
     else if ((h & 0xF000) == 0xC000) rn = (h >> 8) & 7;
     if (rn < 0 || rn == 15 || (h & 0xFFF0) == 0xE8D0) return;
@@ -349,27 +352,28 @@ static void a_write(uc_engine *uc, uc_mem_type t, uint64_t addr, int size, int64
         o = (uint32_t)addr - APERTURE; dirty(1, 0xA0u + (o >> 12)); if (((o + size - 1) >> 12) < 16u) dirty(1, 0xA0u + ((o + size - 1) >> 12));
         return;
     }
-    if (in + size > 4096u && !bh.slack_addr) { bh.slack_addr = (uint32_t)addr; bh.slack_pc = a_pc; }
-    dirty(1, p);
+    const uint32_t g = p & (BENCH_OTHER - 1u);                               /* the page, and is it in this frame now? */
+    if ((in + size > 4096u || (moved && p != g + (moved[g] ? BENCH_OTHER : 0u))) && !bh.slack_addr) { bh.slack_addr = (uint32_t)addr; bh.slack_pc = a_pc; }
+    dirty(1, g);
 }
 static void a_cache_write(uc_engine *uc, uc_mem_type t, uint64_t addr, int size, int64_t val, void *u)
 {
     (void)t; (void)val; (void)u; uint32_t a = (uint32_t)addr;
     it_clear(uc);
     if (!bh.strict || a < bh.cache_lo || a >= bh.cache_hi) return;
-    for (uint32_t l = (a - bh.cache_lo) >> 5; l <= (a + size - 1 - bh.cache_lo) >> 5; l++) line_state[l] = 3;
+    for (uint32_t l = (a - bh.cache_lo) >> 1; l <= (a + size - 1 - bh.cache_lo) >> 1; l++) hw_state[l] = 3;
 }
 static void a_ppb_write(uc_engine *uc, uc_mem_type t, uint64_t addr, int size, int64_t val, void *u)
 {
-    (void)t; (void)size; (void)u; uint32_t a = (uint32_t)val;
+    (void)t; (void)size; (void)u; const uint32_t op = (uint32_t)addr, a = (uint32_t)val & ~31u;
     it_clear(uc);
-    uint32_t l = a >= bh.cache_lo && a < bh.cache_hi ? (a - bh.cache_lo) >> 5 : sizeof line_state - 1;
-    if (bh.arm_count && ((uint32_t)addr == 0xE000EF50u || (uint32_t)addr == 0xE000EF58u)) ic_drop((uint32_t)addr == 0xE000EF50u ? 0u : a >> 5);
-    switch ((uint32_t)addr) {                   /* an invalidate before the clean does not count */
-    case 0xE000EF50: for (l = 0; l < sizeof line_state; l++) if (!(line_state[l] & 1)) line_state[l] = 0; break;  /* ICIALLU */
-    case 0xE000EF58: if (!(line_state[l] & 1)) line_state[l] = 0; break;                                          /* ICIMVAU */
-    case 0xE000EF64: case 0xE000EF68: case 0xE000EF70: line_state[l] &= 2; break;    /* DCCMVAU, DCCMVAC, DCCIMVAC */
-    }
+    uint32_t lo = 0, hi = (bh.cache_hi - bh.cache_lo) >> 1;                 /* ICIALLU: all of it */
+    if (op != 0xE000EF50u) { if (a < bh.cache_lo || a >= bh.cache_hi) lo = hi; else { lo = (a - bh.cache_lo) >> 1; hi = lo + 16u; } }
+    if (bh.arm_count && (op == 0xE000EF50u || op == 0xE000EF58u)) ic_drop(op == 0xE000EF50u ? 0u : a >> 5);
+    if (op == 0xE000EF50u || op == 0xE000EF58u) { for (; lo < hi; lo++) if (!(hw_state[lo] & 1)) hw_state[lo] = 0; }    /* ICIALLU,
+                                                   ICIMVAU: an invalidate before the clean does not count */
+    else if (op == 0xE000EF64u || op == 0xE000EF68u || op == 0xE000EF70u) { for (; lo < hi; lo++) hw_state[lo] &= 2; }  /* DCCMVAU,
+                                                   DCCMVAC, DCCIMVAC */
 }
 static run_t a_state;
 static bool a_bad(uc_engine *uc, uc_mem_type t, uint64_t addr, int size, int64_t val, void *u)
@@ -526,6 +530,22 @@ EXPORT void bh_arm_code_hook(int on)
     uc_ctl_flush_tb(A);
 }
 
+/* bench_main.c takes a page out: its bytes go to its other frame, where the next
+   fault finds them, and the one it had is somebody else's now: garbage. */
+static void a_move(uc_engine *uc, uc_mem_type t, uint64_t addr, int size, int64_t val, void *u)
+{
+    const uint32_t p = (uint32_t)val; (void)uc; (void)t; (void)addr; (void)size; (void)u;
+    it_clear(uc);
+    if (p >= bh.npages || IS_VGA(p)) return;
+    uint8_t *a = FRAME(p); moved[p] ^= 1u; uint8_t *b = FRAME(p);
+    memcpy(b, a, 4096); memset(b + 4096, 0xDB, 8); memset(a, 0xDB, 4096 + 8);
+}
+EXPORT int bh_can_move(uint32_t ctl_move, uint32_t a_moved)
+{
+    static uc_hook h; moved = axi + (a_moved - AXI_BASE);
+    return uc_hook_add(A, &h, UC_HOOK_MEM_WRITE, a_move, 0, ctl_move, ctl_move + 3u);
+}
+
 static void *big(size_t n) { void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); return p == MAP_FAILED ? 0 : p; }
 #include "bench_play.h"
 
@@ -565,4 +585,10 @@ EXPORT int bh_init(void)
     uc_hook_add(A, &h, UC_HOOK_MEM_WRITE, a_ppb_write, 0, 0xE000EF50u, 0xE000EF7Fu);
     if (bh.strict) uc_hook_add(A, &h, UC_HOOK_MEM_WRITE, a_cache_write, 0, AXI_BASE, bh.frames - 1);
     return 0;
+}
+/* The translator's own code, whole pages of it: a wild store stops there and then,
+   not a thousand blocks later when a routine of it no longer is what it was. */
+EXPORT int bh_protect(uint32_t end)
+{
+    return uc_mem_protect(A, AXI_BASE, (end - AXI_BASE) & ~4095u, UC_PROT_READ | UC_PROT_EXEC);
 }

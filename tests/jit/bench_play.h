@@ -237,7 +237,7 @@ typedef struct {
     uint64_t win, jit, interp, runs, refused, looks, undecided, changed, wrote;
 } play_t;
 typedef struct { uint32_t eip, kind; uint64_t n, insns; } stopat_t;
-EXPORT const uint32_t bh_play_sizes[6] = { sizeof(ctl_t), sizeof(play_t), sizeof(slow_t), sizeof(stopat_t), sizeof(matat_t), sizeof(cost_t) };   /* as frame.py has them? */
+EXPORT const uint32_t bh_play_sizes[7] = { sizeof(ctl_t), sizeof(play_t), sizeof(slow_t), sizeof(stopat_t), sizeof(matat_t), sizeof(cost_t), sizeof(struct bench_ctl) };   /* as frame.py has them? */
 #define STOPS_N 32768u
 EXPORT stopat_t bh_stops[STOPS_N];
 EXPORT uint32_t bh_lines[4096], bh_lines_n;     /* lines of the code cache touched in each window */
@@ -264,10 +264,12 @@ static void play_save(play_t *p)
 }
 static void play_back(play_t *p)
 {
+    uint8_t now[GPAGES]; memcpy(now, moved, sizeof now);
     memcpy(axi, sv.elf, p->end - AXI_BASE); memcpy(dtcm, sv.dtcm, p->dtcm_end - DTCM_BASE);
     memcpy(axi + (bh.cache_lo - AXI_BASE), sv.cache, bh.cache_hi - bh.cache_lo);
     uc_ctl_remove_cache(A, (uint64_t)bh.cache_lo, (uint64_t)bh.cache_hi);
     bh.v = sv.v; memcpy(bh.vfast, sv.vfast, sizeof sv.vfast); bh.latch = sv.latch; in_seq = sv.seq;
+    for (uint32_t q = 0; q < bh.npages; q++) if (now[q] != moved[q]) memcpy(FRAME(q), prist + q * 4096u, 4096);  /* it moved meanwhile */
     bh_restore(3);
 }
 

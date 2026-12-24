@@ -1,12 +1,14 @@
 /*
  * bench_main.c -- the core as the translator sees it, for the PC bench: the
- * CPU state, the fold table, a pager that never runs out of frames, the trap
- * helpers and the ports. bench.py links it with the real x86_jit.c and
- * x86_jit_glue.S and runs it under Unicorn (Cortex-M7).
+ * CPU state, the fold table, a pager, the trap helpers and the ports. bench.py
+ * links it with the real x86_jit.c and x86_jit_glue.S and runs it under Unicorn
+ * (Cortex-M7).
  *
  * A guest page's frame is at frames + page * stride (bench.py's choice, 4,104
  * or 8,192): its 8 bytes of slack hold garbage and never the neighbour's
  * bytes, so an access that runs off the top of a frame cannot go unnoticed.
+ * A page that is taken out changes to a second frame and garbage stays in the
+ * first, so a pointer that somebody kept cannot either.
  */
 #include <stdint.h>
 #include <string.h>
@@ -21,6 +23,7 @@
 struct bench_ctl bench_ctl = { .kind = 0xFFFFFFFFu };
 uint32_t bench_ports[PORTLOG_N][4];
 uint8_t  bench_resident[FOLD_ENTRIES];
+volatile uint8_t bench_moved[FOLD_ENTRIES];     /* 1 = in its other frame; bench_host.c writes it (ctl.move) */
 
 uint8_t     bench_mode_records[X86_MODE_RECORDS_BYTES] __attribute__((section(".dtcm_records"), aligned(8192)));
 DTCM X86CPUState bench_cpu __attribute__((aligned(8)));
@@ -35,8 +38,8 @@ uint8_t     *x86_vga_planar_aperture;
    mode is addressed by its offset from cpu->vga_base. */
 static uint32_t frame_of(uint32_t page)
 {
-    if (page - 0xA0u < 16u) return bench_ctl.frames + FOLD_ENTRIES * bench_ctl.stride + (page - 0xA0u) * 4096u;
-    return bench_ctl.frames + page * bench_ctl.stride;
+    if (page - 0xA0u < 16u) return bench_ctl.frames + 2u * BENCH_OTHER * bench_ctl.stride + (page - 0xA0u) * 4096u;
+    return bench_ctl.frames + (page + (bench_moved[page] ? BENCH_OTHER : 0u)) * bench_ctl.stride;
 }
 
 /* All pages resident (1) or none (0). */
@@ -56,23 +59,37 @@ uint32_t bench_reset(uint32_t resident)
     }
     return 0;
 }
-/* Pages evicted behind the translator's back, as the pager does between slices. */
+/* Pages the pager takes out: evict_frame() of x86_pager.c, as far as it can be
+   seen from outside. The frame is somebody else's from now on (garbage), the page
+   comes back in another one, and the translator hears of it what fold_clear() says. */
 uint32_t bench_evict(uint32_t first, uint32_t n)
 {
     for (uint32_t p = first; p < first + n && p < FOLD_ENTRIES; p++) {
         if (bench_ctl.vga && p >= 0xA0 && p < 0xB0) continue;
+        if (bench_resident[p] && p - 0xA0u >= 16u) { bench_ctl.move = p; bench_ctl.evictions++; }
         bench_resident[p] = 0; bench_fold[p] = FOLD_INVALID;
         if (x86_jit_watched(p)) x86_jit_gone(p);
     }
     return 0;
 }
+/* ctl.pool pages at most: the first in is the first out, so never one of the last few. */
+static uint16_t ring[1024];                     /* page + 1 */
+static uint32_t ring_at;
+static void make_room(uint32_t page)
+{
+    uint16_t *r = &ring[ring_at++ % (bench_ctl.pool < 1024u ? bench_ctl.pool : 1024u)];
+    if (*r && *r - 1u != page) bench_evict(*r - 1u, 1);
+    *r = (uint16_t)(page + 1u);
+}
 
 uint32_t x86_pager_fault(uint32_t lin, int write)
 {
     uint32_t p = lin >> FOLD_SHIFT;
-    (void)write; bench_ctl.faults++;
+    bench_ctl.faults++;
     if (p >= bench_ctl.npages) { bench_ctl.bad_lin = lin; return 0; }
+    if (!bench_resident[p] && bench_ctl.pool && p - 0xA0u >= 16u) make_room(p);
     bench_resident[p] = 1;
+    if (write && x86_jit_watched(p)) x86_jit_wrote(lin, 16);        /* as pager_fault_inner() does */
     if (!(bench_ctl.vga && p >= 0xA0 && p < 0xB0))
         bench_fold[p] = x86_jit_watched(p) ? FOLD_INVALID : FOLD_K(frame_of(p), p);
     return frame_of(p) + (lin & 0xFFFu);

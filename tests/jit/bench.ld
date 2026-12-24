@@ -9,7 +9,7 @@ MEMORY
 ENTRY(bench_enter)
 SECTIONS
 {
-    .text : { *(.text .text.* .itcram_hot .itcram_hot.*) *(.rodata .rodata.*) *(.glue_7 .glue_7t .ARM.exidx* .ARM.extab*) . = ALIGN(8); } > AXI
+    .text : { *(.text .text.* .itcram_hot .itcram_hot.*) *(.rodata .rodata.*) *(.glue_7 .glue_7t .ARM.exidx* .ARM.extab*) . = ALIGN(8); bench_text_end = .; } > AXI
     .data : { *(.data .data.*) . = ALIGN(8); } > AXI
     .bss (NOLOAD) : { *(.bss .bss.* COMMON) . = ALIGN(8); end = .; } > AXI
     .dtcm (NOLOAD) : { *(.dtcm_records) *(.dtcm .dtcm.*) *(.dtcram_bss .dtcram_bss.*) . = ALIGN(8); bench_dtcm_end = .; } > DTCM

@@ -23,6 +23,7 @@ FLN = ((CF, "CF"), (PF, "PF"), (AF, "AF"), (ZF, "ZF"), (SF, "SF"), (TF, "TF"), (
 FOLD_INVALID = 0x80000000
 CACHE_BASE = 0x24080000
 FRAMES = 0x24200000
+NFRAMES = 8192                              # two for each page (BENCH_OTHER in bench_ctl.h), then the aperture and the card
 OK, BADMEM, ERR, CODEWRITE, SEG = 0, 1, 2, 3, 4        # bench_host.c, RUN_*
 PARITY = [PF if bin(i).count("1") % 2 == 0 else 0 for i in range(256)]
 
@@ -69,17 +70,18 @@ def tool(name):
     return str(d) if d.exists() else name
 
 
-def build(standin=0, extra=(), opt="-Os"):
-    """(ELF, host .so). standin: 0 the real translator, 1 the toy, 2 the toy with its bug. Each set of
-    flags has its own ELF, and one build runs at a time: several benches can run side by side."""
+def build(standin=0, extra=(), opt="-Os", sync=False):
+    """(ELF, host .so). standin: 0 the real translator, 1 the toy, 2 and 3 the toy with a bug. Each set of
+    flags has its own ELF, and one build runs at a time: several benches can run side by side. sync: with
+    the cache maintenance of the core, which x86_jit.c leaves out of the bench."""
     B = build_dir(); B.mkdir(parents=True, exist_ok=True)
     with open(B / "lock", "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX); return _build(B, standin, extra, opt)
+        fcntl.flock(f, fcntl.LOCK_EX); return _build(B, standin, extra, opt, sync and not standin)
 
 
-def _build(B, standin, extra, opt):
+def _build(B, standin, extra, opt, sync):
     import unicorn
-    U = Path(unicorn.__file__).resolve().parent; tag = f"-{zlib.crc32(' '.join([opt, *extra]).encode()):08x}" if extra or opt != "-Os" else ""
+    U = Path(unicorn.__file__).resolve().parent; tag = f"-{zlib.crc32(' '.join([opt, *extra]).encode()):08x}" if extra or opt != "-Os" else ""; tag += "-sync" if sync else ""
     so, elf = B / "bench_host.so", B / (f"standin{standin}{tag}.elf" if standin else f"bench{tag}.elf")
     src = HERE / "bench_host.c"
     if not so.exists() or so.stat().st_mtime < max((HERE / n).stat().st_mtime for n in ("bench_host.c", "bench_ctl.h", "bench_play.h")):
@@ -96,8 +98,12 @@ def _build(B, standin, extra, opt):
     core = re.search(r"^int x86_div64\(.*?^}\n", (ROOT / "x86_cpu.c").read_text(), re.S | re.M)       # the core's own, not a copy
     put(B / "core_bits.c", '#include <stddef.h>\n#include <stdint.h>\n#include "cutils.h"\n#include "x86_cpu.h"\n' + core.group(0))
     if not standin: srcs = [*srcs, B / "core_bits.c"]
+    if sync:
+        text, n = re.subn(r"(static void sync_code\(const void \*p, uint32_t n\)\n\{\n)#ifndef X86_JIT_BENCH\n", r"\1#if 1\n", (ROOT / "x86_jit.c").read_text())
+        if n != 1: sys.exit("bench: sync_code() of x86_jit.c is not as this test knows it (benchlib.py, _build)")
+        put(B / "x86_jit_sync.c", f'#line 1 "{ROOT}/x86_jit.c"\n' + text); srcs[srcs.index(ROOT / "x86_jit.c")] = B / "x86_jit_sync.c"
     sh([tool("arm-none-eabi-gcc"), "-mcpu=cortex-m7", "-mthumb", "-mfloat-abi=soft", opt, "-Wall", "-g", "-DX86_JIT=1", "-DX86_JIT_BENCH=1",
-        "-DIS_LITTLE_ENDIAN", "-D_GNU_SOURCE", "-DCONFIG_X86EMU", *(["-DX86_STANDIN_BUG=1"] if standin == 2 else []), *extra,
+        "-DIS_LITTLE_ENDIAN", "-D_GNU_SOURCE", "-DCONFIG_X86EMU", *([f"-DX86_STANDIN_BUG={standin - 1}"] if standin > 1 else []), *extra,
         "-include", HERE / "bench_decl.h", f"-I{ROOT}", f"-I{B}", f"-I{HERE}", "-nostartfiles", f"-Wl,-T,{HERE}/bench.ld", "-Wl,--no-warn-rwx-segments", "-o", elf, *srcs])
     stamp.write_text(flags)
     return elf, so
@@ -124,7 +130,7 @@ class Bh(C.Structure):
 
 class Ctl(C.Structure):
     _fields_ = [(n, C.c_uint32) for n in "kind sp r8 r9 fn".split()] + [("arg", C.c_uint32 * 4)] + [(n, C.c_uint32) for n in
-                "ret frames stride npages vga port_n in_seq in_seed faults slow_r slow_w slow_bad vga_stores bad_lin".split()] + [("v", Vga)]
+                "ret frames stride npages vga port_n in_seq in_seed faults slow_r slow_w slow_bad vga_stores bad_lin pool evictions move".split()] + [("v", Vga)]
 
 
 class St:
@@ -215,14 +221,15 @@ def flag_effect(ins, regs):
 
 class Bench:
     def __init__(self, standin=0, cache_kb=128, stride=8192, npages=0x700, strict=False, extra=(), opt="-Os", modey=False):
-        elf, so = build(standin, extra, opt)
+        elf, so = build(standin, extra, opt, strict or modey)
         self.lib = L = C.CDLL(str(so)); self.elf = elf
         self.bh = Bh.in_dll(L, "bh"); b = self.bh
-        b.axi_bytes = FRAMES - 0x24000000 + 4096 * stride + 0x50000; b.frames = FRAMES; b.stride = stride; b.npages = npages
+        b.axi_bytes = FRAMES - 0x24000000 + NFRAMES * stride + 0x50000; b.frames = FRAMES; b.stride = stride; b.npages = npages
         b.strict = int(strict); b.arm_blocks_limit = 200000; b.v.on = int(modey)
         b.cache_lo, b.cache_hi = CACHE_BASE, CACHE_BASE + cache_kb * 1024
         e = L.bh_init()
         if e: sys.exit(f"bench: Unicorn did not start ({e})")
+        if strict: L.bh_arm_code_hook(1)
         L.bh_ptr.restype = C.c_void_p
         for n in ("bh_diff_dirty", "bh_diff_all", "bh_slack_check", "bh_in_seq", "bh_card_diff"): getattr(L, n).restype = C.c_uint32
         g, p, d, a = (L.bh_ptr(i) for i in range(4))
@@ -237,6 +244,7 @@ class Bench:
         self.dirty_list = np.ctypeslib.as_array((C.c_uint32 * 8192).in_dll(L, "bh_dirty_list")).reshape(2, 4096)
         self.dec = Decoder(); self.xr, self.ar = Run(), Run(); self.pxr, self.par = C.byref(self.xr), C.byref(self.ar)
         self._load(elf)
+        if L.bh_protect(self.sym["bench_text_end"]): sys.exit("bench: the code could not be made read-only")
         c = self.ctl; c.frames, c.stride, c.npages = FRAMES, stride, npages
         self.stride, self.npages, self.cache_kb = stride, npages, cache_kb
         self.flat_state(); L.bh_card_fill(1); self.vga_cfg = (0, None, (0, 1, 2, 3))
@@ -280,6 +288,8 @@ class Bench:
         self.c_pit = C.c_uint32.from_address(h + self.off["CPU_PIT_COUNTER"])
         self.fold = np.ctypeslib.as_array((C.c_uint32 * 4096).from_address(self.host(self.sym["bench_fold"])))
         self.resident = np.ctypeslib.as_array((C.c_uint8 * 4096).from_address(self.host(self.sym["bench_resident"])))
+        self.moved = np.ctypeslib.as_array((C.c_uint8 * 4096).from_address(self.host(self.sym["bench_moved"])))
+        if self.lib.bh_can_move(self.sym["bench_ctl"] + Ctl.move.offset, self.sym["bench_moved"]): sys.exit("bench: Unicorn refused a hook")
         self.aports = np.ctypeslib.as_array((C.c_uint32 * 16384).from_address(self.host(self.sym["bench_ports"]))).reshape(4096, 4)
 
     def var(self, name, t=C.c_uint32):
@@ -338,15 +348,15 @@ class Bench:
         return n == self.ctl.port_n and (n == 0 or bool((self.xports[:n] == self.aports[:n]).all()))
 
     def evict(self, p0, p1):
-        """The pager took these pages' frames back: every access faults them in again."""
+        """The pager took these pages' frames back: every access faults them in again, in another one."""
         if self.ctl.vga and p0 < 0xB0 and p1 > 0xA0: raise ValueError("the aperture is not paged")
-        self.fold[p0:p1] = FOLD_INVALID; self.resident[p0:p1] = 0
+        self.call("bench_evict", p0, p1 - p0)
 
     def arm_vga(self, on, planes=None, order=(0, 1, 2, 3)):
         """A0000-AFFFF as memory (0) or as a planar aperture (1): every store through
         x86_vga_planar_store. planes = (the first, how far the second is): also cpu->vga_fast,
         the flat Mode Y card; 16 K chunk c lives in quarter order[c] of it, None = no entry."""
-        host = FRAMES + 4096 * self.stride; self.ctl.vga = int(on); self.cpu("CPU_VGA_BASE").value = host if on else 0
+        host = FRAMES + NFRAMES * self.stride; self.ctl.vga = int(on); self.cpu("CPU_VGA_BASE").value = host if on else 0
         v = [0] * 5
         if on and planes:
             for c, o in enumerate(order):
@@ -362,7 +372,7 @@ class Bench:
         if d == 0xFFFFFFFF: return None
         _, pl, order = self.vga_cfg; c = order.index(d >> 16) if d >> 16 in order else None
         at = f"window offset {(c << 14) + (d >> 2 & 0x3FFF):05x}" if c is not None else "a quarter no chunk uses"
-        w, g = (C.c_uint8 * 0x40000).from_address(self.lib.bh_ptr(4))[d], self.axi[FRAMES - 0x24000000 + 4096 * self.stride + 0x10000 + d]
+        w, g = (C.c_uint8 * 0x40000).from_address(self.lib.bh_ptr(4))[d], self.axi[FRAMES - 0x24000000 + NFRAMES * self.stride + 0x10000 + d]
         return f"card at {at}, plane {d & 3} (planes {pl}, order {order}): want {w:02x} got {g:02x}"
 
     def seed(self, s):
@@ -381,7 +391,7 @@ class Bench:
 
     def frame_off(self, lin):
         p = lin >> 12
-        return FRAMES - 0x24000000 + (4096 * self.stride + lin - 0xA0000 if 0xA0 <= p < 0xB0 else p * self.stride + (lin & 0xFFF))
+        return FRAMES - 0x24000000 + (NFRAMES * self.stride + lin - 0xA0000 if 0xA0 <= p < 0xB0 else (p + (4096 if self.moved[p] else 0)) * self.stride + (lin & 0xFFF))
 
     def arm_bytes(self, lin, n):
         return bytes(self.axi[self.frame_off(lin + i)] for i in range(n))

@@ -6457,15 +6457,9 @@ X86_UC_TEXT(ss_regions) static void ss_regions(ss_region_t *r)
 }
 
 /* Position the live pagefile handle (opening it if the pager has not yet). */
-#ifdef X86_GW_STORE
-static uint32_t gw_at;                  /* a state's copies of the two files: from there too */
-#endif
 X86_UC_TEXT(ss_pgf_seek) static int ss_pgf_seek(uint32_t off)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-#ifdef X86_GW_STORE
-    gw_at = GW_PGF_BASE + off;
-#endif
     FILE *f = pgf_file();
     abi->wdog_refresh();
     return (f && abi->fseek(f, (long)off, SEEK_SET) == 0) ? 0 : -1;
@@ -6474,9 +6468,6 @@ X86_UC_TEXT(ss_pgf_seek) static int ss_pgf_seek(uint32_t off)
 X86_UC_TEXT(ss_xms_seek0) static int ss_xms_seek0(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-#ifdef X86_GW_STORE
-    gw_at = 0;
-#endif
     FILE *f = xms_file();
     abi->wdog_refresh();
     return (f && abi->fseek(f, 0L, SEEK_SET) == 0) ? 0 : -1;
@@ -6558,26 +6549,6 @@ X86_UC_TEXT(ss_wr) static bool ss_wr(FILE *f, const void *p, uint32_t n)
     }
     return true;
 }
-#ifdef X86_GW_STORE
-static uint32_t gw_rd(void *d, uint32_t n, FILE *f)
-{
-    if (f != pgf_fp && f != xms_fp)
-        return (uint32_t)sd_fread(d, n, f);
-    memcpy(d, gw_store(gw_at), n);
-    gw_at += n;
-    return n;
-}
-static bool gw_wr(FILE *f, const void *p, uint32_t n)
-{
-    if (f != pgf_fp && f != xms_fp)
-        return ss_wr(f, p, n);
-    memcpy(gw_store(gw_at), p, n);
-    gw_at += n;
-    return true;
-}
-#define sd_fread(d, n, f) gw_rd(d, n, f)
-#define ss_wr(f, p, n)    gw_wr(f, p, n)
-#endif
 
 /* `big` (bsz bytes, from the heap) or NULL: then stdio, 8 KB at a time. */
 X86_UC_TEXT(ss_xfer) static bool ss_xfer(FILE *f, void *p, uint32_t n, int wr,
@@ -6642,6 +6613,11 @@ __attribute__((noinline)) static bool ss_save_run(const char *path)
         if (x86_pgf_slot_live(s))
             h.pgf_slots++;
     h.xms_bytes = xms_high;
+#ifdef X86_GW_STORE                     /* its card would take minutes: the copy stays in the flash */
+    h.pgf_slots = h.xms_bytes = 0;
+    memcpy((uint8_t *)X86_GW_STORE + (10u << 20), gw_store(0), 10u << 20);
+#define x86_pgf_slot_live(s) 0
+#endif
     void *hfs = x86_hostfs_ss_block(&h.hostfs_bytes, 0);
 
     uint32_t bsz;
@@ -6856,6 +6832,9 @@ X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
                     ok = false;
         }
     }
+#ifdef X86_GW_STORE
+    memcpy(gw_store(0), (const uint8_t *)X86_GW_STORE + (10u << 20), 10u << 20);
+#endif
     SS_LAP(1, 1);
     if (ok && h.xms_bytes && ss_xms_seek0() != 0)
         ok = false;

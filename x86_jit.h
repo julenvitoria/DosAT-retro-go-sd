@@ -87,12 +87,14 @@ void x86_jit_tick(uint32_t insns);
    one the translator takes. */
 uint32_t x86_jit_translate(uint32_t eip);
 
-/* 1: page has translated code in it, and its fold entry must stay invalid. */
+/* 1: page has translated code in it, and its fold entry must stay invalid. So
+   must page 0's for as long as there is a translator: it is the one a linear
+   address over 2 GB comes to in translated code (xlate() in x86_jit.c). */
 #define X86_JIT_WPAGES 128u
 extern uint16_t *x86_jit_wpage;             /* by page mod 128; 0xFFFF free */
 static inline int x86_jit_watched(uint32_t page)
 {
-    return x86_jit_wpage && x86_jit_wpage[page & (X86_JIT_WPAGES - 1u)] == page;
+    return x86_jit_wpage && (!page || x86_jit_wpage[page & (X86_JIT_WPAGES - 1u)] == page);
 }
 
 /* [lin, lin+n) is about to be written by anybody but a translated block. */

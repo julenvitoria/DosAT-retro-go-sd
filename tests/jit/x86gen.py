@@ -392,7 +392,8 @@ def one(c, name, tries=20):
 def seq(c, n, names=None, weights=None):
     """n random instructions, never one that reads a flag left undefined: (bytes, [names])."""
     names = names or list(FORMS); weights = weights or [WEIGHT[x] for x in names]; out = b""; used = []
-    while len(used) < n:
+    for _ in range(200 * n):                                # with --match the only form may not go twice (LEAVE)
+        if len(used) == n: break
         m = c.r.choices(names, weights)[0]; k = one(c, m, 4)
         if k: out += k; used.append(m)
     return out, used

@@ -12,16 +12,22 @@ arm-none-eabi-gcc 15.2. Scratch: build/run/jit/bench (JIT_BENCH_DIR).
                                      every basic block a real program ran (a
                                      recording of build/run/jit/qemu, PREFIX.bbs),
                                      from K random states each
-  bench.py forms [-n 6000] [--parts abcv] [--match "shl r32"]
+  bench.py forms [-n 6000] [--parts abcvwp] [--match "shl r32"]
                                      random code: a = every instruction form by
                                      itself, b = every condition after every flag
                                      producer, c = N random sequences, v = pixel
-                                     stores into the flat Mode Y card (vga_fast)
-  bench.py frame SNAP... [-n 3] [--warm 1] [--cache 48]
+                                     stores into the flat Mode Y card (vga_fast),
+                                     w = addresses past 16 MB, which wrap,
+                                     p = code and data in one page: stores over code
+                                     that has a translation, and the page taken out
+                                     and back in another frame in between
+  bench.py frame SNAP... [-n 3] [--warm 1] [--cache 48] [--pool 0]
                                      a real game in play (a snapshot of snap.py in
                                      the scratch folder, by name): the translator as
                                      the console runs it, checked at every exit, and
-                                     what it costs in counts (frame.py)
+                                     what it costs in counts (frame.py). --pool 60: a
+                                     test, not for the counts: 60 pages in memory at
+                                     a time, the rest come and go as with the pager
   bench.py sweep SNAP... [--kb 48 64] [--hot 32,32,400000 ...]
                                      `frame` in one line for each cache size and
                                      X86_JIT_HOT_WRAP,HOT_LINK,FORGET
@@ -30,9 +36,9 @@ arm-none-eabi-gcc 15.2. Scratch: build/run/jit/bench (JIT_BENCH_DIR).
 
 Options, after the test's name: --seed N, --max-bad N (stop after N mismatches),
 --strict (also check that multiple/dual loads are aligned and that every line of
-the code cache was cleaned and invalidated before it ran), --stride 4104 (the
-console's frame stride and `frame`'s; 8192 in the rest), --cache KB (48 in `frame`,
-128 in the rest), --toy / --toy-bug (the toy
+the code cache was cleaned and invalidated before it ran; twice as slow),
+--stride 4104 (the console's frame stride and `frame`'s; 8192 in the rest),
+--cache KB (48 in `frame`, 128 in the rest), --toy / --toy-bug (the toy
 translator instead of the real one), --cflags "...", -v.
 
 What a report shows: the guest code, the state it started from, what the
@@ -236,9 +242,10 @@ def translate(b, eip):
     return e, (n1 - n0 if n1 > n0 else n1)
 
 
-def one_run(b, j, st, entry, nbytes, budget=1000000, what="", x86_done=None, flags=ARITH):
+def one_run(b, j, st, entry, nbytes, budget=1000000, what="", x86_done=None, flags=ARITH, keep=False):
     """ARM from st, reference for as many instructions, compare. x86_done: (n, state)
-    the reference already ran from st. Returns (ok, n) or (None, 0) for a bad state."""
+    the reference already ran from st. Returns (ok, n) or (None, 0) for a bad state.
+    keep: what it wrote stays (when both sides agree), else memory is put back."""
     try:
         got, n = b.enter(entry, st, budget)
     except (GuestFault, ArmFault) as e:
@@ -256,7 +263,8 @@ def one_run(b, j, st, entry, nbytes, budget=1000000, what="", x86_done=None, fla
                 else f"status {status}, Unicorn error {b.xr.uc_err} at {b.xr.bad_eip:08x}")
             j.fault(st, why, what, entry, nbytes); b.restore(); return False, n
     ok = j.check(st, exp, got, n, entry, nbytes, what, flags)
-    b.restore(); return ok, n
+    if not (keep and ok and b.lib.bh_checkpoint() == 0xFFFFFFFF): b.restore()
+    return ok, n
 
 
 # ---------------------------------------------------------------- test 1
@@ -478,6 +486,94 @@ def part_v(b, a, s, r, t0):
     if wrong: print("  WRONG: " + ", ".join(f"{n} ({v})" for n, v in wrong.most_common()))
 
 
+P_OPS = {                                                # stores through [rm] of a value: (bytes, size, how the operand makes `new` out of `old`)
+    "mov": (("88", 1), ("6689", 2), ("89", 4)), "mov i": (("C6", 1), ("66C7", 2), ("C7", 4)), "add": (("00", 1), ("6601", 2), ("01", 4)),
+    "xor": (("30", 1), ("6631", 2), ("31", 4)), "xchg": (("86", 1), ("6687", 2), ("87", 4))}
+
+
+def part_p(b, a, s, r, t0):
+    """Code and data in one page, which the translator has to watch. Data next to code; stores over code
+    that has a translation, by a site that is used to data; and the pager takes the page out in between:
+    it comes back in another frame, and what the translator remembers of the old one is wrong.
+    An INSTRUCTION stored over twice at the same place is not taken any more (hit(), x86_jit.c): counted."""
+    j = s.j; r0, bad0 = s.runs, j.bad; b.call("x86_jit_flush"); b.lib.bh_x86_flush(); page = 0x110000; ev0 = b.ctl.evictions; over = dropped = left = case = 0
+    for op, forms in P_OPS.items():
+        for code, size in forms:
+            for base in (0, 1, 2, 3, 5, 6, 7):
+                for disp in (0, r.randrange(-60, 60) * 4):
+                    if j.full(): return
+                    page = 0x110000 if page >= 0x180000 else page + 0x1000; b.call("x86_jit_flush")
+                    data = r.choice([q for q in ((0, 1, 2, 3) if size == 1 else (0, 1, 2, 3, 6, 7)) if q != base])
+                    imm = gen.le(r.getrandbits(8 * size), size) if op == "mov i" else b""
+                    S = page + 0x100; B = page + 0x800 + 64 * (case // 100); case += 1; pre = b"\x39\xC0" if r.random() < .5 else b""      # cmp eax,eax: live flags over it
+                    head_ = pre + bytes.fromhex(code) + bytes((0x40 | (0 if op == "mov i" else data) << 3 | base, disp & 0xFF)) + imm
+                    def victim(k, imm32=None): return b"\xB8" + gen.le(r.getrandbits(32) if imm32 is None else imm32, 4) + bytes((k, 0xC1, 0xF7, 0xD9, 0xEB, 0x02)) + b"\xF4" * 8   # mov eax,i ; add|sub.. ecx,eax ; neg ecx ; jmp
+                    b.put(S, head_ + b"\xEB\x02" + b"\xF4" * 16); b.put(B, victim(0x01)); what = f"code and data in one page: {op} of {size}, base {RN[base]}{disp:+d}"
+                    def run(at, st, w, keep=False):
+                        nonlocal left
+                        b.ctl.port_n = b.ctl.in_seq = 0; b.lib.bh_seed(0, a.seed)
+                        try: entry, nb = translate(b, at)
+                        except ArmFault as e: j.fault(st, e, what + w + ", translating"); return False
+                        if not entry and at == B and over: left += 1; return True
+                        if not entry: j.bad += 1; print(f"{what}{w}: not taken at {at:x}"); return False
+                        ok, n = one_run(b, j, st, entry, nb, budget=1000, what=what + w, keep=keep); s.runs += 1; s.insns += n; return ok
+                    def store(lin, val=None):
+                        st = rnd_state(r, S); st.r[base] = (lin - (disp if -128 <= disp < 128 else 0)) & 0xFFFFFFFF
+                        if val is not None:
+                            old = int.from_bytes(b.prist[lin:lin + size].tobytes(), "little"); v = val - old if op == "add" else val ^ old if op == "xor" else val
+                            m = (1 << 8 * size) - 1; st.r[data] = st.r[data] & ~m & 0xFFFFFFFF | v & m
+                        return st
+                    def other(): return page + 0xA00 + 64 * r.randrange(20) + 4 * r.randrange(16)         # data: a granule without code
+                    for i in range(3): run(S, store(other()), f", data {i}")                              # through C, then through the thunk
+                    run(B, rnd_state(r, B), ", the other block")
+                    for turn in range(2):
+                        for lin, val in ((B + 4 - 4 * r.randrange(2) if size == 4 else B + 2, None), (B + 5 - (1 if size == 4 else size == 2 and 1), "op")):
+                            if op == "mov i" and val: continue                                              # its value is in the code
+                            if val:                                                                         # 01 C1 -> 29 C1, 31 C1, 09 C1 ..., written as 1, 2 or 4 bytes
+                                now = bytearray(b.prist[B:B + 16].tobytes()); now[5] = r.choice([k for k in (0x01, 0x29, 0x31, 0x09, 0x21) if k != now[5]])
+                                val = int.from_bytes(now[lin - B:lin - B + size], "little")
+                            elif lin == B:                                                                  # all of B8 and three bytes of its number
+                                val = 0xB8 | r.getrandbits(24) << 8
+                            elif lin == B + 4: val = int.from_bytes(bytes((r.getrandbits(8),)) + b.prist[B + 5:B + 8].tobytes(), "little")
+                            if op == "mov i" and size == 4: continue
+                            d0 = b.var("x86_jit_drops").value; ok = run(S, store(lin, val), f", over code at +{lin - B} (turn {turn})", True); over += 1
+                            run(B, rnd_state(r, B), f", the block it was stored over at +{lin - B} (turn {turn})"); dropped += b.var("x86_jit_drops").value - d0
+                            if not ok: break
+                        b.evict(page >> 12, (page >> 12) + 1)
+                        for i in range(2): run(S, store(other()), f", data after the page moved {i} (turn {turn})")
+                        if turn == 0 and r.random() < .5: b.evict(page >> 12, (page >> 12) + 1)
+                        run(B, rnd_state(r, B), f", the other block after the page moved (turn {turn})")
+    print(f"code and data in one page: {s.runs - r0} runs, {over} stores over code ({dropped} blocks dropped, {left} not taken after that), {b.ctl.evictions - ev0} times out of memory, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
+
+
+# Addresses past 16 MB, on both sides of 2 GB: the core takes them modulo 16 MB. The
+# reference has no memory there and runs from the same state without the high part.
+# (what, code, the register with it, the one that has it afterwards if not the same)
+WRAPPED = (("mov eax,[ebx]", "8b03", 3), ("mov ax,[ebx+4]", "668b4304", 3), ("mov al,[ebx]", "8a03", 3), ("movsx eax,word [ebx]", "0fbf03", 3),
+           ("mov [ebx],eax", "8903", 3), ("mov [ebx+4],cx", "66894b04", 3), ("mov [ebx],al", "8803", 3), ("add [ebx],eax", "0103", 3),
+           ("or byte [ebx],1", "800b01", 3), ("xchg [ebx],eax", "8703", 3), ("push dword [ebx]", "ff33", 3), ("pop dword [ebx]", "8f03", 3),
+           ("lodsd", "ad", 6), ("stosb", "aa", 7), ("stosd", "ab", 7), ("movsd from", "a5", 6), ("movsd to", "a5", 7), ("push eax", "50", 4),
+           ("pop eax", "58", 4), ("push eax, ecx, edx", "505152", 4), ("pop eax, ecx, edx", "58595a", 4), ("call; pop eax", "e80000000058", 4),
+           ("leave", "c9", 5, 4), ("push eax; mov [ebx],al; pop ecx", "50880359", 4))
+
+
+def part_w(b, a, s, r, t0):
+    j = s.j; r0, bad0, no = s.runs, j.bad, []
+    for what, code, q, *then in WRAPPED:
+        at = s.place(bytes.fromhex(code)); s.snips += 1; entry, nb = translate(b, at)
+        if not entry: no.append(what); continue
+        for i in range(24):
+            hi = (0x01000000, 0x7F000000, 0x80000000, 0xFF000000)[i & 3]; st = rnd_state(r, at); st.fl &= ~DF
+            for p in (3, 5, 6, 7): st.r[p] = rnd_ptr(r) & ~(3 if p == 5 or i < 12 else 0)
+            up = St(list(st.r), st.eip, st.fl); up.r[q] = (up.r[q] + hi) & 0xFFFFFFFF; b.lib.bh_seed(0, a.seed)
+            if i % 5 == 4: cold(b)
+            try: got, n = b.enter(entry, up, 1000)
+            except (GuestFault, ArmFault) as e: j.fault(up, e or "no such memory, it says", f"past 16 MB: {what}", entry, nb); b.restore(); continue
+            exp, status = b.x86(st, n); p = then[0] if then else q; exp.r[p] = (exp.r[p] + hi) & 0xFFFFFFFF
+            j.check(up, exp, got, n, entry, nb, f"past 16 MB: {what}"); b.restore(); s.runs += 1; s.insns += n
+    print(f"past 16 MB: {s.runs - r0} runs, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s" + (f"; not taken: {', '.join(no)}" if no else ""))
+
+
 def t_forms(b, a):
     b.lib.bh_x86_keep_clean(1)
     r = random.Random(a.seed); fill(b, a.seed); s = Snips(b, a, r); j = s.j; b.seed(a.seed); t0 = time.time()
@@ -526,6 +622,8 @@ def t_forms(b, a):
         s.arm_vga(0)
         print(f"sequences: {s.runs - r0} runs, {s.insns - i0} instructions, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
     if "v" in a.parts and (not a.match or "vga" in a.match): part_v(b, a, s, r, t0)
+    if "w" in a.parts and not a.match: part_w(b, a, s, r, t0)
+    if "p" in a.parts and not a.match: part_p(b, a, s, r, t0)
     print(f"total: {s.snips} snippets, {s.runs} runs, {s.insns} guest instructions, {j.bad} MISMATCHES, {j.masked} differed only in undefined flags, "
           f"{j.tainted} read one, {s.bad_states} states thrown away, {s.host / 1024:.0f} KB of ARM code made, {s.wraps} address wraps, {time.time() - t0:.1f} s")
     if j.kinds:
@@ -562,18 +660,19 @@ def t_frame(a):
 
 # ---------------------------------------------------------------- the bench itself
 def t_self(a):
-    """The toy translator is right: 0 mismatches. With its bug: caught every time."""
+    """The toy translator is right: 0 mismatches. With a bug: caught every time. The same for --strict.
+    A toy that does not build or start is a failure of the test, never a bug caught."""
     import multiprocessing as mp
     bad = 0
-    for kind, want in ((1, False), (2, True)):
-        p = mp.get_context("fork").Process(target=lambda: sys.exit(1 if _self(kind, a) else 0)); p.start(); p.join()
-        ok = (p.exitcode != 0) == want; bad += not ok
-        print(f"self-test, toy translator {'with a bug' if want else 'as it should be'}: {'found mismatches' if p.exitcode else 'no mismatch'} -> {'OK' if ok else 'WRONG'}")
+    for kind, strict, want, name in ((1, False, False, "as it should be"), (2, False, True, "with a bug"), (1, True, False, "as it should be, --strict"), (3, True, True, "that forgets the I-cache, --strict")):
+        p = mp.get_context("fork").Process(target=lambda: sys.exit(3 if _self(kind, a, strict) else 0)); p.start(); p.join()
+        ok = p.exitcode == (3 if want else 0); bad += not ok
+        print(f"self-test, toy translator {name}: { {0: 'no mismatch', 3: 'found mismatches'}.get(p.exitcode, f'DID NOT RUN (exit {p.exitcode})')} -> {'OK' if ok else 'WRONG'}")
     return bad
 
 
-def _self(kind, a):
-    b = Bench(standin=kind, stride=a.stride or 8192); fill(b, 1); r = random.Random(1); a.max_bad = 1; j = Judge(b, a); b.seed(1)
+def _self(kind, a, strict):
+    b = Bench(standin=kind, stride=a.stride or 8192, strict=strict); fill(b, 1); r = random.Random(1); a.max_bad = 1; j = Judge(b, a); b.seed(1)
     at = 0x100000
     for n in range(400):
         code = b""
@@ -603,11 +702,12 @@ def main():
     p.add_argument("--first", action="store_true", help="one mismatch per block is enough")
     p = sp.add_parser("forms", parents=[c]); p.add_argument("-n", type=int, default=6000, help="random sequences")
     p.add_argument("-k", type=int, default=8, help="states each"); p.add_argument("--reps", type=int, default=9, help="variants of each form")
-    p.add_argument("--parts", default="abcv", help="a: each form alone, b: conditions, c: sequences, v: pixel stores"); p.add_argument("--match", help="only forms with this in the name")
+    p.add_argument("--parts", default="abcvwp", help="a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
     p.add_argument("--first", action="store_true", help="one mismatch per snippet is enough")
     p = sp.add_parser("frame", parents=[c]); p.add_argument("snap", nargs="+", help="NAME for NAME.snap in the scratch folder, or a file"); p.add_argument("-n", type=float, default=3, help="million guest instructions measured")
     p.add_argument("--warm", type=float, default=1, help="... played and checked before that"); p.add_argument("--skip", type=float, default=0, help="... and before that by the reference alone")
     p.add_argument("--slice", type=int, default=10000, help="pit_counter at the start of a slice"); p.add_argument("--tick", type=int, default=60000, help="guest instructions per tick of the game's clock")
+    p.add_argument("--pool", type=int, default=0, help="pages in memory at a time, as with the real pager: they come and go, in other frames (a test, not for the counts)")
     p.add_argument("--tick-at", type=H, help="the address of that clock (found by itself)"); p.add_argument("--look", type=int, default=64, help="instructions a wrong dead flag is followed for")
     p.add_argument("--top", type=int, default=15); p.add_argument("--picture", action="store_true", help="NAME.png in the scratch folder: the screen at the end"); p.add_argument("--wall", type=float, default=50, help="seconds each part may take")
     p.add_argument("--list", type=int, default=0, help="the ARM code of the N costliest blocks and thunks"); p.add_argument("--brief", action="store_true", help="one line, for `sweep`")
