@@ -51,7 +51,11 @@ int x86_page_is_pinned(uint32_t p) { return 0; }
 
 #define NP 4096u                                /* 16 MB */
 #define FLASH 0x90000000u                       /* the file IS the flash here */
-#define VIDEO(p) ((p) >= 0xA0u && (p) < 0x100u)
+/* Below 1 MB: the card, and conventional memory, LEFT OUT. The recorded machine has
+   touched 72 pages there by the time Doom plays and uses 20; ours keeps 12. The old
+   rule never lets go of a changed page, so those 50 dead ones were frames it did
+   not have, and it came out several times worse than it is. */
+#define LOW(p) ((p) < 0x100u)
 static uint8_t *file, changed[NP], in_flash[NP], seen[NP];
 static uint32_t holds[NP], last[NP];            /* the recording's hash of what is in the page */
 static double T;
@@ -140,7 +144,6 @@ int main(int c, char **a)
     const uint32_t frames = atoi(a[2]);
     if (x86_pager_set_tables(low(65536), X86_PG_TABLE_BYTES)) return 1;
     x86_pager_reset();
-    x86_pager_own(0, 0xA0);
     x86_pager_own_aux(0x100, NP - 0x100);
     x86_pager_set_backing(rd, wr);
     x86_pager_set_direct(direct);
@@ -152,7 +155,7 @@ int main(int c, char **a)
     loading = 1;
     for (uint32_t p = 0; p < NP; p++) {
         in_flash[p] = p >= 0x100u && !changed[p] && atoi(a[6]);
-        if (!seen[p] || VIDEO(p)) continue;
+        if (!seen[p] || LOW(p)) continue;
         uint32_t h = x86_pager_fault(p << 12, 1);
         if (!h) { fprintf(stderr, "page %x refused\n", p); return 1; }
         ((uint32_t *)(uintptr_t)h)[0] = holds[p];
@@ -178,7 +181,7 @@ int main(int c, char **a)
             frame = T + HZ / 60;
             if (++loops % AGE_LOOPS == 0) x86_pager_age(); else x86_pager_look((uint32_t)(T / (HZ / 1000)));
         }
-        if (k == 3u || VIDEO(p)) continue;
+        if (k == 3u || LOW(p)) continue;
         if (k == 2u && share > 0 && (code += (uint32_t)(1000 * (1 - share))) < 1000u) continue;
         if (k == 2u) code %= 1000u;
         touch(p, k == 1u, k == 2u, v[i][2]);

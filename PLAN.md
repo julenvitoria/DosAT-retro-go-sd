@@ -75,6 +75,10 @@ predicted.
 11. Then, and only on measured demand: paging, and per-access segment limit
    enforcement (the predicate is written and tested; making it free needs a
    protected-mode mode-record axis — the same trick `66`/`67` already uses).
+12. **The translator** ([`docs/16`](docs/16_translator.md), branch `traductor`):
+   32-bit flat titles, off by default. In the same branch, for every heavy title:
+   16 more guest frames and a victim rule that weighs prices ([`docs/12`](docs/12_memory_tiers.md)
+   §9j, §9k). NEXT: the console A/B of `docs/16` §6, the pager's part first.
 
 ### Queued — SylverB's FatFs DMA + SPI perf work
 

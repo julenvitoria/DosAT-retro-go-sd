@@ -1023,24 +1023,17 @@ the guest a frame by bad luck.
 
 ### 9k. Which page goes: its age against its price (2026-12-24)
 
-**The recordings said it.** Doom's `demo1`, `demo3` and the start of E1M1 were
-recorded under QEMU (every block run, every page touched) and replayed through
-the pager's own rules, first in a model and then in `x86_pager.c` itself built
-for the PC, with what the console charges for each thing: ~45 k cycles for a
-page copied from the flash tier, ~450 k for one read from the card, ~980 k for
-one written. Standing at the start of E1M1, the scene every measurement here was
-taken in, the pager costs 2-7 cycles an instruction. **In the demos, which walk
-through whole levels, it costs 85-110, more than the interpreter does.** Nearly
-all of it is unchanged pages of the flash tier, thrown out and copied back.
+§9e takes any unchanged XMS page before any changed one, however busy, in the order
+of a history that moves twice a second. Two things are wrong with it now:
 
-Two things made it so:
-
-- §9e takes any unchanged XMS page before any changed one, HOWEVER BUSY. That
-  was right with a card read as the price of a mistake and a card write as the
-  price of the other choice. With the flash tier it throws out a page of code in
-  use to keep a changed one nobody has touched for seconds.
-- The history moves twice a second. Doom goes through its whole pool in less,
-  so every page is "just used" and the victim is whatever the hand meets.
+- **It never lets go of a changed page while there is an unchanged one**, dead or
+  not. When a title loads, it writes: the changed pages fill the pool, the
+  unchanged ones are left a handful of frames, and every page the title only reads
+  goes round in those. It is what Dark Forces' first mission load looked like on the
+  console (2026-12-22).
+- That order was right with a card read (~450 k cycles) as the price of a mistake
+  and a card write (~980 k) as the price of the other choice. A page of the flash
+  tier comes back for ~45 k.
 
 `evict_by_price()` weighs both. Every frame has the number of the LOOK it was
 last seen in; the victim is the page with the largest (looks unused) x (weight),
@@ -1051,26 +1044,60 @@ evicting (two pages since the last look) there is a look every 60 ms; a title
 that fits never takes one. An "unchanged" page is proved by its hash before it
 goes, as in §9e, and weighed again as a changed one if it is not.
 
-| `x86_pager.c` on the PC, 62 cycles an instruction outside it | E1M1 start | demo1 | demo3 |
-|---|---:|---:|---:|
-| the old rule, 144 frames (v0.3.9) | 69 | 172 | 146 |
-| the old rule, 161 frames (§9j) | 67 | 122 | 133 |
-| **the new rule**, 144 frames | 64 | 118 | 95 |
-| **the new rule**, 161 frames | 63 | 92 | 84 |
+**What it does, counted in the real core** (tier 2: counts, NOT time; Doom's
+`-timedemo demo1`, 144 frames, a test build whose pager clock runs by what the
+console would have spent, `X86_GW_STORE` in `src/main.c`):
 
-(cycles per guest instruction in all). The weights are not delicate: 16/2, 16/4
-and 12/3 are within 3 % of each other; 8/3 and 32/8 are 8-10 % worse.
+| pages for every 1,000 instructions | from the flash | from the card | written | cycles an instruction, at the prices above |
+|---|---:|---:|---:|---:|
+| pictures 60-160, old rule | 0.064 | 0.005 | 0.0002 | 5.4 |
+| pictures 60-160, new rule | 0.085 | 0.002 | 0.0007 | 5.5 |
+| pictures 160-260, old rule | 0.106 | 0.010 | 0.0007 | 9.8 |
+| pictures 160-260, new rule | 0.092 | 0.003 | 0.0013 | 6.9 |
+| pictures 9-60, before the flash has all its copies, old / new | 0.066 / 0.104 | 0.004 / 0.029 | 0.0012 / 0.0014 | 6.2 / 18.9 |
 
-**THIS IS A SIMULATION, AND §9f SAYS NOT TO RE-PROPOSE FASTER AGEING WITHOUT A
-NEW REASON.** The reasons: §9f aged without weighing, so changed pages went at
-once and the writes came back; a card write cost 9.7-12 ms then and 3.5 now; and
-there was no flash tier, which is what makes a mistake cheap. But the console has
-the last word, so the old rule is still there: **`x86_pg_rule` = 0 with the
-probe, live**, `-DX86_PG_RULE=0` to build with it. `x86_pg_w_flash`,
-`x86_pg_w_card` are words too; `x86_pg_looks` counts the looks. Measure a demo
-(`scripts/demo_ab.py`, `x86_pg_rule=0` in one arm) and Dark Forces walking, and
-watch `x86_pg_wb_file`: writes are what killed §9f. The arm of
-`tests/test_paging.py` is `pager_price_arm()`.
+| pages read while the title starts | old rule | new rule |
+|---|---:|---:|
+| Doom, launch to its first picture, two runs each | 64,600 / 45,300 | 4,400 / 11,600 |
+| Heretic, its first 70 M instructions | 35,400 | 3,100 |
+
+Nearly all of the old rule's are card reads: at 1.6 ms, over a minute of Doom's start.
+
+So **in play the two are even, and the gain is in the loads**. Do not expect frames
+per second from it; expect a shorter start and a shorter level load, and measure
+those (`scripts/demo_ab.py` prints how long the title took to get to the stretch).
+The one place it is worse is the first minute of a title whose copies are not made
+yet.
+
+**The simulation said more, and it was wrong.** `x86_pager.c` built for the PC and
+fed with recordings of Doom under QEMU (`tests/pager/replay.py`,
+`tests/record/record.py --pages`) first gave the old rule 45 cycles an instruction in
+`demo1` and the new one 12. Two reasons, both in the recording: a store that leaves
+the page as it was counted as a change (the recorder keeps a hash now), and the real
+DOS under QEMU leaves 72 pages touched below 1 MB, 50 of them dead, which the old
+rule never evicts: fifty frames it did not have (left out now). What it says today,
+132 frames of extended memory and the copies in the flash: 26 against 15 in
+`demo1`, 35 against 27 in `demo3`, 3 against 2 in E1M1; still two to four times the
+traffic the core itself moves. Use it to choose between weights, not to promise.
+The weights are not delicate there: 16/2, 16/4 and 16/8 are within 2 % of each other,
+32/8 is 4 % worse and 8/2 11 %; nor is the time between looks, 20 to 120 ms within
+3 %. It also says that the FEWER the frames the more the new rule is worth, which is
+the translator's case (`docs/16` §3).
+
+**§9f SAYS NOT TO RE-PROPOSE FASTER AGEING WITHOUT A NEW REASON.** The reasons: §9f
+aged without weighing, so changed pages went at once and the writes came back; a
+card write cost 9.7-12 ms then and 3.5 now; and there was no flash tier, which is
+what makes a mistake cheap. The console has the last word, so the old rule is still
+there: **`x86_pg_rule` = 0 with the probe, live**, `-DX86_PG_RULE=0` to build with
+it. `x86_pg_w_flash`, `x86_pg_w_card` are words too; `x86_pg_looks` counts the looks.
+Watch `x86_pg_wb_file`: writes are what killed §9f. If play turns out worse and loads
+better, use it only while unchanged pages are scarce (under a quarter of the
+frames). The test is `pager_price_arm()` in `tests/test_paging.py`.
+
+**A trap for the next measurement here**: gwemu spends about ten times as much of its
+own time on an instruction, so whatever the pager does by the clock it does ten
+times as often for the same work, and there the old rule looks better than on the
+console.
 
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 

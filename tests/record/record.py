@@ -7,7 +7,7 @@ guest instruction count and records what it does.
                                        OUT.trz, OUT.bbs -- 7 MB for a million
   record.py IMG OUT --pages --steps "run 150; rec 300 1000; quit"
                                        only the 4 KB pages touched (pages.c), for
-                                       tests/pager/replay.py: OUT.pag, 90 KB
+                                       tests/pager/replay.py: OUT.pag, 130 KB
 
 IMG is a raw disk image that starts the title by itself; it is opened with
 snapshot=on and never written. Recordings hold the title's code or its memory:

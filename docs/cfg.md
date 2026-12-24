@@ -34,6 +34,8 @@ igual.
 | `cpu_profile` | `0` … `5` | El perfil por su número, directamente. |
 | `cycles_for` | `PROGRAMA número` | Una segunda velocidad solo para un programa que arranca el propio juego, y para lo que ese programa arranque; al salir de él vuelve la velocidad de antes. El nombre va sin carpeta: `PINBALL.EXE` solo vale para ese, y `PINBALL` vale para cualquier extensión. Para los lanzadores que llevan dos juegos que piden velocidades distintas: en **Pinball Fantasies Deluxe**, `cycles = 3000` y `cycles_for = PINBALL.EXE 2000` dejan Pinball Fantasies (F1, `PINBALL.EXE`) a 2000, como siempre, y Pinball Mania (F2, `PINBALL.COM`) a 3000. |
 | `fpu` | `true` / `false` | El coprocesador matemático (x87). Con `false` el juego no lo tiene, como un 386 sin 387, y su código se devuelve al juego como memoria (ver «Memoria que se puede ganar» más abajo). Solo para juegos que no hacen cuentas con decimales: los que solo comprueban si hay coprocesador lo verán ausente y seguirán. Sin la clave vale `true`. |
+| `jit` | `true` / `false` | **En pruebas.** Traduce el código del juego a código de la consola en vez de interpretarlo. Solo sirve para los juegos de 32 bits (los de DOS/4GW: Doom, Doom II, Heretic, Hexen, Dark Forces, DOS Rally, Gabriel Knight, Simon the Sorcerer 2); en los demás no hace nada y ocupa memoria. Sin la clave vale `false`. |
+| `jit_kb` | `0`, o de `24` a `128` | Con `jit = true`, los KB de la memoria del juego que se usan para el código traducido. Con `0` (lo que vale sin la clave) se usa un hueco que el juego no ve. |
 
 Perfiles (los mismos que el menú de retro-go, PAUSE/SET → CPU Speed):
 

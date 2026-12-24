@@ -2302,17 +2302,20 @@ or written to it: a rule, a weight or a number of frames can be tried in seconds
 
 ```bash
 python3 tests/record/record.py demo1.img L1 --pages --steps "run 100; rec 300 1000; shot end; quit"
-python3 tests/pager/replay.py L1 --frames 144 161 --rule 0 1       # x86_pg_rule; copies in the flash
+python3 tests/pager/replay.py L1 --frames 132 149 --rule 0 1       # x86_pg_rule; copies in the flash
 python3 tests/pager/replay.py L1 --flash 0 --window 20             # none yet; a line every 20 M insns
 python3 tests/record/record.py doom.img W --steps "run 140; key up 4000; rec 12 60; quit"
 python3 tests/record/anal.py build/run/jit/qemu/W --top 20
 ```
 
 Needs `qemu-system-i386` and a disk image that starts the title by itself, in
-`build/run/jit/qemu`. **Its answers are guesses to be measured**: the guest under
-QEMU has a real DOS beside it, a few pages more than ours, and a rule near the
-edge of what fits looks worse there than it is (`docs/12` §9k). Recordings and
-images hold a title's code: scratch, never in git.
+`build/run/jit/qemu`. **Its answers are guesses to be measured**: it moves two to four
+times the pages the core does in the one stretch that was counted in both, and its
+first version was wrong about which rule was better in play (`docs/12` §9k). To count
+in the core itself, a tier 2 build with `EXTRA_CFLAGS="-DX86_GW_STORE=0x92000000u
+-DX86_GW_FILE=0x93000000u"`: the swap and the title's biggest file live in the flash
+image, and the pager's clock runs by what the console would have spent. Recordings
+and images hold a title's code: scratch, never in git.
 
 ### `tests/test_alu_fuzz.py` — the arithmetic, graded against Unicorn
 

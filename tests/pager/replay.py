@@ -3,7 +3,7 @@
 page accesses, at what the console charges for a copy from the flash, a card
 read and a card write (PRICES in replay.c).
 
-  replay.py RECORDING... [--frames 144 161] [--rule 0 1] [--flash 1 0]
+  replay.py RECORDING... [--frames 132 149] [--rule 0 1] [--flash 1 0]
             [--cycles 62] [--share 0] [--window 40] [--cflags=-DX86_PG_LOOK_MS=30]
 
 One line for each combination: cycles per guest instruction in all, the pager's
@@ -11,9 +11,14 @@ part, and for every 1,000 instructions the pages copied from the flash, read
 from the card and written to it. RECORDING is OUT of `tests/record/record.py
 --pages`.
 
+Frames are those left for EXTENDED memory: 132 in v0.3.9's Doom, 144 less the
+dozen our DOS keeps below 1 MB (replay.c, LOW).
+
 A SIMULATION, to choose between rules before the console says: it has no sound,
 no video card, no drawing, and every page the title never changes is in the
 flash (--flash 1) or none is (--flash 0, the first minutes of the first game).
+In the one stretch counted in the core itself it moves two to four times the
+pages the core does (docs/12 section 9k).
 """
 import argparse
 import itertools
@@ -42,7 +47,7 @@ def build(cflags):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("recording", nargs="+")
-    p.add_argument("--frames", nargs="+", type=int, default=[144, 161], help="guest page frames (v0.3.9 has 144 in Doom)")
+    p.add_argument("--frames", nargs="+", type=int, default=[132, 149], help="page frames for extended memory (v0.3.9: 132 in Doom)")
     p.add_argument("--rule", nargs="+", type=int, default=[0, 1], help="x86_pg_rule")
     p.add_argument("--flash", nargs="+", type=int, default=[1], help="1: unchanged pages have their copy; 0: none yet")
     p.add_argument("--cycles", type=float, default=62, help="of an instruction with nothing to page")

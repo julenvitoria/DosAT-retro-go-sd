@@ -33,6 +33,8 @@ matter.
 |---|---|---|
 | `cycles` | `max`, or a number | CPU speed in thousands of instructions per second, as in DOSBox. Rounded to the nearest profile in the table below, except with `[video] vsync_lock = 1`: then the exact number is used (for example `1800`) until you pick another profile in the menu. |
 | `cpu_profile` | `0` … `5` | The profile by its number, directly. |
+| `jit` | `true` / `false` | **Experimental.** Translates the game's code to the console's instead of interpreting it. Only for 32-bit games (DOS/4GW: Doom, Doom II, Heretic, Hexen, Dark Forces, DOS Rally, Gabriel Knight, Simon the Sorcerer 2); in any other it does nothing and takes memory. `false` if absent. |
+| `jit_kb` | `0`, or `24` to `128` | With `jit = true`, KB of the game's memory for the translated code. `0` (the default) uses a block the game never sees. |
 
 Profiles (the same as the retro-go menu, PAUSE/SET → CPU Speed):
 

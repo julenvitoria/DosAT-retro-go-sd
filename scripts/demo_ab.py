@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Time the same stretch of a title's own recorded demo under several settings.
+
+Doom, Doom II, Heretic and Hexen replay a demo with `-timedemo NAME`: every tic
+drawn, no waiting for the clock, the same frames on every run. So the time
+between frame A and frame B of it is the speed of the whole machine at real play
+(monsters, effects, music), and the guest instructions per frame say whether two
+runs did the same work. A walk with timed presses cannot give that: the faster
+arm walks further.
+
+    demo_ab.py DOOM --arm "core=build/rel" --arm "core=build/x cpu.jit=on" \\
+        --arm "core=build/x cpu.jit=on cpu.jit_kb=96" --first 100 --last 500
+    demo_ab.py DOOM2 --cmd "DOOM2 -timedemo demo1" --arm ...
+    demo_ab.py DOOM --press "t:key[:hold],..." --secs 60 --cmd "" --arm ...
+                                    # no demo: the title as its .dos starts it
+    demo_ab.py DOOM --gwemu --card /run/media/me/SD --arm ...
+                                    # tier 2: does the tool work. NEVER speed
+    demo_ab.py --restore            # a run was cut: put the console back
+
+An arm is `core=DIR` (dosat.bin and dosat/ in DIR or DIR/core, dos_core.elf in
+DIR; an arm without one takes the arm's before it), any [section] keys of the
+title's .dos, and `x86_NAME=N`: a word of the core, written as soon as it is up
+(x86_pg_rule=0, the pager's old rule).
+
+ON THE CONSOLE it refuses to start with the probe in use, or with the console
+anywhere but in its launcher. It keeps what it found under build/run/demo_ab/
+found (/CONFIG, the title's .dos and .ftd, the core and its modules), runs the
+arms with volume and backlight at 0, reads the counters and DWT_PCSR with the CPU
+RUNNING (no halts inside the stretch), captures the picture after it, and
+whatever happens puts everything back and reads it again. It writes no firmware
+and touches no save of the game's or of retro-go's.
+
+What it prints per arm: how long the title took to get to the stretch (its
+start-up, the level's load) and the pages it read for it, frames/s, M guest
+instructions/s, instructions per frame, host cycles per instruction outside the card, the card's share, what the
+pager moved per 1,000 instructions, the translator's counters, and where the PC
+was.
+"""
+import argparse
+import bisect
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections import Counter
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.join(ROOT, "scripts")]
+os.chdir(ROOT)
+from common.elf import get_symbols                              # noqa: E402
+from common.retrogo_config import build, patch, rom_path        # noqa: E402
+
+RUN = os.path.join(ROOT, "build/run/demo_ab")
+FOUND = os.path.join(RUN, "found")
+KEYS = 0x30001FF4                       # the firmware's remote input word
+BIT = dict(up=1, down=2, left=4, right=8, a=16, b=32, start=64, select=128,
+           pause=256, game=512, time=1024)
+PCSR, MHZ = 0xE000101C, 280.0
+ZERO = ("core_ready", "x86_vga_modey_flips", "guest_insns_total", "guest_uptime_ms",
+        "frames_rendered", "guest_halted")
+CNT = ZERO[1:] + (
+    "io_block_us", "xms_us_read", "xms_us_write", "pgf_us_read", "pgf_us_write",
+    "ft_us_read", "hostfs_us", "x86_pg_evictions", "x86_pg_faults_r", "x86_pg_frames_total",
+    "x86_pg_fill_file", "x86_ft_reads", "x86_pg_wb_file", "x86_pg_direct_reads", "x86_pg_looks",
+    "x86_jit_on", "x86_jit_total", "x86_jit_flushes", "x86_jit_drops", "x86_jit_bytes",
+    "x86_jit_blocks", "x86_jit_slow_n", "x86_seam_overflow", "x86_disk_cache_bytes")
+
+
+def say(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+class Core:
+    def __init__(self, d):
+        self.dir = d
+        self.bin = next((p for p in (f"{d}/dosat.bin", f"{d}/core/dosat.bin") if os.path.exists(p)), None)
+        elf = f"{d}/dos_core.elf"
+        if not self.bin or not os.path.exists(elf):
+            sys.exit(f"{d}: no dosat.bin, or no dos_core.elf")
+        self.mods = os.path.join(os.path.dirname(self.bin), "dosat")
+        self.S = get_symbols(elf)
+        t = sorted((v & ~1, k) for k, v in self.S.items() if not k.startswith(("$", "__")))
+        self.addr, self.name = [x[0] for x in t], [x[1] for x in t]
+
+    def files(self):
+        out = {"/cores/dosat.bin": self.bin}
+        for m in sorted(os.listdir(self.mods)):
+            out["/cores/dosat/" + m] = os.path.join(self.mods, m)
+        return out
+
+    def where(self, pc, code):
+        if code[0] <= pc < code[0] + code[1]:
+            return "translated code"
+        if pc >= 0x08000000 and pc < 0x24000000 or pc >= 0x90000000:
+            return "firmware"
+        i = bisect.bisect_right(self.addr, pc) - 1
+        return self.name[i] if i >= 0 else hex(pc)
+
+
+def entry(text, sets, cmd):
+    """The title's .dos with some keys changed, and another command to start."""
+    for s in sets:
+        k, v = s.split("=", 1)
+        sec, key = k.split(".")
+        text = re.sub(rf"(?mi)^{re.escape(key)}\s*=.*\n", "", text)
+        if re.search(rf"(?mi)^\[{sec}\]", text):
+            text = re.sub(rf"(?mi)^\[{sec}\].*\n", lambda m: m.group(0) + f"{key} = {v}\n", text, count=1)
+        else:
+            text += f"\n[{sec}]\n{key} = {v}\n"
+    if cmd:
+        text = re.sub(r"(?ms)^\[autoexec\].*", "", text) + "\n[autoexec]\n" + cmd.replace(";", "\n") + "\n"
+    return text
+
+
+def counters(b, S):
+    return {k: b.read_uint32(S[k]) for k in CNT if k in S}
+
+
+def play(b, core, a, png, pokes=()):
+    """The core has just been (re)started, its counters at zero: wait for the
+    stretch, sample it, and take its picture. -> (first, last, PCs) or None."""
+    S, t0, first, pcs = core.S, time.monotonic(), None, Counter()
+    presses = sorted((float(q.split(":")[0]), q.split(":")[1], float(q.split(":")[2]) if q.count(":") > 1 else .3)
+                     for q in a.press.split(",") if q)
+    code, flips = (0, 0), 0
+    while True:
+        t = time.monotonic() - t0
+        if pokes and b.read_uint32(S["core_ready"]) == 1:
+            for k, v in pokes:
+                b.write_uint32(S[k], v)
+            pokes = ()
+        if t > a.limit:
+            say(f"  TIME OUT: {flips} frames after {t:.0f} s")
+            shot(b, S, png)
+            return None
+        if presses and t >= presses[0][0]:
+            _, k, h = presses.pop(0)
+            b.write_uint32(KEYS, BIT[k]); time.sleep(h); b.write_uint32(KEYS, 0)
+            continue
+        flips = b.read_uint32(S["x86_vga_modey_flips"])
+        by_time = a.secs and t >= a.settle
+        if first is None:
+            if flips < 1 << 30 and (by_time if a.secs else flips >= a.first):
+                first = counters(b, S); tf = t
+                if "jit_code" in S:
+                    code = (b.read_uint32(S["jit_code"]), 0)
+                say(f"  stretch starts after {t:.0f} s")
+            else:
+                time.sleep(.25)
+            continue
+        if (t >= tf + a.secs) if a.secs else (flips >= a.last):
+            last = counters(b, S)
+            break
+        if b.read_uint32(S["guest_halted"]):
+            say("  THE GUEST STOPPED"); shot(b, S, png); return None
+        for _ in range(a.pcs):
+            pc = b.read_uint32(PCSR)
+            if pc not in (0, 0xFFFFFFFF):
+                pcs[pc & ~1] += 1
+        if not a.pcs:
+            time.sleep(.1)
+    code = (code[0], last.get("x86_jit_bytes", 0) + 0x4000)     # the cache may have been emptied: + slack
+    by = Counter()
+    for pc, n in pcs.items():
+        by[core.where(pc, code)] += n
+    shot(b, S, png)
+    return first, last, by
+
+
+def shot(b, S, png):
+    from console_play import _grab
+    try:
+        im, about = _grab(b, S)
+        im.save(png)
+        say("  picture", os.path.relpath(png, ROOT), "|", about)
+    except Exception as x:              # noqa: BLE001 -- a picture never costs the restore
+        say("  NO PICTURE", type(x).__name__, x)
+
+
+def report(label, first, last, by):
+    d = {k: (last[k] - first[k]) & 0xFFFFFFFF for k in last}
+    w = d["guest_uptime_ms"] / 1000 or 1
+    card = sum(d.get(k, 0) for k in ("xms_us_read", "xms_us_write", "pgf_us_read", "pgf_us_write",
+                                     "ft_us_read", "hostfs_us")) / 1e6
+    f, n = d["x86_vga_modey_flips"] or 1, d["guest_insns_total"] or 1
+    r = dict(arm=label, secs=round(w, 1), fps=round(f / w, 2), mips=round(n / w / 1e6, 3),
+             kinsn_frame=round(n / f / 1000, 1), cyc_insn=round((w - card) * MHZ * 1e6 / n, 1),
+             card_pct=round(100 * card / w, 1), evictions_s=round(d.get("x86_pg_evictions", 0) / w),
+             start_s=round(first["guest_uptime_ms"] / 1000, 1), start_pages=first.get("x86_pg_fill_file"),
+             frames=last.get("x86_pg_frames_total"),
+             jit={k[8:]: (last if k[8:] in ("on", "bytes", "blocks") else d)[k] for k in last if k.startswith("x86_jit_")},
+             disk_cache=last.get("x86_disk_cache_bytes"), seam_overflow=d.get("x86_seam_overflow"))
+    k = 1000 / n
+    r["pages"] = pg = dict(
+        flash=round(d.get("x86_ft_reads", 0) * k, 3), in_place=round(d.get("x86_pg_direct_reads", 0) * k, 1),
+        card=round((d.get("x86_pg_fill_file", 0) - d.get("x86_ft_reads", 0)) * k, 3),
+        written=round(d.get("x86_pg_wb_file", 0) * k, 4))
+    say(f"  == {label}\n     the stretch began {r['start_s']} s after the title, {r['start_pages']} pages read by then"
+        f"\n     {r['fps']} frames/s   {r['mips']} M insns/s   {r['kinsn_frame']} k insns/frame   "
+        f"{r['cyc_insn']} cycles/insn outside the card   card {r['card_pct']} %   evictions/s {r['evictions_s']}   "
+        f"{r['frames']} guest pages   ({r['secs']} s)\n     translator {r['jit']}")
+    say(f"  pages per 1,000 instructions: copied from the flash {pg['flash']}, read from the card {pg['card']}, "
+        f"written to it {pg['written']}; read in place {pg['in_place']}; {d.get('x86_pg_looks', 0)} looks")
+    tot = sum(by.values())
+    if tot:
+        r["pc"] = {k: round(100 * v / tot, 2) for k, v in by.most_common(60)}
+        say(f"  where the PC was ({tot} samples): " + "  ".join(f"{k} {v}" for k, v in list(r["pc"].items())[:24]))
+    return r
+
+
+# --- the console -------------------------------------------------------------
+def probe():
+    from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
+    b = OpenOCDBackend()
+    b.open()
+    return b
+
+
+def in_menu():
+    from console_play import release
+    b, pcs = probe(), []
+    try:
+        for _ in range(6):
+            b.halt(); pcs.append(b.read_register("pc")); b.resume(); time.sleep(.4)
+    finally:
+        release(b, None)
+    return all(0x08000000 <= p < 0x08200000 for p in pcs), " ".join(map(hex, pcs))
+
+
+def card_read(g, path):
+    try:
+        return bytes(g.sd_read_file(path))
+    except Exception:                   # noqa: BLE001 -- not there
+        return None
+
+
+def keep(title):
+    """What is on the card now, into FOUND. Never over an earlier copy."""
+    from console_play import release, sd
+    if os.path.exists(FOUND):
+        sys.exit(f"{FOUND} is there: a run was cut. demo_ab.py --restore first")
+    b, g = sd()
+    try:
+        what = ["/CONFIG", f"/roms/dos/{title}.dos", f"/data/dos/dosat/{title}.ftd", "/cores/dosat.bin"]
+        what += ["/cores/dosat/" + n.strip().rstrip("/") for n in g.sd_list_dir("/cores/dosat").splitlines()
+                 if n.strip().upper().endswith(".BIN")]
+        got = {p: card_read(g, p) for p in what}
+    finally:
+        release(b)
+    if not got["/CONFIG"] or not got[f"/roms/dos/{title}.dos"] or not got["/cores/dosat.bin"]:
+        sys.exit("could not read /CONFIG, the title's .dos or the core: nothing changed")
+    os.makedirs(FOUND)
+    for i, (p, v) in enumerate(got.items()):
+        if v is not None:
+            open(f"{FOUND}/{i}", "wb").write(v)
+    json.dump({p: (i if v is not None else None) for i, (p, v) in enumerate(got.items())},
+              open(f"{FOUND}/index.json", "w"))
+    say("kept as found:", ", ".join(f"{p} {len(v)}" for p, v in got.items() if v is not None))
+    return got
+
+
+def restore():
+    from console_play import release, sd
+    idx = json.load(open(f"{FOUND}/index.json"))
+    b, g = sd()
+    bad = []
+    try:
+        for p, i in idx.items():
+            if i is None:               # it was not there: the .ftd a run made may stay, an empty list
+                continue
+            want = open(f"{FOUND}/{i}", "rb").read()
+            if card_read(g, p) != want:
+                g.sd_write_file(p, want)
+                if card_read(g, p) != want:
+                    bad.append(p)
+    finally:
+        release(b)
+    if bad:
+        say("NOT PUT BACK:", bad, "-- the copies stay in", FOUND)
+        return False
+    shutil.rmtree(FOUND)
+    time.sleep(8)
+    b = probe()
+    try:
+        b.write_uint32(KEYS, 0)
+    finally:
+        release(b, None)
+    say("everything as found; in the launcher:", *in_menu())
+    return True
+
+
+def console(a, arms):
+    if subprocess.run(["pgrep", "-a", "openocd"], capture_output=True, text=True).stdout.strip():
+        sys.exit("the probe is in use: nothing done")
+    ok, pcs = in_menu()
+    if not ok:
+        sys.exit(f"the console is not in its launcher ({pcs}): nothing done")
+    from common.panel import reset_and_halt
+    from console_play import release, sd
+    got, out, on_card = keep(a.title), [], None
+    text = got[f"/roms/dos/{a.title}.dos"].decode("latin-1")
+    try:
+        for i, (label, core, sets, pokes) in enumerate(arms):
+            say(f"{label}  ({core.dir})")
+            b, g = sd()
+            try:
+                if on_card is not core:
+                    for p, f in core.files().items():
+                        want = open(f, "rb").read()
+                        if card_read(g, p) != want:
+                            g.sd_write_file(p, want)
+                            if card_read(g, p) != want:
+                                raise RuntimeError(f"{p} did not arrive whole")
+                    on_card = core
+                g.sd_write_file(f"/roms/dos/{a.title}.dos", entry(text, sets, a.cmd).encode("latin-1"))
+                g.sd_write_file("/CONFIG", patch(got["/CONFIG"], startup_file=rom_path("dos", a.title + ".dos"),
+                                                 volume=0, backlight=0))
+            finally:
+                release(b)
+            b = probe()
+            try:
+                reset_and_halt(b)
+                for k in ZERO:          # RAM survives a reset: the last run's values
+                    if k in core.S:
+                        b.write_uint32(core.S[k], 0)
+                b.resume()
+                r = play(b, core, a, f"{RUN}/{a.title.replace(' ', '')}-{i}.png", pokes)
+            finally:
+                b.write_uint32(KEYS, 0)
+                release(b, None)
+            out.append(report(label, *r) if r else dict(arm=label, failed=True))
+    finally:
+        restore()
+    return out
+
+
+# --- gwemu: the tool's own test ------------------------------------------------
+def gwemu(a, arms):
+    from common.sdcard import QemuSDCardManager
+    from common.target import GwemuTarget, Image
+    out, fw = [], os.path.realpath(a.firmware_dir)
+    text = open(f"{a.card}/roms/dos/{a.title}.dos", encoding="latin-1").read()
+    folder = f"{a.card}/dos/{a.title}"
+    size = sum(os.path.getsize(os.path.join(q, f)) for q, _, fs in os.walk(folder) for f in fs) >> 20
+    mb = 1 << (max(64, size * 5 // 4 + 40) - 1).bit_length()
+    img, cfg, fl = f"{RUN}/gw.img", f"{RUN}/gw.cfg", f"{RUN}/gw.flash"
+    try:
+        for i, (label, core, sets, pokes) in enumerate(arms):
+            say(f"{label}  ({core.dir})")
+            r = subprocess.run([sys.executable, "scripts/sdcard.py", "--image", img, "--size-mb", str(mb), "--core",
+                                core.bin, "--rom", a.any_rom, "--content", a.content], capture_output=True, text=True)
+            if r.returncode:
+                sys.exit(r.stdout[-400:] + r.stderr[-400:])
+            subprocess.run(["mcopy", "-s", "-i", img + "@@1M", folder, "::/dos/"], check=True)
+            m = QemuSDCardManager(img)
+            open(cfg, "w", encoding="latin-1").write(entry(text, sets, a.cmd))
+            m.push_file(cfg, f"roms/dos/{a.title}.dos")
+            open(cfg, "wb").write(build(startup_file=rom_path("dos", a.title + ".dos"), volume=0))
+            m.push_file(cfg, "CONFIG")
+            flash = fw + "/extflash.bin"
+            if a.gw_file:               # a core built with X86_GW_FILE reads the title's biggest file from here
+                big = max((os.path.join(q, g) for q, _, fs in os.walk(folder) for g in fs), key=os.path.getsize)
+                shutil.copy(flash, fl)
+                with open(fl, "r+b") as h, open(big, "rb") as f:
+                    d = f.read()
+                    h.seek(a.gw_file); h.write(len(d).to_bytes(4, "little")); h.seek(a.gw_file + 4096); h.write(d)
+                flash = fl
+            t = GwemuTarget(Image(bank1=fw + "/qemu_bank1.bin", bank2=fw + "/qemu_bank2.bin", extflash=flash,
+                                  sdcard=img, elf=f"{core.dir}/dos_core.elf", intflash_bank=1))
+            t.start()
+            try:
+                r = play(t.backend, core, a, f"{RUN}/gw-{a.title.replace(' ', '')}-{i}.png", pokes)
+            finally:
+                t.stop()
+            out.append(report(label, *r) if r else dict(arm=label, failed=True))
+    finally:
+        for f in (img, cfg, fl):
+            if os.path.exists(f):
+                os.remove(f)
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("title", nargs="?", help="NAME of /roms/dos/NAME.dos")
+    p.add_argument("--arm", action="append", default=[], help='"core=DIR cpu.jit=on cpu.jit_kb=96"')
+    p.add_argument("--cmd", default=None, help="what the title starts with; '' = its own (default: TITLE -timedemo demo3)")
+    p.add_argument("--first", type=int, default=100, help="frame the stretch starts at")
+    p.add_argument("--last", type=int, default=500)
+    p.add_argument("--secs", type=float, default=0, help="a stretch of time instead of frames (no demo)")
+    p.add_argument("--settle", type=float, default=30, help="with --secs: where it starts")
+    p.add_argument("--press", default="", help='"t:key[:hold],..." seconds from the start')
+    p.add_argument("--limit", type=float, default=300, help="give an arm up after this long")
+    p.add_argument("--pcs", type=int, default=20, help="PC samples between two looks at the counters; 0 = none")
+    p.add_argument("--restore", action="store_true")
+    p.add_argument("--gwemu", action="store_true")
+    p.add_argument("--card", help="gwemu: a mounted card with the title (read only)")
+    p.add_argument("--firmware-dir", default="references/game-and-watch-retro-go-sd/build", help="gwemu")
+    p.add_argument("--content", default="references/game-and-watch-retro-go-sd/sd_content", help="gwemu")
+    p.add_argument("--any-rom", default="references/game-and-watch-retro-go-sd/roms/dos/ALLEYCAT.dsk", help="gwemu")
+    p.add_argument("--gw-file", type=lambda s: int(s, 0), default=0, metavar="OFFSET",
+                   help="gwemu: a core built with X86_GW_FILE=0x90000000+OFFSET")
+    a = p.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))    # so that the card is put back
+    if a.restore:
+        sys.exit(0 if restore() else 1)
+    if not a.title or not a.arm:
+        p.error("a title and one --arm at least")
+    if a.cmd is None:
+        a.cmd = f"{a.title.replace(' ', '')} -timedemo demo3"
+    os.makedirs(RUN, exist_ok=True)
+    arms, core = [], None
+    for s in a.arm:
+        sets = s.split()
+        for q in [q for q in sets if q.startswith("core=")]:
+            core = Core(q[5:]); sets.remove(q)
+        if core is None:
+            p.error("the first arm needs core=DIR")
+        pokes = [(k, int(v, 0)) for k, v in (q.split("=", 1) for q in sets if q.startswith("x86_"))]
+        for k, _ in pokes:
+            if k not in core.S:
+                p.error(f"{k}: no such word in this core")
+        arms.append((" ".join(sets) or "as it is", core, [q for q in sets if not q.startswith("x86_")], pokes))
+    out = (gwemu if a.gwemu else console)(a, arms)
+    f = f"{RUN}/{a.title.replace(' ', '')}{'-gw' if a.gwemu else ''}.json"
+    json.dump(out, open(f, "w"), indent=1)
+    say("kept in", os.path.relpath(f, ROOT))
+    base = next((r for r in out if not r.get("failed")), None)
+    for r in out:
+        say(f"{r['arm']:32s}", "FAILED" if r.get("failed") else
+            f"{r['fps']:6.2f} frames/s ({r['fps'] / base['fps']:.2f} x)  {r['mips']:6.2f} M insns/s "
+            f"({r['mips'] / base['mips']:.2f} x)  {r['kinsn_frame']:7.1f} k insns/frame  start {r['start_s']} s")
+
+
+if __name__ == "__main__":
+    main()
