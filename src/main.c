@@ -7305,20 +7305,22 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
 }
 
 /*
- * THE HUD'S SEVEN PALETTE SLOTS, VACATED (owner: "a smear behind the volume
+ * THE HUD'S NINE PALETTE SLOTS, VACATED (owner: "a smear behind the volume
  * bars, in several games", 2026-11-04). While the volume / brightness / save
  * HUD is up, the firmware's lcd_overlay_clut_begin() stamps its theme colours
- * over CLUT slots 64..70 -- for a 256-colour cart there is nowhere else to put
+ * over CLUT slots 64..72 -- for a 256-colour cart there is nowhere else to put
  * them -- and restores them when the HUD goes. Every guest pixel of colours
- * 64..70, anywhere on the screen, took the HUD's whites and greys for those
+ * 64..72, anywhere on the screen, took the HUD's whites and greys for those
  * seconds. So while the HUD shows, this frame's pixels in that range are
- * redrawn as their nearest colour outside it: the picture loses seven shades
- * for two seconds instead of growing patches. One pass over the frame, only
+ * redrawn as their nearest colour outside it: the picture loses nine shades
+ * for two seconds instead of growing patches. (64..70 until the firmware of
+ * 22 December 2026, whose theme has two more; on an older one the two shades
+ * are lost for nothing.) One pass over the frame, only
  * in 256-colour modes and only while the HUD is up. In RAM_EMU, paid for by
  * pure-diagnostic counters nothing read (2026-11-05); ITCM is full.
  */
 #define HUD_SLOT0 64u           /* LCD_OVERLAY_CLUT_BASE */
-#define HUD_SLOTS 7u            /* LCD_OVERLAY_CLUT_MAX */
+#define HUD_SLOTS 9u            /* LCD_OVERLAY_CLUT_MAX: 7 before 2026-12-22 */
 __attribute__((noinline))
 static void hud_vacate_slots(uint8_t *fb, const uint32_t *pal,
                              const uint8_t *src)
@@ -7343,12 +7345,12 @@ static void hud_vacate_slots(uint8_t *fb, const uint32_t *pal,
        frame, and the owner heard the music slow and click while the bars were
        up (2026-11-05). The 13h aperture is the same picture (320x200, 20 rows
        down) in cached memory, read a word at a time; a word with no byte in
-       64..71 is skipped on one test, and only the bytes that move are
+       64..79 is skipped on one test, and only the bytes that move are
        written, as stores the bus buffers. */
     const uint32_t *w = (const uint32_t *)src;
     uint8_t *d = fb + 20u * FRAME_W;
     for (unsigned i = 0; i < FRAME_W * 200u / 4u; i++) {
-        uint32_t t = (w[i] ^ 0x40404040u) & 0xF8F8F8F8u;
+        uint32_t t = (w[i] ^ 0x40404040u) & 0xF0F0F0F0u;
         if (!((t - 0x01010101u) & ~t & 0x80808080u))
             continue;
         for (unsigned k = 0; k < 4u; k++) {
