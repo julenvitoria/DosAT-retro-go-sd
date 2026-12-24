@@ -62,6 +62,7 @@ uint32_t bench_evict(uint32_t first, uint32_t n)
     for (uint32_t p = first; p < first + n && p < FOLD_ENTRIES; p++) {
         if (bench_ctl.vga && p >= 0xA0 && p < 0xB0) continue;
         bench_resident[p] = 0; bench_fold[p] = FOLD_INVALID;
+        if (x86_jit_watched(p)) x86_jit_gone(p);
     }
     return 0;
 }

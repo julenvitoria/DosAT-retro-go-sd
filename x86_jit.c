@@ -32,17 +32,18 @@ typedef struct {
     uint32_t eip_len;               /* guest address : 24, guest bytes : 8 */
     uint16_t code;                  /* entry, in half-words from code_base */
     uint16_t next;                  /* hash chain */
-    uint32_t sum;                   /* of the guest bytes, dynamic ones out */
+    uint32_t sum;                   /* of the guest bytes, dynamic ones out : 27,
+                                       the flags read before they are set : 5 */
 } Blk;
 #define NOBLK 0xFFFFu
 #define NHEAD ((uint32_t)X86_JIT_NHEAD)
 #define NHOT  ((uint32_t)X86_JIT_NHOT)
 #define MAXI  28u
-/* Blocks at a time, of ~150 bytes: 96 KB hold ~700, 128 KB ~900. */
+/* Blocks at a time, of ~130 bytes: 96 KB hold ~720, 128 KB ~950. */
 #ifdef X86_JIT_BENCH
 #define NBLK  2048u
 #else
-#define NBLK  1024u
+#define NBLK  1280u
 #endif
 
 /* The tables are the module's own .bss (dos_core.ld): RAM_EMU, and only when a
@@ -51,7 +52,11 @@ uint16_t *x86_jit_wpage;            /* NULL: off; or wpages */
 uint8_t  *x86_jit_hot;              /* hots, x86_jit_wrap's */
 static uint16_t  wpages[X86_JIT_WPAGES];
 static uint8_t   hots[NHOT];
-static uint64_t  wmask[X86_JIT_WPAGES]; /* 64-byte granules with code, per watched page */
+/* A watched page: its granules of 64 bytes with code in them and, for
+   watch_thunk(), its frame: host = k + lin while `tag` is the page. The slow way
+   fills those two in (frame_in); a flush, another page in the slot and the pager
+   (x86_jit_gone) take them out. */
+static struct { uint32_t tag, k; uint64_t mask; } wpg[X86_JIT_WPAGES];
 /* x86_jit_wrap walks these two by itself: the order and the sizes are its. */
 struct { uint16_t head[NHEAD]; Blk blk[NBLK]; } jit_find;
 #define head jit_find.head
@@ -77,9 +82,11 @@ static uint32_t ndyn;
 #define NTHUNK 40u
 static struct { uint8_t size, rt, rm; uint16_t at; } thunk[NTHUNK];
 static uint32_t nthunk;
-/* Writes seen by x86_jit_wrote() and not looked into yet. */
-#define NDIRTY 8u
-static struct { uint32_t lin, n; } dirty[NDIRTY];
+/* Writes seen by x86_jit_wrote() and not looked into yet. One store of the
+   interpreter's says 16 bytes, the most it can be: `was` is what they held. */
+#define NDIRTY  8u
+#define ONE     16u
+static struct { uint32_t lin, n; uint8_t was[ONE]; } dirty[NDIRTY];
 static uint32_t lasthit[8], nlasthit;
 
 volatile uint32_t x86_jit_on, x86_jit_blocks, x86_jit_bytes, x86_jit_total;
@@ -507,13 +514,14 @@ static void decode(JI *j, uint32_t eip, int fault)
     j->base = j->index = NR;
     j->clob = 1;
     for (;;) {
+        static const uint32_t pfx[8] = { 0, 0x40404040u, 0, 0x40u, 0, 0, 0, 0xC0000u };
         b = p[pos++];
+        if (!(pfx[b >> 5] >> (b & 31u) & 1u))
+            break;
         if (b == 0x66u)
             opsz = 2;
-        else if (b == 0xF3u || b == 0xF2u)
-            rep = b;
-        else if (b != 0x26u && b != 0x2Eu && b != 0x36u && b != 0x3Eu)
-            break;                  /* those four: base 0, the flat model */
+        else if (b >= 0xF2u)
+            rep = b;                /* the other four: base 0, the flat model */
         if (pos > 4u)
             goto stop;
     }
@@ -972,6 +980,7 @@ stop:
     j->fuse = FALL;
 }
 
+static Blk *find(uint32_t eip);
 /* The block being made, and how many of it are decoded. */
 static JI       ji[MAXI + 1u];
 static uint32_t nji;
@@ -987,8 +996,11 @@ static uint32_t live_at(uint32_t eip, uint32_t depth)
         if (++k >= nji && eip - ji[0].eip <= ji[nji - 1u].eip - ji[0].eip)
             for (k = 0; k < nji && ji[k].eip != eip; k++)
                 ;                               /* into the block itself: a loop */
+        const Blk *b;
         if (k < nji && ji[k].eip == eip)
             j = ji[k];
+        else if ((b = find(eip)) != 0)
+            return live | (b->sum & und);
         else
             decode(&j, eip, 0);
         live |= j.fuse & und;
@@ -1013,7 +1025,7 @@ static uint32_t live_at(uint32_t eip, uint32_t depth)
 
 #define EIP_OF(b) ((b)->eip_len & 0xFFFFFFu)
 #define LEN_OF(b) ((b)->eip_len >> 24)
-#define HASH(e)   (((e) ^ (e) >> 8) & (NHEAD - 1u))
+#define HASH(e)   (((e) ^ (e) >> 10) & (NHEAD - 1u))         /* and x86_jit_wrap */
 #define HOT(e)    (((e) ^ (e) >> 10) & (NHOT - 1u))
 
 static uint32_t host_of(const Blk *b) { return (uint32_t)(uintptr_t)(code_base + b->code) | 1u; }
@@ -1105,6 +1117,19 @@ static void ways_out(void)
     sync_code(code_base, 8u * V_N + 2u * RET_HW);
 }
 
+#ifdef X86_JIT_WATCH_ALL                         /* the bench: data in watched pages */
+static void watch_all(void)
+{
+    for (uint32_t page = X86_JIT_WATCH_ALL; page < X86_JIT_WATCH_ALL + 64u; page++) {
+        x86_jit_wpage[page & 127u] = (uint16_t)page;
+        wpg[page & 127u].mask = 0x8421084210842108ull;
+        x86_pager_refold(page);
+    }
+}
+#else
+#define watch_all() ((void)0)
+#endif
+
 void x86_jit_flush(void)
 {
     if (!x86_jit_wpage)
@@ -1119,10 +1144,12 @@ void x86_jit_flush(void)
     for (uint32_t i = 0; i < X86_JIT_WPAGES; i++) {
         const uint32_t page = x86_jit_wpage[i];
         x86_jit_wpage[i] = 0xFFFFu;
-        wmask[i] = 0;
+        wpg[i].tag = ~0u;
+        wpg[i].mask = 0;
         if (page != 0xFFFFu)
             x86_pager_refold(page);
     }
+    watch_all();
 }
 
 /* May `page` hold translated code? */
@@ -1143,19 +1170,36 @@ static void watch(uint32_t lin, uint32_t len)
         const uint32_t page = a >> 12, i = page & (X86_JIT_WPAGES - 1u);
         if (x86_jit_wpage[i] != page) {
             x86_jit_wpage[i] = (uint16_t)page;
-            wmask[i] = 0;
+            wpg[i].tag = ~0u;
+            wpg[i].mask = 0;
             x86_pager_refold(page);
         }
-        wmask[i] |= 1ull << ((a >> 6) & 63u);
+        wpg[i].mask |= 1ull << ((a >> 6) & 63u);
     }
 }
 static int mask_hit(uint32_t lin, uint32_t n)
 {
     for (uint32_t a = lin & ~63u; a < lin + n; a += 64u)
         if (x86_jit_watched(a >> 12)
-            && (wmask[(a >> 12) & (X86_JIT_WPAGES - 1u)] >> ((a >> 6) & 63u)) & 1u)
+            && (wpg[(a >> 12) & (X86_JIT_WPAGES - 1u)].mask >> ((a >> 6) & 63u)) & 1u)
             return 1;
     return 0;
+}
+
+/* The pager has taken out the entry of `page`, a watched one. */
+void x86_jit_gone(uint32_t page)
+{
+    wpg[page & (X86_JIT_WPAGES - 1u)].tag = ~0u;
+}
+/* A watched page's frame, and where its data is from now on. */
+static uint8_t *frame_in(uint32_t page)
+{
+    uint8_t *f = x86_pager_frame(page);
+    if (f) {
+        wpg[page & (X86_JIT_WPAGES - 1u)].tag = page;
+        wpg[page & (X86_JIT_WPAGES - 1u)].k = (uint32_t)(uintptr_t)f - (page << 12);
+    }
+    return f;
 }
 
 static void smc_add(uint32_t lin, uint32_t n)
@@ -1218,24 +1262,30 @@ static uint32_t block_at(uint32_t i, uint32_t lin, uint32_t n)
     return i;
 }
 
-/* A translated block has stored n bytes at lin, a watched page. */
-static void stored(uint32_t lin, uint32_t n)
+/* n bytes at lin, a watched page, have other values. Did a block have them for
+   code? */
+static uint32_t changed(uint32_t lin, uint32_t n)
 {
     uint32_t any = 0;
     for (uint32_t i = 0; i < nsmc; i++)
         if (lin >= smc[i].lin && lin + n <= smc[i].lin + smc[i].n) {
             dyn_refresh(lin, n);
-            return;
+            return 0;
         }
     if (!mask_hit(lin, n))
-        return;
+        return 0;
     for (uint32_t i = 0; (i = block_at(i, lin, n)) < nblk; i++) {
         drop(&blk[i]);
         any = 1;
     }
-    if (any)
-        hit(lin, n);
     dyn_refresh(lin, n);
+    return any;
+}
+/* A translated block has stored n bytes at lin. */
+static void stored(uint32_t lin, uint32_t n)
+{
+    if (changed(lin, n))
+        hit(lin, n);
 }
 
 void x86_jit_wrote(uint32_t lin, uint32_t n)
@@ -1256,6 +1306,8 @@ void x86_jit_wrote(uint32_t lin, uint32_t n)
     }
     dirty[c].lin = lin;
     dirty[c].n = n;
+    if (n == ONE && code_copy(dirty[c].was, lin, ONE, 0) != ONE)
+        dirty[c].n = ONE + 1u;                  /* not all here: by the sums */
     CPU_DIRTY = c + 1u;
 }
 /* Those writes are done: which blocks did they change? NO PAGE IS BROUGHT IN
@@ -1270,17 +1322,27 @@ void x86_jit_settle(void)
     CPU_DIRTY = 0;
     for (uint32_t k = 0; k < c; k++) {
         const uint32_t lin = d[k].lin, n = d[k].n;
-        uint32_t any = 0;
+        uint8_t now[ONE];
+        if (n == ONE && code_copy(now, lin, ONE, 0) == ONE) {
+            /* Which are other than they were, run by run. The store itself is
+               taken for a dword: only its first four count for a habit. */
+            uint32_t any = 0;
+            for (uint32_t i = 0, e; i < ONE; i = e + 1u) {
+                for (e = i; e < ONE && now[e] != d[k].was[e]; e++)
+                    ;
+                if (e != i && changed(lin + i, e - i) && i < 4u)
+                    any = 1;
+            }
+            if (any)
+                hit(lin, 4);
+            continue;
+        }
         for (uint32_t i = 0; (i = block_at(i, lin, n)) < nblk; i++) {
             uint32_t all = 1;
             const uint32_t s = block_sum(EIP_OF(&blk[i]), LEN_OF(&blk[i]), 0, &all);
-            if (!all || s != blk[i].sum) {
+            if (!all || (s ^ blk[i].sum) >> 5)
                 drop(&blk[i]);
-                any |= all;
-            }
         }
-        if (any && n == 16u)                    /* one store of the interpreter's */
-            hit(lin, 4);
         dyn_refresh(lin, n);
     }
 }
@@ -2427,6 +2489,9 @@ static void emit_stubs(void)
     }
 }
 
+/* The block is one jump, the one the interpreter is at: what comes after it is
+   a block of its own, and would be in the cache twice. */
+static uint32_t lone;
 uint32_t x86_jit_translate(uint32_t eip)
 {
     uint32_t n = 0, cur = eip, njcc = 0, why, live, len, page = ~0u;
@@ -2473,7 +2538,7 @@ uint32_t x86_jit_translate(uint32_t eip)
             why = 3;
             break;
         }
-        if (j->op == J_LOOP || (j->op == J_JCC && (j->t <= j->eip || ++njcc == 4u))) {
+        if (lone || j->op == J_LOOP || (j->op == J_JCC && (j->t <= j->eip || ++njcc == 4u))) {
             why = 1;
             break;
         }
@@ -2589,7 +2654,7 @@ uint32_t x86_jit_translate(uint32_t eip)
     }
     b->eip_len = eip | len << 24;
     b->code = (uint16_t)(cur_entry - code_base);
-    b->sum = block_sum(eip, len, 1, &why);
+    b->sum = (block_sum(eip, len, 1, &why) & ~31u) | live;
     b->next = head[HASH(eip)];
     head[HASH(eip)] = (uint16_t)nblk++;
     watch(eip, len);
@@ -2621,8 +2686,11 @@ void x86_jit_tick(uint32_t insns)
 uint32_t x86_jit_wanted(uint32_t eip)
 {
     uint32_t h = 0;
-    if (flat())
+    if (flat()) {
+        lone = 1;
         h = x86_jit_translate(eip);
+        lone = 0;
+    }
     if (h)
         jt_put(eip, h);
     else
@@ -2697,7 +2765,7 @@ static uint32_t mem_rd(uint32_t lin, uint32_t n, uint32_t *bad)
         if (X86_FOLD_IS_VGA(p)) {
             p = X86_FOLD_VGA_HOST(p);
             CPU->vga_latch = p;
-        } else if (x86_jit_watched(lin >> 12) && (f = x86_pager_frame(lin >> 12)) != 0)
+        } else if (x86_jit_watched(lin >> 12) && (f = frame_in(lin >> 12)) != 0)
             p = (uint32_t)(uintptr_t)f + (lin & 0xFFFu);
         else if (p < 0x90000000u) {
             if (n == 1u)
@@ -2726,7 +2794,7 @@ static void mem_wr(uint32_t lin, uint32_t v, uint32_t n, uint32_t *bad)
         uint8_t *f;
         if (X86_FOLD_IS_VGA(p))
             p = X86_FOLD_VGA_HOST(p);
-        else if ((w = (uint32_t)x86_jit_watched(lin >> 12)) != 0 && (f = x86_pager_frame(lin >> 12)) != 0)
+        else if ((w = (uint32_t)x86_jit_watched(lin >> 12)) != 0 && (f = frame_in(lin >> 12)) != 0)
             p = (uint32_t)(uintptr_t)f + (lin & 0xFFFu);
         else {
             x86_nor_slow_w(p);
@@ -2927,15 +2995,77 @@ static uint16_t *far_thunk(uint32_t size, uint32_t rm)
     x86_jit_bytes = (uint32_t)((uint8_t *)cp - (uint8_t *)code_base);
     return at;
 }
+/* Data in a page that has code too (Dark Forces: one access in sixteen while it
+   loads): wpg[] has the frame. Not a store to a granule with code, and nothing
+   unaligned. NZCV survives: it serves V_MEMF sites as well. */
+static uint16_t *watch_thunk(uint32_t size, uint32_t rm, uint32_t load, uint32_t f)
+{
+    const uint32_t key = size | 0x10u | (load ? 0x80u : 0x40u) | (f ? 0x20u : 0u);
+    uint16_t *at, *j[2] = { 0, 0 }, *lit;
+    for (uint32_t i = 0; i < nthunk; i++)
+        if (thunk[i].size == key && thunk[i].rm == rm)
+            return code_base + thunk[i].at;
+    if (nthunk == NTHUNK || (uint8_t *)code_end - (uint8_t *)cp < 128)
+        return 0;
+    if ((uintptr_t)cp & 2u)
+        H(0xBF00);
+    at = cp;
+    fkeep = 1;
+    stc(0, O_T0);
+    stc(2, O_T0 + 4u);
+    ubfx(2, rm, 12, 7);
+    lit = cp;
+    W(0xF8DF1000u);                             /* LDR.W r1, =wpg */
+    op3r(A_ADD, 0, 1, 1, 2, LSL, 4);
+    H(0x680A);                                  /* LDR r2, [r1] */
+    dpr(A_EOR, 0, 2, 2, rm, LSR, 12);
+    if (size > 1u)
+        dpr(A_ORR, 0, 2, 2, rm, LSL, size == 4u ? 30 : 31);
+    j[0] = cp;
+    H(0);
+    if (!load) {
+        ubfx(2, rm, 11, 1);
+        op3r(A_ADD, 0, 2, 1, 2, LSL, 2);
+        H(0x6892);                              /* LDR r2, [r2, #8] */
+        ubfx(0, rm, 6, 5);
+        W(0xFA22F200u);                         /* LSR.W r2, r2, r0 */
+        dpi(A_AND, 0, 2, 2, 1);
+        j[1] = cp;
+        H(0);
+    }
+    H(0x6849);                                  /* LDR r1, [r1, #4] */
+    ldc(0, O_T0);
+    ldc(2, O_T0 + 4u);
+    H(0x4770);                                  /* BX lr */
+    for (uint32_t i = 0; i < 2u; i++)
+        if (j[i])
+            *j[i] = (uint16_t)(0xB902u | ((uint32_t)(cp - j[i]) - 2u) << 3);        /* CBNZ r2 */
+    ldc(0, O_T0);
+    ldc(2, O_T0 + 4u);
+    W(enc_b(cp, far(f ? V_MEMF : V_MEM), B_W));
+    if ((uintptr_t)cp & 2u)
+        H(0xBF00);
+    lit[1] = (uint16_t)(lit[1] | ((uint32_t)(uintptr_t)cp - (((uint32_t)(uintptr_t)lit + 4u) & ~3u)));
+    put_word((uint32_t)(uintptr_t)wpg);
+    fkeep = 0;
+    sync_code(at, (uint32_t)((uint8_t *)cp - (uint8_t *)at));
+    thunk[nthunk].size = (uint8_t)key;
+    thunk[nthunk].rt = 0;
+    thunk[nthunk].rm = (uint8_t)rm;
+    thunk[nthunk++].at = (uint16_t)(at - code_base);
+    x86_jit_bytes = (uint32_t)((uint8_t *)cp - (uint8_t *)code_base);
+    return at;
+}
 /* The access at ip has just gone through C and need not next time. */
-enum { T_NEAR, T_VGA, T_FAR };
+enum { T_NEAR, T_VGA, T_WATCH, T_FAR, T_WATCHF };               /* V_MEM's, V_MEMF's */
 static void site_patch(uint16_t *ip, uint32_t size, uint32_t rt, uint32_t rm, uint32_t kind, uint32_t load)
 {
     uint16_t *site = ip - 2, *t;
-    if (((uint32_t)site[0] << 16 | site[1]) != enc_b(site, far(kind == T_FAR ? V_MEMF : V_MEM), B_L))
+    if (((uint32_t)site[0] << 16 | site[1]) != enc_b(site, far(kind >= T_FAR ? V_MEMF : V_MEM), B_L))
         return;
     if ((t = kind == T_VGA ? vga_thunk(size, rt, rm) : kind == T_FAR ? far_thunk(size, rm)
-           : near_thunk(size, rm, load)) == 0)
+           : kind == T_NEAR ? near_thunk(size, rm, load)
+           : watch_thunk(size, rm, load, kind == T_WATCHF)) == 0)
         return;
     patch32(site, enc_b(site, (uint32_t)(uintptr_t)t, B_L));
     sync_code(site, 4);
@@ -2974,7 +3104,10 @@ uint32_t x86_jit_mem_c(uint16_t *ip, uint32_t patch)
     x86_jit_slow_k[(lin & 0xFFFu) + sz[o] > 0x1000u || !(p >> 31) ? 7u
                    : X86_FOLD_IS_VGA(p) ? (o < LDR_SB) : x86_jit_watched(lin >> 12) ? 2u + (o < LDR_SB)
                    : p >= 0x90000000u ? 4u + (o < LDR_SB) : 6u]++;
-    if (patch) {
+    if (p >> 31 && !X86_FOLD_IS_VGA(p) && x86_jit_watched(lin >> 12)) {
+        if (!(lin & (sz[o] - 1u)) && (o >= LDR_SB || !mask_hit(lin, sz[o])))
+            site_patch(ip, sz[o], rt, rm, patch ? T_WATCH : T_WATCHF, o >= LDR_SB);
+    } else if (patch) {
         const uint32_t off = X86_FOLD_VGA_HOST(p) - CPU->vga_base;
         if ((lin & 0xFFFu) + sz[o] <= 0x1000u
             && (!(p >> 31) || (o >= LDR_SB && p - 0x90000000u < 0x10000000u)))

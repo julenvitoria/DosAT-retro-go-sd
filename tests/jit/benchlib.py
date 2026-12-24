@@ -118,7 +118,7 @@ class Bh(C.Structure):
         ("arm_insns", C.c_uint64 * 4)] + [(n, C.c_uint32) for n in
         "cache_lo cache_hi arm_blocks_limit slack_addr slack_pc strict_n strict_kind strict_addr strict_pc stop_code_writes track_reads vfast_on".split()] + [
         ("vfast", C.c_uint32 * 5), ("v", Vga), ("latch", C.c_uint32), ("arm_count", C.c_uint32), ("a_flushes", C.c_uint32),
-        ("a_slow_lin", C.c_uint32), ("a_slow_k", C.c_uint32), ("a_blk", C.c_uint32), ("a_nblk", C.c_uint32), ("a_code", C.c_uint32),
+        ("o_pit", C.c_uint32), ("o_fs", C.c_uint32), ("o_eflags", C.c_uint32), ("a_flush", C.c_uint32), ("a_thunk", C.c_uint32), ("a_nthunk", C.c_uint32), ("a_slow_lin", C.c_uint32), ("a_slow_k", C.c_uint32), ("a_blk", C.c_uint32), ("a_nblk", C.c_uint32), ("a_code", C.c_uint32),
         ("far_ret", C.c_uint32), ("far_end", C.c_uint32)]
 
 

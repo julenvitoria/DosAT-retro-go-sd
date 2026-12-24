@@ -429,6 +429,10 @@ static void fold_install(uint32_t page, uint8_t *host)
 
 static void fold_clear(uint32_t page)
 {
+#if X86_JIT
+    if (x86_jit_watched(page))
+        x86_jit_gone(page);
+#endif
     if (!fold_is_wrapped(page))
         guest_page_table_ptr[page] = FOLD_INVALID; x86_code_invalidate();
     if (page < X86_HMA_PAGES && !x86_io.a20_open) {

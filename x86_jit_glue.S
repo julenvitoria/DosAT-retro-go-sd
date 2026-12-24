@@ -82,8 +82,8 @@ FN x86_jit_wrap
        find() of x86_jit.c; R12 = where the table wants it. */
     MOV   R12, R4
     LDR   R5, =jit_find
-    EOR.W R1, R3, R3, LSR #8
-    UXTB  R1, R1
+    EOR.W R1, R3, R3, LSR #10
+    UBFX  R1, R1, #0, #10
     LDRH.W R1, [R5, R1, LSL #1]     @ head[]: a block's number
     ADD.W R5, R5, #(2 * X86_JIT_NHEAD)
 6:  MOVW  R4, #0xFFFF

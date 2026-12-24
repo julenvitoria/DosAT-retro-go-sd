@@ -28,12 +28,12 @@ EXPORT uint8_t  bh_kind[AHIST_N];               /* 0 the translator's, 1 the moc
 EXPORT uint64_t bh_ahist[AHIST_N][2];           /* the same, by the basic block's start: instructions, times */
 EXPORT uint64_t bh_xhist[AHIST_N][2];           /* ... of the work behind x86_jit_translate's door only */
 EXPORT uint64_t bh_chist[AHIST_N][2];           /* by half-word of the code cache, since the last flush */
-EXPORT uint32_t bh_slow[AHIST_N];               /* slow accesses by the site's half-word in the code cache, the same */
 /* The accesses served in C, by block and place in it: the guest's registers and
    the address of the last one are enough to tell which instruction it is. */
 typedef struct { uint32_t eip_len, off, kind, lo, hi, lin, regs[8]; uint64_t n; } slow_t;
 #define SLOW_N 4096u
 EXPORT slow_t bh_slows[SLOW_N];
+EXPORT uint32_t bh_most_blocks;                 /* in the table at a time */
 static struct { uint32_t on, eip_len, off, regs[8], k[8]; } s_now;
 #define IC_SETS 256u                            /* 16 KB, 2 ways, 32-byte lines, LRU */
 typedef struct { uint32_t tag[IC_SETS][2]; uint64_t miss, lines; } icache_t;
@@ -55,15 +55,34 @@ static void ic_drop(uint32_t line)              /* 0: everything */
         else for (int w = 0; w < 2; w++) if (bh_ic[i].tag[line & (IC_SETS - 1u)][w] == line) bh_ic[i].tag[line & (IC_SETS - 1u)][w] = 0;
 }
 #define AX32(a) (*(uint32_t *)(axi + ((a) - AXI_BASE)))
+static uint32_t block_of(uint32_t at, uint32_t *code)           /* which block has this half-word of the cache */
+{
+    const uint32_t n = AX32(bh.a_nblk); uint32_t best = NONE; *code = 0;
+    for (uint32_t i = 0; i < n; i++) {                          /* {eip | len << 24, u16 code, u16 next, sum} */
+        const uint32_t c = AX32(bh.a_blk + 12u * i + 4u) & 0xFFFFu;
+        if (c <= at && (best == NONE || c > *code)) { best = i; *code = c; }
+    }
+    return best;
+}
+/* Who asks for flags to be made, by block and place in it. */
+typedef struct { uint32_t eip_len, off; uint64_t n; } matat_t;
+EXPORT matat_t bh_mats[SLOW_N];
+static void mat_from(uint32_t site)
+{
+    if (!bh.a_code || !bh.a_blk) return;
+    uint32_t code, at = site - ((AX32(bh.a_code) - bh.cache_lo) >> 1), i = block_of(at, &code); if (i == NONE) return;
+    const uint32_t e = AX32(bh.a_blk + 12u * i); at -= code;
+    for (uint32_t k = 0, h = (e * 0x9E3779B1u ^ at * 0x85EBCA6Bu) >> 20; k < SLOW_N; k++, h = (h + 1u) & (SLOW_N - 1u)) {
+        matat_t *m = &bh_mats[h];
+        if (!m->n) { m->eip_len = e; m->off = at; }
+        if (m->eip_len == e && m->off == at) { m->n++; return; }
+    }
+}
 static void slow_begins(uc_engine *uc, uint32_t site)           /* site: half-words from cache_lo */
 {
     static int id[] = { UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_R12 };
     if (!bh.a_slow_k || !bh.a_blk) return;
-    const uint32_t at = site - ((AX32(bh.a_code) - bh.cache_lo) >> 1), n = AX32(bh.a_nblk); uint32_t best = NONE, code = 0;
-    for (uint32_t i = 0; i < n; i++) {                          /* {eip | len << 24, u16 code, u16 next, sum} */
-        const uint32_t c = AX32(bh.a_blk + 12u * i + 4u) & 0xFFFFu;
-        if (c <= at && (best == NONE || c > code)) { best = i; code = c; }
-    }
+    uint32_t code; const uint32_t at = site - ((AX32(bh.a_code) - bh.cache_lo) >> 1), best = block_of(at, &code);
     if (best == NONE) return;
     s_now.on = 1; s_now.eip_len = AX32(bh.a_blk + 12u * best); s_now.off = at - code;
     for (int i = 0; i < 8; i++) uc_reg_read(uc, id[i], &s_now.regs[i]);
@@ -82,6 +101,73 @@ static void slow_ends(void)
         memcpy(s->regs, s_now.regs, 32); return;
     }
 }
+/* What each block and each thunk has cost, whatever was flushed meanwhile: the
+   histogram of the cache is added up by its tables in front of a flush. */
+typedef struct { uint32_t thunk, id, len, bytes; uint64_t insns, times; } cost_t;       /* id: guest address, or size | rt << 8 | rm << 16 */
+#define COST_N 8192u
+EXPORT cost_t bh_costs[COST_N];
+/* What the ARM instructions of the blocks are for, by their encodings as
+   x86_jit.c makes them. */
+enum { M_WORK, M_BUDGET, M_INDEX, M_TABLE, M_TEST, M_FLAGS, M_CONST, M_PART, M_EA, M_JUMP, M_CPU, M_N };
+EXPORT uint64_t bh_mix[M_N];
+static void mix(const uint16_t *h, uint32_t k, uint64_t times)
+{
+    uint32_t was = M_WORK, it = NONE;                            /* the class of the last one; the condition of an IT before this one */
+    for (; k--; ) {
+        const uint32_t a = h[0], w = (a & 0xE000u) == 0xE000u && (a & 0x1800u), b = w ? h[1] : 0u, cond = it; uint32_t c = M_WORK;
+        it = NONE;
+        if (w && (a & 0xFFEFu) == 0xF8C8u) c = (b & 0xFFFu) == bh.o_pit ? M_BUDGET : (b & 0xFFFu) == bh.o_fs || (b & 0xFFFu) == bh.o_eflags ? M_FLAGS : M_CPU;
+        else if ((a & 0xFF00u) == 0x3800u && was == M_BUDGET) c = M_BUDGET;                       /* SUBS r0, #n */
+        else if ((a & 0xFF0Fu) == 0xBF08u) { it = a >> 4 & 15u; c = it == 9u ? M_BUDGET : it == 4u ? M_TEST : M_JUMP; }
+        else if (w && (a & 0xF800u) == 0xF000u && (b & 0xD000u) == 0xD000u) c = cond == 9u ? M_BUDGET : cond == 4u ? M_TEST : was == M_FLAGS ? M_FLAGS : M_JUMP;
+        else if (w && (a & 0xFFF0u) == 0xF3A0u && (b & 0x0F00u) == 0x0100u) c = M_INDEX;          /* USAT r1, #12, rm, ASR #12 */
+        else if (w && a == 0xF859u && (b & 0xF000u) == 0x1000u) c = M_TABLE;
+        else if (w && a == 0xF8D9u && (b & 0xF000u) == 0x1000u) c = M_TABLE;
+        else if (a == 0x2900u && was == M_TABLE) c = M_TEST;
+        else if (w && (a & 0xFFF0u) == 0xEA50u && (b & 0x0F00u) == 0x0E00u) c = M_TEST;           /* ORRS lr, r1, rm, LSL #.. */
+        else if (w && (a & 0xFBC0u) == 0xF100u && (b & 0xD000u) == 0x8000u && was == M_TEST) c = M_TEST;       /* BMI.W */
+        else if (w && (a == 0xF3EFu || (a & 0xFFF0u) == 0xF380u)) c = M_FLAGS;                    /* MRS, MSR */
+        else if (was == M_FLAGS && w && ((a & 0xFBFFu) == 0xF040u || (a & 0xFBFFu) == 0xF010u)) c = M_FLAGS;  /* ORR r0, r0, #kind; TST r0, #flag */
+        else if (was == M_FLAGS && (a & 0xF500u) == 0xB100u) c = M_FLAGS;                         /* CBZ r0 */
+        else if (w && ((a & 0xFBF0u) == 0xF240u || (a & 0xFBF0u) == 0xF2C0u || a == 0xF8DFu)) c = M_CONST;     /* MOVW, MOVT, LDR literal */
+        else if (w && ((a & 0xFFF0u) == 0xF360u || (a & 0xFFF0u) == 0xF3C0u)) c = M_PART;         /* BFI, UBFX */
+        else if (w && ((a & 0xFFE0u) == 0xEB00u || (a & 0xFBE0u) == 0xF100u || (a & 0xFBF0u) == 0xF200u || (a & 0xFBF0u) == 0xF2A0u) && (b & 0x0F00u) == 0u) c = M_EA;     /* ADD, ADDW, SUBW to r0 */
+        else if ((a & 0xF000u) == 0xD000u || (a & 0xF800u) == 0xE000u || (a & 0xFF00u) == 0x4700u || (a & 0xF500u) == 0xB100u || (w && (a & 0xF800u) == 0xF000u && (b & 0x8000u))) c = M_JUMP;
+        bh_mix[c] += times; was = c; h += w ? 2 : 1;
+    }
+}
+typedef struct { uint32_t at, thunk, id, len; } item_t;
+static int item_cmp(const void *a, const void *b) { const uint32_t x = ((const item_t *)a)->at, y = ((const item_t *)b)->at; return x < y ? -1 : x > y; }
+EXPORT void bh_cost_fold(void)
+{
+    static item_t it[4096]; uint32_t n = 0;
+    if (!bh.a_code || !bh.a_blk) return;
+    const uint32_t base = (AX32(bh.a_code) - bh.cache_lo) >> 1, nb = AX32(bh.a_nblk), nt = bh.a_nthunk ? AX32(bh.a_nthunk) : 0u;
+    for (uint32_t i = 0; i < nb && n < 4000u; i++) {
+        const uint32_t e = AX32(bh.a_blk + 12u * i);
+        it[n++] = (item_t){ base + (AX32(bh.a_blk + 12u * i + 4u) & 0xFFFFu), 0, e & 0xFFFFFFu, e >> 24 };
+    }
+    for (uint32_t i = 0; i < nt && n < 4095u; i++) {             /* {u8 size, rt, rm; u16 at} */
+        const uint8_t *t = axi + (bh.a_thunk + 6u * i - AXI_BASE);
+        it[n++] = (item_t){ base + (t[4] | (uint32_t)t[5] << 8), 1, t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16, 0 };
+    }
+    qsort(it, n, sizeof it[0], item_cmp); it[n].at = AHIST_N;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t k = 0; uint32_t last = it[i].at;
+        for (uint32_t h = it[i].at; h < it[i + 1].at; h++) if (bh_chist[h][1]) {
+            k += bh_chist[h][0]; last = h;
+            if (!it[i].thunk) mix((const uint16_t *)(axi + (bh.cache_lo - AXI_BASE)) + h, (uint32_t)(bh_chist[h][0] / bh_chist[h][1]), bh_chist[h][1]);
+        }
+        if (!k) continue;
+        for (uint32_t q = 0, h = (it[i].id * 0x9E3779B1u ^ it[i].thunk) >> 19; q < COST_N; q++, h = (h + 1u) & (COST_N - 1u)) {
+            cost_t *c = &bh_costs[h];
+            if (c->insns && (c->thunk != it[i].thunk || c->id != it[i].id)) continue;
+            c->thunk = it[i].thunk; c->id = it[i].id; if (it[i].len > c->len) c->len = it[i].len;
+            c->bytes = 2u * ((i + 1u < n ? it[i + 1].at : last) - it[i].at); c->insns += k; c->times += bh_chist[it[i].at][1]; break;
+        }
+    }
+    memset(bh_chist, 0, sizeof bh_chist);
+}
 static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
 {
     if (pc < AXI_BASE || pc - AXI_BASE >= bh.axi_bytes || size > 4096u) return;
@@ -91,7 +177,7 @@ static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
     if (in) {
         if (s_now.on) slow_ends();
         const uint32_t i = (pc - bh.cache_lo) >> 1, gen = *(uint32_t *)(axi + (bh.a_flushes - AXI_BASE));
-        if (gen != w_gen) { w_gen = gen; memset(bh_chist, 0, sizeof bh_chist); memset(bh_slow, 0, sizeof bh_slow); }
+        if (gen != w_gen) { w_gen = gen; memset(bh_chist, 0, sizeof bh_chist); }
         const int far = pc < bh.far_end;
         if (!w_prev_in || far) w_thunk = 0;
         else {
@@ -105,13 +191,16 @@ static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
             line_seen[(n >> 6) & 63u] |= 1ull << (n & 63u); ic_touch(&bh_ic[0], l); ic_touch(&bh_ic[1], l);
         }
     } else {
+        if (pc == bh.a_flush) bh_cost_fold();
         const uint32_t i = (pc - AXI_BASE) >> 1, d = i < AHIST_N ? bh_door[i] : 0u, kind = i < AHIST_N ? bh_kind[i] : 2u;
         if (d && !(d == 1u + W_FLAGS && !w_prev_in)) {
             w_ctx = d - 1u; bh_where[w_ctx][2]++;
             if (w_ctx != W_FLAGS && w_ctx != W_WROTE) w_door = pc;      /* on the way out the flags are made last */
-            if (w_ctx == W_MEM && w_prev_in) {
+            if (w_ctx == W_XLATE && bh.a_nblk && AX32(bh.a_nblk) > bh_most_blocks) bh_most_blocks = AX32(bh.a_nblk);
+            if ((w_ctx == W_MEM || w_ctx == W_FLAGS) && w_prev_in) {
                 uint32_t lr; uc_reg_read(uc, UC_ARM_REG_LR, &lr); lr -= 5u + bh.cache_lo;
-                if (lr < 2u * AHIST_N) { bh_slow[lr >> 1]++; slow_begins(uc, lr >> 1); }
+                if (lr < 2u * AHIST_N && w_ctx == W_FLAGS) mat_from(lr >> 1);
+                else if (lr < 2u * AHIST_N) slow_begins(uc, lr >> 1);
             }
         }
         if (kind < 2u) {
@@ -124,21 +213,21 @@ static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
 }
 EXPORT void bh_count_reset(void)
 {
-    memset(bh_where, 0, sizeof bh_where); memset(bh_xhist, 0, sizeof bh_xhist); memset(bh_ahist, 0, sizeof bh_ahist); memset(bh_chist, 0, sizeof bh_chist); memset(bh_slow, 0, sizeof bh_slow);
-    memset(bh_slows, 0, sizeof bh_slows); memset(line_seen, 0, sizeof line_seen); bh_ic[0].miss = bh_ic[1].miss = bh_ic[0].lines = bh_ic[1].lines = 0;
+    memset(bh_where, 0, sizeof bh_where); memset(bh_xhist, 0, sizeof bh_xhist); memset(bh_ahist, 0, sizeof bh_ahist); memset(bh_chist, 0, sizeof bh_chist);
+    bh_most_blocks = 0; memset(bh_mix, 0, sizeof bh_mix); memset(bh_costs, 0, sizeof bh_costs); memset(bh_mats, 0, sizeof bh_mats); memset(bh_slows, 0, sizeof bh_slows); memset(line_seen, 0, sizeof line_seen); bh_ic[0].miss = bh_ic[1].miss = bh_ic[0].lines = bh_ic[1].lines = 0;
 }
 
 /* ---- playing ---------------------------------------------------------------- */
 enum { PLAY_DONE = 0, PLAY_DIFF, PLAY_FLAGS, PLAY_ARM, PLAY_REF, PLAY_INT, PLAY_WRAP };
 enum { D_EIP = 1, D_REGS = 2, D_FLAGS = 4, D_MEM = 8, D_CARD = 16, D_PORTS = 32, D_SLACK = 64, D_STRICT = 128, D_LATCH = 256 };
-enum { K_WRAP = 0, K_EXIT = 1, K_BUDGET = 2, K_STOP = 3, K_STATE = 4 };  /* why the interpreter is at work */
+enum { K_WRAP = 0, K_EXIT = 1, K_BUDGET = 2, K_STOP = 3, K_STATE = 4, K_PAGE = 5 };  /* why the interpreter is at work */
 typedef struct {
     uint32_t a_wrap, a_call, a_stop, f_wrote, wpage, ctl, ports, end, dtcm_end;     /* ARM addresses */
     uint32_t cpu, o_regs, o_eip, o_eflags, o_pf, o_pit, o_code_k, o_vfast, o_latch, o_spwrap, o_base[4]; /* ES CS SS DS */
     uint32_t gdt, slice, look, rec2;                            /* rec2: R2 at the wrap */
     uint32_t off;                                               /* 1: the reference alone */
     uint32_t f_tick;                                            /* x86_jit_tick(), once a slice; 0 = there is none */
-    uint32_t a_stopped, a_xlate;                                /* x86_jit_stop: the way out in front of an instruction not taken;
+    uint32_t wpages, a_stopped, a_xlate;                                /* x86_jit_stop: the way out in front of an instruction not taken;
                                                                    x86_jit_translate: nothing came of it, that is the first one */
     uint32_t pit;                                               /* what is left of the slice */
     run_t    at, want, got; uint32_t n, diff, why;              /* `at`: before the run that failed */
@@ -148,7 +237,7 @@ typedef struct {
     uint64_t win, jit, interp, runs, refused, looks, undecided, changed, wrote;
 } play_t;
 typedef struct { uint32_t eip, kind; uint64_t n, insns; } stopat_t;
-EXPORT const uint32_t bh_play_sizes[4] = { sizeof(ctl_t), sizeof(play_t), sizeof(slow_t), sizeof(stopat_t) };   /* as frame.py has them? */
+EXPORT const uint32_t bh_play_sizes[6] = { sizeof(ctl_t), sizeof(play_t), sizeof(slow_t), sizeof(stopat_t), sizeof(matat_t), sizeof(cost_t) };   /* as frame.py has them? */
 #define STOPS_N 32768u
 EXPORT stopat_t bh_stops[STOPS_N];
 EXPORT uint32_t bh_lines[4096], bh_lines_n;     /* lines of the code cache touched in each window */
@@ -271,9 +360,9 @@ static int play_judge(play_t *p, int k, uint32_t m, uint32_t pit, int look)
 static int watched(play_t *p, uint32_t lin, uint32_t n)
 {
     const uint32_t t = *(uint32_t *)(axi + (p->wpage - AXI_BASE));
-    if (t < AXI_BASE || t - AXI_BASE >= bh.axi_bytes) return 0;
+    if (t < AXI_BASE || t - AXI_BASE >= bh.axi_bytes || !p->wpages) return 0;
     const uint16_t *w = (const uint16_t *)(axi + (t - AXI_BASE));
-    for (uint32_t q = lin >> 12; q <= (lin + n - 1u) >> 12; q++) if (w[q & 127u] == q) return 1;
+    for (uint32_t q = lin >> 12; q <= (lin + n - 1u) >> 12; q++) if (w[q & (p->wpages - 1u)] == q) return 1;
     return 0;
 }
 /* Somebody but translated code is about to write [lin, lin+n). */
@@ -333,10 +422,30 @@ EXPORT int bh_play_poke(play_t *p, uint32_t lin, const uint8_t *d, uint32_t n)
     bh_copy_across(lin, n);
     return e;
 }
+/* Is it that the translator cannot take what is at eip? It said so now, or (seen:
+   a counter at 255 and code never asked again are not told apart) before. */
+static int play_untaken(const play_t *p, uint32_t eip, int seen)
+{
+    if (!bh.arm_count) return 0;
+    if (w_door == p->a_stopped || w_door == p->a_xlate) return 1;
+    for (uint32_t k = K_STOP; seen && k <= K_PAGE; k += K_PAGE - K_STOP)
+        for (uint32_t i = 0, h = (eip * 0x9E3779B1u ^ k * 0x85EBCA6Bu) >> 17; i < STOPS_N && bh_stops[h].n; i++, h = (h + 1) & (STOPS_N - 1))
+            if (bh_stops[h].eip == eip && bh_stops[h].kind == k) return 1;
+    return 0;
+}
+/* ... because another page of code has the place of its page among the watched? */
+static int play_page_taken(const play_t *p, uint32_t eip)
+{
+    const uint32_t t = *(uint32_t *)(axi + (p->wpage - AXI_BASE)), g = eip >> 12;
+    if (!t || !p->wpages) return 0;
+    const uint32_t w = *(uint16_t *)(axi + (t + 2u * (g & (p->wpages - 1u)) - AXI_BASE));
+    return w != 0xFFFFu && w != g;
+}
 /* n guest instructions more. PLAY_DONE, or why it stopped: PLAY_INT in front of
    an interrupt or a far transfer (p->at), else p->at .. p->n and p->want/got. */
 EXPORT int bh_play(play_t *p, uint64_t n)
 {
+#define CAUSE(eip, seen, other) (play_untaken(p, eip, seen) ? play_page_taken(p, eip) ? K_PAGE : K_STOP : (other))
     const uint64_t end = p->jit + p->interp + n; uint32_t skip = 0;
     if (!sv.elf) { sv.elf = big(1u << 20); sv.cache = big(1u << 20); sv.dtcm = big(DTCM_BYTES); if (!sv.elf || !sv.cache || !sv.dtcm) return -1; }
     x_noseg = 2;
@@ -352,7 +461,7 @@ EXPORT int bh_play(play_t *p, uint64_t n)
             if (k == 3) {
                 skip = 1; p->refused++;
                 const uint32_t kind = p->pit < 40u ? K_BUDGET : r->regs[4] & 3u || DT32(p->cpu + p->o_base[0]) || DT32(p->cpu + p->o_base[1]) || DT32(p->cpu + p->o_base[2])
-                                    || DT32(p->cpu + p->o_base[3]) || DT32(p->cpu + p->o_spwrap) ? K_STATE : bh.arm_count && w_door == p->a_xlate ? K_STOP : K_WRAP;
+                                    || DT32(p->cpu + p->o_base[3]) || DT32(p->cpu + p->o_spwrap) ? K_STATE : CAUSE(r->eip, 1, K_WRAP);
                 if ((p->kind != K_EXIT && p->kind != K_STOP) || p->key != r->eip) { p->key = r->eip; p->kind = kind; stop_slot(p->key, kind)->n++; }
                 continue;
             }
@@ -360,7 +469,7 @@ EXPORT int bh_play(play_t *p, uint64_t n)
             if (play_judge(p, k, m, p->pit, 0)) return p->why;
             p->jit += m; p->pit -= m; *r = p->want;
             play_advance(p);
-            p->key = r->eip; p->kind = bh.arm_count && (w_door == p->a_stopped || w_door == p->a_xlate) ? K_STOP : p->pit < 40u ? K_BUDGET : K_EXIT; stop_slot(p->key, p->kind)->n++;
+            p->key = r->eip; p->kind = CAUSE(r->eip, 0, p->pit < 40u ? K_BUDGET : CAUSE(r->eip, 1, K_EXIT)); stop_slot(p->key, p->kind)->n++;
             p->zero = m ? 0 : p->zero + 1; skip = p->zero > 2;  /* it would hand the same jump back for ever */
             continue;
         }

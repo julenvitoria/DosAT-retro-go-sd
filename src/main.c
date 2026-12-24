@@ -6457,9 +6457,15 @@ X86_UC_TEXT(ss_regions) static void ss_regions(ss_region_t *r)
 }
 
 /* Position the live pagefile handle (opening it if the pager has not yet). */
+#ifdef X86_GW_STORE
+static uint32_t gw_at;                  /* a state's copies of the two files: from there too */
+#endif
 X86_UC_TEXT(ss_pgf_seek) static int ss_pgf_seek(uint32_t off)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
+#ifdef X86_GW_STORE
+    gw_at = GW_PGF_BASE + off;
+#endif
     FILE *f = pgf_file();
     abi->wdog_refresh();
     return (f && abi->fseek(f, (long)off, SEEK_SET) == 0) ? 0 : -1;
@@ -6468,6 +6474,9 @@ X86_UC_TEXT(ss_pgf_seek) static int ss_pgf_seek(uint32_t off)
 X86_UC_TEXT(ss_xms_seek0) static int ss_xms_seek0(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
+#ifdef X86_GW_STORE
+    gw_at = 0;
+#endif
     FILE *f = xms_file();
     abi->wdog_refresh();
     return (f && abi->fseek(f, 0L, SEEK_SET) == 0) ? 0 : -1;
@@ -6549,6 +6558,26 @@ X86_UC_TEXT(ss_wr) static bool ss_wr(FILE *f, const void *p, uint32_t n)
     }
     return true;
 }
+#ifdef X86_GW_STORE
+static uint32_t gw_rd(void *d, uint32_t n, FILE *f)
+{
+    if (f != pgf_fp && f != xms_fp)
+        return (uint32_t)sd_fread(d, n, f);
+    memcpy(d, gw_store(gw_at), n);
+    gw_at += n;
+    return n;
+}
+static bool gw_wr(FILE *f, const void *p, uint32_t n)
+{
+    if (f != pgf_fp && f != xms_fp)
+        return ss_wr(f, p, n);
+    memcpy(gw_store(gw_at), p, n);
+    gw_at += n;
+    return true;
+}
+#define sd_fread(d, n, f) gw_rd(d, n, f)
+#define ss_wr(f, p, n)    gw_wr(f, p, n)
+#endif
 
 /* `big` (bsz bytes, from the heap) or NULL: then stdio, 8 KB at a time. */
 X86_UC_TEXT(ss_xfer) static bool ss_xfer(FILE *f, void *p, uint32_t n, int wr,

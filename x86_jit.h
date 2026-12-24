@@ -50,7 +50,7 @@
 #define X86_JIT_HOT_WRAP  16
 #endif
 #ifndef X86_JIT_HOT_LINK
-#define X86_JIT_HOT_LINK  16
+#define X86_JIT_HOT_LINK  8
 #endif
 /* ...within this many guest instructions: lukewarm code would get there in the
    end, and push the hot code out of the cache. */
@@ -63,7 +63,7 @@
 #define X86_JIT_HOT_BITS  11
 #define X86_JIT_NHOT      (1 << X86_JIT_HOT_BITS)
 /* Hash heads of the blocks, a power of two (HASH in x86_jit.c, x86_jit_wrap). */
-#define X86_JIT_NHEAD     256
+#define X86_JIT_NHEAD     1024
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
@@ -97,6 +97,8 @@ static inline int x86_jit_watched(uint32_t page)
 
 /* [lin, lin+n) is about to be written by anybody but a translated block. */
 void x86_jit_wrote(uint32_t lin, uint32_t n);
+/* The pager has taken the entry of `page`, a watched one, out of the table. */
+void x86_jit_gone(uint32_t page);
 
 /* --- counters, from the probe --- */
 extern volatile uint32_t x86_jit_on;            /* 1 = armed                 */
