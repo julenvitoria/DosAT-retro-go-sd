@@ -1238,6 +1238,23 @@ static void mods_claim(void);
 static void jit_claim(const gw_firmware_abi_t *abi);
 #endif
 
+/* Calibrate DWT cycles against the firmware's millisecond counter so the disk
+   timers report microseconds without anyone hardcoding a core clock: an
+   overclocked device changes that number, and so does `[cpu] overclock`, which
+   calls this again. Measured over a whole tick edge so the ms counter's own
+   granularity does not dominate. */
+X86_ONCE_TEXT static void dwt_calibrate(const gw_firmware_abi_t *abi)
+{
+    uint32_t t = abi->HAL_GetTick();
+    while (abi->HAL_GetTick() == t) { }        /* align to a tick edge */
+    uint32_t c0 = DWT_CYCCNT, m0 = abi->HAL_GetTick();
+    while ((uint32_t)(abi->HAL_GetTick() - m0) < 4u) { }
+    uint32_t per_us = (DWT_CYCCNT - c0) / (4u * 1000u);
+    /* A stopped DWT (or a host that does not model it) must not turn every
+       later division into a fault or a nonsense number. */
+    x86_disk_cycles_per_us = per_us ? per_us : 1u;
+}
+
 /*
  * EVERYTHING BEFORE THE POOL IS CLAIMED, in the ONCE section (x86_modules.h):
  * it runs once, returns, and mods_claim() -- its last call -- has already
@@ -1271,21 +1288,7 @@ X86_ONCE_TEXT static void app_init_once(uint8_t load_state, int8_t save_slot)
 
     const gw_firmware_abi_t *abi = gw_firmware_abi();
 
-    /* Calibrate DWT cycles against the firmware's millisecond counter so the
-       disk timers report microseconds without anyone hardcoding a core clock.
-       An overclocked device changes that number and nothing here should have
-       to be rebuilt for it. Measured over a whole tick edge so the ms counter's
-       own granularity does not dominate. */
-    {
-        uint32_t t = abi->HAL_GetTick();
-        while (abi->HAL_GetTick() == t) { }        /* align to a tick edge */
-        uint32_t c0 = DWT_CYCCNT, m0 = abi->HAL_GetTick();
-        while ((uint32_t)(abi->HAL_GetTick() - m0) < 4u) { }
-        uint32_t per_us = (DWT_CYCCNT - c0) / (4u * 1000u);
-        /* A stopped DWT (or a host that does not model it) must not turn every
-           later division into a fault or a nonsense number. */
-        x86_disk_cycles_per_us = per_us ? per_us : 1u;
-    }
+    dwt_calibrate(abi);
 
     /* Run the LCD in LUT8 so the upper half of the 300 KB framebuffer pool is
      * released as a bonus pool. This is where the AXI that docs/01 budgets as
@@ -4359,10 +4362,32 @@ X86_ONCE_TEXT static int cfg_read_once(void)
     return st == X86_CFG_OK;
 }
 
+/*
+ * `[cpu] overclock` (x86_settings.h). SystemClock_Config() writes all three PLLs,
+ * so the panel is back at 60 Hz and the sound's clock at its default: at start-up
+ * both are set later anyway (sound_cards_apply, odroid_audio_init), after a POWER
+ * sleep overclock_wake() sets them again, because the firmware wakes at its own
+ * menu's level. Leaving the title resets the console, and with it the clock.
+ */
+X86_UC_BSS(x86_overclock) uint8_t x86_overclock;    /* the level this title runs at; 0 = the menu's */
+X86_ONCE_TEXT static void overclock_start(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    const uint32_t want = (uint32_t)x86_settings_get(X86_SET_OVERCLOCK);
+
+    if (want <= abi->odroid_settings_cpu_oc_level_get())
+        return;
+    x86_overclock = (uint8_t)want;
+    abi->SystemClock_Config(x86_overclock);
+    dwt_calibrate(abi);
+}
+
 X86_ONCE_TEXT static void mods_claim(void)
 {
     uint32_t end = (uint32_t)__MOD_ONCE_START__;
     const int cfg_ok = cfg_read_once();
+
+    x86_overclock = 0;                  /* RAM_UC .bss is NOLOAD */
 
     if (ram_start != (uint32_t)&__CORE_BSS_END__)
         return;
@@ -4385,6 +4410,7 @@ X86_ONCE_TEXT static void mods_claim(void)
         int jit;
 
         x86_settings_reset();
+        overclock_start();
         jit = jit_said && x86_settings_get(X86_SET_JIT);
         /* Tail first: a module goes only when every one after it has gone.
            The translator is the tail, and off unless asked for; the CD is next.
@@ -5962,8 +5988,9 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
         fb_single_hold--;
         return;
     }
-    while (abi->lcd_is_swap_pending())
-        ;
+    /* The firmware's wait and not our own loop: it gives up after 100 ms, and a
+       clock change can leave the reload flag stuck (gw_lcd.c). */
+    abi->lcd_sleep_while_swap_pending();
     abi->lcd_setup_framebuffers(1 /* LCD_MODE_LUT8 */);
     /* mpu_fb1_only() is hard-wired to the LOW buffer, so that one must be the
        buffer we draw in and the panel shows. setup does NOT reset the
@@ -5975,8 +6002,7 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
         if ((uintptr_t)abi->lcd_get_inactive_buffer() != FB_LOW)
             return;                          /* not the layout we know: stay double */
         abi->lcd_swap();
-        while (abi->lcd_is_swap_pending())
-            ;
+        abi->lcd_sleep_while_swap_pending();
         if ((uintptr_t)abi->lcd_get_active_buffer() != FB_LOW)
             return;
     }
@@ -7130,6 +7156,20 @@ static void x86_sleep_flush(void)
     x86_sleep_flushes++;
 }
 
+/* The firmware wakes at its own menu's clock: put the title's back, and with it
+   what SystemClock_Config() undoes (overclock_start). */
+X86_UC_TEXT(overclock_wake) static void overclock_wake(const gw_firmware_abi_t *abi)
+{
+    if (!x86_overclock)
+        return;
+    abi->audio_stop_playing();          /* the firmware's own order around a sleep */
+    abi->SystemClock_Config(x86_overclock);
+    if (x86_vsync_lock)
+        abi->lcd_set_refresh_rate((uint32_t)x86_settings_get(X86_SET_VGA_HZ));
+    abi->odroid_audio_init(SAMPLE_RATE);
+    abi->audio_start_playing_full_length(abi->audio_get_buffer_full_length());
+}
+
 static void x86_sleep_wake(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
@@ -7144,6 +7184,7 @@ static void x86_sleep_wake(void)
     x86_hostfs_wake();
     if (had_cd && x86_mod_cd)
         cd_reopen();
+    overclock_wake(abi);
     x86_sleep_wakes++;
 }
 
@@ -7184,6 +7225,10 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
 #endif
         x86_ss_keep(&x86_cga_expand, sizeof x86_cga_expand);
         x86_ss_keep(&_impure_ptr, sizeof _impure_ptr);
+        /* The clock this session runs at: a slot saved at another would have
+           the pager hold the guest's time by the wrong microsecond. */
+        x86_ss_keep(&x86_overclock, sizeof x86_overclock);
+        x86_ss_keep((void *)&x86_disk_cycles_per_us, sizeof x86_disk_cycles_per_us);
     }
     if (load_state) {
         ss_boot_slot = save_slot;

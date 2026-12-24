@@ -38,8 +38,11 @@ back as soon as the state is saved, at a time no two runs share, and then
 holds the game in the pause overlay until a key other than POWER is pressed
 and released. So the test presses B from the moment the loop count (BP)
 freezes until it moves on, which it must do with no step failed;
-x86_sleep_flushes and x86_sleep_wakes must be 1. A real sleep is proven on
-the console only. The negative control that was run: the core of 3bd80d6 (no
+x86_sleep_flushes and x86_sleep_wakes must be 1. Its .dos asks for the
+console's faster clock too (`[cpu] overclock = 2`), which must be there before
+the sleep and after the wake, where the firmware leaves its own menu's
+(control: without overclock_wake() PLL1's N is 140 after it). A real sleep is
+proven on the console only. The negative control that was run: the core of 3bd80d6 (no
 callbacks) parks at BAD4 on the first loop after waking (2 runs of 2 with
 this method, 2026-12-23; BAD4 or BAD5 with the old fixed timeline).
 
@@ -186,7 +189,9 @@ def lay_sleep(content, tmp, mem=False):
         f.write(build_iso({"README.TXT": CD_TEXT}))
     launcher = os.path.join(tmp, "SLEEPT.dos")
     with open(launcher, "w") as f:
-        f.write("[autoexec]\nimgmount d C:\\CD\\SLEEPT.ISO -t iso\nSLEEPT.COM"
+        # The clock too: the firmware wakes at its own menu's (sleep_wait).
+        f.write(("" if mem else "[cpu]\noverclock = 2\n")
+                + "[autoexec]\nimgmount d C:\\CD\\SLEEPT.ISO -t iso\nSLEEPT.COM"
                 + (" M" if mem else "") + "\n")
     return launcher
 
@@ -632,6 +637,9 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     def bad(ax):
         return (ax & 0xFFF0) == 0xBAD0
 
+    def pll_n():                # RCC_PLL1DIVR: 140 is 280 MHz, 170 level 2, 340
+        return (b.read_uint32(0x58024430) & 0x1FF) + 1
+
     if getattr(runner, "qmp", None) is None:
         print("FAIL: the sleep scenario presses B over QMP, which a "
               "--stdio-gdb run does not have")
@@ -639,6 +647,7 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     at(18.0)                    # running, before POWER at 20 s
     ax0, n0 = regs()
     held = rd("ft_index")
+    clock = pll_n()
     # The loop count stops at POWER and moves again only once the console is
     # back AND the overlay closed. Asleep = no loop for 2 s after the press.
     at(21.0)
@@ -671,14 +680,20 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     wakes, flushes, dropped = (rd("x86_sleep_wakes"), rd("x86_sleep_flushes"),
                                rd("x86_sleep_dropped"))
     back = rd("ft_index")
+    clock = (clock, pll_n())
     print(f"loops: {n0} at 18 s (AX 0x{ax0:04x}), {n1} frozen at "
           f"{t_frozen:.1f} s, {n3} after {presses} B (AX 0x{ax3:04x}, "
           f"{time.time() - t0:.1f} s; wake seen at "
           f"{'%.1f s' % t_wake if t_wake is not None else 'none'}); "
           f"x86_sleep_flushes {flushes}, x86_sleep_wakes {wakes}, "
           f"x86_sleep_dropped {dropped}; the flash index's heap {held:#x} at 18 s, "
-          f"{lent:#x} asleep, {back:#x} after")
+          f"{lent:#x} asleep, {back:#x} after; PLL1 N {clock[0]} before the "
+          f"sleep, {clock[1]} after")
     ok = True
+    if "x86_overclock" in syms and clock != (170, 170):
+        print("FAIL: `[cpu] overclock = 2` is PLL1 N = 170, in play and after "
+              "the wake, where the firmware leaves its own menu's 140")
+        ok = False
     if "ft_index" in syms and (not held or lent or not back):
         print("FAIL: the flash index's heap is held in play and lent to the "
               "firmware while it saves the state")

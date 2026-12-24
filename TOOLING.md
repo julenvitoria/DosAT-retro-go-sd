@@ -3583,6 +3583,9 @@ launch: to compare start-ups, and one of each is not enough). It also prints the
 flash copy is ever made there, and its clock runs several times faster for each
 instruction, so whatever the pager does by the clock it does more often.
 
+Cycles per instruction are at the clock the core measured for itself, so an arm
+with `cpu.overclock=2` counts at 340 MHz and says so.
+
 The `sound` line counts the audio halves the DMA played twice in the stretch, and
 apart the long stops (20 halves or more between two looks: a capture to the flash).
 

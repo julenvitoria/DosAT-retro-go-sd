@@ -427,3 +427,39 @@ unexplained "2.1 M with cycles = 1600" of the morning, and it shipped in v0.0.9.
 The quiet run of sixteen (deferred-paint commit) made it visible to the owner.
 With `if (x86_vsync_lock) return 0;`: 70 fps, 1.58 M, 0 skips in 2,399 frames.
 **Any paint-saving scheme must name the lock states it applies to.**
+
+## 12. The console's own clock, by title: `[cpu] overclock` (2026-12-24)
+
+RETRO-GO runs the console at 280 MHz with the flash bus at 64, and its menu
+("CPU Overclock") offers 312/104 and 340/97. It also foresees a core that asks
+by itself (`porting/common.c`; Genesis and Neo Geo take level 2 unless the menu
+already has one), and leaving a core resets the console, so there is nothing to
+undo. `[cpu] overclock = 1` or `2` is that, for one title; the higher of the two
+levels wins, and 0, the default, is the menu's.
+
+`SystemClock_Config()` writes all three PLLs, so it undoes more than the clock:
+
+| undone | at start-up (`overclock_start`) | after a POWER sleep (`overclock_wake`) |
+|---|---|---|
+| the panel's rate, back at 60 Hz | `vsync_lock` sets it later | set again |
+| the sound's clock | `odroid_audio_init()` comes later | stop, init, start: the firmware's own order |
+| DWT cycles per microsecond | `dwt_calibrate()` again | the same clock as before |
+
+- The firmware wakes at ITS menu's level, which is why there is an `overclock_wake()`.
+- `x86_disk_cycles_per_us` and the level belong to the session and not to a slot
+  (`x86_ss_keep`). A slot saved at another clock made the pager hold the guest's
+  time by the wrong microsecond -- possible since that menu exists.
+- A clock change can leave the panel's reload flag stuck (`gw_lcd.c`), so
+  `single_enter()` takes the firmware's wait, which gives up after 100 ms, and no
+  longer a loop of its own that never would.
+- The window watchdog counts a bus clock too: at level 2 every stretch without
+  `wdog_refresh()` has 18% less room.
+
+**What it is worth is NOT measured with this core.** The nearest number is tier 3,
+Doom E1M1, 2026-12-10, no translator, the level set in the firmware's menu: 3.31 M
+insns/s and 8.5 frames/s at stock, 3.45 and 7.9 at level 1, 3.85 and 10.6 at
+level 2. With the translator more of the wall is the flash bus (21% `memcpy` of
+4 KB pages), which gains 1.5x where the processor gains 1.21x. The arms:
+
+    python3 scripts/demo_ab.py DOOM --arm "core=build/core cpu.jit=on cpu.jit_kb=96" \
+        --arm "cpu.jit=on cpu.jit_kb=96 cpu.overclock=2"

@@ -302,6 +302,17 @@ typedef enum {
     X86_SET_JIT = 18,
     X86_SET_JIT_KB = 19,
 
+    /*
+     * `[cpu] overclock`: the console's own clock while the title runs, by the
+     * levels of RETRO-GO's "CPU Overclock": 2 = 340 MHz with the flash at 97,
+     * 1 = 312 and 104; 0, the default, is what that menu says (280 and 64 when
+     * it says none). The higher of the two wins. The firmware foresees a core
+     * that asks (porting/common.c: MSX, PCE-CD, GBA do) and goes back to its
+     * menu's by itself when the title is left. Paid in battery and heat. Read
+     * before the panel and the sound are set up (mods_claim), so no menu row.
+     */
+    X86_SET_OVERCLOCK = 20,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 
@@ -365,8 +376,9 @@ typedef enum {
 /*
  * The largest number of id/value pairs a file may contain. Bounded so a reader
  * can stack-allocate the whole thing; a file claiming more is refused rather
- * than trusted. 16 is X86_SET_COUNT with room to grow plus room to carry pairs
- * from a newer firmware across a downgrade.
+ * than trusted. A save holds only what differs from the title's own file, and
+ * only the options menu's rows can: 16 is those, twice over, plus room to carry
+ * pairs from a newer firmware across a downgrade.
  */
 #define X86_SETTINGS_MAX_PAIRS 16
 

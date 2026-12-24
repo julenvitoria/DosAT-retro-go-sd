@@ -138,6 +138,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     /* X86_SET_JIT, X86_SET_JIT_KB: the translator (x86_jit.h) */
     { "jit",          0, 0, 1 },
     { "jit_kb",        0,  0, 128 },
+    /* X86_SET_OVERCLOCK: RETRO-GO's own level at least (overclock_start) */
+    { "overclock",    0, 0, 2 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

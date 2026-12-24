@@ -65,7 +65,7 @@ KEYS = 0x30001FF4                       # the firmware's remote input word
 OFF = "/data/off.sav"                   # with it there, a launch RESUMES it: out of the way for the runs
 BIT = dict(up=1, down=2, left=4, right=8, a=16, b=32, start=64, select=128,
            pause=256, game=512, time=1024)
-PCSR, MHZ = 0xE000101C, 280.0
+PCSR = 0xE000101C
 ZERO = ("core_ready", "x86_vga_modey_flips", "guest_insns_total", "guest_uptime_ms",
         "frames_rendered", "guest_halted")
 CNT = ZERO[1:] + (
@@ -216,6 +216,7 @@ def play(b, core, a, png, pokes=()):
     for pc, n in pcs.items():
         by[core.where(pc, code)] += n
     last["health"] = health(b, S)
+    last["mhz"] = b.read_uint32(S["x86_disk_cycles_per_us"])   # as the core measured it: `cpu.overclock` changes it
     last["jumps"] = jumps
     shot(b, S, png)
     return first, last, by
@@ -233,13 +234,13 @@ def shot(b, S, png):
 
 def report(label, first, last, by):
     well, jumps = last.pop("health"), last.pop("jumps")
-    d = {k: (last[k] - first[k]) & 0xFFFFFFFF for k in last}
+    d = {k: (last[k] - first[k]) & 0xFFFFFFFF for k in first}
     w = d["guest_uptime_ms"] / 1000 or 1
     card = sum(d.get(k, 0) for k in ("xms_us_read", "xms_us_write", "pgf_us_read", "pgf_us_write",
                                      "ft_us_read", "hostfs_us")) / 1e6
     f, n = d["x86_vga_modey_flips"] or 1, d["guest_insns_total"] or 1
     r = dict(arm=label, secs=round(w, 1), fps=round(f / w, 2), mips=round(n / w / 1e6, 3),
-             kinsn_frame=round(n / f / 1000, 1), cyc_insn=round((w - card) * MHZ * 1e6 / n, 1),
+             mhz=last["mhz"], kinsn_frame=round(n / f / 1000, 1), cyc_insn=round((w - card) * last["mhz"] * 1e6 / n, 1),
              card_pct=round(100 * card / w, 1), evictions_s=round(d.get("x86_pg_evictions", 0) / w),
              start_s=round(first["guest_uptime_ms"] / 1000, 1), start_pages=first.get("x86_pg_fill_file"),
              frames=last.get("x86_pg_frames_total"),
@@ -252,7 +253,7 @@ def report(label, first, last, by):
         written=round(d.get("x86_pg_wb_file", 0) * k, 4))
     say(f"  == {label}\n     the stretch began {r['start_s']} s after the title, {r['start_pages']} pages read by then"
         f"\n     {r['fps']} frames/s   {r['mips']} M insns/s   {r['kinsn_frame']} k insns/frame   "
-        f"{r['cyc_insn']} cycles/insn outside the card   card {r['card_pct']} %   evictions/s {r['evictions_s']}   "
+        f"{r['cyc_insn']} cycles/insn outside the card at {r['mhz']} MHz   card {r['card_pct']} %   evictions/s {r['evictions_s']}   "
         f"{r['frames']} guest pages   ({r['secs']} s)\n     translator {r['jit']}")
     say(f"  pages per 1,000 instructions: copied from the flash {pg['flash']}, read from the card {pg['card']}, "
         f"written to it {pg['written']}; read in place {pg['in_place']}; {d.get('x86_pg_looks', 0)} looks")

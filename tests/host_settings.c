@@ -461,6 +461,14 @@ static void test_cfg_text(void)
     ck_eq(x86_settings_default(X86_SET_CPU_PROFILE), 0, "and it kept its default");
     ck_eq(x86_settings_default(X86_SET_XMS_KB), 512, "the good key after them applied");
 
+    /* The console's clock goes by RETRO-GO's levels, and its menu has two: the
+       third is private to a core and unstable, so it is refused, not clamped. */
+    ck_eq((int)cfg("[cpu]\noverclock = 2\n", &r), X86_CFG_OK, "overclock parses");
+    ck_eq(x86_settings_default(X86_SET_OVERCLOCK), 2, "and is the level");
+    ck_eq((int)cfg("[cpu]\noverclock = 3\n", &r), X86_CFG_OK, "overclock = 3 is not fatal");
+    ck_eq((int)r.bad_value, 1, "but refused");
+    ck_eq(x86_settings_default(X86_SET_OVERCLOCK), 0, "and the clock stays the menu's");
+
     /* Malformed lines, including an unterminated section header. */
     ck_eq((int)cfg("this line has no separator\n= novalue\n[unclosed\n"
                    "cycles = 1000\n", &r), X86_CFG_OK, "malformed lines are not fatal");
