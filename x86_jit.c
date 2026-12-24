@@ -81,6 +81,11 @@ static uint32_t ndyn;
 #define NTHUNK 40u
 static struct { uint8_t size, rt, rm; uint16_t at; } thunk[NTHUNK];
 static uint32_t nthunk;
+/* Blocks cut out of straight code: a map of each stands behind its code, for ways
+   into the middle of it (way_in()). */
+#define NWAY 160u
+static struct { uint16_t own, map; } way[NWAY];
+static uint32_t nway;
 /* Writes seen by x86_jit_wrote() and not looked into yet. One store of the
    interpreter's says 16 bytes, the most it can be: `was` is what they held. */
 #define NDIRTY  8u
@@ -89,7 +94,7 @@ static struct { uint32_t lin, n; uint8_t was[ONE]; } dirty[NDIRTY];
 static uint32_t lasthit[8], nlasthit;
 
 volatile uint32_t x86_jit_on, x86_jit_blocks, x86_jit_bytes, x86_jit_total;
-volatile uint32_t x86_jit_flushes, x86_jit_drops, x86_jit_slow_n, x86_jit_slow_k[8], x86_jit_slow_lin;
+volatile uint32_t x86_jit_flushes, x86_jit_drops, x86_jit_ways, x86_jit_slow_n, x86_jit_slow_k[8], x86_jit_slow_lin;
 volatile uint32_t x86_jit_stops[8], x86_jit_stop_op;
 #ifdef X86_JIT_BENCH
 volatile uint32_t x86_jit_hold, x86_jit_allflags;
@@ -983,6 +988,9 @@ static Blk *find(uint32_t eip);
 /* The block being made, and how many of it are decoded. */
 static JI       ji[MAXI + 1u];
 static uint32_t nji;
+/* Of each: its length, 16 if no flag from before it is read from it on, and where
+   its code is, in halfwords from the block's entry, << 5. */
+static uint16_t ji_map[MAXI];
 
 /* The flags the code at `eip` can still read of what it is handed. */
 static uint32_t live_at(uint32_t eip, uint32_t depth)
@@ -1093,6 +1101,11 @@ static void drop(Blk *b)
             dyn[k] = dyn[--ndyn];
         else
             k++;
+    for (uint32_t k = 0; k < nway; k++)
+        if (way[k].own == i) {
+            way[k] = way[--nway];
+            break;
+        }
     x86_jit_drops++;
 }
 
@@ -1136,7 +1149,7 @@ void x86_jit_flush(void)
     memset(head, 0xFF, sizeof head);
     for (uint32_t i = 0; i < 128u; i++)
         JT[i * 2u] = ~0u;
-    nblk = ndyn = nlasthit = nthunk = 0;
+    nblk = ndyn = nlasthit = nthunk = nway = 0;
     CPU_DIRTY = 0;
     cp = code_base + 4u * V_N + RET_HW;
     x86_jit_blocks = x86_jit_bytes = 0;
@@ -2494,6 +2507,37 @@ static void emit_stubs(void)
     }
 }
 
+/* The start of a block at eip, or of a way into one, with n instructions to go. */
+static void prologue(uint32_t eip, uint32_t n)
+{
+    if ((uintptr_t)cp & 2u)
+        H(0xBF00);
+    put_word(eip);
+    cur_eip = eip;
+    cur_entry = cp;
+    ldc(0, O_PIT);
+    H(0x3800u | n);                             /* SUBS r0, #n */
+    it(LS);
+    bl(V_BUDGET);
+    stc(0, O_PIT);
+}
+/* Into the tables with it: [eip, eip + len), translated at cur_entry. */
+static uint32_t entered(uint32_t eip, uint32_t len, uint32_t live)
+{
+    uint32_t all;
+    Blk *b = &blk[nblk];
+    b->eip_len = eip | len << 24;
+    b->code = (uint16_t)(cur_entry - code_base);
+    b->sum = (block_sum(eip, len, 1, &all) & ~31u) | live;
+    b->next = head[HASH(eip)];
+    head[HASH(eip)] = (uint16_t)nblk++;
+    watch(eip, len);
+    sync_code(cur_entry - 2, (uint32_t)((uint8_t *)cp - (uint8_t *)cur_entry) + 4u);
+    x86_jit_blocks = nblk;
+    x86_jit_bytes = (uint32_t)((uint8_t *)cp - (uint8_t *)code_base);
+    return host_of(b);
+}
+
 /* The block is one jump, the one the interpreter is at: what comes after it is
    a block of its own, and would be in the cache twice. */
 static uint32_t lone;
@@ -2577,29 +2621,21 @@ uint32_t x86_jit_translate(uint32_t eip)
         live = (live & ~(uint32_t)j->fdef) | j->fuse;
     }
 
-    if (nblk == NBLK || (uint32_t)((uint8_t *)code_end - (uint8_t *)cp) < 256u + n * 128u) {
+    if (nblk == NBLK || (uint32_t)((uint8_t *)code_end - (uint8_t *)cp) < 256u + n * 130u) {
         x86_jit_flush();
         x86_jit_flushes++;
     }
 
     /* emit */
-    if ((uintptr_t)cp & 2u)
-        H(0xBF00);
-    put_word(eip);
-    cur_eip = eip;
-    cur_entry = cp;
+    prologue(eip, n);
     nst = nlit = 0;
     fkeep = 0;
     fs_loc = L_ENTRY;
     fs_kind = fs_set = fs_saved = 0;
-    ldc(0, O_PIT);
-    H(0x3800u | n);                             /* SUBS r0, #n */
-    it(LS);
-    bl(V_BUDGET);
-    stc(0, O_PIT);
     for (uint32_t i = 0, c; i < n; i++) {
         JI *j = &ji[i];
         const uint32_t in = (j->live & ~(uint32_t)j->fdef) | j->fuse;
+        ji_map[i] = (uint16_t)(j->len | (in ? 0u : 16u) | (uint32_t)(cp - cur_entry) << 5);
         fkeep = 0;
         if (fs_loc == L_APSR && (in & fs_set)) {
             if (!j->clob)
@@ -2612,7 +2648,10 @@ uint32_t x86_jit_translate(uint32_t eip)
         }
         if ((c = run_len(i, n)) != 0) {
             run(i, c);
-            i += c - 1u;
+            while (--c) {                       /* no way in to the rest of them */
+                i++;
+                ji_map[i] = ji[i].len;
+            }
             continue;
         }
         emit(j, i, n);
@@ -2633,9 +2672,14 @@ uint32_t x86_jit_translate(uint32_t eip)
                     st[k].gb = (uint8_t)(n - i);
     }
     if (why != 3u) {
-        if (why)
+        if (why) {
             exit_to(cur, ji[n - 1u].live);
-        else {
+            /* Cut in the middle of straight code, not at a jump: what follows is
+               as hot as this. One more pass and it is translated too. */
+            if (n == MAXI && ji[n - 1u].op != J_JCC && ji[n - 1u].op != J_LOOP
+                && x86_jit_hot[HOT(cur)] < X86_JIT_HOT_LINK - 1u)
+                x86_jit_hot[HOT(cur)] = X86_JIT_HOT_LINK - 1u;
+        } else {
             if (fs_loc == L_APSR && !fs_saved && (ji[n - 1u].live & fs_set))
                 flags_spill();
             bl(V_STOP);
@@ -2646,7 +2690,6 @@ uint32_t x86_jit_translate(uint32_t eip)
     if (nlit && (uintptr_t)cp & 2u)
         H(0xBF00);
 
-    b = &blk[nblk];
     for (uint32_t i = 0; i < nlit; i++) {
         uint8_t t[4];
         const uint32_t pc = ((uint32_t)(uintptr_t)lits[i].site + 4u) & ~3u;
@@ -2657,17 +2700,60 @@ uint32_t x86_jit_translate(uint32_t eip)
         dyn[ndyn++].own = nblk;
         put_word(rd32(t));
     }
-    b->eip_len = eip | len << 24;
-    b->code = (uint16_t)(cur_entry - code_base);
-    b->sum = (block_sum(eip, len, 1, &why) & ~31u) | live;
-    b->next = head[HASH(eip)];
-    head[HASH(eip)] = (uint16_t)nblk++;
-    watch(eip, len);
-    sync_code(cur_entry - 2, (uint32_t)((uint8_t *)cp - (uint8_t *)cur_entry) + 4u);
-    x86_jit_blocks = nblk;
-    x86_jit_bytes = (uint32_t)((uint8_t *)cp - (uint8_t *)code_base);
+    if (!nlit && nway < NWAY && n >= 8u && (n == MAXI || why == 2u)) {
+        way[nway].own = (uint16_t)nblk;
+        way[nway++].map = (uint16_t)(cp - code_base);
+        H(n);
+        for (uint32_t i = 0; i < n; i++)
+            H(ji_map[i]);
+    }
     x86_jit_total++;
-    return host_of(b);
+    return entered(eip, len, live);
+}
+
+/*
+ * A WAY INTO THE MIDDLE of a block. Dark Forces draws a wall column with 400
+ * instructions in a row, entered by a jump at a point for each height; a block for
+ * each would be the same code over and over. The guest's registers are in the same
+ * places at every instruction, so all a way in needs is its own budget -- and that no
+ * flag from before it is read after it: one that is may be in the host's NZCV.
+ */
+static uint32_t way_in(uint32_t eip)
+{
+    if (CPU_DIRTY)
+        x86_jit_settle();
+    if (!mask_hit(eip, 1))
+        return 0;
+    for (uint32_t k = 0; k < nway; k++) {
+        const Blk *b = &blk[way[k].own];
+        const uint32_t off = eip - EIP_OF(b), len = LEN_OF(b);
+        const uint16_t *m = code_base + way[k].map, *e = m + m[0];
+        uint32_t g = 0;
+        if (off >= len)
+            continue;
+        while (g < off)
+            g += *++m & 15u;
+        m++;
+        if (g != off || !(*m & 16u))
+            continue;
+        if (nblk == NBLK || (uint32_t)((uint8_t *)code_end - (uint8_t *)cp) < 64u)
+            return 0;
+        prologue(eip, (uint32_t)(e - m) + 1u);
+        W(enc_b(cp, (uint32_t)(uintptr_t)(code_base + b->code + (*m >> 5)), B_W));
+        x86_jit_ways++;
+        return entered(eip, len - off, 0);
+    }
+    return 0;
+}
+/* Is eip just before a block with a map, or in one? */
+static uint32_t near_way(uint32_t eip)
+{
+    for (uint32_t k = 0; k < nway; k++) {
+        const Blk *b = &blk[way[k].own];
+        if (EIP_OF(b) + LEN_OF(b) - eip <= LEN_OF(b) + X86_JIT_NEAR)
+            return 1;
+    }
+    return 0;
 }
 
 /* ---- called from the glue -------------------------------------------------- */
@@ -2713,10 +2799,13 @@ static uint32_t target(uint32_t eip, uint32_t *never)
         return 0;
     if ((b = find(eip)) != 0)
         return host_of(b);
+    uint32_t h = way_in(eip);
+    if (h)
+        return h;
     uint8_t *hot = &x86_jit_hot[HOT(eip)];
-    if (*hot == 255u || ++*hot < X86_JIT_HOT_LINK)
+    if (*hot == 255u || (++*hot < X86_JIT_HOT_LINK && !(*hot == 1u && near_way(eip))))
         return 0;
-    const uint32_t h = x86_jit_translate(eip);
+    h = x86_jit_translate(eip);
     if (!h) {
         *hot = 255;
         *never = 1;

@@ -58,6 +58,11 @@
 #define X86_JIT_FORGET    100000u
 #endif
 
+/* This many bytes before straight code that is translated: at the first touch. */
+#ifndef X86_JIT_NEAR
+#define X86_JIT_NEAR      256u
+#endif
+
 /* Counters, a power of two: addresses share them (HOT in x86_jit.c, HOTN in
    the glue). */
 #define X86_JIT_HOT_BITS  11
