@@ -163,6 +163,18 @@ static inline uint32_t seam_k(uint32_t page)
    can test it at the loop head with one DTCM load off R8 instead of
    materialising a literal address on every guest instruction. */
 
+/* Bring a page of the straddle in. "The pool is empty" is remembered, so as not to
+   ask at every access; a page that is NOBODY'S is another thing: SEAM_CHECK fires
+   for a dword that only touches the end of its page, so the last one of an XMS
+   block asks for what comes after it. Taken for an empty pool, that had every later
+   straddle refused for as long as no frame was free (tests/test_seam.py, case 14). */
+static uint32_t seam_fault(uint32_t lin)
+{
+    const uint32_t exhausted = x86_pg_exhausted, r = x86_pager_fault(lin, 1);
+    seam_pool_full = !r && x86_pg_exhausted != exhausted;
+    return r;
+}
+
 /* The vprof bracket is a WRAPPER, not an edit of the body, and it disappears
    completely when X86_VPROF is 0 -- x86_seam_sync then compiles to exactly the
    code it compiled to before this instrument existed. A split into a wrapper
@@ -249,12 +261,10 @@ void x86_seam_sync(uint32_t lin)
             SEAM_OVF(1);         /* already known empty: do not re-ask */
             return;
         }
-        if (!x86_pager_fault(lin, 1)) {
-            seam_pool_full = 1;
+        if (!seam_fault(lin)) {
             SEAM_OVF(2);
             return;
         }
-        seam_pool_full = 0;
     }
 
     uint8_t *slack = x86_pager_slack(page);
@@ -278,12 +288,10 @@ void x86_seam_sync(uint32_t lin)
             SEAM_OVF(4);
             return;
         }
-        if (!x86_pager_fault((page + 1u) << FOLD_SHIFT, 1)) {
-            seam_pool_full = 1;
+        if (!seam_fault((page + 1u) << FOLD_SHIFT)) {
             SEAM_OVF(5);
             return;
         }
-        seam_pool_full = 0;
         k1 = seam_k(page + 1u);
         if (k1 == FOLD_INVALID) {
             SEAM_OVF(6);

@@ -395,6 +395,10 @@ int x86_page_is_pinned(uint32_t page)
 
 void x86_livemap_note(uint32_t page)
 {
+    /* With A20 masked the 64 KB at 1 MB ARE the first 64 KB: the frame the pointer
+       goes into is the low page's, and that is the number the picker asks about. */
+    if (!x86_io.a20_open && page - X86_HMA_FIRST_PAGE < X86_HMA_PAGES)
+        page -= X86_HMA_FIRST_PAGE;
     livemap[livemap_next] = page;
     livemap_next = (livemap_next + 1u) % LIVEMAP_SLOTS;
     livemap_armed = 1;

@@ -46,6 +46,13 @@ compute 19 * 0A4h. Its negative control is -DX86_PG_CODE_VETO=0, the picker
 without the veto, which must compute 19 * 7D2400BFh -- the bytes at the
 immediate's offset in the operand's page.
 
+WHERE THE MEMORY ENDS is case 14, after it. A dword that ends with the last page of
+a region is no straddle, but the check fires and asks for a page that is nobody's.
+Until 2026-12-24 that refusal was taken for an empty pool, and every later straddle
+with a page out was refused: the read got the slack's old bytes and the write lost
+its second half. No title is known to do it; with the pool always full, one that did
+would never have recovered.
+
 Run:
     python3 tests/test_seam.py                # arms 1 and 2 + the code arm
     python3 tests/test_seam.py --negative     # arm 3, needs a -DX86_SEAM_FIX=0
@@ -218,6 +225,24 @@ def code_frame(b, syms, negative):
     return ok and good
 
 
+def region_end(b, syms):
+    """Case 14: a dword that ends where the memory does, then a straddle whose
+    second page is out, with the pool full."""
+    print("a dword at the end of a region, then a straddle with a full pool "
+          "(case 14):")
+    r = run_code_arm(b, syms, 14)
+    if r is None:
+        print("  FAIL: target never ran code case 14")
+        return False
+    ok = check(" the setup: pool full, the straddle's second page out", r[6], 0x1B)
+    ok &= check(" guest ran to HLT", r[0], HALT)
+    ok &= check(" mov eax,[the region's last dword]", r[1], 0x44332211)
+    ok &= check(" mov ebx,[across two pages]", r[2], 0x44332211)
+    ok &= check(" mov [across two pages],ecx: what the second got", r[3], 0xB6)
+    ok &= check(" no exhaustion, no failed I/O", r[5] + r[9], 0)
+    return ok
+
+
 def main(args):
     runner = build_and_create_runner(args)
     ok = True
@@ -234,6 +259,7 @@ def main(args):
 
         # ---- the code granule's frame (case 13) ------------------------
         ok &= code_frame(b, syms, args.frame_negative)
+        ok &= args.frame_negative or region_end(b, syms)
         if args.frame_negative:
             print("PASS" if ok else "FAIL")
             return ok

@@ -5491,6 +5491,18 @@ static void arena_test_run(void)
                    && !x86_livemap_holds(0x44));
     x86_livemap_clear();
     arena_r[30] = (x86_livemap_holds(0x42) == 0);
+    /* With A20 masked, page 105h IS page 5: that is the frame a pointer made
+       through the alias points into, and the one the picker asks about. */
+    const int gate = x86_io.a20_open;
+    x86_io.a20_open = 0;
+    x86_livemap_note(X86_HMA_FIRST_PAGE + 5u);
+    arena_r[30] &= x86_livemap_holds(5);
+    x86_livemap_clear();
+    x86_io.a20_open = 1;
+    x86_livemap_note(X86_HMA_FIRST_PAGE + 5u);
+    arena_r[30] &= x86_livemap_holds(X86_HMA_FIRST_PAGE + 5u) && !x86_livemap_holds(5);
+    x86_livemap_clear();
+    x86_io.a20_open = gate;
 
     /* Leave the arena empty so nothing downstream inherits a claim. */
     x86_arena_reset();
@@ -8268,27 +8280,70 @@ static void code_seam_poke_prog(void)
  * and D holds 0x7D2400BF at the immediate's own offset. Right: 19 * 0A4h.
  * The old picker: 19 * 7D2400BFh. -DX86_PG_CODE_VETO=0 is that picker
  * (tests/test_seam.py --frame-negative). */
+static uint32_t frames_ex0, frames_pf0;
+static void frames_setup(uint32_t pages, uint32_t frames)
+{
+    for (uint32_t i = 0; i < 16; i++)
+        code_seam_r[i] = 0;
+    frames_ex0 = x86_pg_exhausted;
+    frames_pf0 = pgf_fail;
+    x86_pager_reset();
+    x86_livemap_clear();
+    x86_pager_set_backing(pgf_read, pgf_write);
+    pgf_first_slot = SEAM_FIRST;
+    x86_pager_own(SEAM_FIRST, pages);
+    x86_pager_add_frames(test_ram + SEAM_LOW_OFF, X86_PG_POOL_BYTES(frames));
+    for (uint32_t i = 0; i < 5; i++)
+        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+}
+/* The pages that are in memory, by bit. */
+static uint32_t frames_in(void)
+{
+    uint32_t in = 0;
+    for (uint32_t i = 0; i < 5; i++)
+        in |= (uint32_t)(x86_pager_slack(SEAM_FIRST + i) != NULL) << i;
+    return in;
+}
+/* The guest, from eip in a 32-bit segment to its HLT; then no pager again. */
+static void frames_run(uint32_t eip, uint32_t eax, uint32_t ecx)
+{
+    memset(&cpu_state_dtcm, 0, sizeof(cpu_state_dtcm));
+    cpu_state_dtcm.sp_wrap = X86_SP_WRAP_16;
+    for (int i = 0; i < 6; i++)
+        cpu_state_dtcm.segs[i].limit = 0xFFFFFFFF;
+    cpu_state_dtcm.segs[X86_CPU_SEG_CS].flags |= 0x40;      /* D: 32-bit */
+    cpu_state_dtcm.regs[0] = eax;
+    cpu_state_dtcm.regs[1] = ecx;
+    cpu_state_dtcm.eip = eip;
+    cpu_state_dtcm.pit_reload  = 0xFFFFFFFF;
+    cpu_state_dtcm.pit_counter = 0xFFFFFFFF;
+    x86_livemap_clear();
+    x86_cpu_interp_asm();
+
+    code_seam_r[0] = cpu_state_dtcm.exit_reason;            /* 6 = HLT */
+    code_seam_r[1] = cpu_state_dtcm.regs[0];
+    code_seam_r[5] = x86_pg_exhausted - frames_ex0;
+    code_seam_r[8] = code_seam_case;
+    code_seam_r[9] = pgf_fail - frames_pf0;
+    code_seam_r[10] = cpu_state_dtcm.eip;
+}
+static void frames_done(void)
+{
+    x86_pager_set_backing(NULL, NULL);
+    x86_pager_reset();
+    for (uint32_t i = 0; i < 5; i++)
+        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+}
+
 static void code_frame_test_run(void)
 {
     const uint32_t c = SEAM_FIRST << 12, d = (SEAM_FIRST + 1u) << 12,
                    o = (SEAM_FIRST + 2u) << 12;
     static const uint8_t prog[8] = { 0x69, 0x40, 0x1C, 0xA4, 0, 0, 0, 0xF4 };
     static const uint8_t wrong[4] = { 0xBF, 0x00, 0x24, 0x7D };
+    const uint32_t ev0 = x86_pg_evictions, ve0 = x86_pg_code_veto;
 
-    for (uint32_t i = 0; i < 16; i++)
-        code_seam_r[i] = 0;
-    uint32_t ev0 = x86_pg_evictions, ex0 = x86_pg_exhausted, ve0 = x86_pg_code_veto;
-    uint32_t pf0 = pgf_fail;
-
-    x86_pager_reset();
-    x86_livemap_clear();
-    x86_pager_set_backing(pgf_read, pgf_write);
-    pgf_first_slot = SEAM_FIRST;
-    x86_pager_own(SEAM_FIRST, 3);
-    x86_pager_add_frames(test_ram + SEAM_LOW_OFF, X86_PG_POOL_BYTES(2));
-    for (uint32_t i = 0; i < 3; i++)
-        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
-
+    frames_setup(3, 2);
     /* D: the operand, and what a fetch off the wrong page returns. */
     seam_poke(d + 0x2C, 19);
     code_seam_emit(d + 0x103, wrong, 4);
@@ -8304,43 +8359,60 @@ static void code_frame_test_run(void)
     /* C colder than O: the picker's first choice is the code frame. */
     x86_pager_decay();
     x86_pager_note_eip(o);
-    code_seam_r[6] = x86_pager_slack(SEAM_FIRST) != NULL
-                     && x86_pager_slack(SEAM_FIRST + 2u) != NULL
-                     && x86_pager_slack(SEAM_FIRST + 1u) == NULL;
+    code_seam_r[6] = frames_in() == 5u;
 
-    memset(&cpu_state_dtcm, 0, sizeof(cpu_state_dtcm));
-    cpu_state_dtcm.sp_wrap = X86_SP_WRAP_16;
-    for (int i = 0; i < 6; i++)
-        cpu_state_dtcm.segs[i].limit = 0xFFFFFFFF;
-    cpu_state_dtcm.segs[X86_CPU_SEG_CS].flags |= 0x40;      /* D: 32-bit */
-    cpu_state_dtcm.regs[0] = d + 0x10;                      /* [eax+1Ch] = D+2Ch */
-    cpu_state_dtcm.eip = c + 0x100;
-    cpu_state_dtcm.pit_reload  = 0xFFFFFFFF;
-    cpu_state_dtcm.pit_counter = 0xFFFFFFFF;
-    x86_livemap_clear();
-    x86_cpu_interp_asm();
-
-    code_seam_r[0] = cpu_state_dtcm.exit_reason;            /* 6 = HLT */
-    code_seam_r[1] = cpu_state_dtcm.regs[0];
+    frames_run(c + 0x100, d + 0x10, 0);                     /* [eax+1Ch] = D+2Ch */
     code_seam_r[2] = 19u * 0xA4u;
     code_seam_r[3] = 19u * 0x7D2400BFu;                     /* off D's page */
     code_seam_r[4] = x86_pg_evictions - ev0;
-    code_seam_r[5] = x86_pg_exhausted - ex0;
     code_seam_r[7] = x86_pg_code_veto - ve0;
-    code_seam_r[8] = code_seam_case;
-    code_seam_r[9] = pgf_fail - pf0;
-    code_seam_r[10] = cpu_state_dtcm.eip;
+    frames_done();
+}
 
-    x86_pager_set_backing(NULL, NULL);
-    x86_pager_reset();
-    for (uint32_t i = 0; i < 3; i++)
-        guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
+/* ---- case 14: AN ACCESS THAT ENDS WHERE THE MEMORY DOES -------------------
+ *
+ * SEAM_CHECK fires for a dword that only touches the end of its page, so one at
+ * the end of a region asks for a page that is nobody's. That fault fails and says
+ * nothing about frames; taken for "the pool is empty" it had every later straddle
+ * refused, silently, until a frame was free -- which with a full pool is never.
+ * Four frames, five pages: code C, A and B that a dword lies across, O that can
+ * go, L the last of the region. The guest reads L's last dword, then the one across
+ * A and B, then writes it. */
+static void region_end_test_run(void)
+{
+    const uint32_t c = SEAM_FIRST << 12, l = c + 0x4000u;
+    static const uint8_t prog[19] = {
+        0x8B, 0x05, 0xFC, 0x0F + ((SEAM_FIRST + 4u) << 4 & 0xF0), (SEAM_FIRST + 4u) >> 4, 0,   /* mov eax,[L+FFCh] */
+        0x8B, 0x1D, 0xFE, 0x0F + ((SEAM_FIRST + 1u) << 4 & 0xF0), (SEAM_FIRST + 1u) >> 4, 0,   /* mov ebx,[A+FFEh] */
+        0x89, 0x0D, 0xFE, 0x0F + ((SEAM_FIRST + 1u) << 4 & 0xF0), (SEAM_FIRST + 1u) >> 4, 0,   /* mov [A+FFEh],ecx */
+        0xF4 };
+    static const uint8_t want[4] = { 0x11, 0x22, 0x33, 0x44 };
+
+    frames_setup(5, 4);
+    code_seam_emit(c + 0x2000u, want + 2, 2);
+    x86_pager_decay();
+    code_seam_emit(c + 0x1FFEu, want, 2);
+    code_seam_emit(l + 0xFFC, want, 4);
+    seam_poke(c + 0x3000u, 0x55);
+    x86_livemap_clear();
+    code_seam_emit(c + 0x100, prog, sizeof prog);           /* B, the oldest, goes */
+    code_seam_r[6] = frames_in() | x86_pg_frames_free << 8; /* all but B: 1Bh */
+    *(uint32_t *)(void *)x86_pager_slack(SEAM_FIRST + 1u) = 0;
+
+    frames_run(c + 0x100, 0, 0xA5B6C7D8);
+    code_seam_r[2] = cpu_state_dtcm.regs[3];
+    code_seam_r[3] = seam_peek(c + 0x2000u);                /* B6h */
+    frames_done();
 }
 
 static void code_seam_test_run(void)
 {
     if (code_seam_case == 13) {
         code_frame_test_run();
+        return;
+    }
+    if (code_seam_case == 14) {
+        region_end_test_run();
         return;
     }
     static const uint16_t start_ip[13] = { 0x0FFD, 0x0FFE, 0x0FFF, 0x0FFE,
