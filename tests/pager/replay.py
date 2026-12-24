@@ -5,6 +5,7 @@ read and a card write (PRICES in replay.c).
 
   replay.py RECORDING... [--frames 132 145] [--rule 0 1] [--flash 1 0]
             [--cycles 62] [--share 0] [--window 40] [--cflags=-DX86_PG_LOOK_MS=30]
+            [--runs 30 7.5]
 
 One line for each combination: cycles per guest instruction in all, the pager's
 part, and for every 1,000 instructions the pages copied from the flash, read
@@ -16,6 +17,10 @@ OUT of `tests/record/record.py --pages`.
 
 Frames are those left for EXTENDED memory: 132 in v0.3.9's Doom, 144 less the
 dozen our DOS keeps below 1 MB (replay.c, LOW).
+
+--runs: the sound gets its turn between two runs of the guest, of so many thousand
+instructions (AUDIO_CHUNK_DIV in src/main.c; 30 is Doom's with 4 of them a slice),
+and the page faults of a run are inside it: the halves the DMA then played twice.
 
 A SIMULATION, to choose between rules before the console says: it has no sound,
 no video card, no drawing, and every page the title never changes is in the
@@ -56,6 +61,7 @@ def main():
     p.add_argument("--cycles", type=float, default=62, help="of an instruction with nothing to page")
     p.add_argument("--share", type=float, default=0, help="of the code that runs translated (0..1)")
     p.add_argument("--window", type=float, default=0, metavar="M", help="also every so many million instructions")
+    p.add_argument("--runs", nargs="+", type=float, default=[], metavar="K", help="the sound's turns, every so many thousand instructions")
     p.add_argument("--cflags", default="")
     a = p.parse_args()
     exe = build(a.cflags)
@@ -64,7 +70,8 @@ def main():
         for r, fl, n, rule in itertools.product(a.recording, a.flash, a.frames, a.rule):
             f = Path(r) if r.endswith(".pag") else folder() / f"{r}.pag"
             q = subprocess.run([exe, f, str(n), str(rule), str(a.share), str(a.cycles), str(fl)]
-                               + ([str(a.window)] if a.window else []), capture_output=True, text=True)
+                               + ([str(a.window)] if a.window or a.runs else []) + [str(k) for k in a.runs],
+                               capture_output=True, text=True)
             if q.returncode:
                 sys.exit(f"{f.name}: {q.stderr.strip() or q.returncode}")
             *win, last = q.stdout.splitlines()

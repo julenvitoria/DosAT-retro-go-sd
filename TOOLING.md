@@ -2314,6 +2314,7 @@ walked by hand, looking at each `shot`.
 python3 tests/record/record.py demo1.img L1 --pages --steps "run 100; rec 300 1000; shot end; quit"
 python3 tests/pager/replay.py L1 --frames 132 145 --rule 0 1       # x86_pg_rule; copies in the flash
 python3 tests/pager/replay.py L1 --flash 0 --window 20             # none yet; a line every 20 M insns
+python3 tests/pager/replay.py L1 --flash 0 --runs 30 7.5           # audio halves played twice, by the length of a run
 python3 tests/record/record.py doom.img W --steps "run 140; key up 4000; rec 12 60; quit"
 python3 tests/record/anal.py build/run/jit/qemu/W --top 20
 ```
@@ -3625,13 +3626,35 @@ F=build/run/fw                  # bank images of the console's own firmware, its
 python3 scripts/menu_tour.py WOLF3D --core build/rel --gwemu --card /run/media/me/SD \
     --firmware-dir $F --content $F/sd/                       # tier 2, first
 python3 scripts/menu_tour.py "ABADIA CRIMEN PC" --core build/rel --press start --then b
-python3 scripts/menu_tour.py DOOM --core build/rel --flips 100 --settle 3 \
+python3 scripts/menu_tour.py DOOM --core build/rel --flips 100 --settle 20 \
     --heap 0x30004538,0x30007508
 ```
+
+A title that is copying to the flash (Doom's first minute, 2-3 s each time) reads no
+buttons: the tour presses PAUSE up to three times, and waits for the copy to end before
+it says that the flash index's reserve is missing.
 
 On the console the card goes back as `demo_ab.py` leaves it. It refuses a title that
 already has slots, because it saves in the first one, and removes what it made. POWER is
 not in it: only the button wakes the console up again.
+
+### A new RETRO-GO: do the old one's saves open in it? — `firmware_cross.py`
+
+gwemu only, two boots on ONE card: a title is saved in a slot and turned off ("Power
+off") under `--fw`, then turned on under `--new`: it must go on where it was, load the
+slot, quit to the launcher, and another title must start from there with its menu's
+colours right. The guest's own clock, which is part of the state, says that it is the
+same moment of the game; then LOOK at the pictures (`build/run/firmware_cross/`). Run it
+twice, old to new and new to new, with the core that is on the card AND the next one.
+A state holds addresses of the firmware's heap: v0.3.8 failed this, v0.3.9 keeps its own.
+
+```bash
+N=build/run/nucleos-comun        # fw-nuevo = the console's, fw-v2 = sylverb's v2.0.0
+for old in fw-nuevo fw-v2; do
+  python3 scripts/firmware_cross.py ALLEYCAT --other WOLF3D --core build/rel --card /run/media/me/SD \
+      --fw $N/$old --new $N/fw-v2 --tag $old
+done
+```
 
 ### Replaying a timeline on REAL HARDWARE
 

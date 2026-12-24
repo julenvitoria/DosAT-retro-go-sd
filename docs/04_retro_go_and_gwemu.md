@@ -121,6 +121,11 @@ pointed outside its block. Both are kept now, with the cache's geometry and
 the SDK's `_impure_ptr`. **Anything the firmware hands out at boot that a
 static points to must be registered with `x86_ss_keep()`.**
 
+`scripts/firmware_cross.py` is the test for a new firmware: a slot and a
+suspended game made under the old one must open in it. sylverb's official
+v2.0.0 (gwemu, 2026-12-24): v0.3.10 and v0.4.0's core pass, from rc2-9 and by
+itself. The console is the owner's to update.
+
 That save is also why POWER in Doom left the panel dark for about a minute
 before the console slept (2026-12-18): 9.4 MB went through stdio's 1 KB
 buffer, one card command per KB, and the pagefile and XMS copies read 1 KB
@@ -145,9 +150,9 @@ see it (it never sets SPI1EN, so it never takes the whole-write path). The
 save gains nothing: its time is not in the writes (a guess, not measured:
 one `fseek` per pagefile record, ~1.5-2.5 ms each on this firmware).
 
-Not checked yet: the flash tier's `ft_blob[]`/`ft_valid[]` are machine
-state in the image, but point into the firmware's flash cache of the SAVING
-session; a cross-boot load trusts them as they were.
+The flash tier's index is this boot's as well: a load keeps the live
+`ft_blob[]`/`ft_id[]`, trusts none of them, and proves again which page each
+copy serves from the state's own XMS bytes (`ft_prove_pieces`).
 
 ## 5. Input Replay (`gwharness.py`)
 - `scripts/gwharness.py` allows interleaving button inputs via shadow-cell writes with the log poll, without evicting the OpenOCD connection. This enables true deterministic timeline replay on real hardware, which can then be directly diff'd against a `gwemu` log.
