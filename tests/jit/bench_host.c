@@ -116,6 +116,7 @@ static uint8_t  x_ran[GPAGES];                  /* pages it has run code from: a
 static uint32_t x_until, x_until_min;           /* 1: stop in front of an opcode of bh_wrapped[], after this many */
 static uint32_t x_sign, x_sig;                  /* 1: a hash of the path and the stores */
 static uint32_t x_segw;                         /* a segment register was written */
+static uint32_t x_edge;                         /* opcodes in a page's last 15 bytes: the core stages those (x86_code_reloc) */
 static uint32_t in_seq, in_seed;
 
 /* the same function as bench_main.c's x86_port_read */
@@ -208,7 +209,7 @@ static void x_code(uc_engine *uc, uint64_t addr, uint32_t size, void *u)
         if (w >= x_noseg) { x_rs.status = RUN_SEG; x_stop = 1; uc_emu_stop(uc); return; }
         x_segw |= (uint32_t)w;
     }
-    x_count++; x_last = a; x_ran[(a >> 12) & (GPAGES - 1)] = 1;
+    x_count++; x_last = a; x_ran[(a >> 12) & (GPAGES - 1)] = 1; x_edge += (a & 0xFFFu) > 0xFF0u;
     if (x_sign) x_sig = (x_sig ^ a) * 0x01000193u;
     bh_trace[bh.trace_i++ & (TRACE_N - 1)] = a;
 }

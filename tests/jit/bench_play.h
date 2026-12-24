@@ -211,8 +211,10 @@ static void arm_count(uc_engine *uc, uint32_t pc, uint32_t size)
     }
     w_prev_in = (uint32_t)in; w_prev_end = pc + size;
 }
+EXPORT uint64_t bh_edge;                        /* of what the interpreter ran: staged at a page's end */
 EXPORT void bh_count_reset(void)
 {
+    bh_edge = 0;
     memset(bh_where, 0, sizeof bh_where); memset(bh_xhist, 0, sizeof bh_xhist); memset(bh_ahist, 0, sizeof bh_ahist); memset(bh_chist, 0, sizeof bh_chist);
     bh_most_blocks = 0; memset(bh_mix, 0, sizeof bh_mix); memset(bh_costs, 0, sizeof bh_costs); memset(bh_mats, 0, sizeof bh_mats); memset(bh_slows, 0, sizeof bh_slows); memset(line_seen, 0, sizeof line_seen); bh_ic[0].miss = bh_ic[1].miss = bh_ic[0].lines = bh_ic[1].lines = 0;
 }
@@ -476,7 +478,8 @@ EXPORT int bh_play(play_t *p, uint64_t n)
             continue;
         }
         uint32_t lim = p->pit; if (lim > end - p->jit - p->interp) lim = (uint32_t)(end - p->jit - p->interp);
-        p->want = *r; x_until = !p->off; x_until_min = skip; bh_x86_run(&p->want, lim); x_until = 0; skip = 0;
+        const uint32_t edge = x_edge;
+        p->want = *r; x_until = !p->off; x_until_min = skip; bh_x86_run(&p->want, lim); x_until = 0; skip = 0; bh_edge += x_edge - edge;
         p->interp += p->want.count; p->pit -= p->want.count; stop_slot(p->key, p->kind)->insns += p->want.count;
         if (p->want.status != RUN_OK && p->want.status != RUN_SEG) { p->n = p->want.count; return p->why = PLAY_REF; }
         if (play_across(p)) return p->why = PLAY_ARM;

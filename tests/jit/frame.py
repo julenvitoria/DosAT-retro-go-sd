@@ -258,6 +258,7 @@ def run(name, a):
     if a.pool: print(f"  the pager: {a.pool} pages in memory at a time; since the start {b.ctl.evictions} went out, {b.ctl.evictions * 1000 / max(1, p.jit + p.interp):.2f} per 1,000 guest instructions (the counts below have that work in them)")
     if not tot or not jit: return g.bad + 1
     print(f"  translated code ran {100 * jit / tot:.2f} % of them, {jit / max(1, p.runs - r0):.0f} per way in; the interpreter {100 * interp / tot:.2f} %")
+    print(f"  of the interpreter's, {1000 * U64.in_dll(L, 'bh_edge').value / tot:.3f} per 1,000 guest instructions begin in a page's last 15 bytes (x86_code_reloc)")
     print(f"  ARM instructions per guest instruction that translated code ran (cache of {b.cache_kb} KB):")
     for i, n in enumerate(WHERE):
         if wh[i].any(): print(f"    {mine[i] / jit:7.3f}  {n:24s}" + (f" {1000 * wh[i, 2] / jit:8.2f} times per 1,000" if wh[i, 2] else "") + (f"   (+ {mock[i] / jit:.3f} in the bench's stand-ins for the core)" if mock[i] else ""))
