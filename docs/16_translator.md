@@ -1,9 +1,9 @@
 # The translator: 32-bit flat x86 to Thumb-2
 
-State: branch `traductor`, 2026-12-24. **Off by default** (`[cpu] jit`), never
-run on the console yet. Everything below that is not marked *console* comes from
-the PC or from gwemu, and says nothing about speed on silicon until it is
-measured there (§6).
+State: branch `traductor`, 2026-12-24. **Off by default** (`[cpu] jit`). Measured on
+the console that day (§7): **Doom's demo goes from 6.7 to 15.6 frames a second**;
+Dark Forces gains nothing. Everything below §7 that is not marked *console* comes
+from the PC or from gwemu, and says nothing about speed on silicon.
 
 ## 1. Why, and for which titles
 
@@ -183,3 +183,54 @@ python3 scripts/demo_ab.py DOOM --first 60 --last 460 --arm "core=NEW" \
 If it is merged some day: a line in `CLAUDE.md` (*any C code that writes guest
 memory must tell the translator*, `x86_jit_wrote()`), and a test that fails when one
 of those calls is taken out.
+
+## 7. What the console said (2026-12-24, its firmware of 22 December)
+
+Doom, `demo3`, pictures 60 to 460, the same core in every arm (`demo_ab.py`):
+
+| | frames/s | M insns/s | cycles/insn outside the card | card, % of wall | evictions/s | guest pages | picture 60 after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| off (first: it pays for the copies) | 6.26 | 3.15 | 79.2 | 10.9 | 324 | 158 | 39.6 s |
+| on, the AHB block (48 KB) | 12.06 | 5.91 | 40.1 | 15.3 | 907 | 131 | 21.9 s |
+| **on, `jit_kb = 96`** | **15.64** | **7.60** | **27.7** | 24.7 | 1,412 | 119 | 21.7 s |
+| off again | 6.67 | 3.35 | 78.8 | 5.7 | 255 | 158 | 35.0 s |
+
+1.8 and 2.3 times the last arm: past the 1.4 of §6. The 48 KB are emptied 13 times a
+second (4,500 blocks translated a second); the 96 KB, once in three seconds. With
+them the guest's own code is a quarter of the time; bringing pages back is as much
+(`memcpy` 19 %, `file_hash` 3.8 %, the fault 3.5 %) and the FM synthesis an eighth.
+
+**The whole demo says less**: pictures 60 to 1,800 of its 2,134 go from 5.93 to 9.06
+frames/s with 96 KB, 1.5 times, and to 8.22 in the AHB block, 1.4 times. What follows
+the first 460 pictures is heavier on memory: with 96 KB, 1,765 evictions a second and
+the card at 32 % of the wall, against 328 and 7 % without the translator (48 KB:
+1,036, 23 %, and the cache emptied 13 times a second). What the cache takes from the
+guest is the next thing to work on, not the code it makes: its module is 50 KB, a
+third of it a table for 1,024 blocks of which 350 were in use at most.
+
+**It plays the same game as the real one.** The picture on the panel at the end of each
+of the three runs (off, 48 KB, 96 KB) was looked for among the pictures of the same
+demo under QEMU: each is one of them, point by point (its neighbours differ in 19,000
+points or more), and a Doom demo goes astray at the first wrong sum. "Picture 1,800"
+is not the same picture in every arm: the melt that opens the demo is timed by the
+clock, so a faster machine spends more pictures on it (35 here). What does differ, in
+the three: 16 x 5 points in the bottom right corner of the status bar, black here --
+where Doom puts back what its disk icon covered; not the translator, not looked at.
+
+Save, play on, reload and quit from the RETRO-GO menu are right with it on
+(`menu_tour.py DOOM --set cpu.jit=on --set cpu.jit_kb=96`): 9.6 s to save, 7.4 to load.
+
+Dark Forces, first load of mission 1 with no copy in the flash, then a walk
+(`turno_jit.py`, a look every 3 s all through the load):
+
+| | v0.3.10 | this core, off | on, AHB block | on, 96 KB |
+|---|---:|---:|---:|---:|
+| the mission plays, after its briefing | 111 s | 84 s | 78 s | 75 s |
+| pages brought in by then | 113,046 | 4,141 | 8,103 | 12,441 |
+| walking, game frames/s | 2.37 | 2.77 | 2.81 | 2.84 |
+| walking, M insns/s | 2.38 | 2.82 | 2.64 | 2.63 |
+| walking, card, % of wall | 24.3 | 8.9 | 16.2 | 23.4 |
+
+So there the gain is the pager's new rule (`docs/12` §9k), and the translator gives
+back in pages what it saves: 165 and 153 frames for the guest against 189. Leave it
+off in Dark Forces until its code is looked at.

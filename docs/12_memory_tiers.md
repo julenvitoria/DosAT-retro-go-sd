@@ -1076,11 +1076,17 @@ console would have spent, `X86_GW_STORE` in `src/main.c`):
 
 Those are first launches, with no copy in the flash: nearly all of the old rule's are
 card reads, 1.6 ms each. On a later launch many come from the flash, at a tenth of
-that, and the gain is smaller by as much. NOT MEASURED on the console.
+that, and the gain is smaller by as much.
 
-So **in play the two are even, and the gain is in the loads**. Do not expect frames
-per second from it; expect a shorter start and a shorter level load, and measure
-those (`scripts/demo_ab.py` prints how long the title took to get to the stretch).
+**Console (2026-12-24)**, v0.3.10 against this core, translator off: Dark Forces'
+first load of mission 1 went from 111 to 84 s and from 113,046 pages to 4,141, and
+its walk from 2.37 to 2.77 frames/s, the card from 24 to 9 % of the wall. Doom from
+its title to picture 60 of `demo3`: 71 s (41,000 pages, a first launch) against
+35-40 (4,300-7,600, some of the copies made).
+
+So **in Doom's play the two are even, and the gain is in the loads** and in a title
+as starved as Dark Forces. `scripts/demo_ab.py` prints how long the title took to get
+to the stretch.
 The one place it is worse is the first minute of a title whose copies are not made
 yet.
 
