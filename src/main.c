@@ -5944,14 +5944,41 @@ X86_UC_BSS(paint_defer_ms) static uint8_t paint_defer_ms;   /* frame_vsync(): th
 X86_UC_BSS(paint_vb_line) static uint16_t paint_vb_line;    /* LTDC line at which lcd_wait_for_vblank() returns */
 X86_UC_BSS(x86_paint_defers) volatile uint32_t x86_paint_defers;
 X86_UC_BSS(paint_slice_cut) static uint8_t paint_slice_cut; /* the last slice was cut short on purpose */
+/* 1 = the waits for the panel as they were until 2026-12-24, in mode 13h with one
+   buffer and in Mode Y with two (swap_free()): to compare, by probe. */
+X86_UC_BSS(x86_wait_old) volatile uint32_t x86_wait_old;
 static int slow_paint_can_defer(void)
 {
     extern uint8_t x86_vga_lock_early;
     /* Only at Max and with no lock: a fixed `cycles` owes exact slices, and a
-       lock (1, 3) has already put the slice's end where it wants it. */
+       lock (1, 3) has already put the slice's end where it wants it.
+       MODE 13h TOO (Heretic, Hexen): it has one page, that a title fills in one
+       go from its own buffer, and a paint that finds it half filled shows the
+       same half whenever it comes. With new colours owed it does not wait: they
+       go out with the picture they belong to. */
     return X86_SLOW_PAINT_EVERY && fb_single && x86_vga_lock_early && !x86_vsync_lock
-        && guest_kips == 0u && x86_vga_is_unchained()
-        && !fb_single_clut && !x86_osk_visible();
+        && guest_kips == 0u && !fb_single_clut && !x86_osk_visible()
+        && (x86_vga_is_unchained()
+            || (x86_video_mode_byte == 0x13u && !cga_clut_dirty && !x86_wait_old));
+}
+
+/*
+ * TWO BUFFERS AND A MODE Y TITLE THAT FLIPS: NOTHING TO WAIT FOR (2026-12-24).
+ *
+ * Such a title is painted by its own page flips, into both buffers, and between
+ * them the frame loop paints nothing (x86_video_modey_paint_due()). It still
+ * queued a swap of two equal pictures every iteration and waited for the last
+ * one: pacing, for a title that at Max wants every cycle. Wolfenstein 3D on the
+ * console (zones, 2026-12-21): 10.4% of the wall. Not for a guest that is idle
+ * (HLT): there the wait is what keeps the loop from spinning.
+ */
+X86_UC_BSS(x86_swap_frees) volatile uint32_t x86_swap_frees;
+X86_UC_BSS(swap_freed) static uint8_t swap_freed;           /* this iteration queues no swap */
+X86_UC_TEXT(swap_free) static int swap_free(void)
+{
+    extern uint8_t x86_vga_lock_early;          /* the loop paints every frame then */
+    return !x86_wait_old && guest_kips == 0u && !x86_vsync_lock && !x86_vga_lock_early
+        && x86_video_modey_quiet() && !last_slice_halted && !cga_clut_dirty && !x86_osk_visible();
 }
 
 static int frame_owes_paint(void)
@@ -6281,7 +6308,11 @@ X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
                 ;
         }
     }
-    else
+    else if ((swap_freed = (uint8_t)swap_free()) != 0u) {
+        x86_swap_frees++;
+        swap_waited = 0;                        /* no two waits running: */
+        swap_period_ms = 0;                     /* the period is not measured */
+    } else
         swap_wait(abi);
 }
 
@@ -8727,9 +8758,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
            part of the residual. */
         FRAME_PHASE(X86_PHASE_SWAP);
         X86_ZONE_ENTER(X86_ZONE_SWAP);
-        if (!fb_single)
-            abi->lcd_swap();
-        else if (fb_single_clut) {
+        if (!fb_single) {
+            if (!swap_freed)
+                abi->lcd_swap();
+        } else if (fb_single_clut) {
             x86_single_clut_swaps++;
             single_clut_window++;
             /* THE PALETTE, with one buffer. The LTDC takes a CLUT only from

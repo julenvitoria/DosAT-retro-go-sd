@@ -189,6 +189,7 @@ extern volatile uint32_t x86_vga_modey_flat;
    flip -- the reference's escape hatch, ported verbatim; the guest's own flip
    is what normally presents. Every other mode: always. */
 int  x86_video_modey_paint_due(void);
+int  x86_video_modey_quiet(void);       /* the same answer, without its bookkeeping */
 /* "A frame has just been put on the panel." Only from_flip != 0 changes policy
    state; a loop paint is deliberately inert, exactly as in dos_video.c, which
    keeps painting every frame until the guest flips again. */

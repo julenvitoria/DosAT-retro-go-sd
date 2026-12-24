@@ -414,6 +414,28 @@ them. **NOT yet judged by eye for tearing** -- the captures read the buffer,
 not the panel. Costs one pager frame (RAM_EMU +~300 B with the flash tier's
 blob replacement of the same day crossed a frame step).
 
+**Mode 13h too, since 2026-12-24 (NOT MEASURED ON THE CONSOLE YET).** The scheme asked
+for an unchained page, so Heretic and Hexen (13h, `cycles = max`, `vsync_lock = 2`)
+went on sleeping to the vblank in every iteration, and a slice that ran a little past
+it slept nearly a whole period. On the console that night 18 % of Heretic's PC samples
+and 21 % of Hexen's fell inside the firmware, for 5 % of Doom II's, with the card at
+3 to 7 % in the three. Mode 13h has one page, which the title fills in one go from a
+buffer of its own: a paint that finds it half filled shows the same half whenever it
+comes, so putting it off costs nothing. With new colours owed the paint is not put
+off, or the old picture would wear them for a frame.
+
+**Mode Y with TWO buffers (`vsync_lock = 0`), the same day, not measured either.** A
+title that flips is painted by its own flips, into both buffers, and between them the
+frame loop paints nothing: it waited for the swap of two equal pictures and queued
+another, 10.4 % of the wall in Wolf3D (zones, 2026-12-21). At Max `swap_free()` now
+drops both, unless the guest is halted (there the wait keeps the loop from spinning),
+new colours are owed (the panel takes them with a swap) or the title has gone quiet
+and the loop paints for it. Mode 13h, EGA and text with two buffers wait as before.
+
+`x86_wait_old = 1`, by probe, is both waits as they were: `demo_ab.py HERETIC ... --arm
+"core=X" --arm "x86_wait_old=1"`. The tool counts the waits given to the guest
+(`x86_paint_defers`, `x86_swap_frees`) and prints where in the firmware the PC was.
+
 ### The slow-paint skip is NOT for a locked title (2026-12-04)
 
 `slow_paint_skip()` (paint only on a flip, else every 4th iteration) keyed on
