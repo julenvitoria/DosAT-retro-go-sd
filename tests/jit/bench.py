@@ -12,7 +12,7 @@ arm-none-eabi-gcc 15.2. Scratch: build/run/jit/bench (JIT_BENCH_DIR).
                                      every basic block a real program ran (a
                                      recording of build/run/jit/qemu, PREFIX.bbs),
                                      from K random states each
-  bench.py forms [-n 6000] [--parts abcvwsp] [--match "shl r32"]
+  bench.py forms [-n 6000] [--parts abcmvwsp] [--match "shl r32"]
                                      random code: a = every instruction form by
                                      itself, b = every condition after every flag
                                      producer, c = N random sequences, v = pixel
@@ -641,6 +641,41 @@ def part_s(b, a, s, r, t0):
     print(f"the review's four: {s.runs - r0} runs, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
 
 
+def part_m(b, a, s, r, t0, pool, w):
+    """Ways into the middle of a block (way_in(), x86_jit.c): long straight code, its block, and then every
+    instruction of it asked for as the target of an indirect jump. Now and then a byte of it changes first."""
+    j = s.j; r0, bad0, i0 = s.runs, j.bad, s.insns; ways = b.var("x86_jit_ways"); w0 = ways.value; asked = own = none = 0
+    for q in range(max(20, a.n // 40)):
+        if j.full(): break
+        c = gen.Ctx(r, s.ptr); code, used = gen.seq(c, r.choice((8, 12, 20, 30, 30, 45, 60)), pool, w); t, tn = gen.tail(c, r, 0)
+        at = s.place(code + t); s.snips += 1; b.call("x86_jit_flush")
+        try: entry, nb = translate(b, at)
+        except ArmFault as e: j.fault(St([0] * 8, at, 2), e, "a long block, translating"); continue
+        if not entry: continue
+        bounds = []; e = at
+        while e < at + len(code) and (i := b.insn(e)): bounds.append(e); e += i.i.size
+        r.shuffle(bounds)
+        for e in bounds[:12]:
+            asked += 1; n0 = ways.value; b.hold.value = 0
+            try: h = b.call("x86_jit_indirect_c", e)
+            except ArmFault as f: j.fault(St([0] * 8, e, 2), f, "a way into a block"); break
+            finally: b.hold.value = 1
+            if not h: none += 1; continue
+            own += ways.value == n0
+            for i in range(2):
+                for _ in range(20):
+                    st = s.state(c, e); b.ctl.port_n = b.ctl.in_seq = 0; b.lib.bh_seed(0, a.seed)
+                    if r.random() < .12: cold(b)
+                    ok, n = one_run(b, j, st, h, nb, budget=1000, what=f"at +{e - at:x} of {at:x}, {'a way' if ways.value > n0 else 'a block'}: {' ; '.join(used)}")
+                    if ok is not None: break
+                    s.bad_states += 1
+                else: continue
+                s.runs += 1; s.insns += n
+                if j.full(): break
+    print(f"ways into a block: {s.runs - r0} runs, {s.insns - i0} instructions, {asked} asked for, {ways.value - w0} ways made, {own} had a block, {none} nothing, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
+    if not ways.value - w0: j.bad += 1; print("part m: not one way was made")
+
+
 def t_forms(b, a):
     b.lib.bh_x86_keep_clean(1)
     r = random.Random(a.seed); fill(b, a.seed); s = Snips(b, a, r); j = s.j; b.seed(a.seed); t0 = time.time()
@@ -691,6 +726,8 @@ def t_forms(b, a):
             s.go(c, code + t, f"sequence {q}: {' ; '.join(used)} ; {tn}", max(2, a.k // 2))
         s.arm_vga(0)
         print(f"sequences: {s.runs - r0} runs, {s.insns - i0} instructions, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
+    if "m" in a.parts and not a.match:
+        pool = [n for n in names if n not in refused and gen.WEIGHT[n] >= .05]; part_m(b, a, s, r, t0, pool, [gen.WEIGHT[n] for n in pool])
     if "v" in a.parts and (not a.match or "vga" in a.match): part_v(b, a, s, r, t0)
     if "w" in a.parts and not a.match: part_w(b, a, s, r, t0)
     if "s" in a.parts and not a.match: part_s(b, a, s, r, t0)
@@ -774,7 +811,7 @@ def main():
     p.add_argument("--first", action="store_true", help="one mismatch per block is enough")
     p = sp.add_parser("forms", parents=[c]); p.add_argument("-n", type=int, default=6000, help="random sequences")
     p.add_argument("-k", type=int, default=8, help="states each"); p.add_argument("--reps", type=int, default=9, help="variants of each form")
-    p.add_argument("--parts", default="abcvwsp", help="a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, s: what a review found, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
+    p.add_argument("--parts", default="abcmvwsp", help="a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, s: what a review found, m: ways into the middle of a block, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
     p.add_argument("--first", action="store_true", help="one mismatch per snippet is enough")
     p = sp.add_parser("frame", parents=[c]); p.add_argument("snap", nargs="+", help="NAME for NAME.snap in the scratch folder, or a file"); p.add_argument("-n", type=float, default=3, help="million guest instructions measured")
     p.add_argument("--warm", type=float, default=1, help="... played and checked before that"); p.add_argument("--skip", type=float, default=0, help="... and before that by the reference alone")
