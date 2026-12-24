@@ -3635,6 +3635,24 @@ On the console the card goes back as `demo_ab.py` leaves it. It refuses a title 
 already has slots, because it saves in the first one, and removes what it made. POWER is
 not in it: only the button wakes the console up again.
 
+### A new RETRO-GO: do the old one's saves open in it? — `firmware_cross.py`
+
+gwemu only, two boots on ONE card: a title is saved in a slot and turned off ("Power
+off") under `--fw`, then turned on under `--new`: it must go on where it was, load the
+slot, quit to the launcher, and another title must start from there with its menu's
+colours right. The guest's own clock, which is part of the state, says that it is the
+same moment of the game; then LOOK at the pictures (`build/run/firmware_cross/`). Run it
+twice, old to new and new to new, with the core that is on the card AND the next one.
+A state holds addresses of the firmware's heap: v0.3.8 failed this, v0.3.9 keeps its own.
+
+```bash
+N=build/run/nucleos-comun        # fw-nuevo = the console's, fw-v2 = sylverb's v2.0.0
+for old in fw-nuevo fw-v2; do
+  python3 scripts/firmware_cross.py ALLEYCAT --other WOLF3D --core build/rel --card /run/media/me/SD \
+      --fw $N/$old --new $N/fw-v2 --tag $old
+done
+```
+
 ### Replaying a timeline on REAL HARDWARE
 
 `--timeline FILE.tl` means the same thing on every tier: the tests do not know
