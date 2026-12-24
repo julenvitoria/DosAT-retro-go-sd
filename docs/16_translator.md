@@ -1,9 +1,10 @@
 # The translator: 32-bit flat x86 to Thumb-2
 
 State: in the core since v0.4.0 (2026-12-24). **Off by default** (`[cpu] jit`). Measured on
-the console that day (§7): **Doom's demo goes from 6.7 to 15.6 frames a second**;
-Dark Forces gains nothing, and why is known (§7, at the end). Everything below §7 that is not marked *console* comes
-from the PC or from gwemu, and says nothing about speed on silicon.
+the console that day (§7): **Doom's demo goes from 6.7 to 13.7-15.6 frames a second,
+Doom II's from 4.2 to 5.9**; Heretic and Dark Forces lose with it, and why is known (§7,
+at the end). Everything before §7 that is not marked *console* comes from the PC or from
+gwemu, and says nothing about speed on silicon.
 
 ## 1. Why, and for which titles
 
