@@ -561,6 +561,7 @@ def sleep_wait(runner, b, syms, t0, steps, work):
         return False
     at(18.0)                    # running, before POWER at 20 s
     ax0, n0 = regs()
+    held = rd("ft_index")
     # The loop count stops at POWER and moves again only once the console is
     # back AND the overlay closed. Asleep = no loop for 2 s after the press.
     at(21.0)
@@ -572,6 +573,7 @@ def sleep_wait(runner, b, syms, t0, steps, work):
         time.sleep(0.25)
     t_frozen = time.time() - t0
     ax1, n1 = regs()            # the count it slept with
+    lent = rd("ft_index")       # the flash index's heap: the firmware's meanwhile
     # B from then on, not from x86_sleep_wakes: a core without the callbacks
     # has no such counter, and it is the one this must catch (BAD4/BAD5 on
     # the first loop after the wake). A press while the firmware saves or
@@ -591,13 +593,19 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     ax3, n3 = regs()
     wakes, flushes, dropped = (rd("x86_sleep_wakes"), rd("x86_sleep_flushes"),
                                rd("x86_sleep_dropped"))
+    back = rd("ft_index")
     print(f"loops: {n0} at 18 s (AX 0x{ax0:04x}), {n1} frozen at "
           f"{t_frozen:.1f} s, {n3} after {presses} B (AX 0x{ax3:04x}, "
           f"{time.time() - t0:.1f} s; wake seen at "
           f"{'%.1f s' % t_wake if t_wake is not None else 'none'}); "
           f"x86_sleep_flushes {flushes}, x86_sleep_wakes {wakes}, "
-          f"x86_sleep_dropped {dropped}")
+          f"x86_sleep_dropped {dropped}; the flash index's heap {held:#x} at 18 s, "
+          f"{lent:#x} asleep, {back:#x} after")
     ok = True
+    if "ft_index" in syms and (not held or lent or not back):
+        print("FAIL: the flash index's heap is held in play and lent to the "
+              "firmware while it saves the state")
+        ok = False
     for ax in (ax0, ax1, ax2, ax3):
         if bad(ax):
             print(f"FAIL: the guest stopped at {steps.get(ax, hex(ax))}")

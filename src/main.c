@@ -3504,9 +3504,15 @@ volatile uint32_t dsk_swaps = 0;              /* host-readable: menu inserts don
 /* Host buffers for the I/O layer (the SB direct-DAC FIFO): the AHB heap, like
    the disk cache and the OSK's disk table -- never RAM_EMU, which is guest
    frames. Asked for lazily, so a title that never needs one costs nothing. */
-static void *io_alloc_ahb(uint32_t bytes)
+X86_UC_TEXT(io_alloc_ahb) static void *io_alloc_ahb(uint32_t bytes)
 {
-    return (void *)gw_firmware_abi()->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_AHB, 1, bytes);
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    void *p = (void *)abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_AHB, 1, bytes);
+#if X86_FLASH_TIER
+    if (!p && ft_index_give(abi))       /* a sound buffer goes before a later capture */
+        p = (void *)abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_AHB, 1, bytes);
+#endif
+    return p;
 }
 
 /*
@@ -5990,9 +5996,12 @@ X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
         swap_wait(abi);
 }
 
-/* The menu (PAUSE/SET) and POWER draw into fb2: take it back first. */
-X86_UC_TEXT(single_before_menu) static void single_before_menu(const gw_firmware_abi_t *abi,
-                                                               const odroid_gamepad_state_t *pad)
+/* The menu (PAUSE/SET) and POWER draw into fb2: take it back first. 1 = one of
+   them may run inside this poll's common_emu_input_loop(), on the key's
+   RELEASE: the flash index's reserve (ft_index_hold) is then lent to it -- the
+   list of saves takes 2.1 KB of the AHB heap and every file 1 KB. */
+X86_UC_TEXT(single_before_menu) static int single_before_menu(const gw_firmware_abi_t *abi,
+                                                              const odroid_gamepad_state_t *pad)
 {
     /* The firmware opens its menu on the RELEASE of PAUSE/SET (common.c,
        `pause_pressed && !VOLUME`), not on the press. Leaving on the press and
@@ -6005,6 +6014,12 @@ X86_UC_TEXT(single_before_menu) static void single_before_menu(const gw_firmware
         if (fb_single)
             single_leave(abi);
     }
+    else if (!(input_pad_raw & (1u << ODROID_INPUT_VOLUME | 1u << ODROID_INPUT_POWER)))
+        return 0;
+#if X86_FLASH_TIER
+    ft_index_give(abi);
+#endif
+    return 1;
 }
 
 static void poll_input(const gw_firmware_abi_t *abi)
@@ -6028,8 +6043,11 @@ static void poll_input(const gw_firmware_abi_t *abi)
 #endif
         ODROID_DIALOG_CHOICE_LAST,
     };
-    single_before_menu(abi, &pad);
+    const int menu = single_before_menu(abi, &pad);
     abi->common_emu_input_loop(&pad, options, core_repaint);
+#if X86_FLASH_TIER
+    if (menu) ft_index_hold(abi);
+#endif
 
     input_polls++;
     {

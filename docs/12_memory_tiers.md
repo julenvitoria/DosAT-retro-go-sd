@@ -1109,11 +1109,16 @@ rest: Dark Forces, loading, had 3,632 when its first capture came (gwemu, a test
 build that makes captures; never seen on the console). `ft_index` now holds 4,160
 bytes from before the claim and gives them back for each lookup and capture; with
 none to give there is no capture (`x86_ft_result` = 6) and a later look tries
-again. The claim comes down to 48 KB, which costs a title nothing: a folder title
-never reads through the sector cache (`disk_read()` is not even linked), and a
-savestate borrows 32 KB of it at most. 26.9 KB stay free: `x86_ahb_free`, the
-largest block left after the claim, then at each capture. `test_core_retrogo`
-fails under 16 KB.
+again. They are lent, too, to the firmware's menu and to POWER while the key is
+down and until the call returns (the list of saves takes 2.1 KB, each file 1 KB),
+and to a sound buffer of ours that finds no room (`io_alloc_ahb()`). The claim
+comes down to 48 KB, which costs a title nothing: a folder title never reads
+through the sector cache (`disk_read()` is not even linked), and a savestate
+borrows 32 KB of it at most. 26.9 KB stay free in gwemu, 18.1 on the console (its
+firmware of 22 December 2026): `x86_ahb_free`, the largest block left after the
+claim, then at each capture. `test_core_retrogo` fails under 16 KB. In play, on
+the console: Another World 7.0 KB, Dune II, Indiana Jones 4 and Doom 7.5 (the
+firmware's malloc read with the probe).
 
 **Not done:** skipping the card write when a page matches (the savestate path
 would have to read flash); Dark Forces and any title but Doom; audio during a
