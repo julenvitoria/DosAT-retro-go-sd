@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The RETRO-GO menu over a running title, by itself: save, play on, reload, quit, Continue.
+"""The RETRO-GO menu over a running title, by itself: save, play on, reload, quit.
 
     menu_tour.py DOOM --core build/rel --gwemu --card /run/media/me/SD     # tier 2, first
     menu_tour.py DOOM --core build/rel [--heap 0x30004538,0x30007508]      # the console
@@ -14,10 +14,10 @@ The steps, each with a picture under build/run/menu_tour/ and each a condition:
 the title plays -> PAUSE stops it -> saved in the first slot -> it plays on ->
 PAUSE, Reload -> it plays on, and THE PICTURE IS THE ONE OF THE SAVE (look: the
 counters are part of the saved state, so they cannot tell) -> PAUSE, Quit -> the
-launcher -> Continue -> it plays on -> Quit. `--no-continue` stops at the first
-launcher: Continue needs it to come back ON the title, which the console's does and a
-fresh gwemu card's does only for the first title of its list. A step that fails ends the
-tour, never the putting back.
+launcher. With `--continue`, gwemu only, on to Continue -> it plays on -> Quit: the
+launcher does not come back on the title but where /CONFIG says, and on the console that
+was the owner's own place in another system: A, A opened a saved game of theirs
+(2026-12-24). A step that fails ends the tour, never the putting back.
 
 It is demo_ab.py's console() that keeps and gives back the card (core, modules,
 /CONFIG, the title's .dos, a Power off's state) and refuses a busy probe or a
@@ -92,7 +92,7 @@ def tour(b, core, a, label, png, pokes):
     def menu_up():
         """The title stands and the menu is DRAWN (gwemu takes 10 s to): its box is 28,500 pixels of
         entries 64..72. A 256-colour title uses those too, so the wait after this is not for show."""
-        return len(set(frames())) == 1 and sum(64 <= v <= 72 for v in panel()) > 18000
+        return len(set(frames())) == 1 and not launcher() and sum(64 <= v <= 72 for v in panel()) > 18000
 
     def launcher():
         return b.read_uint32(L1PFCR) & 7 != 5
@@ -155,7 +155,7 @@ def tour(b, core, a, label, png, pokes):
                         bad.append("refused, or an error")
                     if menu(-1, "quit"):
                         press("a")
-                        if until("the launcher", launcher, 60) and not a.no_continue:
+                        if until("the launcher", launcher, 60) and a.resume:
                             for k in ("core_ready", "frames_rendered", "x86_ss_loads"):
                                 b.write_uint32(S[k], 0)
                             time.sleep(6); look("list"); press("a"); time.sleep(3); look("continue"); press("a")
@@ -179,7 +179,8 @@ def main():
     p.add_argument("--settle", type=float, default=10, help="seconds of play before the save")
     p.add_argument("--play", type=float, default=8, help="seconds of play after the save, and after the reload")
     p.add_argument("--limit", type=float, default=180, help="longest wait for a start, a save or a load")
-    p.add_argument("--no-continue", action="store_true")
+    p.add_argument("--continue", dest="resume", action="store_true",
+                   help="gwemu: then A, A in the launcher. The title must be the first of its list")
     p.add_argument("--heap", help="see demo_ab.py")
     p.add_argument("--gwemu", action="store_true")
     p.add_argument("--card", help="gwemu: a card's files, with the title (read only)")
@@ -202,6 +203,8 @@ def main():
     else:
         if d.subprocess.run(["pgrep", "-a", "openocd"], capture_output=True, text=True).stdout.strip():
             sys.exit("the probe is in use: nothing done")
+        if a.resume:
+            sys.exit("--continue presses A on whatever the launcher stands on: not on the console")
         ok, pcs = d.in_menu()
         if not ok:
             sys.exit(f"the console is not in its launcher ({pcs}): nothing done")

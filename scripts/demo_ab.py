@@ -47,6 +47,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -377,6 +378,9 @@ def console(a, arms, run=None):
                                 raise RuntimeError(f"{p} did not arrive whole")
                     on_card = core
                 g.sd_write_file(f"/roms/dos/{a.title}.dos", entry(text, sets, a.cmd).encode("latin-1"))
+                if getattr(a, "fresh", 0):      # no copy listed, and ids that no copy in the flash has
+                    g.sd_write_file(f"/data/dos/dosat/{a.title}.ftd",
+                                    struct.pack("<II", 0x31445446, a.fresh + 500 * i) + bytes(32))
                 g.sd_write_file("/CONFIG", patch(got["/CONFIG"], startup_file=rom_path("dos", a.title + ".dos"),
                                                  volume=0, backlight=0))
             finally:
@@ -457,6 +461,8 @@ def main():
                    help="right and left by turns all the time: a mouse title gets an event each frame")
     p.add_argument("--limit", type=float, default=300, help="give an arm up after this long")
     p.add_argument("--pcs", type=int, default=20, help="PC samples between two looks at the counters; 0 = none")
+    p.add_argument("--fresh", type=int, default=0, metavar="ID",
+                   help="every arm a FIRST launch: an empty list of flash copies, its ids from ID on (56000)")
     p.add_argument("--heap", help="END,LIST: the firmware's malloc words, to print the heap (2026-12-22's: 0x30004538,0x30007508)")
     p.add_argument("--restore", action="store_true")
     p.add_argument("--gwemu", action="store_true")

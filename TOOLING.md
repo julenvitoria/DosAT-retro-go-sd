@@ -3562,7 +3562,8 @@ An arm is any of: `core=DIR` (kept for the arms after it), `section.key=value` l
 of the `.cfg`, and **`x86_NAME=N`, a word of the core written with the probe as
 soon as it is up** (`x86_pg_rule=0`). Compare arms of the SAME core, and play the
 first one again at the end: the copies a title makes in the flash survive between
-launches, and the first arm pays for them. It also prints the pages moved for every
+launches, and the first arm pays for them (`--fresh 56000` makes every arm a first
+launch: to compare start-ups, and one of each is not enough). It also prints the pages moved for every
 1,000 instructions. Under gwemu that is a count one can use, with two warnings: no
 flash copy is ever made there, and its clock runs several times faster for each
 instruction, so whatever the pager does by the clock it does more often.
@@ -3589,12 +3590,12 @@ It keeps the console's `/CONFIG`, core, modules and the title's `.dos`, and puts
 them back and reads them again at the end. `--gwemu --card DIR` tests the tool
 itself (tier 2: never a speed).
 
-### The RETRO-GO menu, by itself: save, reload, quit, Continue — `menu_tour.py`
+### The RETRO-GO menu, by itself: save, reload, quit — `menu_tour.py`
 
 `test_folder_retrogo.py` saves through the core's hook. This takes the player's road:
 PAUSE/SET, the firmware's menu, its list of slots, the save from inside that call,
-Reload, Quit to menu and Continue in the launcher, with a condition and a picture for
-every step (`build/run/menu_tour/`), and what is left of the firmware's heap in the menu
+Reload and Quit to menu (gwemu's `--continue`: and Continue in the launcher), with a
+condition and a picture for every step (`build/run/menu_tour/`), and what is left of the firmware's heap in the menu
 and in its list. Then LOOK at the pictures: the counters are part of the saved state, so
 only the picture says that the reload brought the saved moment back.
 
@@ -3603,7 +3604,7 @@ F=build/run/fw                  # bank images of the console's own firmware, its
 python3 scripts/menu_tour.py WOLF3D --core build/rel --gwemu --card /run/media/me/SD \
     --firmware-dir $F --content $F/sd/                       # tier 2, first
 python3 scripts/menu_tour.py "ABADIA CRIMEN PC" --core build/rel --press start --then b
-python3 scripts/menu_tour.py DOOM --core build/rel --flips 100 --settle 3 --no-continue \
+python3 scripts/menu_tour.py DOOM --core build/rel --flips 100 --settle 3 \
     --heap 0x30004538,0x30007508
 ```
 
