@@ -74,12 +74,12 @@ CNT = ZERO[1:] + (
     "x86_pg_fill_file", "x86_ft_reads", "x86_pg_wb_file", "x86_pg_direct_reads", "x86_pg_looks",
     "x86_jit_on", "x86_jit_total", "x86_jit_flushes", "x86_jit_drops", "x86_jit_bytes",
     "x86_jit_blocks", "x86_jit_slow_n", "x86_seam_overflow", "x86_disk_cache_bytes",
-    "x86_audio_submits", "x86_audio_blocks_missed", "x86_ft_captures")
+    "x86_audio_submits", "x86_audio_blocks_missed", "x86_ft_captures", "x86_paint_defers", "x86_swap_frees")
 STOP = 20           # audio halves missed between two looks: a third of a second, a stop (a flash capture), not a hiccup
 # Read once, at the end of an arm or where the guest stopped: is it healthy?
 SAYS = ("guest_halted", "x86_mouse_ev_raised", "x86_mouse_ev_done", "x86_ft_captures", "x86_ft_result",
         "x86_ft_pages", "x86_ahb_free", "ft_index", "x86_disk_cache_bytes", "x86_audio_submits",
-        "x86_audio_blocks_missed", "x86_seam_overflow")
+        "x86_audio_blocks_missed", "x86_seam_overflow", "x86_paint_defers", "x86_swap_frees")
 
 
 def say(*a):
@@ -212,9 +212,13 @@ def play(b, core, a, png, pokes=()):
                 pcs[pc & ~1] += 1
         if not a.pcs:
             time.sleep(.1)
-    by = Counter()
+    by, fw = Counter(), Counter()
     for pc, n in pcs.items():
-        by[core.where(pc, code)] += n
+        w = core.where(pc, code)
+        by[w] += n
+        if w == "firmware":
+            fw[pc & ~31] += n
+    last["fw"] = {hex(k): round(100 * n / sum(pcs.values()), 2) for k, n in fw.most_common(12)}
     last["health"] = health(b, S)
     last["mhz"] = b.read_uint32(S["x86_disk_cycles_per_us"])   # as the core measured it: `cpu.overclock` changes it
     last["jumps"] = jumps
@@ -233,7 +237,7 @@ def shot(b, S, png):
 
 
 def report(label, first, last, by):
-    well, jumps = last.pop("health"), last.pop("jumps")
+    well, jumps, fw = last.pop("health"), last.pop("jumps"), last.pop("fw")
     d = {k: (last[k] - first[k]) & 0xFFFFFFFF for k in first}
     w = d["guest_uptime_ms"] / 1000 or 1
     card = sum(d.get(k, 0) for k in ("xms_us_read", "xms_us_write", "pgf_us_read", "pgf_us_write",
@@ -265,6 +269,9 @@ def report(label, first, last, by):
     if tot:
         r["pc"] = {k: round(100 * v / tot, 2) for k, v in by.most_common(60)}
         say(f"  where the PC was ({tot} samples): " + "  ".join(f"{k} {v}" for k, v in list(r["pc"].items())[:24]))
+        r["firmware"] = fw          # by 32 bytes: a wait is one or two addresses, the card's driver many
+        say("  inside the firmware, % by address: " + "  ".join(f"{k} {v}" for k, v in fw.items())
+            + f"   ({d.get('x86_paint_defers', 0) + d.get('x86_swap_frees', 0)} waits for the panel given to the guest)")
     return r
 
 

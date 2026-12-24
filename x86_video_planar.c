@@ -3055,6 +3055,14 @@ int x86_video_modey_paint_due(void)
 #endif
 }
 
+/* The frame loop owes the Mode Y screen nothing now: what the next
+   x86_video_modey_paint_due() will say, without its bookkeeping. */
+int x86_video_modey_quiet(void)
+{
+    return x86_vga_modey_armed && X86_MODEY_PRESENT_ON_FLIP
+        && (modey_presented || modey_idle < X86_MODEY_IDLE_FRAMES);
+}
+
 /* "The page you were displaying is finished; show it." Overridden by the
    frame loop on the device; a no-op in the tier-1 harness and anywhere else
    with no LCD, so every link resolves. */
