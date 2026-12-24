@@ -182,6 +182,7 @@ class Game:
         lo, hi = 0, max(p.pit, 33)                                          # budgets: equal with lo, not with hi
         if again(self.pp, hi) == 0: print("  the same run from the same state is right the second time")
         else:
+            for t, x in (("reference ", p.want), ("translated", p.got)): print(f"  {t}: " + St(x.regs[:], x.eip, x.eflags).line())
             while hi - lo > 1:
                 mid = (lo + hi) // 2
                 if again(self.pp, mid): hi = mid

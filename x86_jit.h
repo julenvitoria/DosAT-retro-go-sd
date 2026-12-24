@@ -142,6 +142,8 @@ extern volatile uint32_t x86_jit_slow_k[8];     /* of them: aperture load, store
 extern volatile uint32_t x86_jit_slow_lin;      /* where the last one was    */
 extern volatile uint32_t x86_jit_stops[8];      /* why blocks ended: see .c  */
 extern volatile uint32_t x86_jit_stop_op;       /* last opcode not taken     */
+extern volatile uint32_t x86_jit_rolls;         /* loops written out that became one: made */
+extern volatile uint32_t x86_jit_roll_ins;      /* ...and entered            */
 
 #else
 static inline int  x86_jit_watched(uint32_t page) { (void)page; return 0; }

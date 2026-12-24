@@ -155,19 +155,49 @@ Left, by expected gain:
    instructions and eight bytes less per access, blocks a quarter smaller.
 2. Doom's column and span drawers by hand (11-35 % of its instructions; helps the
    four titles of that engine).
-3. **A loop written out, translated as a loop** (NOT BUILT, 2026-12-24): what Heretic,
-   Hexen and Dark Forces need (§7). The copies are the same bytes but for one
-   displacement that goes up or down by a fixed step, so the block builder can tell
-   them by comparing the guest's bytes with those of the copy after, and make the body
-   once, with a count and a pointer that moves. Every entry is then the same block
-   with another count, worked out from EIP: ~150 bytes in place of 10 to 20 KB, no
-   copies for each height, and code that fits in the instruction cache. To mind: some
-   bodies of Dark Forces jump over their store (transparent points), the budget is
-   charged a copy at a time, an exit in the middle has to give the right EIP, and a
-   store into the loop itself must still be seen. `df-tramos` (ways into the middle of a
-   block) is the half measure for the same trouble: do this one first and measure it.
+3. A loop written out, translated as a loop: BUILT, §5a; not on the console yet.
 4. Go on through a direct JMP or CALL inside a block.
 5. 16-bit code, for Wolf3D and the pinballs: another translator in practice.
+
+### 5a. Loops written out: a ROLL (2026-12-24, branch `bucles-escritos`; PC only)
+
+What Heretic, Hexen and Dark Forces draw with (§7): the same 5 to 28 instructions 80 to
+200 times in a row, the same bytes but for one displacement that goes up or down by a
+fixed step, entered at another copy for each height. As blocks, every way in is a
+translation of all that follows it: 10 to 20 KB. `roll_make()` compares the guest's
+bytes, copy after copy, and translates ONE as a loop: 206 to 290 bytes of ARM code, for
+every way in.
+
+- **C lets everybody in** (`roll_in()`): which copy EIP is gives the displacement to start
+  at; the slice's budget is paid for as many copies as it covers. Three words of the CPU
+  struct say it to the code (`CPU_ROLL`): this copy's displacement, the one to stop at,
+  the guest address that is then. The host address is good for that one time, so
+  no stub is patched with it and it stays out of the jump table (`once`).
+- **The last copy is an ordinary block's**, with what comes after it: no flag is read
+  across the end of the loop. Refused: a flag read that the copy itself has not set, and
+  one that only some copies set (a shift by CL, an instruction jumped over), which at the
+  end would have to be another copy's.
+- A jump inside a copy (Dark Forces' transparent points) goes to a later instruction of
+  the same copy; its stub gives back the budget of what it jumps over.
+- **A store over any copy** drops the roll (`roll_drop()`); the one that runs ends with
+  the copy it is in, and the budget of the rest is given back. A store AHEAD in the very
+  copy that is running is not seen until the next: no title does it.
+- Found by the second indirect jump into the same KB (`roll_wanted()`), for the ways in
+  are many and each is rare; or when a block is translated at a copy.
+
+`bench.py rolls GAME.EXE`: of Dark Forces' program 17 loops are taken (58 KB of it), of
+Heretic's and Hexen's the three they have, walls and floors. `frame df1`, 0 failures:
+
+| `[cpu] jit_kb` | 48 | 64 | 96 |
+|---|---:|---:|---:|
+| run by translated code | 67 % | 67 % | **91 %** (46 % without) |
+| ESTIMATE of §3 | 35.3 | 34.4 | **11.4** (41.5 without; Doom's demos 13-16) |
+| cache emptied, a million instructions | 3.5 | 2.5 | 0 |
+
+It says nothing of the pages the cache takes from the guest, which is what ate the gain
+there (§7): that is for the console. `forms --parts r` is its test: random loops, entered
+at any copy in slices of any length, that jump, store over their own code or have a
+copy changed by others; three bugs put in on purpose, all caught.
 
 ## 6. On the console, in this order
 

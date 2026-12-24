@@ -12,7 +12,7 @@ arm-none-eabi-gcc 15.2. Scratch: build/run/jit/bench (JIT_BENCH_DIR).
                                      every basic block a real program ran (a
                                      recording of build/run/jit/qemu, PREFIX.bbs),
                                      from K random states each
-  bench.py forms [-n 6000] [--parts abcvwsp] [--match "shl r32"]
+  bench.py forms [-n 6000] [--parts abcvwspr] [--match "shl r32"]
                                      random code: a = every instruction form by
                                      itself, b = every condition after every flag
                                      producer, c = N random sequences, v = pixel
@@ -21,6 +21,8 @@ arm-none-eabi-gcc 15.2. Scratch: build/run/jit/bench (JIT_BENCH_DIR).
                                      p = code and data in one page: stores over code
                                      that has a translation, and the page taken out
                                      and back in another frame in between
+                                     r = the same instructions 16 to 140 times in a
+                                     row, a displacement apart, entered at any copy
   bench.py frame SNAP... [-n 3] [--warm 1] [--cache 48] [--pool 0]
                                      a real game in play (a snapshot of snap.py in
                                      the scratch folder, by name): the translator as
@@ -31,6 +33,8 @@ arm-none-eabi-gcc 15.2. Scratch: build/run/jit/bench (JIT_BENCH_DIR).
   bench.py sweep SNAP... [--kb 48 64] [--hot 32,32,400000 ...]
                                      `frame` in one line for each cache size and
                                      X86_JIT_HOT_WRAP,HOT_LINK,FORGET
+  bench.py rolls GAME.EXE...         the loops a program has written out (unrolled.py):
+                                     which of them become one copy that loops
   bench.py one --at VA --code HEX --regs "8 hex words" --fl HEX
                                      one case again (every report prints its line)
 
@@ -675,6 +679,118 @@ def part_s(b, a, s, r, t0):
     print(f"what the review found: {s.runs - r0} runs, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
 
 
+# ---- loops written out
+def _rm(op, reg, base, disp, wide):
+    """op reg,[base+disp] with a displacement of 32 bits or of 8."""
+    return op + bytes(((0x80 if wide else 0x40) | reg << 3 | base,)) + gen.le(disp, 4 if wide else 1)
+
+
+def _plain(r):
+    """One instruction, or two that go together, that a loop can run a hundred times: EAX, ECX, EDX and EBX are
+    the numbers; ESI, EDI and EBP point and stay."""
+    d, q, c = r.randrange(4), r.randrange(4), r.randrange(8); d8 = r.randrange(-60, 60) & 0xFF; k = r.randrange(24); rr = lambda op, x, y: op + bytes((0xC0 | x << 3 | y,))
+    if k < 5: return rr(bytes((r.choice((0x01, 0x29, 0x31, 0x21, 0x09, 0x39, 0x85)) - (r.random() < .3),)), q, d)
+    if k == 5: return rr(b"\x01", q, d) + rr(bytes((r.choice((0x11, 0x19)),)), c & 3, q)                            # the carry stays in the copy
+    if k == 6: return bytes((0x83, 0xC0 | r.choice((0, 1, 4, 5, 6, 7)) << 3 | d, r.randrange(256)))
+    if k < 9: return rr(bytes((0x0F, r.choice((0xA4, 0xAC)))), q, d) + bytes((r.randrange(1, 32),))
+    if k == 9: return bytes((0xC1, 0xC0 | r.choice((4, 5, 7)) << 3 | d, r.randrange(1, 32)))
+    if k == 10: return bytes((0xD3, 0xC0 | r.choice((4, 5, 7)) << 3 | d))
+    if k == 11: return bytes((r.choice((0x40, 0x48)) + d,))
+    if k == 12: return bytes((0xF7, 0xC0 | r.choice((2, 3)) << 3 | d))
+    if k == 13: return rr(bytes((0x0F, r.choice((0xB6, 0xBE, 0xB7, 0xAF)))), d, q)
+    if k == 14: return bytes((0x8D, 0x44 | d << 3, r.randrange(3) << 6 | q << 3 | (c & 3), d8))
+    if k == 15: return rr(bytes((r.choice((0x88, 0x89, 0x87, 0x86)),)), c if 0 else q, d)
+    if k == 16: return r.choice((b"\x99", b"\x98", bytes((0x0F, 0xC8 + d))))
+    if k < 20: return bytes((r.choice((0x8A, 0x8B, 0x33, 0x02)), 0x46 | d << 3, d8))                                # from [esi+d8]
+    if k == 20: return bytes((0x0F, 0xB6, 0xC0 | d << 3 | q, 0x8A, 0x44 | c << 3, d << 3 | 5, 0))                    # movzx d,q8 ; mov c8,[ebp+d]
+    if k == 21: return bytes((0x88, 0x47 | c << 3, d8))                                                             # to [edi+d8], the same for all
+    skip = b"".join(_plain(r) for _ in range(r.randrange(1, 3))); test = r.choice((rr(b"\x08", c, c), rr(b"\x39", q, d), rr(b"\x85", d, d)))
+    return test + bytes((0x70 | r.randrange(16), len(skip))) + skip if len(skip) < 40 else test                     # a jump over some of it
+
+
+# (opcode, the register's field free, base): what can have the displacement that changes
+CHANGES = ((b"\x88", 1, 7), (b"\x88", 1, 7), (b"\x89", 1, 7), (b"\x66\x89", 1, 7), (b"\x8A", 1, 6), (b"\x8B", 1, 6), (b"\x00", 1, 7), (b"\x31", 1, 7), (b"\x33", 1, 6),
+           (b"\x0F\xB6", 1, 6), (b"\x8D", 1, 7), (b"\xC6", 0, 7), (b"\x80", 0, 7), (b"\xFE", 0, 7), (b"\xA2", None, None), (b"\xA0", None, None), (b"\x88\x05", None, None))
+
+
+def part_r(b, a, s, r, t0):
+    """The same instructions 16 to 140 times in a row, a displacement apart (roll_make() in x86_jit.c): one copy is
+    translated, as a loop, and C lets everybody in, at any copy, for as many as the slice has room for. Each case goes
+    from its copy to past the end, in slices of any length, and the reference goes along; what follows the loop reads the
+    flags. Then the bytes of a copy change: by the loop's own stores, or by somebody else."""
+    j = s.j; r0, bad0, i0 = s.runs, j.bad, s.insns; hold, alls = b.hold.value, b.allflags.value; b.hold.value = b.allflags.value = 0
+    rolls, ins = b.var("x86_jit_rolls"), b.var("x86_jit_roll_ins"); m0, e0 = rolls.value, ins.value; cases = left = lost = over = 0; at = 0x110000
+    def go(st, end, what, moves=()):
+        """From st to `end`."""
+        nonlocal over
+        b.lib.bh_seed(0, a.seed); got = exp = st; total = stuck = 0; b.ctl.port_n = b.ctl.in_seq = 0
+        while got.eip != end:
+            if moves and r.random() < .3: b.evict(*r.choice(moves))
+            b.c_pit.value = room = r.choice((1, 3, 17, 60, 333, 2000, 9000, 9000, 9000)) if stuck < 9 else 100000
+            try:
+                e = b.call("x86_jit_indirect_c", got.eip) or b.translate(got.eip); had = b.c_pit.value
+                if not e:
+                    stuck += 1
+                    if stuck < 13: continue
+                    if b.var("nsmc").value: over += 1; return True              # an instruction that keeps changing: the interpreter's
+                    j.fault(st, "nothing takes it", what); return False
+                now, _ = b.enter(e, got, had); n = (room - b.c_pit.value) & 0xFFFFFFFF
+            except (GuestFault, ArmFault) as x: j.fault(st, x or "no such memory, it says", what); return False
+            stuck = 0 if n else stuck + 1; total += n; status = OK
+            for q in (1,) * n if own else (n,):         # the reference counts a store over its own block twice
+                if status == OK: exp, status = b.x86(exp, q)
+            if status != OK: j.fault(st, f"it ran {n} instructions at {got.eip:x}, the reference {b.xr.count}: status {status}", what); return False
+            s.runs += 1; s.insns += n
+            if not j.check(st, exp, now, total, e, 900, what, 0): return False
+            got = now
+        return True
+    while cases < a.n // 6 and not j.full():
+        k = r.choice((16, 17, 30, 64, 100, 140)); step = r.choice((1, -1, 2, -2, 4, -4, 80, -80, 320, -320, 1024, 0)); base = {6: 0, 7: 0}; ops = []; own = r.random() < .15
+        lo_, room = DATA + 0x400, DATA_N - 0x800 - k * abs(step)
+        for _ in range(r.choice((0, 1, 1, 1, 2, 4)) if step else 0):
+            op, reg, bs = r.choice(CHANGES); first = lo_ + r.randrange(room) + (k * -step if step < 0 else 0)
+            if r.random() < .6: first &= ~3
+            if bs is None: ops.append((op, None, None, first, 1)); continue
+            if not base[bs]: base[bs] = (first - r.choice((0, 0x3D40, -0x2000, r.randrange(-60, 60)))) & 0xFFFFFFFF
+            d = first - base[bs]; small = all(-128 <= d + i * step < 128 for i in range(k))
+            if op == b"\xC6" or op == b"\x80": ops.append((op, r.choice((0, 1, 4, 5, 6)) if op == b"\x80" else 0, bs, d, not (small and r.random() < .7), bytes((r.randrange(256),))))
+            else: ops.append((op, r.randrange(2) if not reg else r.randrange(4), bs, d, not (small and r.random() < .7)))
+        body = [_plain(r) for _ in range(r.randrange(1, 9))]
+        if r.random() < .1:                             # flags that only some of the copies set
+            base[6] = base[6] or lo_; ops.append((b"\x8A", 1, 6, 0 if not step else -k * step if step < 0 else 0, 1)); body = [bytes((0xD3, 0xC0 | r.choice((4, 5, 7)) << 3 | r.choice((0, 2, 3))))]
+            if r.random() < .5: body = [b"\x89\xC8", bytes((0x84, 0xC9, 0x74, 0x01, 0x40 + r.choice((0, 2, 3))))]
+        body += ops; r.shuffle(body)
+        def copy(i):
+            out = b""
+            for x in body:
+                if isinstance(x, bytes): out += x; continue
+                op, reg, bs, d, wide = x[:5]; out += (op + gen.le(d + i * step, 4) if bs is None else _rm(op, reg, bs, d + i * step, wide)) + (x[5] if len(x) > 5 else b"")
+            return out
+        cases += 1; tail = bytes((0x0F, 0x90 | r.randrange(16), 0xC0 | r.randrange(4), 0x83, 0xD0 | r.randrange(4), 0)) + b"\xF4" * 16
+        if own:                                         # add eax,n ; mov [edi+..],cl on the n of the copy twenty before
+            body = [_plain(r) for _ in range(r.randrange(1, 4))]; plain = b"".join(body); ln = len(plain) + 9; base = {6: 0, 7: 0x5000}
+            copy = lambda i: plain + b"\x83\xC0\x05" + b"\x88\x8F" + gen.le(at + (i - 20) * ln + len(plain) + 2 - 0x5000, 4)
+        code = b"".join(copy(i) for i in range(k)); ln = len(copy(0)); at = 0x110000 + r.randrange(0x1000) if at + len(code) > 0x180000 else (at + 0x1000 & ~0xFFF) + r.randrange(0x1000)
+        if own: code = b"".join(copy(i) for i in range(k))
+        b.call("x86_jit_flush"); b.restore(); b.put(at, code + tail); end = at + len(code) + 6; pages = (at >> 12, end + 32 >> 12)
+        what = f"written out: {k} copies of {ln} bytes, {step:+d} each" + (", which write on themselves" if own else ""); n0 = rolls.value
+        for turn in range(5):
+            i = r.choice((0, 1, r.randrange(k), r.randrange(k), k - 1)) if not own else r.randrange(20, k) if k > 21 and turn < 2 else 0
+            st = rnd_state(r, at + i * ln); st.fl &= ~DF; st.r[5] = DATA + 0x8000 + 4 * r.randrange(0x4000)
+            for q in (6, 7): st.r[q] = base[q] or (DATA + 0x8000 + r.randrange(0x10000) & ~3)
+            if r.random() < .2: cold(b)
+            ok = go(st, end, f"{what}, from copy {i} (turn {turn})", [(p, p + 1) for p in range(pages[0], pages[1] + 1)] if own or r.random() < .2 else ())
+            if not ok: b.restore(); break
+            if not own: b.restore()
+            elif b.lib.bh_checkpoint() != 0xFFFFFFFF: b.restore()
+            if turn == 3 and rolls.value != n0 and not own and body and isinstance(body[0], bytes) and body[0][0] == 0x83:         # an immediate changes, by the interpreter's hand
+                lin = at + (k // 2) * ln + 2; b.call("x86_jit_wrote", lin, 16); b.put(lin, bytes((b.prist[lin] ^ 0x15,))); b.call("x86_jit_settle"); lost += 1
+                if b.var("nroll").value: j.bad += 1; print(f"{what}: a copy changed and the loop is still there")
+        left += rolls.value == n0
+    b.hold.value, b.allflags.value = hold, alls; b.call("x86_jit_flush"); b.restore()
+    print(f"written-out loops: {cases} ({left} not made one), {s.runs - r0} runs, {s.insns - i0} instructions; {rolls.value - m0} made, entered {ins.value - e0} times, {lost} changed by others, {over} given up after changing twice; {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
+
+
 def t_forms(b, a):
     b.lib.bh_x86_keep_clean(1)
     r = random.Random(a.seed); fill(b, a.seed); s = Snips(b, a, r); j = s.j; b.seed(a.seed); t0 = time.time()
@@ -730,11 +846,33 @@ def t_forms(b, a):
     if "s" in a.parts and not a.match: part_s(b, a, s, r, t0)
     b.bh.stop_code_writes = 0
     if "p" in a.parts and not a.match: part_p(b, a, s, r, t0)
+    if "r" in a.parts and not a.match: part_r(b, a, s, r, t0)
     print(f"total: {s.snips} snippets, {s.runs} runs, {s.insns} guest instructions, {j.bad} MISMATCHES, {j.masked} differed only in undefined flags, "
           f"{j.tainted} read one, {s.bad_states} states thrown away, {s.host / 1024:.0f} KB of ARM code made, {s.wraps} address wraps, {time.time() - t0:.1f} s")
     if j.kinds:
         print("mismatches by kind:"); [print(f"  {v:5d}  {k}") for k, v in j.kinds.most_common(40)]
     return j.bad
+
+
+# ---------------------------------------------------------------- loops written out, in a program
+def t_rolls(b, a):
+    """The stretches unrolled.py finds in a program: which of them the translator makes a roll of, entered at the
+    fourth copy. The start of an instruction is looked for: the first byte from which it does."""
+    import unrolled
+    b.hold.value = b.allflags.value = 0; made = b.var("x86_jit_rolls"); word = lambda i: C.c_uint32.from_address(b.host(b.sym["roll"] + 4 * i)).value
+    for path in a.program:
+        data = Path(path).read_bytes(); took = size = 0; st = unrolled.stretches(data)
+        for s, e, p in st:
+            at = 0x110000 | s & 0xFFF; b.call("x86_jit_flush"); b0 = b.var("x86_jit_bytes").value; b.put(at, data[s:s + min(e - s + 64, 0x40000)]); said = "NOT TAKEN"
+            for o in range(p):
+                r0 = made.value; b.c_pit.value = 1000000; b.translate(at + 3 * p + o)
+                if made.value != r0:
+                    lo, hi, _, step, li, _ = (word(i) for i in range(6)); ln, ins = li & 0xFFFF, li >> 16; took += 1; size += hi + ln - lo
+                    said = f"{(hi - lo) // ln + 1:4d} copies of {ln:3d} bytes, {ins:2d} instructions, {step - (step >> 31 << 32):+d} each: {b.var('x86_jit_bytes').value - b0} bytes of ARM code"; break
+                b.call("x86_jit_flush"); b0 = b.var("x86_jit_bytes").value
+            print(f"  {s:07x}  {(e - s) // p:4d} x {p:2d}: {said}"); a.v and print("\n".join(b.dis_guest(at + 3 * p + o, count=p // 2).split("\n")[:14]))
+        print(f"{Path(path).name}: {took} of {len(st)} taken, {size} bytes of the program")
+    return 0
 
 
 # ---------------------------------------------------------------- one case
@@ -808,7 +946,7 @@ def main():
     p.add_argument("--first", action="store_true", help="one mismatch per block is enough")
     p = sp.add_parser("forms", parents=[c]); p.add_argument("-n", type=int, default=6000, help="random sequences")
     p.add_argument("-k", type=int, default=8, help="states each"); p.add_argument("--reps", type=int, default=9, help="variants of each form")
-    p.add_argument("--parts", default="abcvwsp", help="a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, s: what a review found, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
+    p.add_argument("--parts", default="abcvwspr", help="r: loops written out, a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, s: what a review found, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
     p.add_argument("--first", action="store_true", help="one mismatch per snippet is enough")
     p = sp.add_parser("frame", parents=[c]); p.add_argument("snap", nargs="+", help="NAME for NAME.snap in the scratch folder, or a file"); p.add_argument("-n", type=float, default=3, help="million guest instructions measured")
     p.add_argument("--warm", type=float, default=1, help="... played and checked before that"); p.add_argument("--skip", type=float, default=0, help="... and before that by the reference alone")
@@ -819,6 +957,7 @@ def main():
     p.add_argument("--list", type=int, default=0, help="the ARM code of the N costliest blocks and thunks"); p.add_argument("--brief", action="store_true", help="one line, for `sweep`")
     p = sp.add_parser("sweep", parents=[c]); p.add_argument("snap", nargs="+"); p.add_argument("--kb", type=int, nargs="+", default=[48, 64]); p.add_argument("--hot", nargs="+", default=["-"], help="WRAP,LINK,FORGET (x86_jit.h); - = as they are")
     p.add_argument("-n", type=float, default=2); p.add_argument("--warm", type=float, default=1.5); p.add_argument("--slice", type=int, default=10000)
+    p = sp.add_parser("rolls", parents=[c]); p.add_argument("program", nargs="+")
     p = sp.add_parser("one", parents=[c]); p.add_argument("--at", type=H, default=0x110000); p.add_argument("--code", required=True)
     p.add_argument("--regs", default="1 2 3 200000 3e4000 3e4010 200100 200200"); p.add_argument("--fl", default="202")
     p.add_argument("--allflags", type=int, default=1); p.add_argument("--vga", default="0", help="1, or FIRST+DISTANCE/ORDER: the flat card, as reports print it")
@@ -828,7 +967,7 @@ def main():
     if a.cmd == "frame": sys.exit(t_frame(a))
     if a.cmd == "sweep": import frame; frame.sweep(a); return
     b = Bench(a.standin, a.cache or 128, a.stride or 8192, strict=a.strict, extra=a.cflags.split(), opt=a.opt)
-    sys.exit(1 if {"blocks": t_blocks, "forms": t_forms, "one": t_one}[a.cmd](b, a) else 0)
+    sys.exit(1 if {"blocks": t_blocks, "forms": t_forms, "one": t_one, "rolls": t_rolls}[a.cmd](b, a) else 0)
 
 
 if __name__ == "__main__":
