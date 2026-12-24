@@ -816,6 +816,13 @@ def part_r(b, a, s, r, t0):
                 lin = at + (k // 2) * ln + 2; b.call("x86_jit_wrote", lin, 16); b.put(lin, bytes((b.prist[lin] ^ 0x15,))); b.call("x86_jit_settle"); lost += 1
                 if b.var("nroll").value: j.bad += 1; print(f"{what}: a copy changed and the loop is still there")
         left += rolls.value == n0
+    # C empties the cache to make room for a loop, puts it where the jump that asked for it was, and this slice has no room for a copy
+    word = lambda q: C.c_uint32.from_address(b.host(b.sym[q])).value; at = s.LO + 0x9000; first = at + 7; f = s.LO + 0x10000; fl0 = b.var("x86_jit_flushes").value
+    b.call("x86_jit_flush"); b.restore(); b.put(at, b"\x01\xD8\xE9" + bytes(4) + b"".join(b"\x8A\x86" + gen.le(i, 4) + b"\x04\x05\x34\x03\x88\x87" + gen.le(i, 4) for i in range(30)) + b"\xF4" * 16); e = b.translate(at)
+    while (room := word("code_end") - word("cp")) >= 256 + 4 * 128 and f < at + 0x20000: b.put(f, b"\x01\x83\0\0\x20\0" * (24 if room > 4000 else 1) + b"\xEB\0\xF4"); b.translate(f); f += 160
+    (C.c_uint8 * 2048).from_address(b.host(b.sym["hots"]))[(first ^ first >> 10) & 2047] = 7          # its eighth time
+    st = rnd_state(r, at); st.r[3] = 0x1000; b.c_pit.value = 5; now, n = b.enter(e, st, 5)
+    if (n, now.eip) != (2, first) or b.var("x86_jit_flushes").value == fl0: j.bad += 1; print(f"the jump whose stub went with the cache: {n} instructions, on to {now.eip:x} and not {first:x}")
     b.hold.value, b.allflags.value = hold, alls; b.bh.arm_blocks_limit = limit; b.call("x86_jit_flush"); b.restore()
     print(f"written-out loops: {cases} ({left} not made one), {s.runs - r0} runs, {s.insns - i0} instructions; {rolls.value - m0} made, entered {ins.value - e0} times, {lost} changed by others, {over} given up after changing twice; {', '.join(f'{v} {q}' for q, v in sorted(kinds.items(), key=str) if q)}; {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
 

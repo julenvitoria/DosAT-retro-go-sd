@@ -159,14 +159,14 @@ jit_leave:                          @ R10 = linear EIP, registers stored
    it when there is one. */
 FN x86_jit_link
     GSAVE
-    MOV   R4, LR
-    SUBS  R0, R4, #5                @ the stub itself
-    BL    x86_jit_link_c
+    SUB.W R0, LR, #5                @ the stub itself
+    LDR.W R4, [LR, #-1]             @ now: C may empty the cache, make a loop where the
+    BL    x86_jit_link_c            @ stub was, and have no room for it in this slice
     CBZ   R0, 1f
     MOV   R1, R0
     GLOAD
     BX    R1
-1:  LDR.W R10, [R4, #-1]
+1:  MOV   R10, R4
     B.N   jit_leave
 
 /* An indirect jump (RET, JMP/CALL r/m): the target is in R2. */

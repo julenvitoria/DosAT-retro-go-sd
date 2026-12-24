@@ -203,11 +203,13 @@ It says nothing of the pages the cache takes from the guest, which is what ate t
 there (§7): that is for the console. `forms --parts r` is its test: random loops, entered
 at any copy in slices of any length, that jump, store over their own code or have a
 copy changed by others; three bugs put in on purpose, all caught. A review of 2026-12-25
-found four more that it had missed, and each is a kind of loop of its own there now: two
+found five more that it had missed, and each has a case of its own there now: two
 loops with a copy in common, of which one stores into the other (it went on for ever);
-the carry of before the loop; a SIB byte that goes up, taken for a displacement; and a
-copy that starts like its own beginning a second time (right, but not made a loop). In
-the three games' programs, entered at every copy: 0 loops that are not what they say.
+the carry of before the loop; a SIB byte that goes up, taken for a displacement; a copy
+that starts like its own beginning a second time (right, but not made a loop); and C
+emptying the cache for a loop that the slice then has no room for, with the glue reading
+the way on from the stub, by then the loop's own code. In the three games' programs,
+entered at every copy: 0 loops that are not what they say.
 
 ## 6. On the console, in this order
 
