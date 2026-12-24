@@ -1085,7 +1085,7 @@ static uint32_t block_sum(uint32_t eip, uint32_t len, int fault, uint32_t *all)
         for (uint32_t k = 0; k < (c + 3u) / 4u; k++)
             s = (s << 5 | s >> 27) + w[k] * 0x9E3779B1u;
     }
-    return s;
+    return s * 0x9E3779B1u;                     /* its low five bits are not kept: into the others */
 }
 
 /* Lose a block: whatever still jumps to it finds a link stub at its entry. */
