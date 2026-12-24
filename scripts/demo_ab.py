@@ -93,7 +93,9 @@ class Core:
             sys.exit(f"{d}: no dosat.bin, or no dos_core.elf")
         self.mods = os.path.join(os.path.dirname(self.bin), "dosat")
         self.S = get_symbols(elf)
-        t = sorted((v & ~1, k) for k, v in self.S.items() if not k.startswith(("$", "__")))
+        nm = (q.split() for q in subprocess.run(["arm-none-eabi-nm", elf], capture_output=True, text=True).stdout.splitlines())
+        code = {q[2] for q in nm if len(q) == 3 and q[1] in "tTwW"}     # not the structs' offsets: 'a', and as low as the ITCM
+        t = sorted((v & ~1, k) for k, v in self.S.items() if k in code and not k.startswith(("$", "__")))
         self.addr, self.name = [x[0] for x in t], [x[1] for x in t]
 
     def files(self):
@@ -203,7 +205,8 @@ def play(b, core, a, png, pokes=()):
                 pcs[pc & ~1] += 1
         if not a.pcs:
             time.sleep(.1)
-    code = (code[0], last.get("x86_jit_bytes", 0) + 0x4000)     # the cache may have been emptied: + slack
+    # The cache may have been emptied: + slack. No translator, no code: 0 is the ITCM, the interpreter itself.
+    code = (code[0], last.get("x86_jit_bytes", 0) + 0x4000 if code[0] else 0)
     by = Counter()
     for pc, n in pcs.items():
         by[core.where(pc, code)] += n
