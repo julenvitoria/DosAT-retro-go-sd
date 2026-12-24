@@ -6437,6 +6437,14 @@ static void arm_tick_irq(void)
 #ifndef AUDIO_CHUNK_DIV
 #define AUDIO_CHUNK_DIV 4u
 #endif
+/* ...and shorter ones while the card costs the title (FT_CARD_MIN_MS): the page
+   faults of a run are served inside it, and a burst of them outlives a half.
+   Doom's first minutes, none of its pages in the flash yet, simulated from
+   recordings (tests/pager, 2026-12-24): 12-18 halves a second played twice with
+   4 runs a slice, 3-5 with 16. */
+#ifndef AUDIO_CHUNK_DIV_CARD
+#define AUDIO_CHUNK_DIV_CARD 16u
+#endif
 
 #ifndef GUEST_ASM_MS_MAX
 #define GUEST_ASM_MS_MAX 60u
@@ -7939,6 +7947,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
            nothing about the tick plan: no interrupt is armed and subs does not
            move. */
         uint32_t chunk = max_slice / AUDIO_CHUNK_DIV;
+#if X86_FLASH_TIER
+        if (x86_ft_card_ms >= FT_CARD_MIN_MS)
+            chunk = max_slice / AUDIO_CHUNK_DIV_CARD;
+#endif
         if (chunk < MAX_SLICE_FLOOR)
             chunk = MAX_SLICE_FLOOR;
         uint32_t run = sub_left < chunk ? sub_left : chunk;
