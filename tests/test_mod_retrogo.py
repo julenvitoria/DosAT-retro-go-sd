@@ -83,7 +83,7 @@ def run_card(args, fw, fw_root, tmp, core, label, syms):
               "x86_mod_resident", "x86_pg_lent", "guest_ram_pages")}
         # The AHB block is lent as well (src/main.c, ahb_lend); no module takes
         # that one back.
-        r["ahb"] = b.read_uint32(syms["x86_disk_cache_bytes"]) // FRAME_STRIDE
+        r["ahb"] = b.read_uint32(syms["disk_cache_got"]) // FRAME_STRIDE
         res = r["x86_mod_resident"]
         print(f"\n[{label}] guest AX 0x{eax:04x} BX 0x{ebx:04x}; loads "
               f"{r['x86_mod_loads']}, calls {r['x86_mod_calls']}, refused "
@@ -116,7 +116,7 @@ def main():
     syms = get_symbols(args.elf)
     for n in ("core_magic", "core_ready", "cpu_state_ptr", "x86_mod_loads",
               "x86_mod_calls", "x86_mod_refused", "x86_mod_resident",
-              "x86_pg_lent", "guest_ram_pages", "x86_disk_cache_bytes"):
+              "x86_pg_lent", "guest_ram_pages", "disk_cache_got"):
         if n not in syms:
             sys.exit(f"symbol {n} not in {args.elf}")
 

@@ -253,10 +253,10 @@ void x86_pager_reset(void)
     x86_pager_policy_reset();
 }
 
-/* `align` is the boundary the first frame is rounded up to: a page for the
-   pool, 8 bytes for the module slot (x86_mod.c), whose two frames have to
-   fill its 8,208 bytes exactly or the slot would cost the guest a frame, and
-   for the AHB block, which a heap handed out. */
+/* `align` is the boundary the first frame is rounded up to: 8 bytes for the
+   pool, for the module slot (x86_mod.c), whose two frames have to fill its
+   8,208 bytes exactly or the slot would cost the guest a frame, and for the AHB
+   block, which a heap handed out. */
 static int add_frames_aligned(void *base, uint32_t bytes, uint32_t align)
 {
     if (!base || extent_count >= MAX_EXTENTS)
@@ -295,7 +295,7 @@ static int add_frames_aligned(void *base, uint32_t bytes, uint32_t align)
 
 int x86_pager_add_frames(void *base, uint32_t bytes)
 {
-    return add_frames_aligned(base, bytes, X86_PG_SIZE);
+    return add_frames_aligned(base, bytes, 8u);
 }
 
 void x86_pager_set_backing(x86_pg_read_fn rd, x86_pg_write_fn wr)

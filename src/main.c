@@ -315,6 +315,7 @@ volatile uint32_t vga_aperture_ok = 0;
 volatile uint32_t x86_vga_aperture_dtcm = 0;
 volatile uint32_t x86_vga_aperture_dtcm_fail = 0;
 volatile uint32_t disk_cache_mem = 0;    /* the AHB pointer itself, or 0 */
+volatile uint32_t disk_cache_got = 0;    /* bytes claimed there: a little more */
 volatile uint32_t frames_rendered = 0;
 
 /* THE HOST AUDIO CHAIN'S OWN INSTRUMENTS. See the audio phase in the frame
@@ -1418,9 +1419,12 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
         uint32_t pages = GUEST_RAM_SIZE / 4096u;
         if (probe) {
             /* ram_malloc() rounds its bump up to 4, so the next block starts
-               here; pad that up to the frame boundary and take it. */
+               here; pad that up to 8. NOT to a page: a frame is 4,104 bytes, so
+               only the first could be on a page boundary, and rounding up to
+               one cost the guest a whole frame whenever the core's end was just
+               past it (2026-12-24). */
             uint32_t next = ((uint32_t)(uintptr_t)probe + 1u + 3u) & ~3u;
-            uint32_t pad  = (0u - next) & 4095u;
+            uint32_t pad  = (0u - next) & 7u;
             if (!pad || abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_RAM, 1, pad)) {
                 /* Read AFTER the pad, so it is the space this request can
                    really have rather than an over-estimate by up to a frame. */
@@ -1450,8 +1454,8 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
         }
         /* The align-up is a no-op when the pad worked and the only recovery
            when it did not, so it stays. */
-        guest_ram = raw ? (uint8_t *)(((uint32_t)(uintptr_t)raw + 4095u)
-                                      & ~4095u) : NULL;
+        guest_ram = raw ? (uint8_t *)(((uint32_t)(uintptr_t)raw + 7u)
+                                      & ~7u) : NULL;
         /* Then the slot itself, from the same allocator, so nothing else can
            be handed it: the gap below it (under a frame) first. It is ours
            only if it lands exactly where the modules were linked. */
@@ -1558,7 +1562,13 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
         if (ahb_free && ahb_free < want + 12288u)
             want = ahb_free > 12288u ? ((ahb_free - 12288u) / win) * win : 0u;
         while (!dc && want >= 2u * win) {
-            dc = (void *)abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_AHB, 1, want);
+            /* 8 bytes more for each page of it: lent to the guest it is frames
+               of 4,104 (ahb_lend), and without them the last one is lost. */
+            const uint32_t slack = want / X86_PG_SIZE * X86_PG_SLACK;
+            disk_cache_got = want;
+            if (!ahb_free || ahb_free >= want + slack + 12288u)
+                disk_cache_got += slack;
+            dc = (void *)abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_AHB, 1, disk_cache_got);
             if (!dc)
                 want -= win;
         }
@@ -4395,7 +4405,7 @@ X86_UC_TEXT(jit_pause) static void jit_pause(void)
  * THE SECTOR CACHE'S MEMORY IS THE GUEST'S. The folder core reads no sector:
  * the AHB block claimed for the .dsk cache (app_main) -- 48 KB, 64 with the
  * firmware of December 2026 -- served a savestate as its transfer buffer and
- * nothing else. Lent to the pager (slot 3) it is 11 or 15 more guest frames, in
+ * nothing else. Lent to the pager (slot 3) it is 12 or 16 more guest frames, in
  * every title. A savestate has it back for as long as it takes (ss_save,
  * ss_load), and the translator keeps it when its cache is there.
  */
@@ -4403,7 +4413,7 @@ X86_UC_TEXT(ahb_lend) static void ahb_lend(void)
 {
 #ifndef X86_NO_AHB_FRAMES               /* the arm it is measured against */
     if (disk_cache_mem && !AHB_IS_JITS)
-        x86_pager_lend_slot(3, (void *)(uintptr_t)disk_cache_mem, x86_disk_cache_bytes);
+        x86_pager_lend_slot(3, (void *)(uintptr_t)disk_cache_mem, disk_cache_got);
 #endif
 }
 
@@ -7057,6 +7067,7 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
     {
         extern struct _reent *_impure_ptr;
         x86_ss_keep((void *)&disk_cache_mem, sizeof disk_cache_mem);
+        x86_ss_keep((void *)&disk_cache_got, sizeof disk_cache_got);
         x86_ss_keep(&x86_cga_expand, sizeof x86_cga_expand);
         x86_ss_keep(&_impure_ptr, sizeof _impure_ptr);
     }
