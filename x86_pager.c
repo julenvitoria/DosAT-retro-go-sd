@@ -520,16 +520,22 @@ void x86_pager_refold(uint32_t page)
  * play touched 75-100 pages a window with 123 frames and still evicted two a
  * second, each a 12 ms card write, some of them pages it wanted back at once.
  */
+/* And the look (below) it was last seen in, for the rule that weighs prices. */
+static uint8_t frame_seen[MAX_FRAMES], look_no;
+static uint8_t frame_cheap[MAX_FRAMES];     /* its bytes are in the flash */
+
 static void hot_bump(uint32_t page)
 {
     pg_hot[page] |= 0x80u;
+    if (pg_flags[page] & PG_RESIDENT)
+        frame_seen[pg_frame[page]] = look_no;
 }
 
 /* One ageing pass: shift every resident page's history and unmap it (the
    frame stays its own) so its next touch is seen. Same mechanism and the same
    call site rules as x86_pager_wss_sample(): a frame boundary, after the seam
    flush. The cost is one reinstall fault per live page per pass. */
-void x86_pager_age(void)
+static void look(uint32_t shift)
 {
     if (!pg_flags || !guest_page_table_ptr)
         return;
@@ -538,10 +544,40 @@ void x86_pager_age(void)
         if (page == NO_FRAME || page >= X86_PG_PAGES
             || !(pg_flags[page] & PG_RESIDENT))
             continue;
-        pg_hot[page] >>= 1;
+        pg_hot[page] >>= shift;
+        if ((uint8_t)(look_no - frame_seen[f]) == 254u)
+            frame_seen[f]++;                /* as old as a byte can say */
         if (!x86_page_is_pinned(page))
             fold_clear(page);
     }
+    look_no++;
+}
+
+void x86_pager_age(void)
+{
+    look(1);
+}
+
+/* Every frame of the loop. HALF A SECOND IS TOO LONG FOR A TITLE THAT DOES NOT
+   FIT: Doom goes through its whole pool in less, every page is then "just
+   used", and the victims are whatever the hand meets. While pages are being
+   thrown out, look at what is in use every X86_PG_LOOK_MS instead. A look is
+   ~1 % of the machine at that rate; a title that fits never takes one. */
+#ifndef X86_PG_LOOK_MS
+#define X86_PG_LOOK_MS 60u
+#endif
+void x86_pager_look(uint32_t now_ms)
+{
+    static uint32_t at, ev;
+
+    if (!x86_pg_rule || now_ms - at < X86_PG_LOOK_MS)
+        return;
+    at = now_ms;
+    if (x86_pg_evictions - ev >= 2u) {
+        look(0);
+        x86_pg_looks++;
+    }
+    ev = x86_pg_evictions;
 }
 
 void x86_pager_note_eip(uint32_t lin)
@@ -557,6 +593,7 @@ void x86_pager_decay(void)
         return;
     for (uint32_t i = 0; i < X86_PG_PAGES; i++)
         pg_hot[i] >>= 1;
+    look_no++;
 }
 
 /* ---- filling a fresh frame ---------------------------------------------- */
@@ -983,6 +1020,75 @@ static int frame_is_code(uint32_t f, uint32_t p)
 }
 #endif
 
+/*
+ * AGE AGAINST THE PRICE OF HAVING THE PAGE BACK (2026-12-24, x86_pg_rule 1).
+ *
+ * A page in the flash tier comes back with a copy (~45 k cycles on the console),
+ * one in the pagefile with a card read (~450 k), and one the guest has changed
+ * is written before that (~980 k more). So the victim is the page that has gone
+ * unused the longest FOR ITS PRICE: a changed page is kept 16 times as long as
+ * a flash page, a page of the card 4 times. The rule below (evict_one) takes any
+ * unchanged XMS page before any other, however busy, in the order of a history
+ * that moves twice a second.
+ *
+ * WHY, on recordings of Doom replayed through both rules with the console's
+ * prices (docs/12 §9k): standing at the start of E1M1 they are the same; in the
+ * demos, which walk whole levels, page traffic falls by two thirds. NOT MEASURED
+ * ON THE CONSOLE YET: write 0 to x86_pg_rule for the old rule, live.
+ */
+#ifndef X86_PG_RULE
+#define X86_PG_RULE 1
+#endif
+volatile uint32_t x86_pg_rule = X86_PG_RULE;
+volatile uint32_t x86_pg_w_flash = 16, x86_pg_w_card = 4;   /* a changed page: 1 */
+volatile uint32_t x86_pg_looks;
+
+static uint32_t evict_by_price(uint32_t exclude_page)
+{
+    const uint32_t w_flash = x86_pg_w_flash, w_card = x86_pg_w_card;
+    uint32_t best, clean;
+
+    do {
+        uint32_t top = 0;
+        best = NO_FRAME;
+        clean = 0;
+        for (uint32_t i = 0; i < frame_count; i++) {
+            uint32_t f = victim_hand + i;
+            if (f >= frame_count)
+                f -= frame_count;
+            const uint32_t p = frame_page[f];
+            if (p >= X86_PG_PAGES || p == exclude_page || !(pg_flags[p] & PG_RESIDENT))
+                continue;
+            const uint32_t c = (pg_flags[p] & (PG_TIER_MASK | PG_FILE_SAME))
+                               == (PG_TIER_FILE | PG_FILE_SAME);
+            uint32_t s = 2u * (uint8_t)(look_no - frame_seen[f]) + 1u;
+            if (c)
+                s *= frame_cheap[f] ? w_flash : w_card;
+            if (s <= top || x86_page_is_pinned(p) || x86_livemap_holds(p))
+                continue;               /* the vetoes are evict_one()'s */
+#if X86_PG_CODE_VETO
+            if (frame_is_code(f, p)) {
+                x86_pg_code_veto++;
+                x86_pg_code_veto_pages = (exclude_page << 16) | p;
+                continue;
+            }
+#endif
+            best = f;
+            top = s;
+            clean = c;
+        }
+        if (best == NO_FRAME)
+            return NO_FRAME;
+        /* "Unchanged" is a flag until the hash has been checked; a page that
+           did change loses it here and is weighed again as what it is. */
+    } while (clean && frame_dirty(best));
+    victim_hand = best + 1u;
+    evict_hashed = clean ? best + 1u : 0u;
+    evict_frame(best);
+    evict_hashed = 0;
+    return best;
+}
+
 static uint32_t evict_one(uint32_t exclude_page)
 {
     uint32_t best = NO_FRAME, best_hot = 0x100u;
@@ -994,6 +1100,8 @@ static uint32_t evict_one(uint32_t exclude_page)
         return NO_FRAME;
     if (victim_hand >= frame_count)
         victim_hand = 0;
+    if (x86_pg_rule && backing_write)
+        return evict_by_price(exclude_page);
 
     /* ONE SWEEP FROM THE HAND FOR THE LONGEST-UNREFERENCED LEGAL PAGE. The
        hand only breaks ties, so equally cold pages still go round-robin. */
@@ -1851,6 +1959,7 @@ static uint32_t pager_fault_inner(uint32_t lin, int write)
         if (x86_pg_fill_file != ff0 && frame_hash) {
             hash_set(f, file_hash(host));
             pg_flags[page] |= PG_FILE_SAME;
+            frame_cheap[f] = backing_direct && backing_direct(page);
         } else {
             pg_flags[page] &= (uint8_t)~PG_FILE_SAME;
         }
@@ -1873,6 +1982,7 @@ static uint32_t pager_fault_inner(uint32_t lin, int write)
     }
 
     frame_page[f] = (uint16_t)page;
+    frame_seen[f] = look_no;
     pg_frame[page] = (uint8_t)f;
     pg_flags[page] |= PG_RESIDENT;
     x86_pg_resident++;

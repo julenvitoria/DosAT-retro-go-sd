@@ -158,7 +158,9 @@ TEST_OBJS += x86_mod.o $(MOD_SOURCES:.c=.o) build/gen_test/x86_mod_table.o
 ifneq ($(X86_JIT),0)
 TEST_OBJS += x86_jit.o x86_jit_glue.o
 endif
-mods/%.o: CFLAGS += -I.
+# For size, all nine kilobytes of them: rare calls, and the image was 372 bytes
+# over its bank (2026-12-24).
+mods/%.o: CFLAGS += -I. -Os
 # The harness itself is built for size: at -O2 the tests it carries passed the
 # 256 KB of the flash bank (2026-12-17). The code under test keeps its -O2.
 tests/main.o: CFLAGS += -Os

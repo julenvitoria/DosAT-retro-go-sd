@@ -160,7 +160,7 @@ def main(args):
         ]
 
         # ---- demand paging, driven by guest instructions -------------------
-        p = run_arm(b, syms, "run_pager_flag", "pager_r", 111)
+        p = run_arm(b, syms, "run_pager_flag", "pager_r", 119)
         if p is None:
             print("FAIL: target never ran the pager test")
             return False
@@ -341,6 +341,16 @@ def main(args):
             ("a donation while it is idle",          p[108], 1),
             ("  ... is not made out of it",          p[109], 1),
             ("  ... and comes back",                 p[110], 4),
+
+            # ---- which page goes: its age against the price of having it back
+            ("control, the old rule: the hand's first",  p[111], 0x1E),
+            ("  ... pages 0-3 in, all of them unchanged", p[112], 0x0F),
+            ("same age: the page the flash holds goes", p[113], 0x1D),
+            ("changed in secret: found out, and kept",  p[114], 0x135),
+            ("  ... kept while a cheaper one is newer", p[115], 1),
+            ("  ... and nothing has been written",      p[116], 0),
+            ("four looks unused: it goes, written",     p[117], 0x100),
+            ("  ... and comes back as it was changed",  p[118], 1),
         ]
 
         # ---- the HMA: backed when A20 is open, aliased when it is not ------

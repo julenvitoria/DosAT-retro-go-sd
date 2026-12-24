@@ -417,6 +417,12 @@ uint32_t x86_pager_policy_headroom(void);   /* bytes a donation could take now *
 /* Reference ageing for the victim picker; every X86_PG_AGE_FRAMES frames, at
    a frame boundary after the seam flush. See hot_bump() in x86_pager.c. */
 void x86_pager_age(void);
+/* Every frame of the loop: the same look, more often, while pages go out. */
+void x86_pager_look(uint32_t now_ms);
+/* Which page goes: 1 its age against the price of having it back, 0 the rule of
+   2026-12-04 (any unchanged XMS page first). Live: write it with the probe. */
+extern volatile uint32_t x86_pg_rule, x86_pg_w_flash, x86_pg_w_card;
+extern volatile uint32_t x86_pg_looks;          /* looks taken for that */
 void x86_pager_policy_enable(int on);
 void x86_pager_policy_reset(void);
 /* Floor, margin and quiet period. The harness scales them to an 8-frame pool;

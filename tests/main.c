@@ -204,7 +204,7 @@ volatile uint32_t run_arena_flag = 0;
 volatile uint32_t arena_r[32];
 
 volatile uint32_t run_pager_flag = 0;
-volatile uint32_t pager_r[111];
+volatile uint32_t pager_r[119];
 
 /* The pagefile, as a plain RAM buffer.
  *
@@ -5598,6 +5598,80 @@ static void pager_lend_arm(void)
 }
 
 
+/* Which page goes (x86_pager.c, evict_by_price): four frames, eight pages, all of
+   them in the file; the flash holds page 1. */
+static const uint8_t *price_direct(uint32_t page)
+{
+    return page == PGT_FIRST + 1u ? test_ram : NULL;
+}
+static uint8_t *price_touch(uint32_t p, int write)
+{
+    x86_livemap_clear();
+    uint8_t *h = (uint8_t *)(uintptr_t)x86_pager_fault(0xC0000u + (p << 12), write);
+    x86_livemap_clear();
+    return h;
+}
+static uint32_t price_in(void)                      /* bit p: page p is resident */
+{
+    uint32_t m = 0;
+    for (uint32_t p = 0; p < 8u; p++)
+        m |= (uint32_t)(x86_pager_slack(PGT_FIRST + p) != NULL) << p;
+    return m;
+}
+static void price_note(uint32_t m)                  /* a look goes by; these were used */
+{
+    x86_pager_decay();
+    for (uint32_t p = 0; p < 8u; p++)
+        if (m >> p & 1u)
+            x86_pager_note_eip(0xC0000u + (p << 12));
+}
+static void price_setup(void)
+{
+    lend_pool();
+    for (uint32_t p = 0; p < 8u; p++)
+        memset(price_touch(p, 1), 0x40 + (int)p, 4096);
+    for (uint32_t i = 0; i < 12u; i++)
+        x86_pager_decay();                          /* 4-7 are old: they go, written */
+    for (uint32_t p = 0; p < 4u; p++)
+        (void)price_touch(p, 0);
+}
+static void pager_price_arm(void)
+{
+    const uint32_t rule = x86_pg_rule, direct = x86_pg_direct_on;
+    uint32_t wb, miss;
+
+    x86_pg_direct_on = 0;                           /* every page takes a frame */
+    x86_pager_set_direct(price_direct);
+    x86_pg_rule = 0;                                /* the control: the hand's first */
+    price_setup();
+    (void)price_touch(4u, 0);
+    pager_r[111] = price_in();                      /* 1Eh: page 0 went */
+    x86_pg_rule = 1;
+    price_setup();
+    pager_r[112] = price_in();                      /* 0Fh */
+    price_touch(2u, 0)[100] = 0xA5;                 /* changed, and nobody was told */
+    wb = x86_pg_wb_file;
+    miss = x86_pg_clean_miss;
+    (void)price_touch(4u, 0);                       /* same age: the flash page goes */
+    pager_r[113] = price_in();                      /* 1Dh */
+    price_note(0x11u);
+    (void)price_touch(5u, 0);                       /* 2 is first, is found changed: 3 */
+    pager_r[114] = price_in() | (x86_pg_clean_miss - miss) << 8;    /* 135h */
+    (void)price_touch(6u, 0);                       /* a clean one, though newer */
+    pager_r[115] = price_in() >> 2 & 1u;            /* 1 */
+    pager_r[116] = x86_pg_wb_file - wb;             /* 0: nothing written so far */
+    for (uint32_t i = 0; i < 4u; i++)
+        price_note(price_in() & ~4u);
+    (void)price_touch(7u, 0);                       /* four looks unused: now it goes */
+    pager_r[117] = (price_in() >> 2 & 1u) | (x86_pg_wb_file - wb) << 8;     /* 100h */
+    const uint8_t *h = price_touch(2u, 0);
+    pager_r[118] = h[100] == 0xA5 && h[99] == 0x42 && h[101] == 0x42 && price_touch(1u, 0)[7] == 0x41;
+    x86_pager_set_direct(NULL);
+    x86_pg_rule = rule;
+    x86_pg_direct_on = direct;
+}
+
+
 /* ===========================================================================
  * THE DONATION POLICY -- the loop, both ways, and its negative controls.
  *
@@ -6229,6 +6303,7 @@ static void pager_test_run(void)
     pager_r[76] = (X86_PG_DONATE_RESERVE >= KEEN4_PEAK_FRAMES);    /* 1 */
 
     pager_lend_arm();
+    pager_price_arm();
     pager_policy_arms();
 
     x86_pager_set_backing(NULL, NULL);

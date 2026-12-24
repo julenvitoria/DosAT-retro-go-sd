@@ -8238,6 +8238,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 X86_ZONE_ENTER(X86_ZONE_PGAGE);   /* ZONES */
                 x86_pager_age();
                 X86_ZONE_EXIT();
+            } else {
+                x86_pager_look(abi->HAL_GetTick());
             }
         }
 #if X86_PG_WSS

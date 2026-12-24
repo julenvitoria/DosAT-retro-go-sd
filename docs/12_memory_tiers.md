@@ -990,8 +990,9 @@ been seen in a title, and they are not fixed:
 claimed for the `.dsk` cache at start-up was still claimed: 48 KB, or 64 KB with
 the firmware of December 2026, which leaves more of that heap free. A savestate
 used it as its transfer buffer and nothing else did. `ahb_lend()` (`src/main.c`)
-now lends it to the pager as slot 3 from `guest_reset()` on: 11 or 15 more
-frames in every title, 151 -> 166 with the new firmware. It is ordinary cached
+now lends it to the pager as slot 3 from `guest_reset()` on: 12 or 16 more
+frames in every title (the claim asks for 8 bytes more a page, so that the last
+4,104-byte frame fits). It is ordinary cached
 memory for the CPU (the firmware's MPU leaves only the first and last 8 KB of
 the AHB SRAM uncached, for its own DMA).
 
@@ -1013,6 +1014,63 @@ saved and loaded a state with the block lent. **The gain is not measured on the
 console yet**, and an earlier try of the same idea bought nothing in Dark Forces
 (2026-12-05: 8 more frames, evictions 480-520 -> 437 a second, instructions per
 second unchanged). What it should buy is the frames that the translator costs.
+
+**The pool no longer starts on a page boundary.** It did because frames were
+4,096 bytes once; at 4,104 only the first could be on one, and rounding up threw
+away up to a whole frame whenever the core's end was just past a boundary. It
+starts on 8 bytes now. A core that grows by a few hundred bytes no longer costs
+the guest a frame by bad luck.
+
+### 9k. Which page goes: its age against its price (2026-12-24)
+
+**The recordings said it.** Doom's `demo1`, `demo3` and the start of E1M1 were
+recorded under QEMU (every block run, every page touched) and replayed through
+the pager's own rules, first in a model and then in `x86_pager.c` itself built
+for the PC, with what the console charges for each thing: ~45 k cycles for a
+page copied from the flash tier, ~450 k for one read from the card, ~980 k for
+one written. Standing at the start of E1M1, the scene every measurement here was
+taken in, the pager costs 2-7 cycles an instruction. **In the demos, which walk
+through whole levels, it costs 85-110, more than the interpreter does.** Nearly
+all of it is unchanged pages of the flash tier, thrown out and copied back.
+
+Two things made it so:
+
+- §9e takes any unchanged XMS page before any changed one, HOWEVER BUSY. That
+  was right with a card read as the price of a mistake and a card write as the
+  price of the other choice. With the flash tier it throws out a page of code in
+  use to keep a changed one nobody has touched for seconds.
+- The history moves twice a second. Doom goes through its whole pool in less,
+  so every page is "just used" and the victim is whatever the hand meets.
+
+`evict_by_price()` weighs both. Every frame has the number of the LOOK it was
+last seen in; the victim is the page with the largest (looks unused) x (weight),
+the weight being 16 for a page the flash has, 4 for one the card has as it is,
+1 for a changed one, which has to be written first. So a changed page is kept
+sixteen times as long as a flash page, and not for ever. While a title is
+evicting (two pages since the last look) there is a look every 60 ms; a title
+that fits never takes one. An "unchanged" page is proved by its hash before it
+goes, as in §9e, and weighed again as a changed one if it is not.
+
+| `x86_pager.c` on the PC, 62 cycles an instruction outside it | E1M1 start | demo1 | demo3 |
+|---|---:|---:|---:|
+| the old rule, 144 frames (v0.3.9) | 69 | 172 | 146 |
+| the old rule, 161 frames (§9j) | 67 | 122 | 133 |
+| **the new rule**, 144 frames | 64 | 118 | 95 |
+| **the new rule**, 161 frames | 63 | 92 | 84 |
+
+(cycles per guest instruction in all). The weights are not delicate: 16/2, 16/4
+and 12/3 are within 3 % of each other; 8/3 and 32/8 are 8-10 % worse.
+
+**THIS IS A SIMULATION, AND §9f SAYS NOT TO RE-PROPOSE FASTER AGEING WITHOUT A
+NEW REASON.** The reasons: §9f aged without weighing, so changed pages went at
+once and the writes came back; a card write cost 9.7-12 ms then and 3.5 now; and
+there was no flash tier, which is what makes a mistake cheap. But the console has
+the last word, so the old rule is still there: **`x86_pg_rule` = 0 with the
+probe, live**, `-DX86_PG_RULE=0` to build with it. `x86_pg_w_flash`,
+`x86_pg_w_card` are words too; `x86_pg_looks` counts the looks. Measure a demo
+(`scripts/demo_ab.py`, `x86_pg_rule=0` in one arm) and Dark Forces walking, and
+watch `x86_pg_wb_file`: writes are what killed §9f. The arm of
+`tests/test_paging.py` is `pager_price_arm()`.
 
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 
