@@ -12,7 +12,7 @@ arm-none-eabi-gcc 15.2. Scratch: build/run/jit/bench (JIT_BENCH_DIR).
                                      every basic block a real program ran (a
                                      recording of build/run/jit/qemu, PREFIX.bbs),
                                      from K random states each
-  bench.py forms [-n 6000] [--parts abcvwp] [--match "shl r32"]
+  bench.py forms [-n 6000] [--parts abcvwsp] [--match "shl r32"]
                                      random code: a = every instruction form by
                                      itself, b = every condition after every flag
                                      producer, c = N random sequences, v = pixel
@@ -583,6 +583,64 @@ def part_w(b, a, s, r, t0):
     print(f"past 16 MB: {s.runs - r0} runs, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s" + (f"; not taken: {', '.join(no)}" if no else ""))
 
 
+# (what, code): loads through ESI, for part_s
+LOADS = (("mov eax,[esi]", "8b06"), ("mov ax,[esi]", "668b06"), ("mov al,[esi]", "8a06"), ("movzx eax,byte [esi]", "0fb606"), ("movsx eax,byte [esi]", "0fbe06"),
+         ("movzx eax,word [esi]", "0fb706"), ("movsx eax,word [esi]", "0fbf06"), ("add eax,[esi]", "0306"), ("cmp ebx,[esi+4]", "3b5e04"), ("lodsd", "ad"), ("lodsw", "66ad"), ("lodsb", "ac"))
+
+
+def part_s(b, a, s, r, t0):
+    """What the review of 2026-12-24 found, none of it in a title. A load that has been to unaligned data and
+    then reads the screen, with the window in the DTCM, where the console has it and its fold constant is under
+    0xA0000000; more changing operands in a block than it has literals for; a store into the block's own code
+    further on; the last page of the 16 MB in memory, whose entry is the one addresses past them come to."""
+    j = s.j; r0, bad0 = s.runs, j.bad; b.call("x86_jit_flush"); word = lambda n, i=0: C.c_uint32.from_address(b.host(b.sym[n] + 4 * i))
+    def wrong(t): j.bad += 1; print(f"part s: {t}")
+    s.arm_vga(1); host = 0x20009FE0; b.cpu("CPU_VGA_BASE").value = host
+    if b.sym["bench_dtcm_end"] > host: sys.exit("bench: the DTCM has no room for the window")
+    for p in range(0xA0, 0xB0): b.fold[p] = (host - 0xA0000 + 0x80000000) & 0xFFFFFFFF
+    b.dtcm[host - 0x20000000:host - 0x20000000 + 0x10000] = b.gmem[0xA0000:0xB0000]
+    for what, code in LOADS:
+        at = s.place(bytes.fromhex(code)); s.snips += 1; entry, nb = translate(b, at)
+        for i in range(12):
+            st = rnd_state(r, at); st.fl &= ~DF; n = 0
+            st.r[6] = 0xA0100 + 4 * r.randrange(0x3F00) + (i > 8) if i & 1 else rnd_ptr(r) & ~0xFFF | 4 * r.randrange(1, 1000) | 1
+            b.ctl.port_n = b.ctl.in_seq = 0; b.lib.bh_seed(0, a.seed); ok, n = one_run(b, j, st, entry, nb, 1000, f"window in the DTCM: {what}, {'the screen' if i & 1 else 'unaligned data'}")
+            s.runs += 1; s.insns += n
+    s.vga = 1; b.arm_vga(0); s.vga = 0; b.call("x86_jit_flush")
+    for k in range(1, 15):                              # add r,imm32 and mov r8,[esi+disp32], k of 14 operands changing
+        ops = []; code = b""
+        for i in range(14):
+            d = r.choice((0, 1, 2, 3, 5, 7)); code += bytes((0x81, 0xC0 | d)) if i & 1 else bytes((0x8A, 0x86 | r.randrange(8) << 3)); ops.append(len(code)); code += gen.le(r.randrange(4096), 4)
+        at = s.place(code + b"\xEB\x00"); s.snips += 1; ch = sorted(r.sample(ops, k)); b.call("x86_jit_flush")
+        for i, o in enumerate(ch): word("smc", 2 * i).value = at + o; word("smc", 2 * i + 1).value = 4
+        word("nsmc").value = k; word("smc_lo").value = at + ch[0]; word("smc_n").value = ch[-1] + 4 - ch[0]
+        try: entry, nb = translate(b, at)
+        except ArmFault as e: wrong(f"{k} changing operands in a block: {e}"); word("nsmc").value = word("smc_n").value = 0; continue
+        if word("nlit").value > 8: wrong(f"{k} changing operands in a block: {word('nlit').value} literals")
+        for i in range(3):
+            st = rnd_state(r, at); st.r[6] = rnd_ptr(r) & ~0xFFF; b.ctl.port_n = b.ctl.in_seq = 0; b.lib.bh_seed(0, a.seed)
+            ok, n = one_run(b, j, st, entry, nb, 1000, f"{k} changing operands in a block"); s.runs += 1; s.insns += n
+        word("nsmc").value = word("smc_n").value = 0
+    for size, tail, reg in ((4, "81c5", 5), (4, "81c1", 1), (4, "bd", 5), (2, "81c5", 5), (1, "83c5", 5), (1, "81c5", 5)):
+        for mid in (b"", b"\x42", b"\x85\xD2\x75\x40", b"\x42" * 12):                      # mov [L+n],ebx|bx|bl ; ... ; L: add ebp,i and the like
+            t = bytes.fromhex(tail); at = s.at; ln = 6 + (size == 2) + len(mid); L = at + ln
+            st_ = (b"\x66" if size == 2 else b"") + bytes((0x88 if size == 1 else 0x89, 0x1D)) + gen.le(L + len(t), 4)
+            i32 = r.getrandbits(31); at = s.place(st_ + mid + t + (gen.le(i32, 4) if tail != "83c5" else bytes((5,))) + b"\xEB\x00"); s.snips += 1
+            if at != L - ln: continue                                                # it went over a page's edge: other addresses
+            b.call("x86_jit_flush"); entry, nb = translate(b, at)
+            for i in range(3):
+                st = rnd_state(r, at); st.r[2] = 0; got, n = b.enter(entry, st, 1000); s.runs += 1; s.insns += n
+                new = i32 & ~((1 << 8 * size) - 1) | st.r[3] & ((1 << 8 * size) - 1)
+                if tail == "83c5": new = (st.r[3] & 0x7F) - (st.r[3] & 0x80)
+                want = (new + (0 if tail == "bd" else st.r[reg])) & 0xFFFFFFFF
+                if not (got.eip == L or got.r[reg] == want): wrong(f"a store of {size} into the block's own code, {len(mid)} bytes on: {RN[reg]} {got.r[reg]:08x}, want {want:08x} ({n} instructions, eip {got.eip:x}, L {L:x})")
+                b.restore(); b.call("x86_jit_flush"); entry, nb = translate(b, at)
+    b.resident[0xFFF] = 1; b.call("x86_pager_refold", 0xFFF)
+    if b.fold[0xFFF] != 0x80000000: wrong("the last page's entry is not held invalid")
+    b.resident[0xFFF] = 0; b.call("x86_pager_refold", 0xFFF); b.call("x86_jit_flush")
+    print(f"the review's four: {s.runs - r0} runs, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
+
+
 def t_forms(b, a):
     b.lib.bh_x86_keep_clean(1)
     r = random.Random(a.seed); fill(b, a.seed); s = Snips(b, a, r); j = s.j; b.seed(a.seed); t0 = time.time()
@@ -635,6 +693,7 @@ def t_forms(b, a):
         print(f"sequences: {s.runs - r0} runs, {s.insns - i0} instructions, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
     if "v" in a.parts and (not a.match or "vga" in a.match): part_v(b, a, s, r, t0)
     if "w" in a.parts and not a.match: part_w(b, a, s, r, t0)
+    if "s" in a.parts and not a.match: part_s(b, a, s, r, t0)
     b.bh.stop_code_writes = 0
     if "p" in a.parts and not a.match: part_p(b, a, s, r, t0)
     print(f"total: {s.snips} snippets, {s.runs} runs, {s.insns} guest instructions, {j.bad} MISMATCHES, {j.masked} differed only in undefined flags, "
@@ -715,7 +774,7 @@ def main():
     p.add_argument("--first", action="store_true", help="one mismatch per block is enough")
     p = sp.add_parser("forms", parents=[c]); p.add_argument("-n", type=int, default=6000, help="random sequences")
     p.add_argument("-k", type=int, default=8, help="states each"); p.add_argument("--reps", type=int, default=9, help="variants of each form")
-    p.add_argument("--parts", default="abcvwp", help="a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
+    p.add_argument("--parts", default="abcvwsp", help="a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, s: what a review found, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
     p.add_argument("--first", action="store_true", help="one mismatch per snippet is enough")
     p = sp.add_parser("frame", parents=[c]); p.add_argument("snap", nargs="+", help="NAME for NAME.snap in the scratch folder, or a file"); p.add_argument("-n", type=float, default=3, help="million guest instructions measured")
     p.add_argument("--warm", type=float, default=1, help="... played and checked before that"); p.add_argument("--skip", type=float, default=0, help="... and before that by the reference alone")

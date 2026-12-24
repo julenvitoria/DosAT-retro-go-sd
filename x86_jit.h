@@ -93,13 +93,16 @@ void x86_jit_tick(uint32_t insns);
 uint32_t x86_jit_translate(uint32_t eip);
 
 /* 1: page has translated code in it, and its fold entry must stay invalid. So
-   must page 0's for as long as there is a translator: it is the one a linear
-   address over 2 GB comes to in translated code (xlate() in x86_jit.c). */
+   must page 0's and the last one's for as long as there is a translator: they are
+   the ones a linear address over 2 GB, and one over 16 MB, comes to in translated
+   code (xlate() in x86_jit.c). */
+#define X86_JIT_LAST   0xFFFu
 #define X86_JIT_WPAGES 128u
 extern uint16_t *x86_jit_wpage;             /* by page mod 128; 0xFFFF free */
 static inline int x86_jit_watched(uint32_t page)
 {
-    return x86_jit_wpage && (!page || x86_jit_wpage[page & (X86_JIT_WPAGES - 1u)] == page);
+    return x86_jit_wpage && (!page || page == X86_JIT_LAST
+                             || x86_jit_wpage[page & (X86_JIT_WPAGES - 1u)] == page);
 }
 
 /* Where a watched page is, for whoever comes to it again: host = k + lin while

@@ -46,7 +46,13 @@ the ways in and out. In short:
 - **Code that changes itself**: a page with translated code is *watched* (its fold
   entry traps). A store that changes a block's bytes drops the block; an immediate
   the guest keeps patching (Doom's column and span steps) is read from guest memory
-  on every run.
+  on every run. **Known limit**: a dropped block that is running goes on to its end.
+  A store at a fixed address into the block's own code further on is seen when the
+  block is made; one through a register is not, and the first two runs after a
+  change use the old bytes. No title does it (searched in eight of them).
+- **Pages 0 and FFFh are always watched**: an address over 2 GB, or over 16 MB, comes
+  to their entries, and C cuts it to 24 bits as the interpreter does. With 8 MB of XMS
+  the last one is the guest's.
 - **Back in the interpreter**, its code fetch from a watched page traps every time.
   The trap stub finds the page in the translator's own table and does not go
   through C (`MEM_TRAP_R_CODE`, `x86_jit_wpg`).
@@ -123,6 +129,11 @@ the rest jumps, constants and flags.
   stub that tells a protected-mode program about the mouse read its pointer
   through DS (`mouse_pm_regs()`, `x86_hle.c`; fixed, `tests/test_pmode.py`).
 - The suite passes with the translator built in.
+- A review (2026-12-24) found four faults that no title had shown, now `forms --parts
+  s`: a load that had been to unaligned data and then read the screen (the window's
+  fold constant is under 0xA0000000 with it in the DTCM, and the bench had it in AXI);
+  nine or more patched operands in one block; the last page above; a store into the
+  block's own code.
 
 Bugs of the interpreter that turned up on the way. Fixed: a word stored at the last
 byte of a 16 KB chunk of the Mode Y card (`VGA_ST_H_FAST`). Not touched: `POP m`
@@ -244,5 +255,16 @@ interpreter goes on to the end of the loop: translated code runs 46 % of its ins
 with 96 KB (Doom's demos, 92-95 %). Two changes of policy were tried there: to translate at once
 what follows a block cut by its length, and an entry that falls inside a block. 59 %, but
 every entry is a second copy of the code after it, the cache empties twice as often, and
-the estimate goes from 41.5 to 40.0 only (Doom, the same). Not taken. What would do is a
-way into the middle of a block, ~24 bytes in place of the copy.
+the estimate goes from 41.5 to 40.0 only (Doom, the same). Not taken.
+
+A way into the middle of a block, ~24 bytes in place of the copy, does more (branch
+`df-tramos`, not in a release; same recording, ESTIMATE of §3, 0 failures):
+
+| `[cpu] jit_kb` | 96 | 112 | 120 | 128 |
+|---|---:|---:|---:|---:|
+| this translator | 41.5 | 30.1 | | 25.3 |
+| with ways in | 35.2 | 26.8 | 20.2 | 17.7 |
+
+So the cache is too small for its code first of all: at 128 KB this translator runs 67 %
+of the instructions and never empties. Whether that pays for eight pages less is for
+the console to say.

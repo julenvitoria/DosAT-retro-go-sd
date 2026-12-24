@@ -141,14 +141,19 @@ X86_UC_TEXT(x86_seam_fixed_slack) void x86_seam_fixed_slack(uint32_t page, uint8
 /* A granule's fold constant. A page with translated code in it (x86_jit.h) is
    resident with its entry held invalid: FOLD_INVALID is not "not there". */
 #if X86_JIT
-X86_UC_TEXT(seam_k) static uint32_t seam_k(uint32_t page)
+X86_UC_TEXT(seam_held) static __attribute__((noinline)) uint32_t seam_held(uint32_t page)
 {
-    uint32_t k = guest_page_table_ptr[page];
-    uint8_t *f;
+    uint8_t *f = x86_pager_watched(page << FOLD_SHIFT, 0);
 
-    if (k == FOLD_INVALID && (f = x86_pager_watched(page << FOLD_SHIFT, 0)) != 0)
-        k = FOLD_K(f, page);
-    return k;
+    return f ? FOLD_K(f, page) : FOLD_INVALID;
+}
+/* The call only for a missing entry: x86_code_reloc() asks sixteen times an
+   instruction, 15,000 instructions a second in Wolf3D. */
+static inline uint32_t seam_k(uint32_t page)
+{
+    const uint32_t k = guest_page_table_ptr[page];
+
+    return k == FOLD_INVALID ? seam_held(page) : k;
 }
 #else
 #define seam_k(page) (guest_page_table_ptr[page])

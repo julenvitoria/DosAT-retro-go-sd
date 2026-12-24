@@ -59,10 +59,10 @@ cannot start on a fresh extflash.bin instead: the card's flash-cache index
 then names a blob that is not there, and a capture in that boot never
 returns (the firmware sits in HAL_GPIO_ReadPin).
 
-Then a third boot on that card with the state cut to half and the card full:
+Then a third boot on that card with the state cut short and the card full:
 the load must be refused with nothing touched (x86_ss_refused), a save must fail
 and leave no file, and the guest go on parked after both. The core of 00cc549
-loads the half (FAIL).
+loads what there is (FAIL).
 
 The free-space step only checks that clusters stay at 32 KB or under: the
 gwemu card is 128 MB, so the 32 GB overflow Master of Orion hit (c752134)
@@ -454,9 +454,11 @@ SAV = "::/roms/dos/dosat_ss_test.sav"       # ss_test_path in src/main.c
 
 
 def run_cut(boot, sd2, work, syms):
-    """Third boot, on the first one's card with its state cut to half and the
+    """Third boot, on the first one's card with its state cut to 64 KB and the
     card filled up: loading that must be refused with nothing touched, and a save
-    with no room for it must fail without leaving a file or hurting the game."""
+    with no room for it must fail without leaving a file or hurting the game.
+    (Little room: opening the file gives back what the cut one took, and this
+    boot's state is smaller, its guest having parked.)"""
     sd3, sd4 = os.path.join(work, "sd3.img"), os.path.join(work, "sd4.img")
     os.rename(sd2, sd3)
     spec = QemuSDCardManager(sd3).spec
@@ -466,12 +468,12 @@ def run_cut(boot, sd2, work, syms):
         return subprocess.run(a, check=check, capture_output=True, text=True)
     mtool("mcopy", "-n", "-i", spec, SAV, sav)
     size = os.path.getsize(sav)
-    os.truncate(sav, size // 2)
+    os.truncate(sav, 65536)
     mtool("mcopy", "-o", "-i", spec, sav, SAV)
     free = int("".join(re.search(r"([\d ]+) bytes free", mtool(
         "mdir", "-i", spec, "::/").stdout).group(1).split()))
     with open(fill, "wb") as f:
-        f.truncate(free - 200 * 1024)
+        f.truncate(free - 128 * 1024)
     mtool("mcopy", "-i", spec, fill, "::/FILL.BIN")
     os.remove(fill)
 
@@ -505,7 +507,7 @@ def run_cut(boot, sd2, work, syms):
     finally:
         runner.stop()
     left = mtool("mdir", "-i", QemuSDCardManager(sd4).spec, SAV, check=False).returncode == 0
-    print(f"third boot: a state of {size} bytes cut to half: loads, saves, refused, "
+    print(f"third boot: a state of {size} bytes cut to 65536: loads, saves, refused, "
           f"errors {cut}, the game goes on: {bool(cut_ok)}; a save on a full card: "
           f"{full}, goes on: {bool(full_ok)}, a file is left: {left}")
     ok = True
