@@ -73,7 +73,7 @@ CNT = ZERO[1:] + (
     "ft_us_read", "hostfs_us", "x86_pg_evictions", "x86_pg_faults_r", "x86_pg_frames_total",
     "x86_pg_fill_file", "x86_ft_reads", "x86_pg_wb_file", "x86_pg_direct_reads", "x86_pg_looks",
     "x86_jit_on", "x86_jit_total", "x86_jit_flushes", "x86_jit_drops", "x86_jit_bytes",
-    "x86_jit_blocks", "x86_jit_slow_n", "x86_seam_overflow", "x86_disk_cache_bytes",
+    "x86_jit_blocks", "x86_jit_slow_n", "x86_jit_rolls", "x86_jit_roll_ins", "x86_seam_overflow", "x86_disk_cache_bytes",
     "x86_audio_submits", "x86_audio_blocks_missed", "x86_ft_captures")
 STOP = 20           # audio halves missed between two looks: a third of a second, a stop (a flash capture), not a hiccup
 # Read once, at the end of an arm or where the guest stopped: is it healthy?
