@@ -357,6 +357,16 @@ static inline int watched_hit(uint32_t bad, uint32_t wr)
 
     if (!is_fold_miss(bad, &lin) || !(p = x86_pager_watched(lin, wr)))
         return 0;
+#if X86_JIT
+    /* Code is fetched from it again and again: next time without C
+       (MEM_TRAP_R_CODE). Page 0 and an alias are answered without being in the
+       translator's table, and stay out of it. */
+    const uint32_t page = lin >> FOLD_SHIFT, i = page & (X86_JIT_WPAGES - 1u);
+    if (x86_jit_wpage[i] == page) {
+        x86_jit_wpg[i].tag = page;
+        x86_jit_wpg[i].k = (uint32_t)(uintptr_t)p - lin;
+    }
+#endif
     cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)p;
     return 1;
 }

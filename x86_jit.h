@@ -97,6 +97,14 @@ static inline int x86_jit_watched(uint32_t page)
     return x86_jit_wpage && (!page || x86_jit_wpage[page & (X86_JIT_WPAGES - 1u)] == page);
 }
 
+/* Where a watched page is, for whoever comes to it again: host = k + lin while
+   `tag` is the page. By page mod 128 too; NULL: off. C fills the two in at an
+   access (frame_in, watched_hit in x86_nor.c); a flush, another page in the slot
+   and the pager (x86_jit_gone) take them out. `mask`: the granules of 64 bytes
+   with code in them. cpu_exec.S and watch_thunk() know the layout. */
+typedef struct { uint32_t tag, k; uint64_t mask; } x86_jit_wpg_t;
+extern x86_jit_wpg_t *x86_jit_wpg;
+
 /* [lin, lin+n) is about to be written by anybody but a translated block. */
 void x86_jit_wrote(uint32_t lin, uint32_t n);
 /* The pager has taken the entry of `page`, a watched one, out of the table. */

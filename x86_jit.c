@@ -52,11 +52,10 @@ uint16_t *x86_jit_wpage;            /* NULL: off; or wpages */
 uint8_t  *x86_jit_hot;              /* hots, x86_jit_wrap's */
 static uint16_t  wpages[X86_JIT_WPAGES];
 static uint8_t   hots[NHOT];
-/* A watched page: its granules of 64 bytes with code in them and, for
-   watch_thunk(), its frame: host = k + lin while `tag` is the page. The slow way
-   fills those two in (frame_in); a flush, another page in the slot and the pager
-   (x86_jit_gone) take them out. */
-static struct { uint32_t tag, k; uint64_t mask; } wpg[X86_JIT_WPAGES];
+x86_jit_wpg_t *x86_jit_wpg;         /* NULL: off; or wpg */
+static x86_jit_wpg_t wpg[X86_JIT_WPAGES];
+_Static_assert(sizeof(x86_jit_wpg_t) == 16 && offsetof(x86_jit_wpg_t, k) == 4 && offsetof(x86_jit_wpg_t, mask) == 8,
+               "watch_thunk, MEM_TRAP_R_CODE");
 /* x86_jit_wrap walks these two by itself: the order and the sizes are its. */
 struct { uint16_t head[NHEAD]; Blk blk[NBLK]; } jit_find;
 #define head jit_find.head
@@ -3284,6 +3283,7 @@ int x86_jit_init(void *mem, uint32_t bytes)
     code_base = (uint16_t *)(((uintptr_t)mem + 31u) & ~(uintptr_t)31u);
     code_end = (uint16_t *)(((uintptr_t)mem + bytes) & ~(uintptr_t)3u);
     x86_jit_wpage = wpages;
+    x86_jit_wpg = wpg;
     x86_jit_hot = hots;
     memset(x86_jit_hot, 0, NHOT);
     memset(x86_jit_wpage, 0xFF, X86_JIT_WPAGES * sizeof *x86_jit_wpage);
@@ -3307,6 +3307,7 @@ void x86_jit_off(void)
     x86_jit_flush();
     arm(0);
     x86_jit_wpage = 0;
+    x86_jit_wpg = 0;
     x86_pager_refold(0);
     x86_jit_on = 0;
 }

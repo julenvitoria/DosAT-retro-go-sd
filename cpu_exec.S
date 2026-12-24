@@ -397,7 +397,29 @@
         SUB.W R12, \ptr, \lin
         STR.W R12, [R8, #CPU_CODE_K]
         B 88b
-1:      PUSH {R0-R3, R12, LR}
+1:
+#if X86_JIT
+        /* A page with translated code in it traps every time the interpreter
+           comes into it, and that is each way out of translated code. The
+           translator's table has its frame (x86_jit.h: x86_jit_wpg), from the
+           first such trap on and until the pager takes the page's entry out.
+           R1 and R12 are free here: the opcode is still to be fetched. */
+        MOVW R12, #:lower16:x86_jit_wpg
+        MOVT R12, #:upper16:x86_jit_wpg
+        LDR.W R12, [R12]
+        CMP.W R12, #0
+        BEQ 2f
+        UBFX R1, \lin, #12, #7
+        ADD.W R12, R12, R1, LSL #4
+        LDRD R1, R12, [R12]
+        CMP.W R1, \lin, LSR #12
+        BNE 2f
+        STR.W R12, [R8, #CPU_CODE_K]
+        ADD.W \ptr, R12, \lin
+        B 88b
+2:
+#endif
+        PUSH {R0-R3, R12, LR}
         MOV R0, \ptr
         BL x86_nor_slow_x
         POP {R0-R3, R12, LR}
