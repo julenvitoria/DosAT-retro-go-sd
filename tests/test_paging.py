@@ -160,7 +160,7 @@ def main(args):
         ]
 
         # ---- demand paging, driven by guest instructions -------------------
-        p = run_arm(b, syms, "run_pager_flag", "pager_r", 119)
+        p = run_arm(b, syms, "run_pager_flag", "pager_r", 123)
         if p is None:
             print("FAIL: target never ran the pager test")
             return False
@@ -341,6 +341,10 @@ def main(args):
             ("a donation while it is idle",          p[108], 1),
             ("  ... is not made out of it",          p[109], 1),
             ("  ... and comes back",                 p[110], 4),
+            ("the card full: the loan is kept",      p[119], 1),
+            ("  ... room again: three pages written", p[120], 0x300),
+            ("  ... and none when it is taken back", p[121], 0),
+            ("  ... every page survived",            p[122], 0),
 
             # ---- which page goes: its age against the price of having it back
             ("control, the old rule: the hand's first",  p[111], 0x1E),

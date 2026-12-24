@@ -362,6 +362,9 @@ int x86_pager_unlend(void);
    the last two are frames from an 8-byte boundary; slot 0 is the above. */
 int x86_pager_lend_slot(unsigned slot, void *base, uint32_t bytes);
 int x86_pager_unlend_slot(unsigned slot);
+/* Before an unlend that can still be refused: the slot's changed pages go to the
+   pagefile and stay where they are. -1: one could not be written, all still there. */
+int x86_pager_flush_slot(unsigned slot);
 extern volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
 
 /* ---- the donation POLICY -------------------------------------------------

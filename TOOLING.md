@@ -2290,7 +2290,9 @@ Run `self` and `forms --strict` after any change to `x86_jit*`, and `forms` once
 more with `--cflags=-DX86_JIT_WATCH_ALL=0x200` (data next to code; a few "not
 taken" of part `p` are right there). `--parts` picks the parts: `w` is addresses
 past 16 MB, `p` code and data in one page that comes and goes. The recordings are
-those of `record.py`, below.
+those of `record.py`, below; one without a `rec` step counts whole. `frame` wants the
+title's data file: from the disk image, or `IMG.wad` beside it (a link to the file in
+the game's folder will do) once the image is gone.
 
 ### `tests/record/record.py` and `tests/pager/replay.py` — a title's memory traffic, on the PC
 
@@ -2301,7 +2303,10 @@ covers how much of the run, which instructions, which flags are used) or, with
 `replay.py` builds `x86_pager.c` ITSELF for the PC, feeds it such a recording and
 adds up what the console charges for a page copied from the flash, read from the card
 or written to it: a rule, a weight or a number of frames can be tried in seconds.
-`tests/jit/snap.py` takes the memory image `bench.py frame` starts from.
+`tests/jit/snap.py` takes the memory image `bench.py frame` starts from; its
+`--steps "run 170; key ret 200"` gets through a title's menus first. `record.py
+--steps -` reads the steps from the input, one a line: from a FIFO, a title can be
+walked by hand, looking at each `shot`.
 
 ```bash
 python3 tests/record/record.py demo1.img L1 --pages --steps "run 100; rec 300 1000; shot end; quit"
@@ -2559,7 +2564,12 @@ python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # every page but that one must be valid
                                          # (30bb8b3's core keeps the image's
                                          # tier: the changed page too, FAIL).
-                                         # ~8 min: no quit in
+                                         # A third boot has that state cut
+                                         # short and the card full: the load is
+                                         # refused with nothing touched, the save
+                                         # fails and leaves no file, the guest
+                                         # goes on (00cc549's core loads it).
+                                         # ~5 min: no quit in
                                          # its timeline, the test stops it.
                                          # --only folder|installer|sleep|
                                          # savestate runs
@@ -3025,7 +3035,10 @@ python3 tests/test_paging.py             # the guest memory ARCHITECTURE, as
                                          # deficit. Two arms (0x110000 and
                                          # 0x200000 not aliased) fail on the
                                          # pre-fix whole-space wrap.
-                                         # 237 checks: 32 the HMA, 16 the
+                                         # The loan of the AHB block, with the
+                                         # card full: no page of it is lost
+                                         # (x86_pager_flush_slot).
+                                         # 256 checks: 32 the HMA, 16 the
                                          # a guest that opens A20, writes the
                                          # HMA, reads it back, MASKS A20 and
                                          # must then see the ALIAS (getting

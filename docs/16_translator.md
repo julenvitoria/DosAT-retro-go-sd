@@ -2,7 +2,7 @@
 
 State: in the core since v0.4.0 (2026-12-24). **Off by default** (`[cpu] jit`). Measured on
 the console that day (§7): **Doom's demo goes from 6.7 to 15.6 frames a second**;
-Dark Forces gains nothing. Everything below §7 that is not marked *console* comes
+Dark Forces gains nothing, and why is known (§7, at the end). Everything below §7 that is not marked *console* comes
 from the PC or from gwemu, and says nothing about speed on silicon.
 
 ## 1. Why, and for which titles
@@ -232,4 +232,17 @@ Dark Forces, first load of mission 1 with no copy in the flash, then a walk
 
 So there the gain is the pager's new rule (`docs/12` §9k), and the translator gives
 back in pages what it saves: 165 and 153 frames for the guest against 189. Leave it
-off in Dark Forces until its code is looked at.
+off in Dark Forces.
+
+**Why it gains nothing there** (PC, `bench.py frame df1`: walking in mission 1). Not for
+want of instructions: 5,898 pieces of its code agree with the reference, and 7 of 5,799
+blocks ended at one the translator does not take. It is the shape of the code. Its walls
+and floors are drawn by loops written out in full, 335 to 1,400 instructions in a row,
+entered by an indirect jump at a point for each height. An entry is not translated until
+it has been taken 8 times in 100,000 instructions, and from one that is not the
+interpreter goes on to the end of the loop: translated code runs 46 % of its instructions
+with 96 KB (Doom's demos, 92-95 %). Two changes of policy were tried there: to translate at once
+what follows a block cut by its length, and an entry that falls inside a block. 59 %, but
+every entry is a second copy of the code after it, the cache empties twice as often, and
+the estimate goes from 41.5 to 40.0 only (Doom, the same). Not taken. What would do is a
+way into the middle of a block, ~24 bytes in place of the copy.

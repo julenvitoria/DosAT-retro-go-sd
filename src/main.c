@@ -6733,6 +6733,9 @@ __attribute__((noinline)) static bool ss_save_run(const char *path)
     uint32_t tm = abi->HAL_GetTick(), tn;
     memset((void *)x86_ss_ms[0], 0, sizeof x86_ss_ms[0]);
 #define SS_LAP(d, k) (tn = abi->HAL_GetTick(), x86_ss_ms[d][k] = tn - tm, tm = tn)
+    /* The firmware has six files for everybody. The guest's three are let go (they
+       open again by themselves): with a CD and both swap files there was none left. */
+    x86_hostfs_wake();
     f = abi->fopen(path, "wb");
     if (!f) { x86_ss_errors++; ss_return(abi, big, heap); return false; }
     if (abi->fwrite(&h, 1, sizeof h, f) != sizeof h)
@@ -6796,8 +6799,25 @@ out:
     SS_LAP(0, 3);
     if (!big) x86_ss_nobig++;
     ss_return(abi, big, heap);
-    if (ok) x86_ss_saves++; else x86_ss_errors++;
+    if (ok)
+        x86_ss_saves++;
+    else {
+        abi->remove(path);              /* half a state is worth nothing, and takes the room */
+        x86_ss_errors++;
+    }
     return ok;
+}
+
+/* Is the file as long as its header says? One cut short (a full card, the power
+   gone) would leave half a machine: PAST THIS POINT, below. */
+X86_UC_TEXT(ss_whole) static bool ss_whole(FILE *f, const ss_hdr_t *h)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    uint32_t n = sizeof *h + h->pgf_slots * SS_REC + h->xms_bytes + h->hostfs_bytes;
+    for (unsigned i = 0; i < SS_NREG; i++)
+        n += h->reg[i].len;
+    return abi->fseek(f, 0L, SEEK_END) == 0 && (uint32_t)abi->ftell(f) >= n
+        && abi->fseek(f, (long)sizeof *h, SEEK_SET) == 0;
 }
 
 X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
@@ -6819,6 +6839,7 @@ X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
     }
     x86_pager_direct_drop_all();
     single_leave(abi);                   /* the image's fb_single is 0: so is the panel */
+    x86_hostfs_wake();                   /* as in ss_save_run */
     f = abi->fopen(path, "rb");
     if (!f) { x86_ss_errors++; return false; }
     ss_regions(cur);
@@ -6826,8 +6847,8 @@ X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
         || memcmp(h.magic, SS_MAGIC, 8) != 0 || h.version != SS_VERSION
         || h.hdr_bytes != sizeof h || h.sig_itcm != itcm_sum_entry
         || h.sig_code_end != (uint32_t)__CORE_DATA_START__
-        || memcmp(h.reg, cur, sizeof cur) != 0) {
-        /* Another build, another .cfg: nothing has been touched yet. */
+        || memcmp(h.reg, cur, sizeof cur) != 0 || !ss_whole(f, &h)) {
+        /* Another build, another .cfg, half a file: nothing has been touched yet. */
         abi->fclose(f);
         x86_ss_refused++;
         return false;
@@ -6999,9 +7020,14 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
 #if X86_JIT
     jit_pause();
 #endif
-    x86_pager_unlend_slot(3);
-    const bool ok = ss_save_run(path);
-    ahb_lend();
+    bool ok = false;
+    if (x86_pager_flush_slot(3) == 0) {
+        x86_pager_unlend_slot(3);
+        ok = ss_save_run(path);
+        ahb_lend();
+    } else {
+        x86_ss_refused++;                /* a full card: the game goes on as it was */
+    }
 #if X86_JIT
     jit_start();
 #endif
@@ -7012,9 +7038,14 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
 #if X86_JIT
     jit_pause();
 #endif
-    x86_pager_unlend_slot(3);
-    const bool ok = ss_load_run(path);
-    ahb_lend();
+    bool ok = false;
+    if (x86_pager_flush_slot(3) == 0) {
+        x86_pager_unlend_slot(3);
+        ok = ss_load_run(path);
+        ahb_lend();
+    } else {
+        x86_ss_refused++;                /* a full card: the game goes on as it was */
+    }
 #if X86_JIT
     jit_start();
 #endif

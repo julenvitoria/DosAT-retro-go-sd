@@ -166,6 +166,8 @@ mods/%.o: CFLAGS += -I. -Os
 tests/main.o: CFLAGS += -Os
 # And the on-screen keyboard, which draws one panel at a time (2026-12-24).
 x86_osk.o: CFLAGS += -Os
+# And the BIOS's cold services (the test of a full card, 28 bytes over).
+x86_bios.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \
