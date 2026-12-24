@@ -421,6 +421,14 @@ def main(args):
             ("IOPL 3: INT through a DPL-0 gate",     r[180], HALT),
             ("  ... #GP with the IDT error code",    r[181], 0x10A),
             ("  ... EIP ON the INT",                 r[182], 5),
+
+            # ---- INT 33h AX=000Ch from protected mode, on a stack with a base
+            ("mouse event on a based stack, to HLT", r[183], HALT),
+            ("  ... the handler got AX = moved",     r[184], 1),
+            ("  ... and an x",                       r[185], 1),
+            ("  ... back where it was interrupted",  r[186], 0x21001),
+            ("  ... ESP as it was",                  r[187], 0x7000),
+            ("  ... one event done",                 r[188], 1),
         ]
 
         bad = 0

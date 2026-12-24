@@ -281,7 +281,7 @@ static uint16_t ms_mask, ms_pend;
  *
  *   F000:F820  pushad / push ds / push es
  *              0F 0B F8   MOUSE_SEL_PMEV: AX..DI = the event, DS = ES = SS
- *              call far [abs32 -> F840]     the handler, sel:off32 at +20h
+ *              call far cs:[abs32 -> F840]  the handler, sel:off32 at +20h
  *              pop es / pop ds / popad
  *              0F 0B F7   MOUSE_SEL_PMDONE: the next event may go
  *              iretd
@@ -289,6 +289,11 @@ static uint16_t ms_mask, ms_pend;
  * "From protected mode" is EDX above 0FFFFh once the guest has taken a
  * protected-mode interrupt: a real-mode offset is 16-bit, and the second test
  * keeps a 16-bit program with junk in EDX's top half on the old path.
+ *
+ * The CS override is not decoration. DS is SS by then, and SS has a base when
+ * the event finds the program inside a DOS/4GW interrupt: read through DS the
+ * pointer was junk, #GP(0), and Gabriel Knight stopped, one start in five
+ * (2026-12-24; Dark Forces is flat all the way and never showed it).
  */
 #define PMS_LIN 0xFF820u
 static uint8_t  ms_pm;
@@ -354,7 +359,7 @@ X86_UC_TEXT(mouse_pm_enter) static int mouse_pm_enter(void)
 {
     static const uint8_t stub[0x20] = {
         0x60, 0x1E, 0x06, 0x0F, 0x0B, MOUSE_SEL_PMEV,
-        0xFF, 0x1D, 0, 0, 0, 0,                 /* call far [abs32], filled in */
+        0x2E, 0xFF, 0x1D, 0, 0, 0, 0,           /* call far cs:[abs32], filled in */
         0x07, 0x1F, 0x61, 0x0F, 0x0B, MOUSE_SEL_PMDONE, 0xCF,
     };
     X86CPUState *c = cpu_state_ptr;
@@ -370,7 +375,7 @@ X86_UC_TEXT(mouse_pm_enter) static int mouse_pm_enter(void)
         goto undo;
     uint32_t base = c->segs[X86_CPU_SEG_CS].base, ptr = PMS_LIN + 0x20u - base;
     memcpy(st, stub, sizeof(st));
-    memcpy(st + 8, &ptr, 4);
+    memcpy(st + 9, &ptr, 4);
     memcpy(fr, &eip, 4);
     uint32_t v = cs.sel & 0xFFFFu; memcpy(fr + 4, &v, 4);
     memcpy(fr + 8, &c->eflags, 4);
