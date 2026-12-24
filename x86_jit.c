@@ -95,7 +95,7 @@ typedef struct {
 } Roll;
 #define NROLL 32u
 static Roll roll[NROLL];
-static uint32_t nroll;
+static uint32_t nroll, roll_on;     /* the one that runs, if one does: CPU_ROLL */
 /* The instructions of the body, by bit, that have the displacement that changes. */
 static uint32_t vary;
 #define VARIES(j) (vary && vary >> ((j) - ji) & 1u)
@@ -1244,12 +1244,16 @@ static uint32_t roll_drop(uint32_t lin, uint32_t n)
             i++;
             continue;
         }
-        if (now[0] != now[1] && now[2] - r->lo <= r->hi - r->lo) {
-            const uint32_t k = (uint32_t)((int32_t)(now[1] - now[0]) / (int32_t)r->step) - 1u;
-            now[1] = now[0] + r->step;
-            now[2] -= k * r->len;
-            CPU->pit_counter += (int32_t)(k * r->insns);
-        }
+        if (i == roll_on) {
+            if (now[0] != now[1]) {
+                const uint32_t k = (uint32_t)((int32_t)(now[1] - now[0]) / (int32_t)r->step) - 1u;
+                now[1] = now[0] + r->step;
+                now[2] -= k * r->len;
+                CPU->pit_counter += (int32_t)(k * r->insns);
+            }
+            roll_on = ~0u;                      /* for the rest of the copy, not in the table */
+        } else if (roll_on == nroll - 1u)
+            roll_on = i;
         roll[i] = roll[--nroll];
         any = 1;
     }
@@ -2601,7 +2605,7 @@ static uint32_t roll_in(uint32_t eip)
             continue;
         n = (r->hi - r->lo) / r->len - k;
         if (n < ROLL_LEFT)
-            return 0;
+            continue;                           /* two may share a copy: the end of one, the start of another */
         once = 1;
         const uint32_t left = (uint32_t)CPU->pit_counter - 1u, m = left / r->insns;
         if (left >> 31 || !m)
@@ -2612,13 +2616,14 @@ static uint32_t roll_in(uint32_t eip)
         now[0] = r->disp + k * r->step;
         now[1] = now[0] + n * r->step;
         now[2] = eip + n * r->len;
+        roll_on = i;
         x86_jit_roll_ins++;
         return (uint32_t)(uintptr_t)(code_base + r->code) | 1u;
     }
     return 0;
 }
 
-/* Where in the instruction at p its displacement is, and its bytes. */
+/* Where in the instruction at p its displacement is, and its bytes; 0: it has none. */
 static uint32_t disp_at(const uint8_t *p, uint32_t *size)
 {
     uint32_t pos = 0, reg, ism, off;
@@ -2629,11 +2634,12 @@ static uint32_t disp_at(const uint8_t *p, uint32_t *size)
     if ((p[pos] & 0xFCu) == 0xA0u)              /* MOV AL/EAX, [disp32] and back */
         return pos + 1u;
     pos += p[pos] == 0x0Fu ? 2u : 1u;
+    const uint32_t mod = p[pos] >> 6;
     pos = modrm(&j, p, pos, &reg, &ism, &off);
     if (off)
         return off;
     *size = 1;
-    return pos - 1u;
+    return mod == 1u ? pos - 1u : 0;            /* not the SIB byte, which may go up too */
 }
 static uint32_t roll_takes(const JI *j)
 {
@@ -2683,15 +2689,15 @@ static uint32_t roll_fields(uint32_t p, uint32_t len, uint32_t *step)
         if (!ji[i].mem && ji[i].op != J_LEA)
             return ~0u;
         at = disp_at(body + o, &size);
-        if (nfield == NVARY || at + size > l)
+        if (!at || nfield == NVARY || at + size > l)
             return ~0u;
         for (uint32_t k = 0; k < l; k++)
             if (k - at >= size && body[o + k] != body[len + o + k])
                 return ~0u;
         const uint8_t *b = body + len + o + at;
         const uint32_t v = (size == 4u ? rd32(b) : (uint32_t)(int32_t)(int8_t)*b) - ji[i].disp;
-        if (d && v != d)
-            return ~0u;
+        if ((d && v != d) || v + 0x100000u > 0x200000u)
+            return ~0u;                         /* (a thousand of them go in 31 bits) */
         d = v;
         field[nfield].at = (uint8_t)(o + at);
         field[nfield].size = (uint8_t)size;
@@ -2748,7 +2754,6 @@ static uint32_t roll_make(uint32_t eip, uint32_t n)
             continue;
         if (code_copy(body, eip, 2u * len, 1) != 2u * len)
             return 0;
-        memset(body + 2u * len, 0, 16);
         if ((bits = roll_fields(p, len, &step)) == ~0u)
             continue;
         lo = hi = eip;
@@ -2762,8 +2767,10 @@ static uint32_t roll_make(uint32_t eip, uint32_t n)
             break;
     }
     /* The flags: none may be read that a copy has not set, nor where a jump comes in.
-       old: those the end of a copy may have from before it. One that a copy sets now
-       and then only (a shift by CL, a jump over it) would be another copy's at the end. */
+       old: those the end of a copy may have from before it. All of them, by copies that
+       set none, or none. One that a copy sets now and then only (a shift by CL, a jump
+       over it) would be another copy's at the end; and INC leaves alone a carry from
+       before the loop, which is where the spill of its own flags goes. */
     in[p] = 0;
     old[p] = FALL;
     for (uint32_t i = p; i-- > 0u; ) {
@@ -2784,7 +2791,7 @@ static uint32_t roll_make(uint32_t eip, uint32_t n)
         }
         in[i] = (uint8_t)((j->live & ~j->fdef) | j->fuse);
     }
-    if (in[0] || (old[0] & sets))
+    if (in[0] || (old[0] && sets))
         return 0;
     for (uint32_t page = lo >> 12; page <= (hi + len - 1u) >> 12; page++)
         if (!watchable(page))

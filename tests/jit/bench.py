@@ -718,9 +718,11 @@ def part_r(b, a, s, r, t0):
     """The same instructions 16 to 140 times in a row, a displacement apart (roll_make() in x86_jit.c): one copy is
     translated, as a loop, and C lets everybody in, at any copy, for as many as the slice has room for. Each case goes
     from its copy to past the end, in slices of any length, and the reference goes along; what follows the loop reads the
-    flags. Then the bytes of a copy change: by the loop's own stores, or by somebody else."""
+    flags. Then the bytes of a copy change: by the loop's own stores, or by somebody else. And what only looks like such a
+    loop, or is two: `kind` below."""
     j = s.j; r0, bad0, i0 = s.runs, j.bad, s.insns; hold, alls = b.hold.value, b.allflags.value; b.hold.value = b.allflags.value = 0
-    rolls, ins = b.var("x86_jit_rolls"), b.var("x86_jit_roll_ins"); m0, e0 = rolls.value, ins.value; cases = left = lost = over = 0; at = s.LO
+    rolls, ins = b.var("x86_jit_rolls"), b.var("x86_jit_roll_ins"); m0, e0 = rolls.value, ins.value; cases = left = lost = over = 0; at = s.LO; kinds = Counter()
+    limit = b.bh.arm_blocks_limit; b.bh.arm_blocks_limit = 20 * limit         # a loop that writes on itself is made anew for every copy
     def go(st, end, what, moves=()):
         """From st to `end`."""
         nonlocal over
@@ -761,6 +763,16 @@ def part_r(b, a, s, r, t0):
             base[6] = base[6] or lo_; ops.append((b"\x8A", 1, 6, 0 if not step else -k * step if step < 0 else 0, 1)); body = [bytes((0xD3, 0xC0 | r.choice((4, 5, 7)) << 3 | r.choice((0, 2, 3))))]
             if r.random() < .5: body = [b"\x89\xC8", bytes((0x84, 0xC9, 0x74, 0x01, 0x40 + r.choice((0, 2, 3))))]
         body += ops; r.shuffle(body)
+        # sib: a byte that is no displacement goes up with the copies. twin: the copy's first instruction is in it twice.
+        # inc: the carry of before the loop goes through it. pair: two loops with a copy in common, and the first stores into the other.
+        kind = None if own else r.choice((None,) * 12 + ("sib", "sib", "twin", "twin", "inc", "inc", "pair", "pair"))
+        if kind == "sib": k = 16; mod = r.choice((0x04, 0x44))
+        if kind == "twin":
+            x = next((x for x in body if not isinstance(x, bytes)), None)
+            if x: body.remove(x); body = [x] + body + [(x[0], x[1], x[2], x[3] + r.randrange(-16, 17), 1) + x[5:]]; body[0] = x[:4] + (1,) + x[5:]
+        if kind == "inc":
+            base = {6: lo_ + r.randrange(0x1000), 7: lo_ + 0x4000 + r.randrange(0x1000)}; step = r.choice((1, 4, 80)); x, y = r.randrange(4), r.randrange(4)
+            body = [bytes((r.choice((0x40, 0x48)) + r.randrange(4),)), (b"\x8A", x, 6, 0, 1), bytes((0x70 | r.choice((4, 5, 8, 9)), 6)), (b"\x88", y, 7, 0, 1)]
         def copy(i):
             out = b""
             for x in body:
@@ -773,23 +785,39 @@ def part_r(b, a, s, r, t0):
             copy = lambda i: plain + b"\x83\xC0\x05" + b"\x88\x8F" + gen.le(at + (i - 20) * ln + len(plain) + 2 - 0x5000, 4)
         code = b"".join(copy(i) for i in range(k)); ln = len(copy(0)); at = s.LO + r.randrange(0x1000) if (at + 0x2000 & ~0xFFF) + len(code) > 0x180000 else (at + 0x1000 & ~0xFFF) + r.randrange(0x1000)
         if own: code = b"".join(copy(i) for i in range(k))
-        b.call("x86_jit_flush"); b.restore(); b.put(at, code + tail); end = at + len(code) + 6; pages = (at >> 12, end + 32 >> 12)
-        what = f"written out: {k} copies of {ln} bytes, {step:+d} each" + (", which write on themselves" if own else ""); n0 = rolls.value
+        if kind == "sib":                               # mov cl,[eax+..] ; and what it read, into EDX
+            copy = lambda i: bytes((0x8A, mod | 1 << 3, 8 * i)) + (b"\x10" if mod & 0x40 else b"") + b"\x01\xCA"; code = b"".join(copy(i) for i in range(k)); ln = len(copy(0))
+        if kind == "pair":                              # add eax,n ; mov [edi+..],cl: one of the first loop's goes on an n of the second one's,
+            while True:                                 # (nothing else of it may store there: [edi+d8])
+                plain = b"".join(_plain(r) for _ in range(r.randrange(1, 4)))
+                if not any(plain[q] == 0x88 and plain[q + 1] & 0xC7 == 0x47 for q in range(len(plain) - 1)): break
+            ln = len(plain) + 9; k2 = 4400 // ln        # 4 KB on: not in the reference's own block
+            step = r.choice((0x4000, 0x6000)); s2 = r.choice((4, 80, -80)); ds = [i * step for i in range(k)] + [(k - 1) * step + (i + 1) * s2 for i in range(k2 + 30)]
+            code = b"".join(plain + b"\x83\xC0\x05\x88\x8F" + gen.le(d, 4) for d in ds)
+        b.call("x86_jit_flush"); b.restore(); b.put(at, code + tail); end = at + len(code) + 6; pages = (at >> 12, end + 48 >> 12)
+        what = f"written out: {k} copies of {ln} bytes, {step:+d} each" + (", which write on themselves" if own else f", {kind}" if kind else ""); n0 = rolls.value; kinds[kind] += 1
+        b.put(end + 32, b"\x39\xD8\xFF\xE2" + b"\xF4" * 16)                           # cmp eax,ebx ; jmp edx: its flags are pending when the loop starts
         for turn in range(5):
             i = r.choice((0, 1, r.randrange(k), r.randrange(k), k - 1)) if not own else r.randrange(20, k) if k > 21 and turn < 2 else 0
             st = rnd_state(r, at + i * ln); st.fl &= ~DF; st.r[5] = DATA + 0x8000 + 4 * r.randrange(0x4000)
             for q in (6, 7): st.r[q] = base[q] or (DATA + 0x8000 + r.randrange(0x10000) & ~3)
+            if kind == "sib": st.r[0:4] = [DATA + 0x8000] + [r.randrange(0x4000) for _ in range(3)]
+            if kind == "pair":                          # both loops first, and nothing hit; then from the first one
+                st.r[7] = DATA + 0x8000
+                if turn < 2: st.eip = at + (2, k + 3)[turn ^ (cases & 1)] * ln
+                else: i = r.randrange(3); q = i + r.randrange(2); st.eip = at + i * ln; st.r[7] = at + r.randrange(max(k, q + k2 + 2), k + k2 + 30) * ln + len(plain) + 2 - ds[q]
+            elif not own and r.random() < .35: st.eip = end + 32; st.r[2] = at + i * ln
             if r.random() < .2: cold(b)
             ok = go(st, end, f"{what}, from copy {i} (turn {turn})", [(p, p + 1) for p in range(pages[0], pages[1] + 1)] if own or r.random() < .2 else ())
             if not ok: b.restore(); break
-            if not own: b.restore()
+            if not own and kind != "pair": b.restore()
             elif b.lib.bh_checkpoint() != 0xFFFFFFFF: b.restore()
-            if turn == 3 and rolls.value != n0 and not own and body and isinstance(body[0], bytes) and body[0][0] == 0x83:         # an immediate changes, by the interpreter's hand
+            if turn == 3 and rolls.value != n0 and not own and not kind and body and isinstance(body[0], bytes) and body[0][0] == 0x83:         # an immediate changes, by the interpreter's hand
                 lin = at + (k // 2) * ln + 2; b.call("x86_jit_wrote", lin, 16); b.put(lin, bytes((b.prist[lin] ^ 0x15,))); b.call("x86_jit_settle"); lost += 1
                 if b.var("nroll").value: j.bad += 1; print(f"{what}: a copy changed and the loop is still there")
         left += rolls.value == n0
-    b.hold.value, b.allflags.value = hold, alls; b.call("x86_jit_flush"); b.restore()
-    print(f"written-out loops: {cases} ({left} not made one), {s.runs - r0} runs, {s.insns - i0} instructions; {rolls.value - m0} made, entered {ins.value - e0} times, {lost} changed by others, {over} given up after changing twice; {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
+    b.hold.value, b.allflags.value = hold, alls; b.bh.arm_blocks_limit = limit; b.call("x86_jit_flush"); b.restore()
+    print(f"written-out loops: {cases} ({left} not made one), {s.runs - r0} runs, {s.insns - i0} instructions; {rolls.value - m0} made, entered {ins.value - e0} times, {lost} changed by others, {over} given up after changing twice; {', '.join(f'{v} {q}' for q, v in sorted(kinds.items(), key=str) if q)}; {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
 
 
 def t_forms(b, a):
