@@ -2246,6 +2246,8 @@ python3 scripts/run_tests.py             # ALL of them, sequentially: PASS/FAIL,
                                          # and puts ~/gwemu/build and mtools on
                                          # PATH -- no setup by hand
 python3 scripts/run_tests.py seam paging # only names containing these
+                                         # "the core never ran" on an idle PC:
+                                         # keep the PC busy (docs/04 section 2)
 python3 tests/test_opcodes.py            # 287 cases: EFLAGS, segmentation,
                                          # 16-bit, 66/67, interrupts, speaker
 python3 tests/test_probe_release.py      # every probe tool and HardwareTarget
