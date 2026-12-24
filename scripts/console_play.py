@@ -509,16 +509,20 @@ def cmd_sweep(a):
         shot(a.elf, os.path.join(a.outdir, name + ".png"))
 
 
-def _grab(b, syms):
+MENU = (0x003C00, 0xE68C28, 0x78501E, 0x006E00, 0xFFFFFF, 0x5A5A5A, 0x323232, 0x00A0A0, 0xA000A0)
+
+
+def _grab(b, syms, menu=False):
     """What the LTDC is scanning now -> (PIL image, one line about it). Halts
-    the CPU for the read and lets it go again."""
+    the CPU for the read and lets it go again. `menu`: the firmware's menu is up;
+    it draws in entries 64..72, whose colours cannot be read back: MENU's here."""
     import struct
     from PIL import Image as PILImage
-    L1CR, L1CFBAR = 0x50001084, 0x500010AC
+    L1CR, L1CFBAR, L1PFCR = 0x50001084, 0x500010AC, 0x50001094
     b.halt()
     try:
         cr, cfbar = b.read_uint32(L1CR), b.read_uint32(L1CFBAR)
-        clut_on = bool(cr & 0x10)
+        clut_on = b.read_uint32(L1PFCR) & 7 == 5    # L8. Not L1CR's CLUT bit: gwemu leaves it on in the launcher
         pal, src = None, "RGB565 (CLUT off: retro-go's launcher or menu)"
         if clut_on:
             # vga_clut256 is allocated once and STAYS allocated: in a mode that
@@ -538,6 +542,8 @@ def _grab(b, syms):
                         | ((c & 255) * 60 // 100) for c in base]
                 pal = struct.pack("<64I", *base, *dark)
                 src = f"core core_clut + darkened twins (mode {mode:02X}h)"
+            if menu:
+                pal = bytes(pal[:256]) + struct.pack("<9I", *MENU) + bytes(pal[292:])
         pix = bytes(b.read_memory(cfbar, 320 * 240 * (1 if clut_on else 2)))
     finally:
         b.resume()

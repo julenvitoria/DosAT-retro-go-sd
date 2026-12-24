@@ -3589,6 +3589,26 @@ It keeps the console's `/CONFIG`, core, modules and the title's `.dos`, and puts
 them back and reads them again at the end. `--gwemu --card DIR` tests the tool
 itself (tier 2: never a speed).
 
+### The RETRO-GO menu, by itself: save, reload, quit, Continue — `menu_tour.py`
+
+`test_folder_retrogo.py` saves through the core's hook. This takes the player's road:
+PAUSE/SET, the firmware's menu, its list of slots, the save from inside that call,
+Reload, Quit to menu and Continue in the launcher, with a condition and a picture for
+every step (`build/run/menu_tour/`), and what is left of the firmware's heap in the menu
+and in its list. Then LOOK at the pictures: the counters are part of the saved state, so
+only the picture says that the reload brought the saved moment back.
+
+```bash
+F=build/run/fw                  # bank images of the console's own firmware, its fonts/ and lang/
+python3 scripts/menu_tour.py WOLF3D --core build/rel --gwemu --card /run/media/me/SD \
+    --firmware-dir $F --content $F/sd/                       # tier 2, first
+python3 scripts/menu_tour.py DOOM --core build/rel --no-continue --heap 0x30004538,0x30007508
+```
+
+On the console the card goes back as `demo_ab.py` leaves it. It refuses a title that
+already has slots, because it saves in the first one, and removes what it made. POWER is
+not in it: only the button wakes the console up again.
+
 ### Replaying a timeline on REAL HARDWARE
 
 `--timeline FILE.tl` means the same thing on every tier: the tests do not know

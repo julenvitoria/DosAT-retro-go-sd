@@ -253,6 +253,11 @@ def report(label, first, last, by):
     return r
 
 
+def measure(b, core, a, label, png, pokes):
+    r = play(b, core, a, png, pokes)
+    return report(label, *r) if r else dict(arm=label, failed=True)
+
+
 # --- the console -------------------------------------------------------------
 def probe():
     from gnwmanager.ocdbackend.openocd_backend import OpenOCDBackend
@@ -343,7 +348,10 @@ def restore():
     return True
 
 
-def console(a, arms):
+def console(a, arms, run=None):
+    """Each arm on the console's card, started, then run(b, core, a, label, png, pokes) (default: measure()),
+    and everything back. menu_tour.py is the other user of it."""
+    run = run or measure
     if subprocess.run(["pgrep", "-a", "openocd"], capture_output=True, text=True).stdout.strip():
         sys.exit("the probe is in use: nothing done")
     ok, pcs = in_menu()
@@ -380,18 +388,18 @@ def console(a, arms):
                     if k in core.S:
                         b.write_uint32(core.S[k], 0)
                 b.resume()
-                r = play(b, core, a, f"{RUN}/{a.title.replace(' ', '')}-{i}.png", pokes)
+                out.append(run(b, core, a, label, f"{RUN}/{a.title.replace(' ', '')}-{i}.png", pokes))
             finally:
                 b.write_uint32(KEYS, 0)
                 release(b, None)
-            out.append(report(label, *r) if r else dict(arm=label, failed=True))
     finally:
         restore()
     return out
 
 
 # --- gwemu: the tool's own test ------------------------------------------------
-def gwemu(a, arms):
+def gwemu(a, arms, run=None):
+    run = run or measure
     from common.sdcard import QemuSDCardManager
     from common.target import GwemuTarget, Image
     out, fw = [], os.path.realpath(a.firmware_dir)
@@ -425,10 +433,9 @@ def gwemu(a, arms):
                                   sdcard=img, elf=f"{core.dir}/dos_core.elf", intflash_bank=1))
             t.start()
             try:
-                r = play(t.backend, core, a, f"{RUN}/gw-{a.title.replace(' ', '')}-{i}.png", pokes)
+                out.append(run(t.backend, core, a, label, f"{RUN}/gw-{a.title.replace(' ', '')}-{i}.png", pokes))
             finally:
                 t.stop()
-            out.append(report(label, *r) if r else dict(arm=label, failed=True))
     finally:
         for f in (img, cfg, fl):
             if os.path.exists(f):
