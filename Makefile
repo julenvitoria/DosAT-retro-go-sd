@@ -164,6 +164,8 @@ mods/%.o: CFLAGS += -I. -Os
 # The harness itself is built for size: at -O2 the tests it carries passed the
 # 256 KB of the flash bank (2026-12-17). The code under test keeps its -O2.
 tests/main.o: CFLAGS += -Os
+# And the on-screen keyboard, which draws one panel at a time (2026-12-24).
+x86_osk.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \

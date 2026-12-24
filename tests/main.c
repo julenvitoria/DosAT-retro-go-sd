@@ -5179,6 +5179,70 @@ static void pmode_test_run(void)
         pmode_r[181] = f[0];                                /* 0x10A     */
         pmode_r[182] = f[1];                                /* EIP 5     */
     }
+
+    /* ---- the INT 33h event handler of a protected-mode program ----------
+     * The pointer moves while the program is on a stack whose segment HAS A
+     * BASE: DOS/4GW's own (00C8h), inside a timer interrupt of a flat program.
+     * The stub in the BIOS page loads DS from SS for the handler, so the far
+     * pointer it calls through is not at DS. Read there it was a null selector,
+     * #GP(0), and Gabriel Knight stopped, one start in five. */
+    {
+        extern volatile uint32_t x86_mouse_ev_done;
+        static const uint8_t vec[] = { 0x33 };
+        static const uint8_t handler[] = {
+            0xA3, 0x00, 0x01, 0x00, 0x00,                   /* MOV [100h],EAX  */
+            0x89, 0x0D, 0x04, 0x01, 0x00, 0x00,             /* MOV [104h],ECX  */
+            0xCB,                                           /* RETF            */
+        };
+        static const uint8_t hlt[] = { 0xF4 };
+        const uint32_t keep = guest_page_table_ptr[0xFF], done = x86_mouse_ev_done;
+        X86CPUState *c = &cpu_state_dtcm;
+        uint32_t er = 0;
+
+        pm_desc(PM_GDT + 0x58, 0x00000, 0xFFFFF, 0x9A, 0xC0);   /* flat code, 32-bit  */
+        pm_desc(PM_GDT + 0x60, 0x10000, 0x07FFF, 0x92, 0x40);   /* a stack with a base */
+        memcpy(test_ram + 0x20000, handler, sizeof(handler));
+        test_ram[0x21000] = 0xF4;
+        x86_map_fixed(0xFF000u, test_ram + 0x90000, 4096u);
+        pm_run_int(hlt, sizeof(hlt));
+        x86_mouse_enabled = 1;
+        x86_mouse_reset_state();
+        x86_hle_install(vec, sizeof(vec));
+        c->cr0 |= 1u;
+        x86_pmode_load_seg(c, X86_CPU_SEG_CS, 0x58);
+        x86_pmode_load_seg(c, X86_CPU_SEG_SS, 0x60);
+        x86_pmode_load_seg(c, X86_CPU_SEG_DS, 0x60);
+        x86_pmode_sync_mode(c);
+        c->eip = 0x21000;
+        c->regs[4] = 0x7000;
+        c->eflags = 0x202;
+        c->hard_int_pending = 0;
+        c->exit_reason = 0;
+        x86_pmode_gates = 1;                                /* it has been in PM */
+        c->regs[0] = 0x0Cu; c->regs[1] = 1u; c->regs[2] = 0x20000u;
+        c->segs[X86_CPU_SEG_ES].sel = 0x58;
+        x86_hle_dispatch(0x33);
+        c->segs[X86_CPU_SEG_ES].sel = 0;
+        x86_mouse_move(4, 2);
+        x86_mouse_events();
+        for (int i = 0; i < 16; i++) {
+            x86_cpu_interp_asm();
+            er = c->exit_reason;
+            c->exit_reason = 0;
+            if (er == X86_EXIT_HLE_INT) x86_hle_service();
+            else if (er != X86_EXIT_TIMER) break;
+            c->pit_counter = 0x10000;
+        }
+        pmode_r[183] = er;                                  /* 6 = HLT   */
+        pmode_r[184] = *(uint32_t *)(test_ram + 0x10100);   /* 1: moved  */
+        pmode_r[185] = *(uint32_t *)(test_ram + 0x10104) != 0;  /* its x */
+        pmode_r[186] = c->eip;                              /* 0x21001   */
+        pmode_r[187] = c->regs[4];                          /* 0x7000    */
+        pmode_r[188] = x86_mouse_ev_done - done;            /* 1         */
+        x86_mouse_enabled = 0;
+        guest_page_table_ptr[0xFF] = keep;
+        x86_code_invalidate();
+    }
 }
 
 static void a20_test_run(void)
