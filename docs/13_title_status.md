@@ -1166,7 +1166,12 @@ The batch converted from `.dsk` with `dsk2dir.py`:
   was inside a DOS/4GW interrupt. The stub that calls a protected-mode INT 33h
   handler read the pointer to it through DS, which is SS by then and has a base
   there: junk, #GP. It is read through CS now (`mouse_pm_enter()`, `x86_hle.c`;
-  `tests/test_pmode.py` has the case).
+  `tests/test_pmode.py` has the case). Console, the pointer moving from the start
+  to the game's menu: v0.3.9 stopped in one start of two, the fix in none of
+  seven (v0.3.10: `demo_ab.py "GABRIEL KNIGHT" --wiggle`).
+- **Dark Forces' arrival health under a held probe is the probe's**: 35 (v0.3.8)
+  and 37 (v0.3.10) with a look every 3 s all through the load, 83 to 100 without
+  one. Do not read a regression in it.
 
 ## Monkey Island (EGA) — "R6003 integer divide by 0" at the start was our first tick, come too late (2026-12-17)
 

@@ -1239,7 +1239,10 @@ that finds no room (`io_alloc_ahb()`). After the claim 26.9 KB stay free in
 gwemu, 18.1 on the console (its firmware of 22 December 2026): `x86_ahb_free`,
 the largest block left then, and again at each capture. `test_core_retrogo`
 fails under 16 KB. In play, on the console: Another World 7.0 KB, Dune II,
-Indiana Jones 4 and Doom 7.5 (`demo_ab.py --heap`).
+Indiana Jones 4 and Doom 7.5 (`demo_ab.py --heap`), Dark Forces 5.0 (its largest
+block, all through mission 1's load, 8 captures). What 0.3.10 costs at a start:
+nothing. Doom's first launch, no copy in the flash, 60 frames into the demo:
+80.0 and 81.5 s with 0.3.9, 71.6 and 70.8 with 0.3.10 (`--fresh`, by turns).
 
 **Not done:** skipping the card write when a page matches (the savestate path
 would have to read flash); Dark Forces and any title but Doom; audio during a
