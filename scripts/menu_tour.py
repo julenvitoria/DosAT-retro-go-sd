@@ -57,6 +57,10 @@ def tour(b, core, a, label, png, pokes):
             b.write_uint32(d.KEYS, d.BIT[k]); time.sleep(.15)
             b.write_uint32(d.KEYS, 0); time.sleep(.6)
 
+    def keys(names):
+        for k in names.split(",") if names else []:
+            press(k); time.sleep(1.5)
+
     def until(what, test, limit):
         t = time.time()
         while time.time() - t < limit:
@@ -124,8 +128,10 @@ def tour(b, core, a, label, png, pokes):
     if not until("the title plays", plays, a.limit):
         look("no-start"); d.health(b, S)
         return dict(arm=label, bad=bad)
-    for k in a.press.split(",") if a.press else []:
-        press(k); time.sleep(1.5)
+    if a.flips and not until(f"{a.flips} pictures drawn", lambda: a.flips <= rd("x86_vga_modey_flips") < 1 << 30, a.limit):
+        look("no-picture"); d.health(b, S)
+        return dict(arm=label, bad=bad)
+    keys(a.press)
     time.sleep(a.settle); look("before"); well(False)
     was, e0 = rd("x86_ss_saves"), rd("x86_ss_errors")   # a boot with nothing to resume counts one
     if menu(0, "menu"):
@@ -134,6 +140,7 @@ def tour(b, core, a, label, png, pokes):
         press("a")
         if until("saved", lambda: rd("x86_ss_saves") != was, a.limit) and until("it plays on", plays, 60):
             look("saved"); well(False)
+            keys(a.then)
             time.sleep(a.play); look("later")
             if menu(2, "reload"):
                 press("a")
@@ -166,6 +173,9 @@ def main():
     p.add_argument("--core", required=True, help="dosat.bin and dosat/ in DIR or DIR/core, dos_core.elf in DIR")
     p.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE", help="a line of its .dos")
     p.add_argument("--press", default="", help='"start,a": keys once it plays, before the wait')
+    p.add_argument("--then", default="", help="keys after the save, for a picture that would not change by itself")
+    p.add_argument("--flips", type=int, default=0,
+                   help="first wait for N pictures of a Mode Y title: Doom's DOS screens are not it playing")
     p.add_argument("--settle", type=float, default=10, help="seconds of play before the save")
     p.add_argument("--play", type=float, default=8, help="seconds of play after the save, and after the reload")
     p.add_argument("--limit", type=float, default=180, help="longest wait for a start, a save or a load")

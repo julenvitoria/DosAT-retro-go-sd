@@ -3602,7 +3602,9 @@ only the picture says that the reload brought the saved moment back.
 F=build/run/fw                  # bank images of the console's own firmware, its fonts/ and lang/
 python3 scripts/menu_tour.py WOLF3D --core build/rel --gwemu --card /run/media/me/SD \
     --firmware-dir $F --content $F/sd/                       # tier 2, first
-python3 scripts/menu_tour.py DOOM --core build/rel --no-continue --heap 0x30004538,0x30007508
+python3 scripts/menu_tour.py "ABADIA CRIMEN PC" --core build/rel --press start --then b
+python3 scripts/menu_tour.py DOOM --core build/rel --flips 100 --settle 3 --no-continue \
+    --heap 0x30004538,0x30007508
 ```
 
 On the console the card goes back as `demo_ab.py` leaves it. It refuses a title that
