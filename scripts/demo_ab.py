@@ -13,6 +13,10 @@ arm walks further.
     demo_ab.py DOOM2 --cmd "DOOM2 -timedemo demo1" --arm ...
     demo_ab.py DOOM --press "t:key[:hold],..." --secs 60 --cmd "" --arm ...
                                     # no demo: the title as its .dos starts it
+    demo_ab.py "GABRIEL KNIGHT" --cmd "" --wiggle --settle 40 --secs 20 \
+        --arm core=OLD --arm core=NEW --arm core=NEW
+                                    # does it start? An arm is one start and says if
+                                    # the guest stopped; --wiggle moves the mouse
     demo_ab.py DOOM --gwemu --card /run/media/me/SD --arm ...
                                     # tier 2: does the tool work. NEVER speed
     demo_ab.py --restore            # a run was cut: put the console back
@@ -24,8 +28,8 @@ title's .dos, and `x86_NAME=N`: a word of the core, written as soon as it is up
 
 ON THE CONSOLE it refuses to start with the probe in use, or with the console
 anywhere but in its launcher. It keeps what it found under build/run/demo_ab/
-found (/CONFIG, the title's .dos and .ftd, the core and its modules), runs the
-arms with volume and backlight at 0, reads the counters and DWT_PCSR with the CPU
+found (/CONFIG, the title's .dos and .ftd, a Power off's /data/off.sav, the core
+and its modules), runs the arms with volume and backlight at 0, reads the counters and DWT_PCSR with the CPU
 RUNNING (no halts inside the stretch), captures the picture after it, and
 whatever happens puts everything back and reads it again. It writes no firmware
 and touches no save of the game's or of retro-go's.
@@ -57,6 +61,7 @@ from common.retrogo_config import build, patch, rom_path        # noqa: E402
 RUN = os.path.join(ROOT, "build/run/demo_ab")
 FOUND = os.path.join(RUN, "found")
 KEYS = 0x30001FF4                       # the firmware's remote input word
+OFF = "/data/off.sav"                   # with it there, a launch RESUMES it: out of the way for the runs
 BIT = dict(up=1, down=2, left=4, right=8, a=16, b=32, start=64, select=128,
            pause=256, game=512, time=1024)
 PCSR, MHZ = 0xE000101C, 280.0
@@ -68,6 +73,10 @@ CNT = ZERO[1:] + (
     "x86_pg_fill_file", "x86_ft_reads", "x86_pg_wb_file", "x86_pg_direct_reads", "x86_pg_looks",
     "x86_jit_on", "x86_jit_total", "x86_jit_flushes", "x86_jit_drops", "x86_jit_bytes",
     "x86_jit_blocks", "x86_jit_slow_n", "x86_seam_overflow", "x86_disk_cache_bytes")
+# Read once, at the end of an arm or where the guest stopped: is it healthy?
+SAYS = ("guest_halted", "x86_mouse_ev_raised", "x86_mouse_ev_done", "x86_ft_captures", "x86_ft_result",
+        "x86_ft_pages", "x86_ahb_free", "ft_index", "x86_disk_cache_bytes", "x86_audio_submits",
+        "x86_audio_blocks_missed", "x86_seam_overflow")
 
 
 def say(*a):
@@ -120,12 +129,21 @@ def counters(b, S):
     return {k: b.read_uint32(S[k]) for k in CNT if k in S}
 
 
+def health(b, S):
+    """The words that say whether the core is well, or what it was doing when it stopped."""
+    r = {k: b.read_uint32(S[k]) for k in SAYS if k in S}
+    say("  health " + "  ".join(f"{k.removeprefix('x86_')} {v if v < 65536 and k != 'ft_index' else hex(v)}"
+                                for k, v in r.items()))
+    return r
+
+
 def play(b, core, a, png, pokes=()):
     """The core has just been (re)started, its counters at zero: wait for the
     stretch, sample it, and take its picture. -> (first, last, PCs) or None."""
     S, t0, first, pcs = core.S, time.monotonic(), None, Counter()
     presses = sorted((float(q.split(":")[0]), q.split(":")[1], float(q.split(":")[2]) if q.count(":") > 1 else .3)
                      for q in a.press.split(",") if q)
+    side = "right"
     code, flips = (0, 0), 0
     while True:
         t = time.monotonic() - t0
@@ -135,12 +153,20 @@ def play(b, core, a, png, pokes=()):
             pokes = ()
         if t > a.limit:
             say(f"  TIME OUT: {flips} frames after {t:.0f} s")
-            shot(b, S, png)
+            health(b, S); shot(b, S, png)
             return None
         if presses and t >= presses[0][0]:
             _, k, h = presses.pop(0)
             b.write_uint32(KEYS, BIT[k]); time.sleep(h); b.write_uint32(KEYS, 0)
             continue
+        up = b.read_uint32(S["core_ready"]) == 1
+        if up and b.read_uint32(S["guest_halted"]):
+            say(f"  THE GUEST STOPPED after {t:.0f} s")
+            health(b, S); shot(b, S, png)
+            return None
+        if up and a.wiggle:
+            b.write_uint32(KEYS, BIT[side]); time.sleep(.4); b.write_uint32(KEYS, 0)
+            side = "left" if side == "right" else "right"
         flips = b.read_uint32(S["x86_vga_modey_flips"])
         by_time = a.secs and t >= a.settle
         if first is None:
@@ -155,8 +181,6 @@ def play(b, core, a, png, pokes=()):
         if (t >= tf + a.secs) if a.secs else (flips >= a.last):
             last = counters(b, S)
             break
-        if b.read_uint32(S["guest_halted"]):
-            say("  THE GUEST STOPPED"); shot(b, S, png); return None
         for _ in range(a.pcs):
             pc = b.read_uint32(PCSR)
             if pc not in (0, 0xFFFFFFFF):
@@ -167,6 +191,7 @@ def play(b, core, a, png, pokes=()):
     by = Counter()
     for pc, n in pcs.items():
         by[core.where(pc, code)] += n
+    last["health"] = health(b, S)
     shot(b, S, png)
     return first, last, by
 
@@ -182,6 +207,7 @@ def shot(b, S, png):
 
 
 def report(label, first, last, by):
+    well = last.pop("health")
     d = {k: (last[k] - first[k]) & 0xFFFFFFFF for k in last}
     w = d["guest_uptime_ms"] / 1000 or 1
     card = sum(d.get(k, 0) for k in ("xms_us_read", "xms_us_write", "pgf_us_read", "pgf_us_write",
@@ -193,7 +219,7 @@ def report(label, first, last, by):
              start_s=round(first["guest_uptime_ms"] / 1000, 1), start_pages=first.get("x86_pg_fill_file"),
              frames=last.get("x86_pg_frames_total"),
              jit={k[8:]: (last if k[8:] in ("on", "bytes", "blocks") else d)[k] for k in last if k.startswith("x86_jit_")},
-             disk_cache=last.get("x86_disk_cache_bytes"), seam_overflow=d.get("x86_seam_overflow"))
+             health=well)
     k = 1000 / n
     r["pages"] = pg = dict(
         flash=round(d.get("x86_ft_reads", 0) * k, 3), in_place=round(d.get("x86_pg_direct_reads", 0) * k, 1),
@@ -245,7 +271,7 @@ def keep(title):
         sys.exit(f"{FOUND} is there: a run was cut. demo_ab.py --restore first")
     b, g = sd()
     try:
-        what = ["/CONFIG", f"/roms/dos/{title}.dos", f"/data/dos/dosat/{title}.ftd", "/cores/dosat.bin"]
+        what = ["/CONFIG", f"/roms/dos/{title}.dos", f"/data/dos/dosat/{title}.ftd", OFF, "/cores/dosat.bin"]
         what += ["/cores/dosat/" + n.strip().rstrip("/") for n in g.sd_list_dir("/cores/dosat").splitlines()
                  if n.strip().upper().endswith(".BIN")]
         got = {p: card_read(g, p) for p in what}
@@ -308,6 +334,8 @@ def console(a, arms):
             say(f"{label}  ({core.dir})")
             b, g = sd()
             try:
+                if i == 0 and got[OFF] is not None:
+                    g.sd_unlink(OFF)
                 if on_card is not core:
                     for p, f in core.files().items():
                         want = open(f, "rb").read()
@@ -394,6 +422,8 @@ def main():
     p.add_argument("--secs", type=float, default=0, help="a stretch of time instead of frames (no demo)")
     p.add_argument("--settle", type=float, default=30, help="with --secs: where it starts")
     p.add_argument("--press", default="", help='"t:key[:hold],..." seconds from the start')
+    p.add_argument("--wiggle", action="store_true",
+                   help="right and left by turns all the time: a mouse title gets an event each frame")
     p.add_argument("--limit", type=float, default=300, help="give an arm up after this long")
     p.add_argument("--pcs", type=int, default=20, help="PC samples between two looks at the counters; 0 = none")
     p.add_argument("--restore", action="store_true")

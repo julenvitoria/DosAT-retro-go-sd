@@ -3567,6 +3567,18 @@ launches, and the first arm pays for them. It also prints the pages moved for ev
 flash copy is ever made there, and its clock runs several times faster for each
 instruction, so whatever the pager does by the clock it does more often.
 
+Each arm ends with a `health` line: did the guest stop, the mouse events raised and
+handled, the flash captures and their last result, what is left of the AHB heap,
+the sound buffers missed. So it also answers **does it start every time?**: an arm
+is one start, `--cmd ""` starts the title as its `.dos` does, `--secs` measures by
+the clock, and `--wiggle` moves the mouse all the while (Gabriel Knight stopped
+when a mouse event found it inside a DOS/4GW interrupt):
+
+```bash
+python3 scripts/demo_ab.py "GABRIEL KNIGHT" --cmd "" --wiggle --settle 40 --secs 20 \
+    --arm core=OLD --arm core=NEW --arm core=NEW
+```
+
 It keeps the console's `/CONFIG`, core, modules and the title's `.dos`, and puts
 them back and reads them again at the end. `--gwemu --card DIR` tests the tool
 itself (tier 2: never a speed).
