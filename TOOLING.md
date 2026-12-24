@@ -3579,6 +3579,12 @@ python3 scripts/demo_ab.py "GABRIEL KNIGHT" --cmd "" --wiggle --settle 40 --secs
     --arm core=OLD --arm core=NEW --arm core=NEW
 ```
 
+`--heap 0x30004538,0x30007508` adds what is left of the firmware's AHB heap NOW (above
+its end, and the freed pieces) and which of our own buffers are in it: the pause
+menu's list of saves needs 2.1 KB there and each open file 1 KB. The two addresses are
+the firmware's `heap_end` and malloc free list, per build: those are the 22 December
+2026 one's; `nm` on its ELF gives another's.
+
 It keeps the console's `/CONFIG`, core, modules and the title's `.dos`, and puts
 them back and reads them again at the end. `--gwemu --card DIR` tests the tool
 itself (tier 2: never a speed).

@@ -129,11 +129,26 @@ def counters(b, S):
     return {k: b.read_uint32(S[k]) for k in CNT if k in S}
 
 
+HEAP = None     # --heap: (address of the heap's end, of its free list) in the console's firmware
+
+
 def health(b, S):
     """The words that say whether the core is well, or what it was doing when it stopped."""
     r = {k: b.read_uint32(S[k]) for k in SAYS if k in S}
     say("  health " + "  ".join(f"{k.removeprefix('x86_')} {v if v < 65536 and k != 'ft_index' else hex(v)}"
                                 for k, v in r.items()))
+    if HEAP:
+        b.halt()                        # the firmware's malloc: what is above its end, and the list of freed pieces
+        try:
+            brk, q, holes = b.read_uint32(HEAP[0]), b.read_uint32(HEAP[1]), []
+            while 0x30000000 <= q < 0x3001E000 and len(holes) < 200:
+                holes.append(b.read_uint32(q)); q = b.read_uint32(q + 4)
+            took = [k for k in ("hf", "pgf_fp", "xms_fp", "cd_fp", "sb_ring", "sb_dac_buf", "spk_lv_buf", "ega_vt_ext")
+                    if k in S and b.read_uint32(S[k])]
+        finally:
+            b.resume()
+        r["heap_top"], r["heap_holes"] = 0x3001E000 - brk, sorted(holes, reverse=True)
+        say(f"  heap: {r['heap_top']} B at the end, freed pieces {r['heap_holes'][:8]}; taken: {' '.join(took)}")
     return r
 
 
@@ -435,6 +450,7 @@ def main():
                    help="right and left by turns all the time: a mouse title gets an event each frame")
     p.add_argument("--limit", type=float, default=300, help="give an arm up after this long")
     p.add_argument("--pcs", type=int, default=20, help="PC samples between two looks at the counters; 0 = none")
+    p.add_argument("--heap", help="END,LIST: the firmware's malloc words, to print the heap (2026-12-22's: 0x30004538,0x30007508)")
     p.add_argument("--restore", action="store_true")
     p.add_argument("--gwemu", action="store_true")
     p.add_argument("--card", help="gwemu: a mounted card with the title (read only)")
@@ -444,6 +460,9 @@ def main():
     p.add_argument("--gw-file", type=lambda s: int(s, 0), default=0, metavar="OFFSET",
                    help="gwemu: a core built with X86_GW_FILE=0x90000000+OFFSET")
     a = p.parse_args()
+    if a.heap:
+        global HEAP
+        HEAP = tuple(int(x, 0) for x in a.heap.split(","))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))    # so that the card is put back
     if a.restore:
         sys.exit(0 if restore() else 1)
