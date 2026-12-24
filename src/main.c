@@ -4382,12 +4382,130 @@ X86_ONCE_TEXT static void overclock_start(void)
     dwt_calibrate(abi);
 }
 
+/*
+ * `[cpu] flash_fast` (x86_settings.h): THE FLASH'S CLOCK, AND NOTHING ELSE'S.
+ * RETRO-GO reads the flash at the HSI's 64 MHz, or at PLL1's Q output when the
+ * console is overclocked (97, 104). At stock the PLL gives 560 MHz to be divided:
+ *   1: Q = 7, 80 MHz: inside what the makers promise for the read RETRO-GO uses
+ *      (84 the plain MX25U51245G, 104 a W25Q512NW: docs/09 section 13);
+ *   2: Q = 2 as it was, and the controller's own divider by three: 93.3. Low two
+ *      thirds of the time, so the data has 7.1 ns to arrive; it has 7.8 at 64,
+ *      6.2 at 80 and 4.8 at 104.
+ * Not where the card hangs from the flash's pins: there the firmware sets the
+ * controller up again at every access to the card. After a POWER sleep the
+ * firmware leaves the flash on the HSI until x86_sleep_wake() comes here.
+ */
+#ifndef X86_FLASH_FAST
+#define X86_FLASH_FAST 1                /* 2: whatever the card hangs from, gwemu included (X86_RCC_APB2ENR) */
+#endif
+#define OSPI1_REG(off) (*(volatile uint32_t *)(0x52005000u + (off)))
+#define RCC_REG(off)   (*(volatile uint32_t *)(0x58024400u + (off)))
+#define FLASH_SOURCE   (RCC_REG(0x4C) >> 4 & 3u)        /* CDCCIPR.OCTOSPISEL: 1 PLL1 Q, 3 the HSI */
+#define PLL1_NQ        (RCC_REG(0x30) & 0x007F01FFu)    /* PLL1DIVR: the multiplier and Q, less one */
+#define PLL1_STOCK(q)  (((q) - 1u) << 16 | 139u)        /* 4 MHz x 140 */
+X86_UC_BSS(x86_flash_fast) uint8_t x86_flash_fast;      /* the step it runs at; 0: RETRO-GO's own */
+
+/* The flash cannot be read meanwhile: no interrupts, and none of our code is
+   there. 0: it could not be done, and it is at RETRO-GO's 64. */
+X86_UC_TEXT(flash_clock) static uint8_t flash_clock(uint32_t step)
+{
+    const uint32_t q = step == 1u ? 7u : 2u, div = step == 2u ? 2u : 0u;
+    uint32_t pm, n = 100000u;
+
+    __asm volatile ("mrs %0, primask\n\tcpsid i\n\tdsb" : "=r" (pm) : : "memory");
+    OSPI1_REG(0x00) |= 1u << 1;                         /* CR.ABORT: out of the read it never ends */
+    while ((OSPI1_REG(0x20) & 1u << 5) && --n) { }      /* SR.BUSY */
+    if (n) {
+        OSPI1_REG(0x24) = 1u << 1;                      /* FCR.CTCF: that was no transfer's end */
+        OSPI1_REG(0x00) &= ~(3u << 28);                 /* CR.FMODE: a speculative read starts nothing */
+        RCC_REG(0x4C) |= 3u << 4;                       /* the HSI first, whatever comes after */
+        if (PLL1_NQ != PLL1_STOCK(q)) {                 /* Q changes with the PLL off, and we run on it */
+            RCC_REG(0x10) &= ~7u;                       /* CFGR.SW: on the HSI meanwhile, 0.1 ms */
+            while (RCC_REG(0x10) & 7u << 3) { }
+            RCC_REG(0x00) &= ~(1u << 24);               /* CR.PLL1ON, and PLL1RDY */
+            while (RCC_REG(0x00) & 1u << 25) { }
+            RCC_REG(0x30) = (RCC_REG(0x30) & ~(0x7Fu << 16)) | (q - 1u) << 16;
+            RCC_REG(0x00) |= 1u << 24;
+            while (!(RCC_REG(0x00) & 1u << 25)) { }
+            RCC_REG(0x10) |= 3u;
+            while ((RCC_REG(0x10) & 7u << 3) != 3u << 3) { }
+        }
+        OSPI1_REG(0x0C) = (OSPI1_REG(0x0C) & ~0xFFu) | div;                     /* DCR2.PRESCALER */
+        if (step && (OSPI1_REG(0x0C) & 0xFFu) == div && PLL1_NQ == PLL1_STOCK(q))
+            RCC_REG(0x4C) = (RCC_REG(0x4C) & ~(3u << 4)) | 1u << 4;
+        (void)RCC_REG(0x4C);
+        OSPI1_REG(0x00) |= 3u << 28;                    /* memory-mapped again, as the firmware set it up */
+    }
+    __asm volatile ("dsb\n\tisb\n\tmsr primask, %0" : : "r" (pm) : "memory");
+    return FLASH_SOURCE == 1u ? (uint8_t)step : 0;
+}
+
+/* The firmware's stock clocks and no others: the flash on the HSI and PLL1 at 560
+   by two. With the console overclocked the flash is fast already. */
+X86_UC_TEXT(flash_stock) static int flash_stock(void)
+{
+    return FLASH_SOURCE == 3u && PLL1_NQ == PLL1_STOCK(2u);
+}
+
+/* 64 pieces of 1 KB from all over the flash, as the bus gives them now. `mixed`:
+   how many are not one word repeated, or this would prove nothing. */
+X86_ONCE_TEXT static uint32_t flash_sum(uint32_t size, uint32_t *mixed)
+{
+    uint32_t h = 0;
+
+    *mixed = 0;
+    for (uint32_t i = 0; i < 64u; i++) {
+        const volatile uint32_t *w = (const volatile uint32_t *)(0x90000000u + i * (size >> 6 & ~0x3FFu));
+        uint32_t same = 1;
+
+        for (uint32_t j = 0; j < 256u; j += 8u)
+            *(volatile uint32_t *)0xE000EF5Cu = (uint32_t)(uintptr_t)(w + j);   /* SCB->DCIMVAC */
+        __asm volatile ("dsb");
+        for (uint32_t j = 0; j < 256u; j++) {
+            const uint32_t v = w[j];
+            same &= v == w[0];
+            h = ((h << 5 | h >> 27) ^ v) * 0x9E3779B1u;
+        }
+        *mixed += !same;
+    }
+    return h;
+}
+
+X86_ONCE_TEXT static void flash_fast_start(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    const uint32_t step = (uint32_t)x86_settings_get(X86_SET_FLASH_FAST);
+    uint32_t size, slow, mixed, ok;
+
+    if (!step || !flash_stock()
+        || abi->size < offsetof(gw_firmware_abi_t, flash_cache_usable_size) + sizeof(void *)
+        || !abi->flash_cache_usable_size)
+        return;
+#if X86_FLASH_FAST == 1
+    if (!(X86_RCC_APB2ENR & X86_RCC_SPI1EN))
+        return;
+#endif
+    size = abi->flash_cache_usable_size();
+    slow = flash_sum(size, &mixed);
+#if X86_FLASH_FAST == 1
+    if (mixed < 8u)
+        return;
+#endif
+    x86_flash_fast = flash_clock(step);
+    ok = x86_flash_fast;
+    for (uint32_t i = 0; ok && i < 3u; i++)
+        ok = flash_sum(size, &mixed) == slow;
+    if (!ok)
+        x86_flash_fast = flash_clock(0);
+}
+
 X86_ONCE_TEXT static void mods_claim(void)
 {
     uint32_t end = (uint32_t)__MOD_ONCE_START__;
     const int cfg_ok = cfg_read_once();
 
     x86_overclock = 0;                  /* RAM_UC .bss is NOLOAD */
+    x86_flash_fast = 0;
 
     if (ram_start != (uint32_t)&__CORE_BSS_END__)
         return;
@@ -4411,6 +4529,7 @@ X86_ONCE_TEXT static void mods_claim(void)
 
         x86_settings_reset();
         overclock_start();
+        flash_fast_start();
         jit = jit_said && x86_settings_get(X86_SET_JIT);
         /* Tail first: a module goes only when every one after it has gone.
            The translator is the tail, and off unless asked for; the CD is next.
@@ -7185,6 +7304,8 @@ static void x86_sleep_wake(void)
     if (had_cd && x86_mod_cd)
         cd_reopen();
     overclock_wake(abi);
+    if (x86_flash_fast)
+        x86_flash_fast = flash_stock() ? flash_clock(x86_flash_fast) : 0;
     x86_sleep_wakes++;
 }
 
@@ -7228,6 +7349,7 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
         /* The clock this session runs at: a slot saved at another would have
            the pager hold the guest's time by the wrong microsecond. */
         x86_ss_keep(&x86_overclock, sizeof x86_overclock);
+        x86_ss_keep(&x86_flash_fast, sizeof x86_flash_fast);
         x86_ss_keep((void *)&x86_disk_cycles_per_us, sizeof x86_disk_cycles_per_us);
     }
     if (load_state) {

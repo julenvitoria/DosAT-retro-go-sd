@@ -179,6 +179,8 @@ static const x86_cfg_key_t x86_cfg_keys[] = {
     { "jit_kb",       "cpu",  X86_SET_JIT_KB,      X86_CFG_T_INT  },
     /* The console's own clock while the title runs (X86_SET_OVERCLOCK). */
     { "overclock",    "cpu",  X86_SET_OVERCLOCK,   X86_CFG_T_INT  },
+    /* The flash's clock alone (X86_SET_FLASH_FAST). */
+    { "flash_fast",   "cpu",  X86_SET_FLASH_FAST,  X86_CFG_T_INT  },
     /* MSCDEX that says yes with no CD (X86_SET_MSCDEX): costs no memory. */
     { "mscdex",       "dos",  X86_SET_MSCDEX,      X86_CFG_T_BOOL },
 };

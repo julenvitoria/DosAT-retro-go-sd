@@ -2296,6 +2296,13 @@ those of `record.py`, below; one without a `rec` step counts whole. `frame` want
 title's data file: from the disk image, or `IMG.wad` beside it (a link to the file in
 the game's folder will do) once the image is gone.
 
+### `tests/jit/unrolled.py` — the loops a program has written out
+
+`python3 tests/jit/unrolled.py GAME.EXE ...` lists the stretches of a program where the
+same 10 to 40 bytes come tens of times in a row: the drawers that a translator cannot
+keep in its cache (`docs/16` §5 and §7). Reads the file only; 1 s a megabyte. Data can
+look the same: read the bytes it prints.
+
 ### `tests/record/record.py` and `tests/pager/replay.py` — a title's memory traffic, on the PC
 
 `record.py` runs a title under QEMU at the console's speed and records either every
@@ -2541,6 +2548,13 @@ python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # (kept with --keep-temp). The core
                                          # of 3bd80d6 parks at BAD4 after
                                          # waking (FAIL).
+                                         # Its .dos has `overclock = 2`: PLL1
+                                         # must be at N = 170 before the sleep
+                                         # and after. `--flash-fast 1` or `2`
+                                         # is the same with that key (docs/09
+                                         # §13), on a --core and --elf built
+                                         # with EXTRA_CFLAGS=-DX86_FLASH_FAST=2
+                                         # (gwemu shows no SPI1 card).
                                          # Fourth, "savestate": the same guest
                                          # saves (x86_ss_request 1) with its
                                          # handles open; a second boot on that

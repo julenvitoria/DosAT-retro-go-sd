@@ -463,3 +463,58 @@ level 2. With the translator more of the wall is the flash bus (21% `memcpy` of
 
     python3 scripts/demo_ab.py DOOM --arm "core=build/core cpu.jit=on cpu.jit_kb=96" \
         --arm "cpu.jit=on cpu.jit_kb=96 cpu.overclock=2"
+
+## 13. The flash's clock alone: `[cpu] flash_fast` (2026-12-24)
+
+With the translator, 21 % of Doom's wall is the copy of 4 KB pages out of the flash,
+and the bus is what sets it: ~290 cycles for a 32-byte line, ~37 k for a page. The bus
+runs at 64 MHz, the HSI's, unless the console is overclocked. But the PLL that makes
+the processor's 280 MHz has a second output that nobody uses at stock, so the flash
+can go faster with the processor as it is:
+
+| `flash_fast` | how | the flash at | a page |
+|---|---|---:|---:|
+| 0 (default) | RETRO-GO's own | 64 MHz | 1 |
+| 1 | PLL1's Q by 7: 560 / 7 | 80 MHz | 0.80 |
+| 2 | Q by 2 as it was, and the controller's divider by 3 | 93.3 MHz | 0.69 |
+
+**What the makers promise**, for the read RETRO-GO sends (`gw_flash.c`: Quad I/O, 6
+dummy cycles in all; 10 in the "54"):
+
+| chip | MHz | from |
+|---|---:|---|
+| Macronix MX25U51245G (64 MB), MX25U6432F (8 MB) | 84 | Dummy Cycle and Frequency Table, DC = 00 |
+| Macronix MX25U12835F (16 MB) | 104 | the same table |
+| Macronix MX25U51245G 54 (64 MB) | 133 | the same table, 10 cycles |
+| Winbond W25Q512NW (64 MB) | 104 | Read Parameters, P6-P4 = 000 |
+| STM32H7B0, its side (DS13196, table 88, 1.8 V) | 90 / 80 | 15 / 20 pF on the pins |
+
+Not read: MX25U8035F and MX25U3232F (what the consoles come with), MX25U25635F,
+MX66U*, W25Q128JW, IS25WP128F, S25FS512S. **So 1 is inside every promise read, and 2 is
+not**: nor are RETRO-GO's own levels, 97 and 104 MHz, which people use every day. With
+the divider by 3 the clock is high for a third of the period: more time for the data to
+come (7.1 ns; 6.2 at 80 MHz, 4.8 at 104) and less for it to stay (3.6 ns and the chip's
+own hold, where the processor asks for 5).
+
+Those are clocks. Added up, the worst cases close at no speed: 6 ns for the chip to put
+the data out (15 pF) and 2 for the processor to take it are 8, and half a period at
+RETRO-GO's 64 MHz is 7.8. It works because real parts are quicker than their worst case,
+and for the same reason a promise about the clock is not one about a given console.
+
+`flash_fast_start()` (`src/main.c`) runs once, before the title: it reads 64 KB from all
+over the flash at RETRO-GO's clock, changes it, reads them three times more and goes
+back if one bit differs, or if the flash is too empty to tell. That is one moment, with
+the console cool: it finds a chip that cannot, not one that sometimes cannot. It does
+nothing with the console overclocked (the flash is fast already), nor when the card
+hangs from the flash's pins (the firmware sets the controller up again at every access).
+A POWER sleep undoes it, `x86_sleep_wake()` does it again; leaving the title resets the
+console.
+
+**NOT MEASURED ON THE CONSOLE**, and only the console can: gwemu has no flash timing.
+Tier 2 shows the registers right, in play and after a sleep, with a guest that goes on
+reading its files (`tests/test_folder_retrogo.py --flash-fast 1` and `2`). Expected in
+Doom with the translator, from the profile of §12's evening: 4 % and 7 % of the wall.
+
+**Rejected: two bits a clock (DTR).** This chip cannot: ES0478 2.6.14, "OCTOSPI DDR mode
+not supported with DQS disabled", and 2.6.10, quad mode "not functional with DQS input
+enabled". Neither has a workaround.

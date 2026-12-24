@@ -140,6 +140,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "jit_kb",        0,  0, 128 },
     /* X86_SET_OVERCLOCK: RETRO-GO's own level at least (overclock_start) */
     { "overclock",    0, 0, 2 },
+    /* X86_SET_FLASH_FAST: only from RETRO-GO's stock clock (flash_fast_start) */
+    { "flash_fast",   0, 0, 2 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

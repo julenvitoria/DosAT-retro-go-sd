@@ -176,6 +176,9 @@ SLEEP_TL = """\
 """
 
 
+CLOCK = "overclock = 2"     # the sleep scenario's [cpu] line; --flash-fast changes it
+
+
 def lay_sleep(content, tmp, mem=False):
     """Three handles held open across a POWER sleep (sleept.asm); with `mem`,
     its memory, XMS and EMS patterns as well (the command tail "M")."""
@@ -190,7 +193,7 @@ def lay_sleep(content, tmp, mem=False):
     launcher = os.path.join(tmp, "SLEEPT.dos")
     with open(launcher, "w") as f:
         # The clock too: the firmware wakes at its own menu's (sleep_wait).
-        f.write(("" if mem else "[cpu]\noverclock = 2\n")
+        f.write(("" if mem else f"[cpu]\n{CLOCK}\n")
                 + "[autoexec]\nimgmount d C:\\CD\\SLEEPT.ISO -t iso\nSLEEPT.COM"
                 + (" M" if mem else "") + "\n")
     return launcher
@@ -637,8 +640,14 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     def bad(ax):
         return (ax & 0xFFF0) == 0xBAD0
 
-    def pll_n():                # RCC_PLL1DIVR: 140 is 280 MHz, 170 level 2, 340
-        return (b.read_uint32(0x58024430) & 0x1FF) + 1
+    def clocks():
+        """PLL1's N (140 is 280 MHz, 170 level 2's 340) and Q, whether the flash
+        is on it or on the HSI (RCC_PLL1DIVR, RCC_CDCCIPR), and the divider of
+        the flash's controller (OCTOSPI1_DCR2)."""
+        divr = b.read_uint32(0x58024430)
+        return ((divr & 0x1FF) + 1, (divr >> 16 & 0x7F) + 1,
+                "PLL1Q" if b.read_uint32(0x5802444C) >> 4 & 3 == 1 else "HSI",
+                (b.read_uint32(0x5200500C) & 0xFF) + 1)
 
     if getattr(runner, "qmp", None) is None:
         print("FAIL: the sleep scenario presses B over QMP, which a "
@@ -647,7 +656,7 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     at(18.0)                    # running, before POWER at 20 s
     ax0, n0 = regs()
     held = rd("ft_index")
-    clock = pll_n()
+    clock = clocks()
     # The loop count stops at POWER and moves again only once the console is
     # back AND the overlay closed. Asleep = no loop for 2 s after the press.
     at(21.0)
@@ -680,19 +689,22 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     wakes, flushes, dropped = (rd("x86_sleep_wakes"), rd("x86_sleep_flushes"),
                                rd("x86_sleep_dropped"))
     back = rd("ft_index")
-    clock = (clock, pll_n())
+    clock = (clock, clocks())
     print(f"loops: {n0} at 18 s (AX 0x{ax0:04x}), {n1} frozen at "
           f"{t_frozen:.1f} s, {n3} after {presses} B (AX 0x{ax3:04x}, "
           f"{time.time() - t0:.1f} s; wake seen at "
           f"{'%.1f s' % t_wake if t_wake is not None else 'none'}); "
           f"x86_sleep_flushes {flushes}, x86_sleep_wakes {wakes}, "
           f"x86_sleep_dropped {dropped}; the flash index's heap {held:#x} at 18 s, "
-          f"{lent:#x} asleep, {back:#x} after; PLL1 N {clock[0]} before the "
-          f"sleep, {clock[1]} after")
+          f"{lent:#x} asleep, {back:#x} after; PLL1 N, Q, the flash's clock and "
+          f"divider {clock[0]} before the sleep, {clock[1]} after")
     ok = True
-    if "x86_overclock" in syms and clock != (170, 170):
-        print("FAIL: `[cpu] overclock = 2` is PLL1 N = 170, in play and after "
-              "the wake, where the firmware leaves its own menu's 140")
+    want = {"overclock = 2": (170, 7, "PLL1Q", 1),
+            "flash_fast = 1": (140, 7, "PLL1Q", 1),
+            "flash_fast = 2": (140, 2, "PLL1Q", 3)}[CLOCK]
+    if "x86_" + CLOCK.split()[0] in syms and clock != (want, want):
+        print(f"FAIL: `[cpu] {CLOCK}` is {want}, in play and after the wake, "
+              f"where the firmware leaves its own menu's clocks")
         ok = False
     if "ft_index" in syms and (not held or lent or not back):
         print("FAIL: the flash index's heap is held in play and lent to the "
@@ -751,9 +763,19 @@ def main():
                    "building one (with --elf); e.g. an older one, as a "
                    "negative control")
     p.add_argument("--elf", help="the --core's dos_core.elf")
+    p.add_argument("--flash-fast", type=int, choices=(1, 2),
+                   help="the sleep scenario with `[cpu] flash_fast` in place of "
+                   "`overclock`; the --core must be built with "
+                   "EXTRA_CFLAGS=-DX86_FLASH_FAST=2, or it sees no SPI1 card in "
+                   "gwemu and leaves the flash alone")
     p.add_argument("--firmware-dir",
                    default="references/game-and-watch-retro-go-sd/build")
     args = p.parse_args()
+    if args.flash_fast:
+        if not args.core:
+            p.error("--flash-fast needs a --core built with -DX86_FLASH_FAST=2")
+        global CLOCK
+        CLOCK, args.only = f"flash_fast = {args.flash_fast}", "sleep"
     fw = tier2_media.firmware_dir(args.firmware_dir)
     fw_root = os.path.dirname(os.path.abspath(fw))
     if args.timeline is None:

@@ -155,8 +155,19 @@ Left, by expected gain:
    instructions and eight bytes less per access, blocks a quarter smaller.
 2. Doom's column and span drawers by hand (11-35 % of its instructions; helps the
    four titles of that engine).
-3. Go on through a direct JMP or CALL inside a block.
-4. 16-bit code, for Wolf3D and the pinballs: another translator in practice.
+3. **A loop written out, translated as a loop** (NOT BUILT, 2026-12-24): what Heretic,
+   Hexen and Dark Forces need (§7). The copies are the same bytes but for one
+   displacement that goes up or down by a fixed step, so the block builder can tell
+   them by comparing the guest's bytes with those of the copy after, and make the body
+   once, with a count and a pointer that moves. Every entry is then the same block
+   with another count, worked out from EIP: ~150 bytes in place of 10 to 20 KB, no
+   copies for each height, and code that fits in the instruction cache. To mind: some
+   bodies of Dark Forces jump over their store (transparent points), the budget is
+   charged a copy at a time, an exit in the middle has to give the right EIP, and a
+   store into the loop itself must still be seen. `df-tramos` (ways into the middle of a
+   block) is the half measure for the same trouble: do this one first and measure it.
+4. Go on through a direct JMP or CALL inside a block.
+5. 16-bit code, for Wolf3D and the pinballs: another translator in practice.
 
 ## 6. On the console, in this order
 
@@ -287,6 +298,14 @@ takes are missed (110.8 cycles an instruction outside the card, 104.3 with it). 
 for Doom and Doom II. Hexen is not measured: START after its "Press any key" opens its
 menu over the demo, and with that menu up 2.79 -> 3.75 M insns/s with the audio halves
 played twice going from 0.4 to 1.1 a second.
+
+**And for the same reason** (the owner asked, that night; `tests/jit/unrolled.py` on the
+programs, read, not measured): Heretic and Hexen draw a column of wall with 200 copies
+of the same 6 instructions and a strip of floor with 320 copies of 7, 3,400 instructions
+in all, entered through a table by its height or its length (`CALL [table+EBP*4]`). Dark
+Forces has some fifteen such loops. The programs of Doom and Doom II, 42 bytes apart,
+have none: their drawers are real loops, and a Doom II that gains 1.40 times is Doom's
+whole demo (1.5) on heavier levels, its cache emptied 4.8 times a second for 2.2.
 
 Sound in the long Doom run: 28 audio halves of 11,834 played twice (0.14 a second) and no
 long stop (`demo_ab.py`'s `sound` line; a flash capture is one, 0.7 s, in silence now). Wolf3D 19.43 frames/s in v0.3.10, 19.45 here; Pinball

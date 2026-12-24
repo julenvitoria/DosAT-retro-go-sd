@@ -313,6 +313,16 @@ typedef enum {
      */
     X86_SET_OVERCLOCK = 20,
 
+    /*
+     * `[cpu] flash_fast`: the console's flash at 80 MHz (1) or 93 (2) while the
+     * title runs, and the processor at its own speed. RETRO-GO reads it at 64
+     * unless the console is overclocked, and then at 97 or 104: with either of
+     * those this does nothing. 80 is inside what the flash makers promise, 93 is
+     * not for every chip. For titles that live out of the flash tier.
+     * flash_clock() in src/main.c.
+     */
+    X86_SET_FLASH_FAST = 21,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 
