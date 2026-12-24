@@ -191,7 +191,8 @@ def play(b, core, a, png, pokes=()):
             if flips < 1 << 30 and (by_time if a.secs else flips >= a.first):
                 first = counters(b, S); tf = t
                 if "jit_code" in S:
-                    code = (b.read_uint32(S["jit_code"]), 0)
+                    base = b.read_uint32(S["jit_code"])     # 0 = off. Its memory: [cpu] jit_kb, or the AHB block
+                    code = (base, base and (b.read_uint32(S["jit_bytes"]) or b.read_uint32(S["x86_disk_cache_bytes"])))
                 say(f"  stretch starts after {t:.0f} s")
             else:
                 time.sleep(.25)
@@ -205,8 +206,6 @@ def play(b, core, a, png, pokes=()):
                 pcs[pc & ~1] += 1
         if not a.pcs:
             time.sleep(.1)
-    # The cache may have been emptied: + slack. No translator, no code: 0 is the ITCM, the interpreter itself.
-    code = (code[0], last.get("x86_jit_bytes", 0) + 0x4000 if code[0] else 0)
     by = Counter()
     for pc, n in pcs.items():
         by[core.where(pc, code)] += n
