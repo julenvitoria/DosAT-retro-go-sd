@@ -261,6 +261,8 @@ def card_read(g, path):
     try:
         return bytes(g.sd_read_file(path))
     except Exception:                   # noqa: BLE001 -- not there
+        for c in g.contexts:            # a failed read leaves its slot taken, and the next write waits 120 s for it
+            g.write_uint32(c["ready"], 0)
         return None
 
 
@@ -292,19 +294,26 @@ def keep(title):
 def restore():
     from console_play import release, sd
     idx = json.load(open(f"{FOUND}/index.json"))
-    b, g = sd()
-    bad = []
-    try:
-        for p, i in idx.items():
-            if i is None:               # it was not there: the .ftd a run made may stay, an empty list
-                continue
-            want = open(f"{FOUND}/{i}", "rb").read()
-            if card_read(g, p) != want:
-                g.sd_write_file(p, want)
+    for _ in range(3):                  # a transfer that stalls: a new session goes on from there
+        b, g = sd()
+        bad = []
+        try:
+            for p, i in idx.items():
+                if i is None:           # it was not there: the .ftd a run made may stay, an empty list
+                    continue
+                want = open(f"{FOUND}/{i}", "rb").read()
                 if card_read(g, p) != want:
-                    bad.append(p)
-    finally:
-        release(b)
+                    say(f"  back: {p} ({len(want)} B)")
+                    g.sd_write_file(p, want)
+                    if card_read(g, p) != want:
+                        bad.append(p)
+        except Exception as e:          # noqa: BLE001 -- the card must go back whatever the probe does
+            bad.append(f"{type(e).__name__}: {e}")
+        finally:
+            release(b)
+        if not bad:
+            break
+        say("putting the card back:", bad)
     if bad:
         say("NOT PUT BACK:", bad, "-- the copies stay in", FOUND)
         return False
