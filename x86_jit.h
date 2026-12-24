@@ -94,10 +94,14 @@ uint32_t x86_jit_translate(uint32_t eip);
 #define X86_JIT_LAST   0xFFFu
 #define X86_JIT_WPAGES 128u
 extern uint16_t *x86_jit_wpage;             /* by page mod 128; 0xFFFF free */
+static inline int x86_jit_held(uint32_t page)      /* those two: not even read in place */
+{
+    return x86_jit_wpage && (!page || page == X86_JIT_LAST);
+}
 static inline int x86_jit_watched(uint32_t page)
 {
-    return x86_jit_wpage && (!page || page == X86_JIT_LAST
-                             || x86_jit_wpage[page & (X86_JIT_WPAGES - 1u)] == page);
+    return x86_jit_held(page)
+           || (x86_jit_wpage && x86_jit_wpage[page & (X86_JIT_WPAGES - 1u)] == page);
 }
 
 /* Where a watched page is, for whoever comes to it again: host = k + lin while
@@ -130,6 +134,7 @@ extern volatile uint32_t x86_jit_stop_op;       /* last opcode not taken     */
 
 #else
 static inline int  x86_jit_watched(uint32_t page) { (void)page; return 0; }
+static inline int  x86_jit_held(uint32_t page) { (void)page; return 0; }
 static inline void x86_jit_wrote(uint32_t lin, uint32_t n) { (void)lin; (void)n; }
 static inline void x86_jit_flush(void) {}
 #endif

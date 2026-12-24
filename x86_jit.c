@@ -2506,7 +2506,7 @@ static void emit_stubs(void)
 static uint32_t lone;
 uint32_t x86_jit_translate(uint32_t eip)
 {
-    uint32_t n, cur, njcc, nd, why, live, len, page;
+    uint32_t n, cur, njcc, nd, why, live, len, page, tries = 0;
     Blk *b;
 
     if (!x86_jit_wpage || eip >> 24)
@@ -2567,7 +2567,9 @@ again:
     for (uint32_t i = 0; i < n; i++) {
         const JI *j = &ji[i];
         if (j->mem == M_DST && j->base == NR && j->index == NR && !j->dispdyn
-            && j->disp + j->size > j->eip + j->len && j->disp < cur && !in_smc(j->disp, j->size)) {
+            && j->disp + j->size > j->eip + j->len && j->disp < cur && !in_smc(j->disp, j->size)
+            && tries++ < NSMC) {
+            changed(j->disp, j->size);          /* a block that has it for a constant goes */
             smc_add(j->disp, j->size);
             goto again;
         }
@@ -3319,7 +3321,9 @@ int x86_jit_init(void *mem, uint32_t bytes)
     ways_out();
     nsmc = smc_n = 0;
     x86_jit_flush();
-    x86_pager_refold(0);                        /* watched from here on */
+    x86_pager_direct_drop(0);                   /* held from here on */
+    x86_pager_direct_drop(X86_JIT_LAST);
+    x86_pager_refold(0);
     x86_pager_refold(X86_JIT_LAST);
     x86_jit_on = 1;
 #ifndef X86_JIT_BENCH
