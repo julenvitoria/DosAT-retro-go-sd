@@ -2887,7 +2887,7 @@ X86_UC_TEXT(ft_open) static void ft_open(void)
     ft_next_id = FT_GENS + 1u;
     ft_gap_ms = ft_look_ms = 0;
     ft_caps_n = 0;
-    if (!ft_abi_ok(abi) || !ft_index_give(abi))
+    if (!ft_abi_ok(abi))
         return;
     {
         FILE *f;
@@ -2902,6 +2902,8 @@ X86_UC_TEXT(ft_open) static void ft_open(void)
     }
     if (listed)
         ft_next_id = (uint16_t)d[1];
+    if (!ft_index_give(abi))        /* after the list: its next id holds anyway */
+        return;
     for (unsigned g = 0; g < FT_GENS; g++) {
         uint32_t size = 0, id = listed ? ((const uint16_t *)(const void *)(d + 2))[g] : g + 1u;
         const uint8_t *b;
