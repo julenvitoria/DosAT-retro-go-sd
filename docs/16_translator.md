@@ -267,5 +267,26 @@ A way into the middle of a block, ~24 bytes in place of the copy, does more (bra
 | with ways in | 35.2 | 26.8 | 20.2 | 17.7 |
 
 So the cache is too small for its code first of all: at 128 KB this translator runs 67 %
-of the instructions and never empties. Whether that pays for eight pages less is for
-the console to say.
+of the instructions and never empties. Whether that pays for eight pages less was for
+the console to say, and it says no (next paragraph).
+
+**The release's core (a0774b4), that evening**, the same tools, volume at 0:
+
+| | off | on, `jit_kb = 96` | |
+|---|---:|---:|---|
+| Doom, `demo3`, 60-460, no copies in the flash yet | | 11.1 | frames/s; 10.3 with 112 KB |
+| the same, copies made | 6.67 (afternoon) | 13.7 | one capture in the stretch; 15.5 with 112 KB |
+| Doom, `demo3`, 60-1,800, no copies yet | 5.93 (afternoon) | 8.80 | card 32 %, 1,790 evictions a second |
+| Doom II, `demo1`, 60-400 | 4.21 | 5.89 | the cache emptied 277 times |
+| Heretic, `demo1`, 25 s in E1M1 | 2.44 | **2.24** | M insns/s; evictions 229 -> 1,090 a second, emptied 91 times |
+| Dark Forces, mission 1, `jit_kb = 128` | 84 s, 2.77 (afternoon) | **90 s, 2.21** | load; walking, frames/s; card 31 % |
+
+Heretic is the Dark Forces case: the code does not stay in the cache and the pages it
+takes are missed (110.8 cycles an instruction outside the card, 104.3 with it). `jit` is
+for Doom and Doom II. Hexen is not measured: START after its "Press any key" opens its
+menu over the demo, and with that menu up 2.79 -> 3.75 M insns/s with the audio halves
+played twice going from 0.4 to 1.1 a second.
+
+Sound in the long Doom run: 28 audio halves of 11,834 played twice (0.14 a second) and no
+long stop (`demo_ab.py`'s `sound` line; a flash capture is one, 0.7 s, in silence now). Wolf3D 19.43 frames/s in v0.3.10, 19.45 here; Pinball
+Fantasies 1.99 M insns/s in both, its own set speed; not one half lost in either.
