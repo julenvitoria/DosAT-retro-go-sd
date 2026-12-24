@@ -1075,8 +1075,10 @@ static int frame_is_code(uint32_t f, uint32_t p)
  *
  * WHY, on recordings of Doom replayed through both rules with the console's
  * prices (docs/12 §9k): standing at the start of E1M1 they are the same; in the
- * demos, which walk whole levels, page traffic falls by two thirds. NOT MEASURED
- * ON THE CONSOLE YET: write 0 to x86_pg_rule for the old rule, live.
+ * demos, which walk whole levels, page traffic falls by two thirds. ON THE CONSOLE
+ * (2026-12-24, together with the frames of §9j): Dark Forces loads its first
+ * mission in 84 s where v0.3.10 took 111 and walks at 2.77 frames/s for 2.37; Doom
+ * without the translator is the same. Write 0 to x86_pg_rule for the old rule, live.
  *
  * THE SWEEP STOPS AT THE FIRST PAGE THAT NONE CAN BEAT (`price_top`). Between two
  * looks a price only falls -- a page is touched and is young again -- and a page
@@ -1393,8 +1395,11 @@ uint32_t x86_pager_donate_to_arena(uint32_t bytes)
         for (uint32_t e = 0; e < extent_count; e++) {
             if (extents[e].count < n)
                 continue;
-            if (lend_out[3] && extents[e].base == lend_base[3])
-                continue;               /* a savestate must get it back whole */
+            unsigned lent = 0;          /* who lent it must get it back whole: the */
+            while (lent < LEND_SLOTS && !(lend_out[lent] && extents[e].base == lend_base[lent]))
+                lent++;                 /* menu its screen, a savestate its buffer */
+            if (lent < LEND_SLOTS)
+                continue;
             for (uint32_t lo = extents[e].first;
                  lo + n <= extents[e].first + extents[e].count; lo++) {
                 uint32_t start = (uint32_t)(uintptr_t)extents[e].base

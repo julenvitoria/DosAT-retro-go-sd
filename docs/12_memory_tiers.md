@@ -1012,8 +1012,12 @@ file whose buffer it could not allocate one byte at a time.
   address and size may differ after a load from another launch, so slot 3 takes
   both from the call instead of from the first lend.
 - A frame of it can be DONATED to the arena like any other, and a donation has
-  no way back. `x86_pager_donate_to_arena()` therefore passes over slot 3, or a
-  savestate would find part of its buffer in the video card.
+  no way back. `x86_pager_donate_to_arena()` therefore passes over every block that
+  is lent, or its owner would find part of it in the video card. Until late on
+  2026-12-24 it passed over slot 3 only, and an old fault was left in: a mode set
+  that wants video pages, with the second screen lent (`vsync_lock`), could take its
+  frames, idle and so free of charge; the menu then painted over them, and the
+  screen never got them back (the lend arm of `tests/test_paging.py`, slots 0 and 3).
 - With the translator on and its cache in that block (`docs/16`), it is not lent.
 - Taking a loan back writes out pinned pages too. An EMS window then went on
   pointing at the frame it had left; `x86_pager_unlend_slot()` now maps the

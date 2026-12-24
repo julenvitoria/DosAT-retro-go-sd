@@ -5653,15 +5653,18 @@ static void pager_lend_arm(void)
     memset(b, 0xEE, bn);
     pager_r[107] = bad + lend_walk(0);                  /* 0 */
 
-    lend_pool();
-    for (uint32_t p = 0; p < 4u; p++)
-        (void)x86_pager_fault(0xC0000u + (p << 12), 1);
-    x86_livemap_clear();
-    x86_pager_lend_slot(3, a, an);                      /* four idle frames */
-    pager_r[108] = (x86_pager_donate_to_arena(4096u) != 0u);     /* 1 */
-    x86_pager_unlend_slot(3);
-    pager_r[109] = x86_pg_frames_total;                 /* 1: three of the pool's went */
-    pager_r[110] = (x86_pager_reclaim_from_arena() == 0) ? x86_pg_frames_total : 0u; /* 4 */
+    for (unsigned s = 0; s < 4u; s += 3u) {             /* the second screen, a save's buffer */
+        lend_pool();
+        for (uint32_t p = 0; p < 4u; p++)
+            (void)x86_pager_fault(0xC0000u + (p << 12), 1);
+        x86_livemap_clear();
+        x86_pager_lend_slot(s, a, an);                  /* idle frames, three or four */
+        pager_r[108] += (x86_pager_donate_to_arena(4096u) != 0u);           /* 1 + 1 */
+        x86_pager_unlend_slot(s);
+        pager_r[109] += x86_pg_frames_total;            /* 1 + 1: three of the pool's went */
+        if (x86_pager_reclaim_from_arena() == 0)
+            pager_r[110] += x86_pg_frames_total;        /* 4 + 4 */
+    }
 
     /* The loan written out ahead of an unlend (x86_pager_flush_slot): refused by a
        file with room for one page of the four, it lets nothing go; with room for
