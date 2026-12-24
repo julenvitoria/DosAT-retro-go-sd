@@ -50,8 +50,7 @@ the ways in and out. In short:
 - **Back in the interpreter**, its code fetch from a watched page traps every time.
   The trap stub finds the page in the translator's own table and does not go
   through C (`MEM_TRAP_R_CODE`, `x86_jit_wpg`).
-- **Memory**: the AHB block of the sector cache (48 KB, 64 KB with the firmware of
-  2026-12-22), which any other title has as guest pages (`docs/12` §9j), or
+- **Memory**: the AHB block of the sector cache (48 KB), which any other title has as guest pages (`docs/12` §9j), or
   `[cpu] jit_kb` KB of the guest's own. The tables are the module's `.bss`: a title
   without the translator pays nothing.
 - **Savestates**: it is switched off around both, and starts empty after a load. A
@@ -65,8 +64,8 @@ of three; 4 M instructions after 2 M of warm-up):
 
 | memory | per guest instruction | interpreter alone |
 |---|---|---|
-| 48 KB (AHB, old firmware) | 19.7 | 65-70 |
-| 64 KB (AHB, new firmware) | 19.3 | |
+| 48 KB (the AHB block) | 19.7 | 65-70 |
+| 64 KB | 19.3 | |
 | 72 / 80 / 88 KB | 18.6 / 17.0 / 15.2 | |
 | 96 KB (24 pages of the guest's) | 12.1 | |
 | 104 / 112 KB | 11.5 / 9.7 | |
@@ -88,12 +87,12 @@ translated instruction as above, 93 % of them translated):
 | | E1M1 | demo1 | demo3 |
 |---|---:|---:|---:|
 | v0.3.9, interpreter | 65 | 88 | 97 |
-| this branch, interpreter: 17 more frames, the new victim rule | 63 | 73 | 79 |
+| this branch, interpreter: 13 more frames, the new victim rule | 63 | 74 | 82 |
 | translator in the AHB block, old victim rule | 36 | 55 | 54 |
 | translator in the AHB block, new rule | 35 | 45 | 47 |
-| translator with 96 KB, old rule | 25 | 51 | 64 |
-| translator with 96 KB, new rule | **25** | **36** | **42** |
-| translator with 128 KB, new rule | 25 | 39 | 49 |
+| translator with 96 KB, old rule | 26 | 56 | 85 |
+| translator with 96 KB, new rule | **25** | **38** | **47** |
+| translator with 128 KB, new rule | 25 | 41 | 51 |
 
 The page traffic of this table is two to four times what the real core moves in the
 one case that was counted (`demo1`, interpreter: 5-10 cycles an instruction for pages,
@@ -117,10 +116,9 @@ the rest jumps, constants and flags.
   "not taken": the pages of the two parts share a slot, and that is allowed.
 - `tests/jit/bench.py blocks` runs every block a title was recorded running
   (`tests/record/record.py`).
-- Tier 2, with the picture looked at: Doom, Doom II, Heretic, Dark Forces to its
-  intro, Gabriel Knight; Hexen as far as gwemu gets with or without it. Use
-  `video.vsync_lock=0` there: with the lent buffer gwemu's picture is black, in
-  v0.3.9 too.
+- Tier 2, with the picture looked at: Doom, Doom II, Heretic, Hexen's own demo,
+  Dark Forces to its intro, Gabriel Knight. Use `video.vsync_lock=0` there: with
+  the lent buffer gwemu's picture is black, in v0.3.9 too.
 - Gabriel Knight halted once in five starts, and it was not the translator: the
   stub that tells a protected-mode program about the mouse read its pointer
   through DS (`mouse_pm_regs()`, `x86_hle.c`; fixed, `tests/test_pmode.py`).
@@ -160,7 +158,8 @@ SAME core in every arm: what is compared is a word or a line of the .cfg.
    survive between launches, so the first arm pays for them: play it once before
    the first number, and the first arm again at the end. More than 3 % between
    the two: take the last one as the reference and repeat. Watch the pages
-   written to the card.
+   written to the card. Read `x86_disk_cache_bytes` in v0.3.9 too: 65,536 says it
+   runs there with the short heap of `docs/12` §9j.
 2. **The translator, Doom's `demo3`**: off / on in the AHB block / `jit_kb=96` /
    off again. **1.4 times the frames or more: go on. 1.2 to 1.4: the cheap repairs
    of §5 and one more measurement. Less than 1.2: stop**, and draw Doom's columns

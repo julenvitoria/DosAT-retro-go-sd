@@ -269,7 +269,8 @@ def main():
                  "benchmark_insns", "bonus_pool_size", "core_magic",
                  "run_benchmark_flag", "frames_rendered", "fb_sample",
                  "clut_sample", "guest_ram_bytes", "guest_vram_ok",
-                 "hle_calls_seen", "hle_bad_vector", "hle_bad_func"):
+                 "hle_calls_seen", "hle_bad_vector", "hle_bad_func",
+                 "x86_ahb_free", "ft_index"):
         if name not in syms:
             sys.exit(f"symbol {name} not in {args.elf}")
 
@@ -335,8 +336,19 @@ def main():
         print(f"clut[1]          0x{clut_sample:08x}")
 
         print(f"HLE calls        {hle_calls}")
+        ahb_free = runner.backend.read_uint32(syms["x86_ahb_free"])
+        index = runner.backend.read_uint32(syms["ft_index"])
+        print(f"AHB heap left    {ahb_free} bytes, 0x{index:08x} held for the "
+              f"firmware's flash index")
 
         loop_ok = True
+        # The firmware asserts -- a blue screen in the middle of a game -- when
+        # a flash capture finds no room for its index in that heap, and after
+        # the claim at start-up come 8 KB of sound buffers and 1 KB for each
+        # open file (docs/12 section 9j).
+        if ahb_free < 16 * 1024 or not index:
+            print("FAIL: the start-up claim leaves the AHB heap too little")
+            loop_ok = False
         # A DOS boot makes many service calls through the planted 0F 0B
         # stubs (the old built-in demo guest made exactly two). Fewer than two
         # means the stubs or the IVT never took.

@@ -987,14 +987,26 @@ been seen in a title, and they are not fixed:
 ### 9j. The sector cache's block, lent to the guest (2026-12-24)
 
 **The core reads no sector any more: every title is a folder.** The AHB block
-claimed for the `.dsk` cache at start-up was still claimed: 48 KB, or 64 KB with
-the firmware of December 2026, which leaves more of that heap free. A savestate
+claimed for the `.dsk` cache at start-up was still claimed, 48 KB. A savestate
 used it as its transfer buffer and nothing else did. `ahb_lend()` (`src/main.c`)
-now lends it to the pager as slot 3 from `guest_reset()` on: 12 or 16 more
+now lends it to the pager as slot 3 from `guest_reset()` on: 12 more
 frames in every title (the claim asks for 8 bytes more a page, so that the last
 4,104-byte frame fits). It is ordinary cached
 memory for the CPU (the firmware's MPU leaves only the first and last 8 KB of
 the AHB SRAM uncached, for its own DMA).
+
+**48 KB, not all that fits.** v0.3.9 takes 64 KB when that heap has 78,000 bytes
+free, which it has with either firmware when a title starts straight from
+`/CONFIG` (gwemu), and leaves 14.6 KB for the sound cards' buffers (8 KB),
+a 1 KB buffer for each open file, and the 4,132 bytes the firmware's flash index
+wants for as long as a lookup or a capture lasts. **Without those it asserts: a
+blue screen.** Dark Forces, loading, had 3,632 left when its first capture came
+(gwemu, 2026-12-24; not seen on the console, where a title that has copies already
+makes few). `ft_index` (`src/main.c`) holds 4,160 bytes from before the claim and
+gives them back for each lookup and each capture; with none to give there is no
+capture (`x86_ft_result` = 6). It also brings the claim down to 48 KB, which
+leaves 26.9 (`x86_ahb_free`). That room is not only safety: newlib-nano reads a
+file whose buffer it could not allocate one byte at a time.
 
 - A savestate takes it back first and lends it again at the end. The block's
   address and size may differ after a load from another launch, so slot 3 takes
@@ -1060,6 +1072,7 @@ console would have spent, `X86_GW_STORE` in `src/main.c`):
 |---|---:|---:|
 | Doom, launch to its first picture, two runs each | 64,600 / 45,300 | 4,400 / 11,600 |
 | Heretic, its first 70 M instructions | 35,400 | 3,100 |
+| Dark Forces, launch to the text of its intro | 17,400 | 960 |
 
 Those are first launches, with no copy in the flash: nearly all of the old rule's are
 card reads, 1.6 ms each. On a later launch many come from the flash, at a tenth of

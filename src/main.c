@@ -316,6 +316,12 @@ volatile uint32_t x86_vga_aperture_dtcm = 0;
 volatile uint32_t x86_vga_aperture_dtcm_fail = 0;
 volatile uint32_t disk_cache_mem = 0;    /* the AHB pointer itself, or 0 */
 volatile uint32_t disk_cache_got = 0;    /* bytes claimed there: a little more */
+volatile uint32_t x86_ahb_free = 0;      /* the largest block left there: after
+                                            the claim, then at each capture */
+#ifndef X86_FLASH_TIER
+#define X86_FLASH_TIER 1         /* the flash tier, below xms_file() */
+#endif
+static void ft_index_hold(const gw_firmware_abi_t *abi);
 volatile uint32_t frames_rendered = 0;
 
 /* THE HOST AUDIO CHAIN'S OWN INSTRUMENTS. See the audio phase in the frame
@@ -1554,6 +1560,9 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
            four windows), so the device most likely ran with NO cache -- and
            the talkies' voices got their clicks back. A zero answer from an
            older firmware keeps the full size. */
+#if X86_FLASH_TIER
+        ft_index_hold(abi);             /* the firmware's, before "what fits" */
+#endif
         uint32_t ahb_free = (uint32_t)abi->mem_ctl(GW_MEM_OP_FREE_SIZE,
                                                    GW_MEM_AHB, 0, 0);
         const uint32_t win = X86_DISK_WINDOW_SECTORS * 512u;
@@ -1575,6 +1584,7 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
         disk_cache_mem = (uint32_t)(uintptr_t)dc;
         x86_disk_cache_bytes = dc ? want : 0;
         x86_disk_cache_init(dc, dc ? want : 0);
+        x86_ahb_free = (uint32_t)abi->mem_ctl(GW_MEM_OP_FREE_SIZE, GW_MEM_AHB, 0, 0);
     }
 
     /*
@@ -2146,9 +2156,6 @@ static FILE *pgf_fp;
 extern volatile uint32_t xms_opens;
 extern volatile uint32_t xms_file_errors;
 static void pgf_close_file(void);
-#ifndef X86_FLASH_TIER
-#define X86_FLASH_TIER 1         /* the flash tier, below xms_file() */
-#endif
 static void ft_open(void);
 static void ft_bar(unsigned pct);    /* below fb_single */
 
@@ -2681,7 +2688,7 @@ volatile uint32_t x86_ft_reads;              /* pages served from flash         
 volatile uint32_t x86_ft_matched;            /* stores that proved a flash page */
 volatile uint32_t x86_ft_pages;              /* pages in all blobs in use       */
 volatile uint32_t x86_ft_capture_req;        /* probe: write 1 to capture now   */
-volatile uint32_t x86_ft_result;             /* last capture: 0x10000+n, or 1..5 */
+volatile uint32_t x86_ft_result;             /* last capture: 0x10000+n, or 1..6 */
 volatile uint32_t x86_ft_capture_ms;         /* how long the last capture took  */
 volatile uint32_t x86_ft_captures;
 volatile uint32_t x86_ft_card_ms;            /* XMS card time over the last FT_CARD_WIN s */
@@ -2772,6 +2779,33 @@ static const uint8_t *pgf_direct(uint32_t page)
     return ft_page(ft_hot[pg], pg);
 }
 
+/*
+ * THE FIRMWARE'S FLASH INDEX: 4,132 BYTES OF THE AHB HEAP, OR A BLUE SCREEN.
+ * It takes them for as long as a lookup or a capture lasts and asserts when the
+ * heap has none (gw_flash_alloc.c, initialize_metadata). That heap is what the
+ * sector cache's claim left over, less the sound cards' buffers and a 1 KB one
+ * for each open file: Dark Forces, loading, had 3,632 when its first capture
+ * came (gwemu with the firmware of December 2026, 2026-12-24). So they are held
+ * from before that claim and given back for as long as the firmware wants them;
+ * with none to give there is no capture, and a later look tries again.
+ */
+#define FT_INDEX_BYTES 4160u
+static void *ft_index;
+static __attribute__((noinline)) void ft_index_hold(const gw_firmware_abi_t *abi)
+{
+    if (!ft_index)
+        ft_index = (void *)abi->mem_ctl(GW_MEM_OP_ALLOC, GW_MEM_AHB, 1, FT_INDEX_BYTES);
+}
+static __attribute__((noinline)) int ft_index_give(const gw_firmware_abi_t *abi)
+{
+    ft_index_hold(abi);
+    if (!ft_index)
+        return 0;
+    abi->free(ft_index);
+    ft_index = NULL;
+    return 1;
+}
+
 static int ft_abi_ok(const gw_firmware_abi_t *abi)
 {
     return abi->size >= offsetof(gw_firmware_abi_t, store_data_abort) + sizeof(void *)
@@ -2853,7 +2887,7 @@ X86_UC_TEXT(ft_open) static void ft_open(void)
     ft_next_id = FT_GENS + 1u;
     ft_gap_ms = ft_look_ms = 0;
     ft_caps_n = 0;
-    if (!ft_abi_ok(abi))
+    if (!ft_abi_ok(abi) || !ft_index_give(abi))
         return;
     {
         FILE *f;
@@ -2883,6 +2917,7 @@ X86_UC_TEXT(ft_open) static void ft_open(void)
         ft_npg[g] = (uint16_t)(size >> 12);
         x86_ft_pages += (size >> 12) - 1u;
     }
+    ft_index_hold(abi);
 }
 
 /* The pages a capture would take, and in *heat the card reads they have cost
@@ -2942,8 +2977,10 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
     memset(&st, 0, sizeof(st));
     id = ft_next_id;        /* never a letter again: one may still be in the cache */
     ft_key(key, sizeof(key), id);
+    x86_ahb_free = (uint32_t)abi->mem_ctl(GW_MEM_OP_FREE_SIZE, GW_MEM_AHB, 0, 0);
+    if (!ft_index_give(abi)) { x86_ft_result = 6; return; }
     ft_bar(0);
-    if (!abi->store_data_begin(&st, key, (n + 1u) << 12)) { x86_ft_result = 3; return; }
+    if (!abi->store_data_begin(&st, key, (n + 1u) << 12)) { x86_ft_result = 3; goto out; }
     for (pg = 0, i = 0; pg < FT_PAGES; pg += 256u) {            /* the map */
         uint16_t *m = (uint16_t *)(void *)buf;
         for (uint32_t j = 0; j < 256u; j++)
@@ -2970,7 +3007,7 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
     }
     {
         const uint8_t *b = abi->store_data_finish(&st);
-        if (!b) { x86_ft_result = 4; return; }
+        if (!b) { x86_ft_result = 4; goto out; }
         /* The window is D-cacheable and may still hold the previous occupant. */
         for (uint32_t a = (uint32_t)b & ~31u; a < (uint32_t)b + ((n + 1u) << 12); a += 32u)
             *(volatile uint32_t *)0xE000EF5Cu = a;              /* SCB->DCIMVAC */
@@ -2992,10 +3029,12 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
         ft_dir_save();
         x86_ft_capture_ms = abi->HAL_GetTick() - t0;
     }
-    return;
+    goto out;
 fail:
     abi->store_data_abort(&st);
     x86_ft_result = 4;
+out:
+    ft_index_hold(abi);
 #undef FT_WANT
 }
 
@@ -7080,6 +7119,9 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
         extern struct _reent *_impure_ptr;
         x86_ss_keep((void *)&disk_cache_mem, sizeof disk_cache_mem);
         x86_ss_keep((void *)&disk_cache_got, sizeof disk_cache_got);
+#if X86_FLASH_TIER
+        x86_ss_keep(&ft_index, sizeof ft_index);
+#endif
         x86_ss_keep(&x86_cga_expand, sizeof x86_cga_expand);
         x86_ss_keep(&_impure_ptr, sizeof _impure_ptr);
     }

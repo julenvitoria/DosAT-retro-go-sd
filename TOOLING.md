@@ -558,6 +558,7 @@ loop and say nothing. Read `x86_frame_phase` instead.
 | `x86_vga_dac_writes` | DAC bytes the guest has streamed through 0x3C9. **0 while a screen is black says the guest never got as far as the palette**, which separates "13h is broken" from "the guest never reached video" -- the distinction WOLF3D turned on |
 | `disk_cache_mem` | the AHB pointer the sector cache got. The AHB heap is shared with the firmware's own newlib allocations, so unlike a bump pool its free space is NOT knowable from the link map; this is the only witness |
 | `x86_disk_cache_ok` / `x86_disk_cache_bytes` | is the cache BACKED? A 0 here is a silent-allocation failure and the only symptom is the stutter the cache exists to remove |
+| `x86_ahb_free` | the largest block left in the firmware's AHB heap after that claim, then at the last flash capture. Everything opened later lives there: 8 KB of sound buffers, 1 KB for each open file. 26,884 after the claim is right; `x86_ft_result` = 6 says a capture found no room for the firmware's index (`docs/12` §9j) |
 | `x86_disk_cache_hits` / `_misses` / `_fills` / `_evictions` / `_bypass` | sectors served from a resident window, sectors that forced a fetch, window fetches, and requests that went straight through. Rising `_evictions` with a poor hit rate means the working set no longer fits four windows |
 | `x86_pg_wb_us_total` / `_us_worst` / `pgf_us_open` / `pgf_us_seek` / `pgf_us_write` / `pgf_us_read` / `pgf_seek_us_worst` / `pgf_write_us_worst` | **What a pagefile writeback costs, and WHICH PART of it.** Measured on hardware over 3 minutes of WOLF3D play, `_us_worst` reached **433,509 us for ONE 4 KB write** against 23,531 us for an ordinary sector read -- 20-80x -- and it GREW over the session. A single number cannot say whether that is `fopen`, `f_lseek` or the card, and the three have completely different fixes, so the phases are split. **Read `pgf_us_seek` first**: the firmware builds `FF_USE_FASTSEEK 0`, so `f_lseek` walks the cluster chain from byte zero on every call, and a seek past EOF in write mode allocates the intervening clusters -- the only candidate on the list that grows with offset and with session length. `_us_total` exists because a WORST case cannot be divided into a frame budget and attribution needs a total |
 | `x86_disk_us_total` / `x86_disk_us_worst` / `x86_disk_errors` | time in the backend, and the worst single call. **Meaningless under gwemu** (`docs/04`: SD busy state is not modelled) and the reason the timing claim needs silicon |
@@ -2302,7 +2303,7 @@ or written to it: a rule, a weight or a number of frames can be tried in seconds
 
 ```bash
 python3 tests/record/record.py demo1.img L1 --pages --steps "run 100; rec 300 1000; shot end; quit"
-python3 tests/pager/replay.py L1 --frames 132 149 --rule 0 1       # x86_pg_rule; copies in the flash
+python3 tests/pager/replay.py L1 --frames 132 145 --rule 0 1       # x86_pg_rule; copies in the flash
 python3 tests/pager/replay.py L1 --flash 0 --window 20             # none yet; a line every 20 M insns
 python3 tests/record/record.py doom.img W --steps "run 140; key up 4000; rec 12 60; quit"
 python3 tests/record/anal.py build/run/jit/qemu/W --top 20
