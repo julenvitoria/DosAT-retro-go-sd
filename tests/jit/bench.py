@@ -592,7 +592,8 @@ def part_s(b, a, s, r, t0):
     """What the review of 2026-12-24 found, none of it in a title. A load that has been to unaligned data and
     then reads the screen, with the window in the DTCM, where the console has it and its fold constant is under
     0xA0000000; more changing operands in a block than it has literals for; a store into the block's own code
-    further on; the last page of the 16 MB in memory, whose entry is the one addresses past them come to."""
+    further on, or behind it and then further on; a loop next to a byte that keeps changing; the last page of
+    the 16 MB in memory, whose entry is the one addresses past them come to."""
     j = s.j; r0, bad0 = s.runs, j.bad; b.call("x86_jit_flush"); word = lambda n, i=0: C.c_uint32.from_address(b.host(b.sym[n] + 4 * i))
     def wrong(t): j.bad += 1; print(f"part s: {t}")
     s.arm_vga(1); host = 0x20009FE0; b.cpu("CPU_VGA_BASE").value = host
@@ -648,10 +649,30 @@ def part_s(b, a, s, r, t0):
         want = (e0 + 5 * new) & 0xFFFFFFFF; s.snips += 1
         if st.r[6] or st.r[5] != want: wrong(f"a store of {size} into a loop further on: ebp {st.r[5]:08x}, want {want:08x}, esi {st.r[6]}, eip {st.eip:x}")
         b.restore()
+    # A byte the interpreter has changed twice marks FOUR: a loop that begins in the other three must not outlive that with them for constants
+    at = s.LO + 0x9000; N = at + 2; b.call("x86_jit_flush"); word("nsmc").value = word("smc_n").value = 0
+    b.put(at, bytes.fromhex("751083c5054975fa") + b"\xF4" * 24)                        # M: jne ; N: add ebp,i ; dec ecx ; jnz N
+    def cold_store(lin, v): b.call("x86_jit_wrote", lin, 16); b.axi[b.frame_off(lin)] = v; b.call("x86_jit_settle")
+    if not b.translate(N): wrong("the loop after a jump is not taken")
+    for v in (0x11, 0x12): b.translate(at); cold_store(at + 1, v)
+    if not word("nsmc").value: wrong("a byte changed twice is not marked")
+    cold_store(at + 4, 9); e = b.translate(N); s.snips += 1
+    if e:
+        st = rnd_state(r, N); st.r[1] = 3; want = (st.r[5] + 27) & 0xFFFFFFFF; st, n = b.enter(e, st, 1000); s.runs += 1; s.insns += n
+        if st.r[5] != want: wrong(f"a loop next to a byte that keeps changing: ebp {st.r[5]:08x}, want {want:08x}")
+    b.restore(); b.call("x86_jit_flush"); word("nsmc").value = word("smc_n").value = 0
+    # and a block that patches itself behind the store first: that store drops it while it runs, and it goes on
+    at = s.LO + 0x9400; L = at + 17; b.put(at, b"\xB8\1\0\0\0\x89\x1D" + gen.le(at + 1, 4) + b"\x89\x1D" + gen.le(L + 1, 4) + b"\xBD\2\0\0\0\xEB\0" + b"\xF4" * 16); s.snips += 1
+    for i in range(6):                                                                 # A: mov eax,i ; mov [A+1],ebx ; mov [L+1],ebx ; L: mov ebp,i
+        st = rnd_state(r, at); want = st.r[3]; e = b.translate(at)
+        if not e: wrong("a block that patches itself twice is not taken"); break
+        st, n = b.enter(e, st, 1000); s.runs += 1; s.insns += n
+        if st.eip != L and st.r[5] != want: wrong(f"a block that patches itself behind and further on, run {i}: ebp {st.r[5]:08x}, want {want:08x}")
+    b.restore(); word("nsmc").value = word("smc_n").value = 0
     b.resident[0xFFF] = 1; b.call("x86_pager_refold", 0xFFF)
     if b.fold[0xFFF] != 0x80000000: wrong("the last page's entry is not held invalid")
     b.resident[0xFFF] = 0; b.call("x86_pager_refold", 0xFFF); b.call("x86_jit_flush")
-    print(f"the review's four: {s.runs - r0} runs, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
+    print(f"what the review found: {s.runs - r0} runs, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
 
 
 def t_forms(b, a):

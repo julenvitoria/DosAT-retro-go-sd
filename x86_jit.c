@@ -1209,6 +1209,7 @@ static uint32_t in_smc(uint32_t lin, uint32_t n)
             return 1;
     return 0;
 }
+static uint32_t block_at(uint32_t i, uint32_t lin, uint32_t n);
 static void smc_add(uint32_t lin, uint32_t n)
 {
     for (uint32_t i = 0; i < nsmc; i++)
@@ -1226,6 +1227,11 @@ static void smc_add(uint32_t lin, uint32_t n)
         smc_n += smc_lo - lin, smc_lo = lin;
     if (lin + n > smc_lo + smc_n)
         smc_n = lin + n - smc_lo;
+    /* From here on a store there drops no block, so none may keep a byte of it
+       for a constant: hit() marks FOUR bytes where one changed, and a block that
+       begins in the other three outlived the change that marked them. */
+    for (uint32_t i = 0; (i = block_at(i, lin, n)) < nblk; i++)
+        drop(&blk[i]);
     smc[nsmc].lin = lin;
     smc[nsmc].n = n;
     nsmc++;
@@ -2559,18 +2565,18 @@ again:
             break;
         }
     }
-    /* A store into this block's own code further on. The block would run what was
-       there when it was made (drop() keeps it from being entered, not from going
-       on): what is written there is read at run time from the start. A store
-       through a register is not seen here: the first two after a change run the
-       old one (docs/16). */
+    /* A store into this block's own code. The block would run what was there when
+       it was made (drop() keeps it from being entered, not from going on): what is
+       written there is read at run time from the start. Behind the store counts
+       too: it would drop the block it runs in, and with it the refresh of what
+       the block patches further on. A store through a register is not seen here:
+       the first two after a change run the old one (docs/16). */
     for (uint32_t i = 0; i < n; i++) {
         const JI *j = &ji[i];
         if (j->mem == M_DST && j->base == NR && j->index == NR && !j->dispdyn
-            && j->disp + j->size > j->eip + j->len && j->disp < cur && !in_smc(j->disp, j->size)
+            && j->disp + j->size > eip && j->disp < cur && !in_smc(j->disp, j->size)
             && tries++ < NSMC) {
-            changed(j->disp, j->size);          /* a block that has it for a constant goes */
-            smc_add(j->disp, j->size);
+            smc_add(j->disp, j->size);          /* a block that has it for a constant goes */
             goto again;
         }
     }
