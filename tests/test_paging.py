@@ -160,7 +160,7 @@ def main(args):
         ]
 
         # ---- demand paging, driven by guest instructions -------------------
-        p = run_arm(b, syms, "run_pager_flag", "pager_r", 104)
+        p = run_arm(b, syms, "run_pager_flag", "pager_r", 111)
         if p is None:
             print("FAIL: target never ran the pager test")
             return False
@@ -332,6 +332,15 @@ def main(args):
             ("  ... two windows after do",           p[100], 1),
             ("  ... by what it had since the loan",  p[102], 6),
             ("  ... and the cap does not stay set",  p[101], 0),
+
+            # ---- a lent block that moves: the AHB heap's (src/main.c) ------
+            ("four more frames lent",                p[104], 8),
+            ("  ... taken back",                     p[105], 4),
+            ("  ... lent again elsewhere, smaller",  p[106], 6),
+            ("  ... every page survived",            p[107], 0),
+            ("a donation while it is idle",          p[108], 1),
+            ("  ... is not made out of it",          p[109], 1),
+            ("  ... and comes back",                 p[110], 4),
         ]
 
         # ---- the HMA: backed when A20 is open, aliased when it is not ------

@@ -240,5 +240,7 @@ extern volatile uint32_t x86_ems_unhandled;      /* last AH we do not have   */
 
 /* Backing guest page of a mapped page-frame granule, 0 if none (x86_seam). */
 uint32_t x86_ems_frame_back(uint32_t page);
+/* Point the mapped windows at their pages again: a lent frame was taken back. */
+void x86_ems_remap(void);
 
 #endif /* X86_EMS_H */

@@ -166,7 +166,7 @@ static uint32_t ws_prev, ws_ev_mark, ws_ev_prev;
  * and whatever the LCD bonus pool has left are disjoint.
  */
 #define MAX_FRAMES X86_PG_MAX_FRAMES
-#define MAX_EXTENTS 7u   /* 4 + the lent framebuffer and its split (src/main.c single_fb) + the arena loan */
+#define MAX_EXTENTS 8u   /* 4 + the lent framebuffer and its split (src/main.c single_fb) + the arena loan + the AHB block */
 
 typedef struct { uint8_t *base; uint32_t first, count; } extent_t;
 static extent_t extents[MAX_EXTENTS];
@@ -196,7 +196,7 @@ static uint32_t evict_hashed;   /* frame + 1 whose hash clean_redirect() matched
 
 /* The extent currently lent to the arena, so it can be taken back exactly. */
 volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;
-#define LEND_SLOTS 3u
+#define LEND_SLOTS 4u
 static uint8_t  *lend_base[LEND_SLOTS];
 static uint32_t  lend_first[LEND_SLOTS], lend_count[LEND_SLOTS];
 static uint8_t   lend_out[LEND_SLOTS];
@@ -255,7 +255,8 @@ void x86_pager_reset(void)
 
 /* `align` is the boundary the first frame is rounded up to: a page for the
    pool, 8 bytes for the module slot (x86_mod.c), whose two frames have to
-   fill its 8,208 bytes exactly or the slot would cost the guest a frame. */
+   fill its 8,208 bytes exactly or the slot would cost the guest a frame, and
+   for the AHB block, which a heap handed out. */
 static int add_frames_aligned(void *base, uint32_t bytes, uint32_t align)
 {
     if (!base || extent_count >= MAX_EXTENTS)
@@ -1206,6 +1207,8 @@ uint32_t x86_pager_donate_to_arena(uint32_t bytes)
         for (uint32_t e = 0; e < extent_count; e++) {
             if (extents[e].count < n)
                 continue;
+            if (lend_out[3] && extents[e].base == lend_base[3])
+                continue;               /* a savestate must get it back whole */
             for (uint32_t lo = extents[e].first;
                  lo + n <= extents[e].first + extents[e].count; lo++) {
                 uint32_t start = (uint32_t)(uintptr_t)extents[e].base
@@ -1905,10 +1908,14 @@ static uint32_t pager_fault_inner(uint32_t lin, int write)
 }
 
 /* ---- lent frames (x86_pager.h) ------------------------------------------ */
-/* Three slots: 0 the LCD's second framebuffer (src/main.c single_fb), 1 the
-   arena's loan (x86_arena.h), 2 the module slot (x86_mod.c). Each lends the
-   SAME memory every time, so after the first lend its frame indices are put
-   back rather than new ones taken. */
+/* Four slots: 0 the LCD's second framebuffer (src/main.c single_fb), 1 the
+   arena's loan (x86_arena.h), 2 the module slot (x86_mod.c), 3 the .dsk sector
+   cache's AHB block (src/main.c ahb_lend). Each lends the SAME memory every
+   time, so after the first lend its frame indices are put back rather than new
+   ones taken. The AHB block is the exception: it is a heap's, and a savestate
+   brings the pager's tables of a launch that had it elsewhere or had more of
+   it. Nothing is in a frame that is not lent, so its address may change, and
+   the indices past the block's end are never used again. */
 
 static void lent_recount(void)
 {
@@ -1925,6 +1932,13 @@ X86_UC_TEXT(x86_pager_lend_slot) int x86_pager_lend_slot(unsigned s, void *base,
     if (lend_count[s]) {
         if (extent_count >= MAX_EXTENTS)
             return -1;
+        if (s == 3u) {
+            if (bytes < X86_PG_STRIDE)
+                return -1;
+            lend_base[s] = (uint8_t *)base;
+            if (lend_count[s] > bytes / X86_PG_STRIDE)
+                lend_count[s] = bytes / X86_PG_STRIDE;
+        }
         extents[extent_count].base  = lend_base[s];
         extents[extent_count].first = lend_first[s];
         extents[extent_count].count = lend_count[s];
@@ -1933,7 +1947,7 @@ X86_UC_TEXT(x86_pager_lend_slot) int x86_pager_lend_slot(unsigned s, void *base,
             frame_page[lend_first[s] + i] = NO_FRAME;
     } else {
         const uint32_t first = frame_count;
-        if (add_frames_aligned(base, bytes, s == 2u ? 8u : X86_PG_SIZE) != 0)
+        if (add_frames_aligned(base, bytes, s >= 2u ? 8u : X86_PG_SIZE) != 0)
             return -1;
         lend_base[s]  = extents[extent_count - 1u].base;
         lend_first[s] = first;
@@ -1950,7 +1964,7 @@ int x86_pager_unlend(void) { return x86_pager_unlend_slot(0); }
 
 X86_UC_TEXT(x86_pager_unlend_slot) int x86_pager_unlend_slot(unsigned s)
 {
-    uint32_t e;
+    uint32_t e, pinned = 0;
 
     if (s >= LEND_SLOTS || !lend_out[s])
         return 0;
@@ -1963,13 +1977,14 @@ X86_UC_TEXT(x86_pager_unlend_slot) int x86_pager_unlend_slot(unsigned s)
         const uint32_t p = frame_page[f];
         if (p == NO_FRAME)
             continue;
-        /* A pinned page is display storage or a locked XMS/EMS block; none of
-           the titles this serves has one here, and the counter says if one
-           ever does. It is written out like any other. */
+        /* A pinned page is a locked XMS block's or an EMS window's. It is
+           written out like any other; the first is found again by its next
+           access, the second is what a window shows (below). */
         if (p < X86_PG_PAGES && x86_page_is_pinned(p))
-            x86_pg_lend_pinned++;
+            pinned++;
         evict_frame(f);
     }
+    x86_pg_lend_pinned += pinned;
     for (uint32_t i = e + 1u; i < extent_count; i++)
         extents[i - 1u] = extents[i];
     extent_count--;
@@ -1977,5 +1992,7 @@ X86_UC_TEXT(x86_pager_unlend_slot) int x86_pager_unlend_slot(unsigned s)
     lend_out[s] = 0;
     rebuild_free_list();
     lent_recount();
+    if (pinned && x86_mod_ems)
+        x86_ems_remap();                /* its entries still name the old frames */
     return 0;
 }

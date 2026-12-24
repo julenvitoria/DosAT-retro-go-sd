@@ -204,7 +204,7 @@ volatile uint32_t run_arena_flag = 0;
 volatile uint32_t arena_r[32];
 
 volatile uint32_t run_pager_flag = 0;
-volatile uint32_t pager_r[104];
+volatile uint32_t pager_r[111];
 
 /* The pagefile, as a plain RAM buffer.
  *
@@ -5522,6 +5522,81 @@ static uint32_t pager_donate_working_set(uint32_t pool, uint32_t wset,
     return x86_pg_wb_file - wf0;
 }
 
+/*
+ * ---- A LENT BLOCK THAT MOVES (slot 3, the AHB heap's: src/main.c) ----------
+ *
+ * A savestate takes it back, writes over it and lends it again; after a load in
+ * another launch it is somewhere else and may be smaller. Eight dirty pages in
+ * 4 + 4 frames have to come through all of it. And a donation to the arena must
+ * not take its run out of there, free as it is: the block could not be taken
+ * back whole.
+ */
+static uint32_t lend_walk(int write)
+{
+    uint32_t bad = 0;
+    for (uint32_t p = 0; p < PGT_PAGES; p++) {
+        uint8_t *h = (uint8_t *)(uintptr_t)x86_pager_fault(0xC0000u + (p << 12), write);
+        x86_livemap_clear();
+        if (!h)
+            bad++;
+        else if (write) {
+            h[0] = (uint8_t)(p + 1u);
+            h[4095] = (uint8_t)~p;
+        } else if (h[0] != (uint8_t)(p + 1u) || h[4095] != (uint8_t)~p)
+            bad++;
+    }
+    return bad;
+}
+
+static void lend_pool(void)
+{
+    x86_arena_reset();
+    x86_pager_reset();
+    x86_livemap_clear();
+    x86_pager_set_donate_reserve(1u);
+    x86_pager_set_backing(pgf_read, pgf_write);
+    pgf_first_slot = PGT_FIRST;
+    x86_pager_own(PGT_FIRST, PGT_PAGES);
+    x86_pager_add_frames(test_ram + PGT_MEM_OFF, X86_PG_POOL_BYTES(4u));
+    for (uint32_t i = 0; i < PGT_PAGES; i++)
+        guest_page_table[PGT_FIRST + i] = FOLD_INVALID;
+}
+
+static void pager_lend_arm(void)
+{
+    uint8_t *const a = test_ram + PGT_MEM_OFF - 0x7FF8u;     /* the file is above it */
+    uint8_t *const b = test_ram + PGT_MEM_OFF - 0x2F00u;
+    const uint32_t an = 4u * X86_PG_STRIDE + 100u, bn = 2u * X86_PG_STRIDE + 50u;
+    uint32_t bad = 0;
+
+    lend_pool();
+    x86_pager_lend_slot(3, a, an);
+    pager_r[104] = x86_pg_frames_total;                 /* 8 */
+    bad += lend_walk(1);
+    x86_pager_unlend_slot(3);
+    pager_r[105] = x86_pg_frames_total;                 /* 4 */
+    memset(a, 0xEE, an);
+    bad += lend_walk(0);
+    x86_pager_lend_slot(3, b, bn);                      /* elsewhere, and smaller */
+    pager_r[106] = x86_pg_frames_total;                 /* 6 */
+    bad += lend_walk(0) + lend_walk(1);
+    memset(a, 0x55, an);
+    bad += lend_walk(0);
+    x86_pager_unlend_slot(3);
+    memset(b, 0xEE, bn);
+    pager_r[107] = bad + lend_walk(0);                  /* 0 */
+
+    lend_pool();
+    for (uint32_t p = 0; p < 4u; p++)
+        (void)x86_pager_fault(0xC0000u + (p << 12), 1);
+    x86_livemap_clear();
+    x86_pager_lend_slot(3, a, an);                      /* four idle frames */
+    pager_r[108] = (x86_pager_donate_to_arena(4096u) != 0u);     /* 1 */
+    x86_pager_unlend_slot(3);
+    pager_r[109] = x86_pg_frames_total;                 /* 1: three of the pool's went */
+    pager_r[110] = (x86_pager_reclaim_from_arena() == 0) ? x86_pg_frames_total : 0u; /* 4 */
+}
+
 
 /* ===========================================================================
  * THE DONATION POLICY -- the loop, both ways, and its negative controls.
@@ -6153,6 +6228,7 @@ static void pager_test_run(void)
      */
     pager_r[76] = (X86_PG_DONATE_RESERVE >= KEEN4_PEAK_FRAMES);    /* 1 */
 
+    pager_lend_arm();
     pager_policy_arms();
 
     x86_pager_set_backing(NULL, NULL);
@@ -6876,13 +6952,14 @@ static void xms_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_ems_flag = 0;
-volatile uint32_t ems_r[56];
+volatile uint32_t ems_r[60];
 
 /* All three regions come out of the arena arm's 160 KB (512-672 KB): the arms
    never run at the same time and test_ram has no spare, which is the same
    trade the XMS arm makes with the pagefile buffer. */
 #define EMS_FILL_OFF    (496u * 1024u)      /* the open-bus filler page      */
 #define EMS_POOL_OFF    (512u * 1024u)
+#define EMS_LENT_OFF    (440u * 1024u + 8u)
 #define EMS_FRAMES      12u
 #define EMS_STORE_OFF   (576u * 1024u)
 #define EMS_TEST_PAGES  6u                  /* logical pages advertised      */
@@ -7248,8 +7325,40 @@ static void ems_test_run(void)
     }
 
     /* ---- phase C: the evicted, unmapped page comes back from the store --- */
+    uint8_t *const lent = test_ram + EMS_LENT_OFF;
+    x86_pager_lend_slot(3, lent, 4u * X86_PG_STRIDE);   /* the only idle frames */
     kbd_test_reset_cpu(EMS_CODE_C);
     (void)kbd_test_run_to_halt();
+
+    /* ---- ...into LENT frames, whose owner now wants them back (a savestate and
+       the AHB block, src/main.c). Pinned pages go too: the window has to show
+       them from where they are next. The same verify, without the mapping. */
+    {
+        const uint8_t r15[2] = { test_ram[EMS_RES + 30], test_ram[EMS_RES + 31] };
+        uint32_t in = 0, valid = 0;
+        for (int after = 0; after < 2; after++) {
+            for (uint32_t i = 0; i < EMS_SUBS; i++) {
+                const uint32_t g = EMS_FRAME_IDX + EMS_SUBS + i;
+                const uint8_t *h = (const uint8_t *)x86_fold_ptr(g << 12, guest_page_table[g]);
+                in += h >= lent && h < lent + 4u * X86_PG_STRIDE;
+                valid += h >= test_ram + EMS_POOL_OFF
+                         && h < test_ram + EMS_POOL_OFF + X86_PG_POOL_BYTES(EMS_FRAMES);
+            }
+            if (!after) {
+                ems_r[56] = in;                 /* 4: all of it in the loan */
+                x86_pager_unlend_slot(3);
+                memset(lent, 0xEE, 4u * X86_PG_STRIDE);
+                in = 0;
+            }
+        }
+        ems_r[57] = in ? 0u : valid;            /* 4: all of it in the pool */
+        ems_r[58] = x86_ems_pinned_pages;       /* 8: both windows */
+        kbd_test_reset_cpu(EMS_CODE_C + 16u);
+        (void)kbd_test_run_to_halt();
+        ems_r[59] = (uint32_t)(test_ram[EMS_RES + 30] | (test_ram[EMS_RES + 31] << 8));
+        test_ram[EMS_RES + 30] = r15[0];
+        test_ram[EMS_RES + 31] = r15[1];
+    }
 
     /* ---- phase D: the refusals and the accounting ------------------------ */
     ems_r[37] = x86_ems_maps;

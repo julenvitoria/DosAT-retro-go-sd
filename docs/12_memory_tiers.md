@@ -515,7 +515,8 @@ and the UMBs live there), and host code writes the ROM through
 
 The `.dsk` sector cache is **not** here: it is `GW_MEM_AHB`, because it is a DMA
 staging buffer and D2 SRAM is the only SRAM DMA1/DMA2 can reach, and because
-`GW_MEM_AHB` is the only ABI pool with a real `free()`.
+`GW_MEM_AHB` is the only ABI pool with a real `free()`. No folder title reads a
+sector, so the guest has that block now: §9j.
 
 **RAM_EMU exhaustion is SILENT.** `ram_malloc()` bound-checks and returns NULL,
 so nothing is corrupted — but a caller that tolerates NULL loses a feature with
@@ -975,12 +976,43 @@ in the interpreter. It confirmed three problems of another kind. None has
 been seen in a title, and they are not fixed:
 - `x86_pager_unlend_slot()` evicts pinned EMS backing pages while the EMS
   window entries still point at the frames. `x86_pg_lend_pinned` counts it.
+  Fixed 2026-12-24: it maps the windows again (`x86_ems_remap`, §9j).
 - One EMS page mapped in two windows loses its pin when either window
   unmaps: pins are one bit per page, not a count. A window then folds a
   frame the picker may take. If code runs from that window, this is the
   same failure as above.
 - `LGDT`/`LIDT` check 4 bytes of a 6-byte operand at the seam; `SXDT` checks
   8.
+
+### 9j. The sector cache's block, lent to the guest (2026-12-24)
+
+**The core reads no sector any more: every title is a folder.** The AHB block
+claimed for the `.dsk` cache at start-up was still claimed: 48 KB, or 64 KB with
+the firmware of December 2026, which leaves more of that heap free. A savestate
+used it as its transfer buffer and nothing else did. `ahb_lend()` (`src/main.c`)
+now lends it to the pager as slot 3 from `guest_reset()` on: 11 or 15 more
+frames in every title, 151 -> 166 with the new firmware. It is ordinary cached
+memory for the CPU (the firmware's MPU leaves only the first and last 8 KB of
+the AHB SRAM uncached, for its own DMA).
+
+- A savestate takes it back first and lends it again at the end. The block's
+  address and size may differ after a load from another launch, so slot 3 takes
+  both from the call instead of from the first lend.
+- A frame of it can be DONATED to the arena like any other, and a donation has
+  no way back. `x86_pager_donate_to_arena()` therefore passes over slot 3, or a
+  savestate would find part of its buffer in the video card.
+- With the translator on and its cache in that block (`docs/16`), it is not lent.
+- Taking a loan back writes out pinned pages too. An EMS window then went on
+  pointing at the frame it had left; `x86_pager_unlend_slot()` now maps the
+  windows again through `x86_ems_remap()`. This was already possible with the
+  module slot, but far less likely: two frames, taken back once.
+
+`-DX86_NO_AHB_FRAMES` builds the core without it, to compare. The tests are the
+lend arms of `tests/test_paging.py` and `tests/test_ems.py`; under gwemu, Doom
+saved and loaded a state with the block lent. **The gain is not measured on the
+console yet**, and an earlier try of the same idea bought nothing in Dark Forces
+(2026-12-05: 8 more frames, evictions 480-520 -> 437 a second, instructions per
+second unchanged). What it should buy is the frames that the translator costs.
 
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 

@@ -357,8 +357,9 @@ int x86_pager_reclaim_from_arena(void);
    guest put there and takes the extent out again. 0 on success. */
 int x86_pager_lend(void *base, uint32_t bytes);
 int x86_pager_unlend(void);
-/* The same for slot 1, the arena's loan (x86_arena.h), and slot 2, the module
-   slot (x86_mod.c, frames from an 8-byte boundary); slot 0 is the above. */
+/* The same for slot 1, the arena's loan (x86_arena.h), slot 2, the module slot
+   (x86_mod.c), and slot 3, the sector cache's AHB block (src/main.c ahb_lend);
+   the last two are frames from an 8-byte boundary; slot 0 is the above. */
 int x86_pager_lend_slot(unsigned slot, void *base, uint32_t bytes);
 int x86_pager_unlend_slot(unsigned slot);
 extern volatile uint32_t x86_pg_lent, x86_pg_lend_pinned;

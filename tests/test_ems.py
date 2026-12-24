@@ -76,7 +76,7 @@ def main(args):
                 return False
 
         time.sleep(0.5)
-        r = run_arm(b, syms, "run_ems_flag", "ems_r", 56)
+        r = run_arm(b, syms, "run_ems_flag", "ems_r", 60)
         if r is None:
             print("FAIL: target never ran the EMS test")
             return False
@@ -128,6 +128,12 @@ def main(args):
             # ---- the evicted page comes BACK from the store
             ("AH=44h mapped page 1 into window 1",     r[14], 0x00),
             ("the EVICTED page round-tripped through the store", r[15], 0),
+
+            # ---- a window in lent frames, and their owner takes them back
+            ("the page came back into the lent frames",  r[56], 4),
+            ("taken back: the window shows the pool's",  r[57], 4),
+            ("  ... both windows still pinned",          r[58], 8),
+            ("  ... and every byte is the same",         r[59], 0),
 
             # ---- the refusals, each with its documented code
             ("a physical page out of range is refused", r[16], 0x8B),

@@ -13,13 +13,13 @@ Two cards, both built in build/run/ (deleted unless --keep-temp):
   with     dosat.bin and its dosat/ folder -> /cores/dosat/*.BIN. The calls
            must be answered by THREE loads, one per module, all resident
            together (the last DOS21 call reloads nothing); the first takes the
-           slot back from the pager (x86_pg_lent 0 afterwards);
+           slot back from the pager (x86_pg_lent: the AHB block's alone);
   without  the same core with no module folder -- the negative control. The
            load must be refused (x86_mod_refused = 2, read), the guest must
            stop at BAD1 exactly as before modules existed, and the slot must
-           still be LENT (x86_pg_lent = 2): the guest keeps the two frames the
-           slot costs whenever no module is loaded. The pager's own counter of
-           frames is the same on both cards.
+           still be LENT (x86_pg_lent two more): the guest keeps the two frames
+           the slot costs whenever no module is loaded. The pager's own counter
+           of frames is the same on both cards.
 """
 import argparse
 import atexit
@@ -38,6 +38,7 @@ from scripts.common import tier2_media                                # noqa: E4
 from scripts.common.fat12 import build_image                          # noqa: E402
 
 CORE_MAGIC = 0x54494E59
+FRAME_STRIDE = 4096 + 8       # x86_pager.h, X86_PG_STRIDE
 ERR = {0: "none", 1: "no slot", 2: "read", 3: "magic", 4: "build id",
        5: "address", 6: "size"}
 
@@ -80,12 +81,16 @@ def run_card(args, fw, fw_root, tmp, core, label, syms):
         r = {n: b.read_uint32(syms[n]) for n in
              ("x86_mod_loads", "x86_mod_calls", "x86_mod_refused",
               "x86_mod_resident", "x86_pg_lent", "guest_ram_pages")}
+        # The AHB block is lent as well (src/main.c, ahb_lend); no module takes
+        # that one back.
+        r["ahb"] = b.read_uint32(syms["x86_disk_cache_bytes"]) // FRAME_STRIDE
         res = r["x86_mod_resident"]
         print(f"\n[{label}] guest AX 0x{eax:04x} BX 0x{ebx:04x}; loads "
               f"{r['x86_mod_loads']}, calls {r['x86_mod_calls']}, refused "
               f"{ERR.get(r['x86_mod_refused'], r['x86_mod_refused'])}, resident "
               f"0x{res:x}; lent frames "
-              f"{lent_before} at start -> {r['x86_pg_lent']}; pool "
+              f"{lent_before} at start -> {r['x86_pg_lent']} (the AHB block: "
+              f"{r['ahb']}); pool "
               f"{r['guest_ram_pages']} frames")
         return eax, ebx, r, lent_before
     finally:
@@ -111,7 +116,7 @@ def main():
     syms = get_symbols(args.elf)
     for n in ("core_magic", "core_ready", "cpu_state_ptr", "x86_mod_loads",
               "x86_mod_calls", "x86_mod_refused", "x86_mod_resident",
-              "x86_pg_lent", "guest_ram_pages"):
+              "x86_pg_lent", "guest_ram_pages", "x86_disk_cache_bytes"):
         if n not in syms:
             sys.exit(f"symbol {n} not in {args.elf}")
 
@@ -149,7 +154,7 @@ def main():
             print("FAIL [with]: expected three loads (DOS21, FCB, VBIOS) and five "
                   "module calls -- the last DOS21 call must not reload it")
             ok = False
-        if r["x86_pg_lent"] != 0:
+        if r["x86_pg_lent"] != r["ahb"]:
             print("FAIL [with]: loading did not take the slot's frames back")
             ok = False
         # Module i is bit i, in the table's order: mods/*.c sorted by name.
@@ -173,9 +178,10 @@ def main():
         if r["x86_mod_refused"] != 2 or r["x86_mod_loads"] != 0:
             print("FAIL [without]: a missing module must be refused as a read error")
             ok = False
-        if r["x86_pg_lent"] != 2:
+        if r["x86_pg_lent"] != r["ahb"] + 2:
             print(f"FAIL [without]: {r['x86_pg_lent']} frames lent; the unused "
-                  f"slot must be two guest frames")
+                  f"slot must be two guest frames on top of the AHB block's "
+                  f"{r['ahb']}")
             ok = False
         print("\nPASS" if ok else "\nFAIL")
         return ok

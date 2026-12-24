@@ -3627,6 +3627,8 @@ static int mod_read_card(const char *name, void *dst, uint32_t off, uint32_t n)
     return ok ? 0 : -1;
 }
 
+static void ahb_lend(void);
+
 static void guest_reset(void)
 {
     memset(cpu_state_ptr, 0, sizeof(X86CPUState));
@@ -3699,6 +3701,7 @@ static void guest_reset(void)
     x86_mod_set_reader(mod_read_card);
     x86_mod_set_slot(mod_slot, mod_slot ? X86_MOD_SLOT_BYTES : 0,
                      mod_slot && x86_pager_lend_slot(2, mod_slot, X86_MOD_SLOT_BYTES) == 0);
+    ahb_lend();
     /*
      * The FILE tier. Without this call there is no backing store at all: the
      * victim picker may then only ever evict a page it can DROP, donation is
@@ -4368,6 +4371,8 @@ X86_UC_TEXT(jit_claim) static void jit_claim(const gw_firmware_abi_t *abi)
     if (!jit_mem)
         x86_mod_jit = 0;
 }
+/* Is the AHB block the translator's? */
+#define AHB_IS_JITS (x86_mod_jit && !jit_bytes)
 /* The guest and the mode records are ready: the translator may take its entries
    in the 32-bit one. Again after every savestate. */
 X86_UC_TEXT(jit_start) static void jit_start(void)
@@ -4382,7 +4387,25 @@ X86_UC_TEXT(jit_pause) static void jit_pause(void)
     if (x86_mod_jit)
         x86_jit_off();
 }
+#else
+#define AHB_IS_JITS 0
 #endif
+
+/*
+ * THE SECTOR CACHE'S MEMORY IS THE GUEST'S. The folder core reads no sector:
+ * the AHB block claimed for the .dsk cache (app_main) -- 48 KB, 64 with the
+ * firmware of December 2026 -- served a savestate as its transfer buffer and
+ * nothing else. Lent to the pager (slot 3) it is 11 or 15 more guest frames, in
+ * every title. A savestate has it back for as long as it takes (ss_save,
+ * ss_load), and the translator keeps it when its cache is there.
+ */
+X86_UC_TEXT(ahb_lend) static void ahb_lend(void)
+{
+#ifndef X86_NO_AHB_FRAMES               /* the arm it is measured against */
+    if (disk_cache_mem && !AHB_IS_JITS)
+        x86_pager_lend_slot(3, (void *)(uintptr_t)disk_cache_mem, x86_disk_cache_bytes);
+#endif
+}
 
 static void sound_cards_claim(const gw_firmware_abi_t *abi)
 {
@@ -6886,15 +6909,18 @@ X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
     return ok;
 }
 
-/* The translator is off from end to end: its cache is the transfer buffer, the
-   pages it watches are ordinary again in the image, and what it translated is
-   of the memory before a load. */
+/* The AHB block is the transfer buffer: the guest's pages leave it first and it
+   is lent again at the end, wherever it is in this launch. The translator is off
+   from end to end: its cache may be that block, the pages it watches are ordinary
+   again in the image, and what it translated is of the memory before a load. */
 X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
 {
 #if X86_JIT
     jit_pause();
 #endif
+    x86_pager_unlend_slot(3);
     const bool ok = ss_save_run(path);
+    ahb_lend();
 #if X86_JIT
     jit_start();
 #endif
@@ -6905,7 +6931,9 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
 #if X86_JIT
     jit_pause();
 #endif
+    x86_pager_unlend_slot(3);
     const bool ok = ss_load_run(path);
+    ahb_lend();
 #if X86_JIT
     jit_start();
 #endif

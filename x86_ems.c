@@ -199,6 +199,15 @@ static int ems_map_window(uint32_t w, uint16_t handle, uint16_t lpage,
     return 0;
 }
 
+/* The pager had to give frames back to their owner, a window's among them, pinned
+   or not (x86_pager_unlend_slot): the same pages again, wherever they are now. */
+void x86_ems_remap(void)
+{
+    for (uint32_t w = 0; w < X86_EMS_WINDOWS; w++)
+        if (win_lpage[w] != EMS_NO_PAGE)
+            (void)ems_map_window(w, win_handle[w], win_lpage[w], win_gpage[w]);
+}
+
 /* The backing page behind a page-frame granule, or 0 when the granule is not
    a mapped window. The seam asks: a window granule is not a pager page of its
    own, so it has no slack -- but the frame it shows does, and that frame's
