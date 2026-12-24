@@ -84,8 +84,11 @@ static uint32_t nthunk;
 /* Blocks cut out of straight code: a map of each stands behind its code, for ways
    into the middle of it (way_in()). */
 #define NWAY 160u
-static struct { uint16_t own, map; } way[NWAY];
+static struct { uint16_t own, map; uint8_t next; } way[NWAY];
+static uint8_t  wayh[64];           /* by the 64 bytes the block starts in: the first of them, NOWAY */
 static uint32_t nway;
+#define NOWAY   255u
+#define WAYH(e) (((e) >> 6) & 63u)
 /* Writes seen by x86_jit_wrote() and not looked into yet. One store of the
    interpreter's says 16 bytes, the most it can be: `was` is what they held. */
 #define NDIRTY  8u
@@ -1101,11 +1104,9 @@ static void drop(Blk *b)
             dyn[k] = dyn[--ndyn];
         else
             k++;
-    for (uint32_t k = 0; k < nway; k++)
-        if (way[k].own == i) {
-            way[k] = way[--nway];
-            break;
-        }
+    for (uint32_t k = wayh[WAYH(eip)]; k != NOWAY; k = way[k].next)
+        if (way[k].own == i)
+            way[k].own = NOBLK;                 /* its place is free at the next flush */
     x86_jit_drops++;
 }
 
@@ -1150,6 +1151,7 @@ void x86_jit_flush(void)
     for (uint32_t i = 0; i < 128u; i++)
         JT[i * 2u] = ~0u;
     nblk = ndyn = nlasthit = nthunk = nway = 0;
+    memset(wayh, 0xFF, sizeof wayh);
     CPU_DIRTY = 0;
     cp = code_base + 4u * V_N + RET_HW;
     x86_jit_blocks = x86_jit_bytes = 0;
@@ -2702,7 +2704,9 @@ uint32_t x86_jit_translate(uint32_t eip)
     }
     if (!nlit && nway < NWAY && n >= 8u && (n == MAXI || why == 2u)) {
         way[nway].own = (uint16_t)nblk;
-        way[nway++].map = (uint16_t)(cp - code_base);
+        way[nway].map = (uint16_t)(cp - code_base);
+        way[nway].next = wayh[WAYH(eip)];
+        wayh[WAYH(eip)] = (uint8_t)nway++;
         H(n);
         for (uint32_t i = 0; i < n; i++)
             H(ji_map[i]);
@@ -2724,35 +2728,37 @@ static uint32_t way_in(uint32_t eip)
         x86_jit_settle();
     if (!mask_hit(eip, 1))
         return 0;
-    for (uint32_t k = 0; k < nway; k++) {
-        const Blk *b = &blk[way[k].own];
-        const uint32_t off = eip - EIP_OF(b), len = LEN_OF(b);
-        const uint16_t *m = code_base + way[k].map, *e = m + m[0];
-        uint32_t g = 0;
-        if (off >= len)
-            continue;
-        while (g < off)
-            g += *++m & 15u;
-        m++;
-        if (g != off || !(*m & 16u))
-            continue;
-        if (nblk == NBLK || (uint32_t)((uint8_t *)code_end - (uint8_t *)cp) < 64u)
-            return 0;
-        prologue(eip, (uint32_t)(e - m) + 1u);
-        W(enc_b(cp, (uint32_t)(uintptr_t)(code_base + b->code + (*m >> 5)), B_W));
-        x86_jit_ways++;
-        return entered(eip, len - off, 0);
-    }
+    for (uint32_t a = 0; a < 5u; a++)           /* a block is 240 bytes at most */
+        for (uint32_t k = wayh[WAYH(eip - 64u * a)]; k != NOWAY; k = way[k].next) {
+            if (way[k].own == NOBLK)
+                continue;
+            const Blk *b = &blk[way[k].own];
+            const uint32_t off = eip - EIP_OF(b), len = LEN_OF(b);
+            const uint16_t *m = code_base + way[k].map, *e = m + m[0];
+            uint32_t g = 0;
+            if (off >= len)
+                continue;
+            while (g < off)
+                g += *++m & 15u;
+            m++;
+            if (g != off || !(*m & 16u))
+                continue;
+            if (nblk == NBLK || (uint32_t)((uint8_t *)code_end - (uint8_t *)cp) < 64u)
+                return 0;
+            prologue(eip, (uint32_t)(e - m) + 1u);
+            W(enc_b(cp, (uint32_t)(uintptr_t)(code_base + b->code + (*m >> 5)), B_W));
+            x86_jit_ways++;
+            return entered(eip, len - off, 0);
+        }
     return 0;
 }
-/* Is eip just before a block with a map, or in one? */
+/* Is eip just before a block with a map? */
 static uint32_t near_way(uint32_t eip)
 {
-    for (uint32_t k = 0; k < nway; k++) {
-        const Blk *b = &blk[way[k].own];
-        if (EIP_OF(b) + LEN_OF(b) - eip <= LEN_OF(b) + X86_JIT_NEAR)
-            return 1;
-    }
+    for (uint32_t a = 0; a <= X86_JIT_NEAR / 64u; a++)
+        for (uint32_t k = wayh[WAYH(eip + 64u * a)]; k != NOWAY; k = way[k].next)
+            if (way[k].own != NOBLK && EIP_OF(&blk[way[k].own]) - eip <= X86_JIT_NEAR)
+                return 1;
     return 0;
 }
 
