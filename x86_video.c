@@ -1109,11 +1109,12 @@ void x86_vga_dac_set_block(unsigned first, unsigned count, const uint8_t *rgb)
  * exactly 320x240, the whole panel. Every other row; of each pixel pair the
  * left one unless it is colour 0 (blit_ega16_wide's rule, for the same reason:
  * a one-pixel stroke on a black ground survives whichever column it is in).
- * A cell is the four plane bytes of eight pixels; the shifts below lift its
- * even and its odd pixels into four bytes each through a table built on the
- * stack (the first version did it with shifts alone and cost 7 ms a paint: the
- * title ran at 34 fps with half the CPU in here). Colours go through the attribute palette and Colour Select
- * (x86_vga_attr16) into DAC indices, and the panel's CLUT is the DAC.
+ * A cell is the four plane bytes of eight pixels, taken as one word: the pick
+ * between even and odd is done on the planes, and two lookups in a table built
+ * on the stack give the four panel pixels (shifts alone cost 7 ms a paint and
+ * the title ran at 34 fps; eight lookups a cell were the second version).
+ * Colours go through the attribute palette and Colour Select (x86_vga_attr16)
+ * into DAC indices, and the panel's CLUT is the DAC.
  */
 /* In RAM_UC, not RAM_EMU: 400 bytes that RAM_EMU did not have left after the
    hand-built-12h and same-mode-set fixes of 2026-11-24, and that segment had
@@ -1124,24 +1125,27 @@ static inline uint8_t vga12_entry(unsigned colour, unsigned cs)
     return hud_row ? hud_row[e] : e;
 }
 
+/* Index bits 2,3,6,7 are the left pixel's planes 0-3 and bits 0,1,4,5 the right
+   one's: the order blit_vga12's multiply leaves them in. */
+X86_UC_TEXT(vga12_pairs) static void vga12_pairs(uint16_t *two, unsigned cs)
+{
+    uint8_t lut[16];
+    for (unsigned i = 0; i < 16u; i++)
+        lut[i] = vga12_entry(i, cs);
+    for (unsigned i = 0; i < 256u; i++)
+        two[i] = (uint16_t)(lut[((i >> 2) & 3u) | ((i >> 4) & 12u)]
+                          | (lut[(i & 3u) | ((i >> 2) & 12u)] << 8));
+}
+
 X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
 {
     const unsigned pitch = x86_vga_row_pitch();
     uint32_t addr = x86_vga_crtc_start();
-    uint8_t lut[16];
-
+    uint16_t two[256];                      /* two pixels, four bits each */
     unsigned cs, cs2;
     const unsigned split = x86_vga_cs_split(240u, &cs, &cs2);
-    for (unsigned i = 0; i < 16u; i++)
-        lut[i] = vga12_entry(i, cs);
-    /* A plane byte's four EVEN pixels, one per byte. Built per paint, on the
-       stack: 2,560 shifts against 19,200 cells that each needed sixteen, and
-       RAM_EMU has no kilobyte to keep it in. The odd pixels are the same
-       table one bit along. */
-    uint32_t ev[256];
-    for (unsigned i = 0; i < 256u; i++)
-        ev[i] = ((i >> 7) & 1u) | (((i >> 5) & 1u) << 8)
-              | (((i >> 3) & 1u) << 16) | (((i >> 1) & 1u) << 24);
+
+    vga12_pairs(two, cs);
     /* 480 scanlines onto 240 rows: every other row of a 640x480 picture, or
        every row of one the guest has double-scanned down to 640x240 (Pinball
        Fantasies' menu). */
@@ -1159,10 +1163,10 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
             addr = start + (y * grows / 240u) * pitch;
 
         if (y == split)
-            for (unsigned i = 0; i < 16u; i++)
-                lut[i] = vga12_entry(i, cs2);
+            vga12_pairs(two, cs2);
         while (x < 80u) {
-            const uint8_t *pb, *c;
+            const uint8_t *pb;
+            const uint32_t *c;
             uint32_t a, n;
 
             if (!x86_vga_modey_row_at((addr + x) & 0xFFFFu, &pb, &a)) {
@@ -1172,20 +1176,18 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
             n = 0x4000u - a;            /* the flat card: 16 K-offset chunks */
             if (n > 80u - x)
                 n = 80u - x;
-            for (c = pb + 4u * a; n--; c += 4, x++) {
-                uint32_t e, o, m;
+            for (c = (const uint32_t *)(const void *)(pb + 4u * a); n--; x++) {
+                uint32_t w = *c++, m = w | (w >> 16);
 
-                e = ev[c[0]] | (ev[c[1]] << 1) | (ev[c[2]] << 2)
-                  | (ev[c[3]] << 3);
-                o = ev[(c[0] << 1) & 0xFFu] | (ev[(c[1] << 1) & 0xFFu] << 1)
-                  | (ev[(c[2] << 1) & 0xFFu] << 2)
-                  | (ev[(c[3] << 1) & 0xFFu] << 3);
-                m = ((e | (e >> 1) | (e >> 2) | (e >> 3)) & 0x01010101u) * 0xFFu;
-                e = (e & m) | (o & ~m);
-                dst[4u * x]      = lut[e & 15u];
-                dst[4u * x + 1u] = lut[(e >> 8) & 15u];
-                dst[4u * x + 2u] = lut[(e >> 16) & 15u];
-                dst[4u * x + 3u] = lut[(e >> 24) & 15u];
+                /* m: bits 7,5,3,1 of every byte where the even pixel is lit;
+                   elsewhere the odd one moves up into its place. */
+                m = ((m | (m >> 8)) & 0xAAu) * 0x01010101u;
+                w = (w & m) | ((w << 1) & 0xAAAAAAAAu & ~m);
+                /* The product drops one pixel pair's eight bits into the top
+                   byte; no two of its partial products share a bit. */
+                *(uint32_t *)(void *)(dst + 4u * x) =
+                      two[(((w >> 5) & 0x05050505u) * 0x01021020u) >> 24]
+                    | ((uint32_t)two[(((w >> 1) & 0x05050505u) * 0x01021020u) >> 24] << 16);
             }
         }
     }
