@@ -8177,7 +8177,7 @@ static void cut_play(uint32_t free_half, struct cut_play *r)
     memset(r, 0, sizeof *r);
     i0 = x86_pit_insns;
     c0 = x86_run_cuts;
-    f0 = x86_pg_faults_r + x86_pg_faults_w;
+    f0 = x86_pg_faults_r + x86_pg_faults_w + x86_pg_unmapped;
     x86_run_clock_seen = clock - free_half;
     for (r->calls = 0; r->calls < 500u;) {
         uint32_t run = 900000u;                 /* x86_pit_sync() banks a million at most */
@@ -8205,7 +8205,9 @@ static void cut_play(uint32_t free_half, struct cut_play *r)
         x86_livemap_clear();
     }
     r->cuts = x86_run_cuts - c0;
-    r->faults = x86_pg_faults_r + x86_pg_faults_w - f0;
+    /* With the ones that found nobody's page: a word at the very end of the eight
+       asks for the next one (x86_seam.c), and that ends a run too. */
+    r->faults = x86_pg_faults_r + x86_pg_faults_w + x86_pg_unmapped - f0;
     r->insns = x86_pit_insns - i0;
     r->bx = cpu_state_dtcm.regs[3] & 0xFFFFu;
     r->dx = cpu_state_dtcm.regs[2] & 0xFFFFu;
@@ -8240,7 +8242,7 @@ static void cut_test_run(void)
     cut_r[4] = a.ints;                  /* 0: the run never came to an end */
     cut_r[5] = a.books == a.insns;      /* 1 */
     cut_r[6] = b.why;                   /* 6 */
-    cut_r[7] = b.faults - b.cuts;
+    cut_r[7] = b.faults - b.cuts;       /* 2: the REP's last, and MOV DX across two missing pages */
     cut_r[8] = b.calls - b.cuts;        /* 1: every one of them ended a run */
     cut_r[9] = b.bx == bx && b.dx == a.dx;          /* 1 */
     cut_r[10] = b.sum == a.sum;         /* 1 */

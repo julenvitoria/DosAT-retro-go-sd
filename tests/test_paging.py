@@ -508,7 +508,7 @@ def main(args):
             ("  ... the interrupt still waits",               c[4], 0),
             ("  ... the loop's books agree with the clock",   c[5], 1),
             ("due at every page fault: ran to HLT",           c[6], HALT),
-            ("  ... faults that ended none",                  c[7], 0),
+            ("  ... second faults of one instruction, no more", c[7], 2),
             ("  ... and there were a dozen or more",          int(c[14] >= 12), 1),
             ("  ... each of them did end: runs less ends",    c[8], 1),
             ("  ... the guest's sum is the same",             c[9], 1),
