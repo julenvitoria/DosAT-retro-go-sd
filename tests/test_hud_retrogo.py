@@ -20,11 +20,20 @@ On each screen, against the picture as it was before:
 
     press    PAUSE/SET goes down         every panel frame from then on is that
     volume   and RIGHT: the bar          picture, but for the bar's corner (and
-    bright   and UP: the other bar       black, which the switch between one
-    gone     released, a second later    buffer and two shows for a frame)
+    bright   and UP: the other bar       the brightness itself)
+    gone     released, a second later
     menu     PAUSE/SET let go: the menu  each colour is drawn as dark as the
                                          palette allows, 64..72 too
     closed   B                           the picture again
+
+After each bar, `again`: three more presses with PAUSE/SET still down, and the bar
+follows each (Doom's stood still, and the game under it: the owner, 25 December
+2026). No look is black, and `wiped` looks at the bar's corner too.
+
+Each boot ends with `save`, the menu's first line into its first slot, and `thumb`,
+the picture beside it, read off the card as the launcher draws it: 32 colours,
+their darkened twins, and black for any other index (which is what all of a
+256-colour picture used to come out as).
 
 The palette has exact twins, so nothing at all may change; and the nine have
 their darkened colours in it, so under the menu they are known exactly.
@@ -64,7 +73,7 @@ from scripts.common.target import GwemuTarget, Image                  # noqa: E4
 
 KEYS = 0x30001FF4                       # the firmware's remote input word
 LTDC_SRCR, VBR = 0x50001024, 2          # "reload the layer at the next blanking"
-UP, RIGHT, A, B, PAUSE = 1, 8, 16, 32, 256
+UP, DOWN, LEFT, RIGHT, A, B, PAUSE = 1, 2, 4, 8, 16, 32, 256
 NAMES = ["13h", "13h panned", "Mode Y", "Mode Y flipping", "Mode X 240", "12h"]
 SLOT0, SLOTS = 64, 9
 BAR = (260, 142)                        # the bars live right of x, above y
@@ -173,6 +182,7 @@ class Run:
         end, n, worst, seen = time.time() + secs, 0, 0, False
         out = np.ones((240, 320), bool)
         out[:BAR[1], BAR[0]:] = False
+        dark = 0
         # A bar that has not come yet is waited for: a busy PC gives two looks in a second.
         while not n or time.time() < end or bar and not seen and time.time() < end + 15:
             p = self.panel(what if bar and not seen else None)
@@ -180,14 +190,35 @@ class Run:
             if black:
                 diff &= p.any(axis=2)
             n += 1
+            if (p.any(axis=2) | ~ref.any(axis=2)).mean() < .5:
+                dark += 1
+                self.panel(f"{what} BLACK")
             bad = int((diff & out).sum())
             if bad > worst:
                 worst = bad
                 self.panel(f"{what} WRONG")
             seen |= int((diff & ~out).sum()) > 400
-        ok = worst == 0 and (seen or not bar)
-        self.say(ok, what, f"{n} looks, {worst} pixels wrong"
+        ok = worst == 0 and (seen or not bar) and (black or not dark)
+        self.say(ok, what, f"{n} looks, {worst} pixels wrong" + (f", {dark} BLACK" if dark else "")
                  + ("" if seen or not bar else "; THE BAR NEVER SHOWED"))
+
+    def again(self, what, one, other):
+        """PAUSE/SET still down, `one` just pressed: other, one, other. The bar follows each."""
+        stuck = []
+        for i, k in enumerate((other, one, other)):
+            self.keys(PAUSE)
+            time.sleep(.3)
+            was = self.panel()[:BAR[1], BAR[0]:]
+            self.keys(PAUSE | k)
+            if not self.wait(lambda: (self.panel()[:BAR[1], BAR[0]:] != was).any(), 4):
+                stuck.append(i + 1)
+                self.panel(f"{what} STUCK")
+        self.say(not stuck, what, f"three more presses, the bar did not move at: {stuck or 'none'}")
+
+    def wiped(self, ref):
+        """Nothing of the bar is left, its corner included."""
+        ok = self.wait(lambda: (self.panel() == ref).all(), 6)
+        self.say(ok, "wiped", "the whole picture again" if ok else "something of the bar is left")
 
     def say(self, ok, what, detail):
         print(f"    {what:<9} {detail}" + ("" if ok else "   <-- FAIL"), flush=True)
@@ -247,6 +278,52 @@ class Run:
                  f"{flat} cells to look at, colours never right: {bad or 'none'}")
         return True
 
+    def thumb(self):
+        """Save & Continue into the first slot, and the picture of it that the launcher shows."""
+        ref, was = self.settled(), self.b.read_uint32(self.S["x86_ss_saves"])
+        ask, self.ask = self.ask, False
+        if ref is None:
+            return self.say(False, "save", "the picture never settled")
+        self.keys(PAUSE)
+        time.sleep(.5)
+        self.keys(0)
+        if not self.wait(lambda: (self.panel() != ref).any(axis=2).mean() > .5, 60):
+            return self.say(False, "save", "the menu did not open")
+        time.sleep(1)
+        done = False
+        for _ in range(8):                  # its line, then its slot; a press may fall where nobody looks
+            self.keys(A)
+            time.sleep(.3)
+            self.keys(0)
+            done = self.wait(lambda: self.b.read_uint32(self.S["x86_ss_saves"]) != was, 12)
+            if done:
+                break
+        if not done:
+            return self.say(False, "save", "nothing was saved")
+        at = self.b.read_uint32(self.S["frames_rendered"])
+        self.wait(lambda: self.b.read_uint32(self.S["frames_rendered"]) > at + 2, 40)
+        self.ask = ask
+        self.once(3.0, ref, "save")
+        out = os.path.join(self.tmp, "thumb.raw")
+        spec = os.path.join(self.t.tmpdir, "sdcard.img") + "@@1M"
+        ls = subprocess.run(["mdir", "-/", "-b", "-i", spec, "::/data"], capture_output=True, text=True).stdout
+        raw = [n for n in ls.split("\n") if n.lower().endswith(".raw")]
+        if not raw:
+            return self.say(False, "thumb", "no picture on the card")
+        subprocess.run(["mcopy", "-o", "-n", "-i", spec, raw[0], out], check=True)
+        d = np.fromfile(out, np.uint8)
+        if len(d) != 76800 + 64:
+            return self.say(False, "thumb", f"{len(d)} bytes")
+        c = d[76800:].view("<u2").astype(int)
+        lut = np.zeros((256, 3), int)
+        lut[:32] = np.stack([(c >> 11) * 255 // 31, (c >> 5 & 63) * 255 // 63, (c & 31) * 255 // 31], axis=1)
+        lut[32:64] = lut[:32] * 60 // 100
+        p = lut[d[:76800].reshape(240, 320)]
+        if self.shots:
+            Pil.fromarray(np.hstack([ref, p]).astype(np.uint8)).save(os.path.join(self.shots, f"{self.tag}-thumb.png"))
+        far, black = np.abs(p - ref).mean(), int((d[:76800] >= 64).sum())
+        self.say(far < 16 and not black, "thumb", f"{far:.1f} of 255 away from the picture, {black} pixels black for want of a colour")
+
     def once(self, secs, ref, what, bar=False):
         """One look, at the end of `secs` in which nobody looked."""
         time.sleep(secs)
@@ -276,7 +353,7 @@ class Run:
                 self.say(False, "before", f"{len(off)} cells are not their colour: {sorted(set(off))[:12]}")
                 return
         self.keys(PAUSE)
-        self.film(.7, ref, "press")
+        self.film(.7, ref, "press", black=False)
         # The nine leave a rung at a time, each on top of a paint. A bar that finds them on
         # the way moves them in one go, and gwemu's snapshot is then the new picture with
         # the old table (the panel's own is right from its next refresh on).
@@ -284,12 +361,15 @@ class Run:
             self.wait(lambda: self.b.read_memory(self.S["x86_hud_drawn"], 1)[0] == 3, 10)
         self.keys(PAUSE | RIGHT)
         self.film(.8, ref, "volume", bar=True)
+        self.again("vol again", RIGHT, LEFT)
         self.keys(PAUSE)
         time.sleep(.2)
         self.keys(PAUSE | UP)
         self.film(.8, ref, "bright", bar=True)
+        self.again("bri again", UP, DOWN)
         self.keys(0)
-        self.film(3.0, ref, "gone")
+        self.film(3.0, ref, "gone", black=False)
+        self.wiped(ref)
         if self.ask:
             time.sleep(1.5)
             self.keys(PAUSE)
@@ -397,6 +477,8 @@ def main():
                     r.ask = boot == 1
                     r.one(s)
                     r.ask = False
+                r.ask = boot == 1
+                r.thumb()
                 bad += r.bad
             finally:
                 t.stop()

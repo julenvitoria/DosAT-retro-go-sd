@@ -3235,7 +3235,10 @@ python3 tests/test_core_retrogo.py       # tier 2
 python3 tests/test_hud_retrogo.py        # tier 2: RETRO-GO's bars and menu over a
                                          # picture with all 256 colours, on the
                                          # PANEL: no pixel may change but the
-                                         # bar's. Every way to paint one (13h,
+                                         # bar's, which must follow each of four
+                                         # presses, and no frame may be black. Then
+                                         # a save, and its picture as the launcher
+                                         # draws it. Every way to paint one (13h,
                                          # panned, Mode Y, flipping, Mode X, 12h),
                                          # with two panel buffers and with one.
                                          # --core DIR [--firmware-dir DIR] tries

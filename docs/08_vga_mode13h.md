@@ -96,7 +96,7 @@ Heretic 6 (12), Hexen 6 (22).
 |---|---|
 | A ladder | Pixels and table do not change together, and either may be first (below). `OFF, VACANT, TABLE, ON` (`X86_HUD_*`), one rung a paint, up and down: each picture is right through its neighbours' tables. `hud_checks()`, `tests/test_video.py`. |
 | The menu | Table first, then the picture (`hud_slots_now()`): `core_repaint()` is called with the bars already stamped. |
-| 45 turns more | The state stays after the bars go: `lcd_setup_framebuffers()` stamps the theme too, and the volume keys must not turn it on and off. |
+| 45 turns more | The state stays after the bars go: `lcd_setup_framebuffers()` stamps the theme too (the way back when the second buffer cannot be lent), and the volume keys must not turn it on and off. |
 | One panel buffer | (`vsync_lock = 2`, Doom.) A staged table reaches the panel only behind an `lcd_swap()`, and a core with one buffer has nothing to swap: the theme STAYED after the bar had gone. `hud_unflushed` pushes once more. |
 | What it costs | ~0.7 ms a paint while a bar or the menu is up (an estimate, not tier 3), and ~1.6 ms when the palette changes meanwhile. Nothing otherwise. |
 
@@ -117,6 +117,34 @@ panel had the theme's. It paints them as the theme's now whenever the core has m
 its own away (`x86_hud_drawn`), so a pixel left behind would show. To judge a core
 older than this, use gwemu's screendump, which has the firmware's own table
 (`test_hud_retrogo.py`), or a video of the console.
+
+### The bars with one panel buffer (2026-12-25)
+
+The owner, on Doom: hold PAUSE/SET, press the volume more than once, and the bar
+and the game stand still until it is let go; then a few black flashes. Old, not
+from the move above: v0.3.10 does it too. All three are in `src/main.c`.
+
+| What was seen | Why | Now |
+|---|---|---|
+| Bar and game frozen | `slow_paint_skipping` is decided with one buffer only. `single_leave()` (PAUSE/SET down) left it as it was, and a Mode Y title caught between two flips owed no paint for ever. | `single_leave()` clears it. |
+| Black as the key goes down and after it goes up | `lcd_setup_framebuffers()` blackens both buffers and drops the panel's table. | Neither switch calls it: the picture goes into the buffer about to be shown, then one swap. `mpu_fb_back()` puts the firmware's own MPU regions back. |
+| Black when the bar goes | One second after the key the firmware takes the bar down and clears the draw buffer twice, which with one buffer is the panel. | `hud_slots_poll()` takes it down 100 ms before; the next paint is of the whole screen. |
+
+### The picture beside a save
+
+`odroid_system_emu_screenshot()` writes 76,800 indices and **32 colours**
+(`LCD_SCREENSHOT_CLUT_ENTRIES`). The launcher draws 0..31 with them, 32..63 as
+the same at 60 %, and 64..255 BLACK, so a 256-colour picture came out blue and
+black. It is the format, so it happens to any core with more than 32 colours.
+
+`ss_picture()` is the screenshot callback: it draws the picture again in the back
+buffer in 32 colours and their 60 % twins, chosen for that picture, and leaves
+their table for the firmware to read; the game's table goes back with the next
+paint. Over console captures of Doom, Hexen and Heretic the result is 2-3 of 255
+away from the original. The other way (ScummVM's) is to rewrite the file as
+RGB565 after the firmware: all the colours, but then the list INSIDE the game
+converts it pixel by pixel, about a second a slot, and the files must be hidden
+while playing. With the native format that list ignores the file, as before.
 
 ## 2. What the core does
 
