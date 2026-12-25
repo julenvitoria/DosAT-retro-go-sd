@@ -7,31 +7,23 @@ Measure with `scripts/probe_report.py --title <name>`, which leads with what we
 did **not** answer. Judge pictures with `scripts/screenshot.py`; judge a text
 screen's *shading* with `--attr`, never `--text`.
 
-> ## THE MEASUREMENTS IN THIS FILE ARE VALID. TIER 2 IS DOWN, AND THE BREAK IS DATED.
->
-> **Tier 2 does not launch a game today**, and the cause is a **board-variant
-> disagreement**, not a bug in either project: gwemu deliberately holds GPIOC
-> pin 5 low as the charger's active-low PGOOD sense (commit `a35a9b9acc`,
-> **2026-08-19**, "gpio: TIME is PA2 only; hold PC5 (PGOOD) low" — the version
-> our runs report), while our retro-go reads TIME from PC5
-> (`references/game-and-watch-retro-go-sd/Core/Inc/main.h:155-156`). So
-> `boot_buttons` = `B_TIME` on every run, `force_launcher` skips auto-launch,
-> and `B_TIME` -> `ODROID_INPUT_SELECT` latches `last_key` in a dialog that never
-> re-opens, so even a timeline's fallback A-presses are dead. Evidence, the three
-> candidate resolutions and the retired red herrings: [`STATUS.md`](../STATUS.md),
-> first section. **The fix is an open question for the user, not a bug with a
-> known owner. Do not change either project's pin mapping on your own.**
->
-> **The boundary is 2026-08-19, and every measurement in this file predates it.**
-> Every dated entry below is 2026-08-14 or 2026-08-15, so **all of it is VALID and
-> none of it needs re-running on this account.** Checked, not assumed.
->
-> What IS unmeasured is the work done after the break — the 2026-09-01/02 sprint.
-> Where each title stops *now* is unknown, because three of the walls recorded
-> below have since been built (protected-mode IDT gate dispatch and
-> same-privilege `IRET`; `0F A0`/`A1`/`A8`/`A9` PUSH/POP FS,GS). Those rows are
-> marked in place. Tier-1 results, silicon results and static analysis
-> (`opcode_demand.py`, `disasm_diff.py`) never boot retro-go and are unaffected.
+> **Read the date of an entry.** This file goes from 2026-08 to 2026-12 and is not in
+> order. The newest passes are "Console pass" (2026-11-20/21), "The folder core's title
+> sweep" (2026-12-14) and what follows it. Tier 2 was down from 2026-08-19 to 2026-10-16
+> (a gwemu that held PC5 low, `docs/04`): an entry of August that says "where it stops
+> now is unknown" was written then, and three of the walls it names have been built
+> since (protected-mode gates and same-privilege `IRET`; PUSH/POP FS, GS). What each
+> entry measured on its day is still right.
+
+## The heavy titles today (v0.4.0, console, 2026-12-24)
+
+| title | state | numbers |
+|---|---|---|
+| Doom, Doom II | play; save, reload and quit from RETRO-GO's menu are right; `[cpu] jit = on` with `jit_kb = 96` | Doom 8.8 to 15.6 frames/s, Doom II 5.9 ([`docs/16`](16_translator.md) §7) |
+| Dark Forces | plays, with sound and mouse; `jit` off | mission 1 loads in 84 s with no copy in the flash, then 2.8 frames/s walking ([`docs/16`](16_translator.md) §7) |
+| Heretic, Hexen | play; `jit` off | Heretic's `demo1`: 2.44 M insns/s |
+
+Older entries on these below are the way there, not their state.
 
 ## THE "THREE TITLES CONVERGE ON ONE ADDRESS" FINDING IS RETRACTED — MEASURED 2026-08-15
 
@@ -78,7 +70,7 @@ telling them apart.
 ### LMSW put the first title ever into PROTECTED MODE
 
 **`cpu_cr0` reads 1 for Dark Forces and Mortal Kombat.** The descriptor walk of
-[`docs/14`](docs/14_protected_mode.md) — built, unit-tested at 80 checks, and
+[`docs/14`](14_protected_mode.md) — built, unit-tested at 80 checks, and
 recorded on every prior pass as "NEVER exercised by any title" — **is now
 exercised by two.** It held: both titles come out of the transition with
 `CS=0x0070` (a real GDT selector, base `0xA900`/`0xA930`, not `sel<<4`) and
@@ -842,8 +834,8 @@ Why DPMI/VCPI/XMS stays unbuilt:
 was later read correctly as `exit_info=0x0FA0` = `PUSH FS`, and **`0F A0`/`A1`/
 `A8`/`A9` PUSH/POP FS,GS are now implemented (`5834864`)**. The `IN 0x22A`
 64,000-read spin is also gone (6 reads; the DSP resets twice, issues 5 commands
-with none unknown, programs the mixer and 22,050 Hz). **Where Epic Pinball stops
-now is UNMEASURED and blocked on tier 2** (banner at the top of this file).
+with none unknown, programs the mixer and 22,050 Hz). **It plays since**: Excalibur,
+three balls, on the console ("Console pass", 2026-11-20/21, above).
 Everything below it is a valid 2026-08-15 measurement and is the before-picture.
 
 **UPDATE 2026-08-15, after `X86_DOS_EXEC` became the shipping default.** The
@@ -1068,15 +1060,15 @@ Kept because each carries a MEASURED cause worth not re-deriving.
 
 | | |
 |---|---|
-| ~~KEEN4 hangs, then the WATCHDOG resets~~ **FIXED.** The watchdog was refreshed ONCE per frame, so its ~472 ms window covered a WHOLE iteration and one overlong GUEST stage reset the device; `0xbad00005` is `BOOT_MAGIC_BSOD \| BSOD_WATCHDOG`, and every PC sampled "in the wedge" was retro-go's BSOD wait-for-a-keypress loop. `FRAME_PHASE()` now refreshes per STAGE, so a slow stage is a slow frame. Silicon: **51.6 s, 55.7 M insns, 1,128 frames, no reset**; negative control `X86_PHASE_WDOG=0` wedges twice. **There is no runaway loop** — `cpu_state.pit_counter` is FROZEN across the freeze, so the guest is not executing; the "one SLICE never returns" reading is retracted. Keen's remaining defect is the PICTURE (card shortfall), not the crash | [`docs/13`](docs/13_title_status.md) |
-| ~~KEEN4: EGA card OR guest frames, pick one~~ **THE DICHOTOMY IS GONE — the reserve is now MEASURED, once per frame, not compiled in.** `reserve = max(FLOOR 64, x86_pg_resident_peak + 8, ratchet)`; the shrink fires on FREE FRAMES below the margin (an eviction is the cost, not the warning) and a shrink borrows nothing. MEASURED ON HARDWARE, KEEN4: the intro gets the **65,536 offsets/plane** the Galaxy engine wants (66 frames borrowed while idle), the watermark hands every frame back as the set grows, and gameplay runs on the whole pool — `evictions=0`, `wb_file=0`, `wb_us_worst=0`, `donated=0`, `frames_total=158`. WOLF3D untouched on hardware (`donated=0`, `shrink_signals=0`, golden 0.000%). `X86_PG_POLICY=0` restores the old fixed reserve; controls in `scripts/run_paging_controls.py` | [`docs/12`](docs/12_memory_tiers.md) §5b |
-| ~~ONE 4 KB PAGEFILE WRITEBACK COSTS UP TO 433 ms~~ **FIXED**: `x86_pg_wb_us_worst` **433,509 -> 26,027-48,748 us**, mean per writeback **~59 -> 11.4 ms**, KEEN4 on hardware at reserve 90 (81 writebacks). NOT the chain walk -- 85 of 86 writes landed in allocated clusters and all seeks together were 340 ms against 4.0 s in `f_write`. `X86_PGF_BENCH=1` asked the card: appending 4 KB is 12-14 ms, REWRITING recently-written sectors is 60-67 ms, and 32 KB in one call costs what 64 writes of 512 B cost -- so batching/write-behind buys NOTHING and the fix is WHERE a page lands. Slots now come from a ring (`x86_pgfile.c`), map moves only on a write that succeeded | [`docs/12`](docs/12_memory_tiers.md) §1b |
-| ~~KEEN4 gives 60 of 160 frames to the arena~~ **FIXED**: `X86_PG_DONATE_RESERVE` 100 -> 134 (its measured peak). Pool stays 160, evictions 84 -> **0**, pagefile writes 82 -> **0**, on hardware too. Cost: the card is the arena's 35,840 offsets, not the donated 61,440 — and donation is now **inert for this title by construction** (a claim cannot span regions, so beating the arena needs ~35 frames; Keen spares 26) | [`docs/12`](docs/12_memory_tiers.md) |
-| ~~Sound: nothing is audible~~ **PRINCE OF PERSIA NOW PLAYS DIGITISED SOUND ON SILICON.** `x86_sb_starts` **0 -> 18**, `x86_sb_samples` **92,981**, `underruns` 0, 8,264/11,111 Hz, `x86_audio_peak_max` **991**. The bug was **DSP command `F2h`** -- "assert the IRQ, no transfer" -- answered as unknown, so PoP's IRQ autodetect failed and it fell back to the PC speaker. Implementing it was half: the assert was queued for the next sub-slice and PoP had already re-masked (`irqs_delivered`=0, `irqs_masked`>68,000, while `x86_pic_imr_ever`=0x10 PROVES it did unmask), so `F2h` is now delivered at the port write -- and `x86_sb_raise_irq()`'s `cpu->eflags` guard is STALE inside a slice (IF is in R11), so the boundary is armed unconditionally. **WOLF3D: OWNER-CONFIRMED WORKING** once digitised sound is enabled in the TITLE'S OWN setup. The earlier `x86_dma_writes`=0 reading was correct and was not a defect — its shipped config simply had digitised sound off, so `SDL_SBPlaySeg()` was never called. Nothing to fix here. **Music is still silent: that is AdLib FM, which is not built** | [`docs/03`](docs/03_devices_and_hle.md) 4e-bis |
+| ~~KEEN4 hangs, then the WATCHDOG resets~~ **FIXED.** The watchdog was refreshed ONCE per frame, so its ~472 ms window covered a WHOLE iteration and one overlong GUEST stage reset the device; `0xbad00005` is `BOOT_MAGIC_BSOD \| BSOD_WATCHDOG`, and every PC sampled "in the wedge" was retro-go's BSOD wait-for-a-keypress loop. `FRAME_PHASE()` now refreshes per STAGE, so a slow stage is a slow frame. Silicon: **51.6 s, 55.7 M insns, 1,128 frames, no reset**; negative control `X86_PHASE_WDOG=0` wedges twice. **There is no runaway loop** — `cpu_state.pit_counter` is FROZEN across the freeze, so the guest is not executing; the "one SLICE never returns" reading is retracted. Keen's remaining defect is the PICTURE (card shortfall), not the crash | [`docs/13`](13_title_status.md) |
+| ~~KEEN4: EGA card OR guest frames, pick one~~ **THE DICHOTOMY IS GONE — the reserve is now MEASURED, once per frame, not compiled in.** `reserve = max(FLOOR 64, x86_pg_resident_peak + 8, ratchet)`; the shrink fires on FREE FRAMES below the margin (an eviction is the cost, not the warning) and a shrink borrows nothing. MEASURED ON HARDWARE, KEEN4: the intro gets the **65,536 offsets/plane** the Galaxy engine wants (66 frames borrowed while idle), the watermark hands every frame back as the set grows, and gameplay runs on the whole pool — `evictions=0`, `wb_file=0`, `wb_us_worst=0`, `donated=0`, `frames_total=158`. WOLF3D untouched on hardware (`donated=0`, `shrink_signals=0`, golden 0.000%). `X86_PG_POLICY=0` restores the old fixed reserve; controls in `scripts/run_paging_controls.py` | [`docs/12`](12_memory_tiers.md) §5b |
+| ~~ONE 4 KB PAGEFILE WRITEBACK COSTS UP TO 433 ms~~ **FIXED**: `x86_pg_wb_us_worst` **433,509 -> 26,027-48,748 us**, mean per writeback **~59 -> 11.4 ms**, KEEN4 on hardware at reserve 90 (81 writebacks). NOT the chain walk -- 85 of 86 writes landed in allocated clusters and all seeks together were 340 ms against 4.0 s in `f_write`. `X86_PGF_BENCH=1` asked the card: appending 4 KB is 12-14 ms, REWRITING recently-written sectors is 60-67 ms, and 32 KB in one call costs what 64 writes of 512 B cost -- so batching/write-behind buys NOTHING and the fix is WHERE a page lands. Slots now come from a ring (`x86_pgfile.c`), map moves only on a write that succeeded | [`docs/12`](12_memory_tiers.md) §1b |
+| ~~KEEN4 gives 60 of 160 frames to the arena~~ **FIXED**: `X86_PG_DONATE_RESERVE` 100 -> 134 (its measured peak). Pool stays 160, evictions 84 -> **0**, pagefile writes 82 -> **0**, on hardware too. Cost: the card is the arena's 35,840 offsets, not the donated 61,440 — and donation is now **inert for this title by construction** (a claim cannot span regions, so beating the arena needs ~35 frames; Keen spares 26) | [`docs/12`](12_memory_tiers.md) |
+| ~~Sound: nothing is audible~~ **PRINCE OF PERSIA NOW PLAYS DIGITISED SOUND ON SILICON.** `x86_sb_starts` **0 -> 18**, `x86_sb_samples` **92,981**, `underruns` 0, 8,264/11,111 Hz, `x86_audio_peak_max` **991**. The bug was **DSP command `F2h`** -- "assert the IRQ, no transfer" -- answered as unknown, so PoP's IRQ autodetect failed and it fell back to the PC speaker. Implementing it was half: the assert was queued for the next sub-slice and PoP had already re-masked (`irqs_delivered`=0, `irqs_masked`>68,000, while `x86_pic_imr_ever`=0x10 PROVES it did unmask), so `F2h` is now delivered at the port write -- and `x86_sb_raise_irq()`'s `cpu->eflags` guard is STALE inside a slice (IF is in R11), so the boundary is armed unconditionally. **WOLF3D: OWNER-CONFIRMED WORKING** once digitised sound is enabled in the TITLE'S OWN setup. The earlier `x86_dma_writes`=0 reading was correct and was not a defect — its shipped config simply had digitised sound off, so `SDL_SBPlaySeg()` was never called. Nothing to fix here. **Music is still silent: that is AdLib FM, which is not built** | [`docs/03`](03_devices_and_hle.md) 4e-bis |
 | ~~Sound: the host chain has never been checked~~ **IT WORKS, AND IT WAS 12 dB TOO QUIET.** `x86_audio_submits`/`_peak_last`/`_peak_max`/`_volume` say a buffer goes out every frame and `dma_counter` consumes it -- with `peak_max`=0, i.e. the chain was being handed silence. `X86_AUDIO_TONE=1` is the standalone partition. The 12 dB: `common_emu_sound_get_volume()` is ALREADY a fraction of full scale and we scaled it again by `>>11` (1.5% FS at the default level 4 of 9; tama uses `>>10` and documented why), then HALVED the card again to duck it under music that is not built. Both gone | `src/main.c` |
 | ~~INT 21h AH=4Bh (EXEC) is built but OFF~~ **`X86_DOS_EXEC` NOW DEFAULTS TO 1.** AL=00h and AL=03h are live in the shipping core; AL=01h is still refused. **The "honouring AL=00h kills WOLF3D" finding DID NOT SURVIVE RE-TESTING** — see Retractions | `Makefile.core` |
-| ~~Dark Forces and Mortal Kombat stop at the HMA~~ **FIXED: THE HMA IS BACKED WHEN A20 IS OPEN.** The sixteen pages at 1 MB are ordinary demand-paged guest pages through the pager's SECOND WINDOW (the one EMS uses); masking A20 drops the window and the ALIAS is what the guest sees, and the pager may not write those fold entries while it is masked. Evictable, NOT pinned. **MK's A20 wrap test now PASSES** (0 -> **42,188** insns, `x86_a20_changes=3`, `x86_pg_unmapped` 1 -> 0); **Dark Forces is past the memory hunt** (`guest_exit_reason` 5 -> 4, 102,517 insns, 30 file calls, loading its data). **`CR0=0` on both: STILL REAL MODE, so the descriptor walk is STILL unexercised by any title -- tested, not assumed.** `INT 15h AH=88h` now answers **64 KB**, which is exactly what is backed. COST: `__CORE_ITCM_CODE_END__` unchanged at **0xD2D8**, `__CORE_BSS_END__` +264 B, and those 264 B cross a 4 KB claim boundary -- `guest_ram_pages` **158**, `_pages_short` **2** (stock master: 159/1). One frame for sixteen on demand. Both titles now end identically on `X86_EXIT_UNIMPLEMENTED` `exit_info=0x0F` at `0081:032F`, as does Epic Pinball | [`docs/13`](docs/13_title_status.md) |
-| ~~Three titles die at the identical address~~ **RETRACTED — IT WAS OUR INSTRUMENT, AND LMSW WAS THE BUG BEHIND IT.** `.op_0f_0F` loads the second opcode byte into R1 and `.exit_loop` reports R0, which still held `0x0F` — so EVERY unimplemented two-byte opcode reported `exit_info=0x0F`, and the reported `CS` was never read from the CPU at all. Three titles, three DIFFERENT opcodes: Dark Forces and Mortal Kombat on **`0F 01 F0` = LMSW AX**, Epic Pinball on **`0F AF` = IMUL Gv,Ev**. Both implemented; `test_opcodes` **295/295** with 8 new arms, all 8 **seen to fail** backed out. **EXEC is exonerated** — the relocation factor and `dos_load_mz()` were never in the path | [`docs/13`](docs/13_title_status.md) |
+| ~~Dark Forces and Mortal Kombat stop at the HMA~~ **FIXED: THE HMA IS BACKED WHEN A20 IS OPEN.** The sixteen pages at 1 MB are ordinary demand-paged guest pages through the pager's SECOND WINDOW (the one EMS uses); masking A20 drops the window and the ALIAS is what the guest sees, and the pager may not write those fold entries while it is masked. Evictable, NOT pinned. **MK's A20 wrap test now PASSES** (0 -> **42,188** insns, `x86_a20_changes=3`, `x86_pg_unmapped` 1 -> 0); **Dark Forces is past the memory hunt** (`guest_exit_reason` 5 -> 4, 102,517 insns, 30 file calls, loading its data). **`CR0=0` on both: STILL REAL MODE, so the descriptor walk is STILL unexercised by any title -- tested, not assumed.** `INT 15h AH=88h` now answers **64 KB**, which is exactly what is backed. COST: `__CORE_ITCM_CODE_END__` unchanged at **0xD2D8**, `__CORE_BSS_END__` +264 B, and those 264 B cross a 4 KB claim boundary -- `guest_ram_pages` **158**, `_pages_short` **2** (stock master: 159/1). One frame for sixteen on demand. Both titles now end identically on `X86_EXIT_UNIMPLEMENTED` `exit_info=0x0F` at `0081:032F`, as does Epic Pinball | [`docs/13`](13_title_status.md) |
+| ~~Three titles die at the identical address~~ **RETRACTED — IT WAS OUR INSTRUMENT, AND LMSW WAS THE BUG BEHIND IT.** `.op_0f_0F` loads the second opcode byte into R1 and `.exit_loop` reports R0, which still held `0x0F` — so EVERY unimplemented two-byte opcode reported `exit_info=0x0F`, and the reported `CS` was never read from the CPU at all. Three titles, three DIFFERENT opcodes: Dark Forces and Mortal Kombat on **`0F 01 F0` = LMSW AX**, Epic Pinball on **`0F AF` = IMUL Gv,Ev**. Both implemented; `test_opcodes` **295/295** with 8 new arms, all 8 **seen to fail** backed out. **EXEC is exonerated** — the relocation factor and `dos_load_mz()` were never in the path | [`docs/13`](13_title_status.md) |
 
 
 ## Four 1983-88 CGA titles, and three things the BIOS did not do (2026-12-04)

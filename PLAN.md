@@ -20,23 +20,21 @@ Strictly in this order — `TOOLING.md`, and `CLAUDE.md` on never skipping a tie
 + Retro-Go (ABI, DTCM, SD, video, input, audio) · **3.** hardware — the only
 tier that sees the pipeline, peripheral init or real memory ordering.
 
-**Tier 2 is UP again (2026-10-16)** — the two-month outage was a stale gwemu holding PC5 (TIME) low; a current gwemu models TIME=PC5 and `GwemuTarget` refuses an old one. Items whose next step was "measure where it stops now" are unblocked. [`STATUS.md`](STATUS.md), first section.
+gwemu has to model TIME on PC5: `GwemuTarget` refuses one that does not ([`docs/04`](docs/04_retro_go_and_gwemu.md)).
 
 ## Backlog
 
 ### Queue A — make the shipped titles good
 
-Everything that is not Dark Forces. **Done this session:**
+Everything that is not Dark Forces. **Done:**
 
 1. ~~**Per-game `.cfg`**~~ — dosbox.conf syntax, two-layer split (`x86_settings.{c,h}` owns format+policy with NO I/O, gradeable at tier 1; `x86_cfg.{c,h}` parses; `src/main.c` binds). **Trap honoured**: `MAX_OPEN_FILES` is 8 firmware-wide and exhaustion is SILENT — open, read, close, never hold.
-2. ~~**Guest RAM -> NOR watchdog**~~ — the flash was innocent; both un-kicked stretches were ours (a menu callback outside the frame loop, and the slice regulator's 1/8-per-frame correction against an attach that changes an instruction's price in ONE step). `nor_snap_wdog_gap_ms` is the witness, **not yet read on silicon**. **Unreachable meanwhile**: the pool is short of 160 frames so `nor_snap_result=2` — and HOW short is itself in dispute (STATUS.md, "the frame count is in conflict"): 160/0-short by delta arithmetic against a tier-2 baseline vs 154 as the budget gate's static upper bound. Only tier 2 settles it.
-3. ~~**Sound**~~ — SB16 (8237 DMA, IRQ 5 via the 8259, DSP 4.05, CT1745 mixer, `BLASTER`) **and** OPL2 FM via **emu8950**, vendored from the owner's gnw-doom with its tuned `-D` set and its 16.16 linear resample. **Prince of Persia plays digitised sound; Wolf3D plays BOTH.** Cost: **6 pager frames** and ~5.9% of wall for Wolf3D's music, 10.4-13.8% worst case. `X86_OPL_FM=0` returns every byte. ADPCM still emits silence.
+2. ~~**Guest RAM -> NOR watchdog**~~ — the flash was innocent; both un-kicked stretches were ours (a menu callback outside the frame loop, and the slice regulator's 1/8-per-frame correction against an attach that changes an instruction's price in ONE step). `nor_snap_wdog_gap_ms` is the witness. **Off since** (`X86_NOR_SNAP=0`): the pool is short of the 160 frames a snapshot needs, and a savestate does its work.
+3. ~~**Sound**~~ — SB16 (8237 DMA, IRQ 5 via the 8259, DSP 4.05, CT1745 mixer, `BLASTER`) **and** OPL2 FM via **emu8950**, vendored from the owner's gnw-doom with its tuned `-D` set and its 16.16 linear resample. **Prince of Persia plays digitised sound; Wolf3D plays BOTH.** Cost: **6 pager frames** and ~5.9% of wall for Wolf3D's music, 10.4-13.8% worst case. `X86_OPL_FM=0` returns every byte. ADPCM is decoded ([`docs/03`](docs/03_devices_and_hle.md)).
 4. ~~**Epic Pinball's `0F A0` PUSH FS wall**~~ — PUSH/POP FS,GS and LSS/LFS/LGS
-   are in (`5834864`). It is past its EXEC wall, reaches mode 13h, programs the
-   mixer and 22,050 Hz. **Where it stops NOW is unmeasured — measurable again (tier 2 is back).**
+   are in (`5834864`). **It plays** (console, 2026-11-21: Excalibur, three balls).
 5. ~~**The game port**~~ — `0x200`/`0x201` modelled as "no joystick present"
-   (`a4bdea7`). Wolf3D's 2.35 M `IN 0x201` reads are answered; the frame-cost
-   effect is unmeasured (tier 2 is back: measurable now).
+   (`a4bdea7`). Wolf3D's 2.35 M `IN 0x201` reads are answered.
 
 **Open, measured, sized:**
 
@@ -44,13 +42,11 @@ Everything that is not Dark Forces. **Done this session:**
 - **Keen's intro is clipped** — the card is the arena's best CONTIGUOUS run and a claim cannot span regions, so growing it means growing the arena. 200 rows at `crtc_start=15360`/pitch 64 needs 28,160 offsets; the pan drives the start higher still (`x86_vga_planar_lost`).
 - **Wolf3D's weapon sprite** is corrupt — deterministic, byte-identical across captures, so gradeable.
 - `REP STOSW`'s per-element planar hook (~3% of wall); aperture reads (~4.5%).
-- Retro-go's Pause overlay is unreadable over 256-colour modes.
 
-### Queue B — Dark Forces. NOT DONE UNTIL DARK FORCES RUNS.
+### Queue B — Dark Forces. IT PLAYS, since 2026-12-04; what is left is speed.
 
-**Nothing here starts before the step above it is measured.** Every blocker so
-far has been a missing DOS service or a memory gap — never the thing that was
-predicted.
+Every blocker was a missing DOS service, a memory gap or, the last one, four x87
+instructions — never the thing that was predicted.
 
 1. ~~**XMS**~~ — a COPY interface, never folded, costs the interpreter nothing.
 2. ~~**EMS**~~ — the opposite shape: MAPPED, so pinned on map and released on
@@ -70,14 +66,15 @@ predicted.
    descriptor: **DOS/4GW runs entirely at CPL 0.** A static measurement, so it
    stands without tier 2. Do not re-open it without a title that changes
    ring.
-10. **NEXT IS A MEASUREMENT, NOT A BUILD: where does Dark Forces stop now?**
-   Unblocked (tier 2 is back). Nothing below it starts first.
-11. Then, and only on measured demand: paging, and per-access segment limit
+10. ~~**Where does Dark Forces stop now?**~~ — nowhere: mission 1 loads in 84 s and
+   walks at 2.8 frames/s ([`docs/16`](docs/16_translator.md) §7). NEXT: ways into the
+   middle of a translated block for its unrolled loops (branch `bucles-escritos`).
+11. Only on measured demand: paging, and per-access segment limit
    enforcement (the predicate is written and tested; making it free needs a
    protected-mode mode-record axis — the same trick `66`/`67` already uses).
 12. **The translator** ([`docs/16`](docs/16_translator.md)): in since v0.4.0, off by
    default, for Doom's engine (console: Doom 5.9 -> 9.1 frames/s over a whole
-   demo). With it, for every title: 11 more guest frames and a victim rule that
+   demo). With it, for every title: 12 more guest frames and a victim rule that
    weighs prices ([`docs/12`](docs/12_memory_tiers.md) §9j, §9k). NEXT: what its
    cache and tables take from the guest (`docs/16` §5, §7).
 
