@@ -510,11 +510,9 @@ static void mouse_draw(uint8_t *fb, uint32_t stride)
 /* A progress box in the middle of the picture, in the title's own colours (the
    firmware's bar paints with ITS palette indices, which under a 256-colour
    guest palette is a pale box with no text -- the owner's photo, 2026-12-03). */
-void x86_osk_progress(uint8_t *fb, uint32_t stride, const char *label, unsigned pct)
+enum { W = 208, H = 38, X0 = (320 - W) / 2, Y0 = (240 - H) / 2, BW = W - 16 };
+static void box(uint8_t *fb, uint32_t stride, const char *label)
 {
-    enum { W = 208, H = 38, X0 = (320 - W) / 2, Y0 = (240 - H) / 2, BW = W - 16 };
-    const unsigned fill = (pct > 100u ? 100u : pct) * BW / 100u;
-
     ui_map_refresh();
     for (int y = 0; y < H; y++) {
         uint8_t *p = fb + (uint32_t)(Y0 + y) * stride + X0;
@@ -522,6 +520,17 @@ void x86_osk_progress(uint8_t *fb, uint32_t stride, const char *label, unsigned 
             p[x] = (y == 0 || y == H - 1 || x == 0 || x == W - 1) ? C_WHITE : C_BLACK;
     }
     draw_text(fb, stride, X0 + 8, Y0 + 7, label, C_WHITE, C_BLACK);
+}
+void x86_osk_message(uint8_t *fb, uint32_t stride, const char *line1, const char *line2)
+{
+    box(fb, stride, line1);
+    draw_text(fb, stride, X0 + 8, Y0 + 22, line2, C_WHITE, C_BLACK);
+}
+void x86_osk_progress(uint8_t *fb, uint32_t stride, const char *label, unsigned pct)
+{
+    const unsigned fill = (pct > 100u ? 100u : pct) * BW / 100u;
+
+    box(fb, stride, label);
     for (int y = 0; y < 9; y++) {
         uint8_t *p = fb + (uint32_t)(Y0 + 21 + y) * stride + X0 + 8;
         for (unsigned x = 0; x < BW; x++)

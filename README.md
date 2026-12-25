@@ -133,8 +133,10 @@ de nuevo.
 - **Tarda unos segundos** en guardar y en cargar: todo eso va y viene de la SD.
 - **Solo vale con el mismo `dosat.bin` y el mismo `.dos`.** Si actualizas el
   núcleo o cambias algo que reserva memoria (`vga_pages`, las tarjetas de
-  sonido…), los guardados de antes se rechazan: no se carga nada y el juego
-  sigue como estaba.
+  sonido…), los guardados de antes se rechazan: no se carga nada, el juego
+  sigue como estaba y un aviso en la pantalla lo dice.
+- **Si un guardado no se termina** (la tarjeta se llena, se acaba la batería),
+  la partida que había en ese hueco sigue ahí. Hace falta sitio para las dos.
 - **El disco del juego no vuelve atrás.** Lo que el juego haya escrito en su
   carpeta (sus propias partidas, récords, configuración) se queda como esté.
   Lo más seguro es usar o los guardados de retro-go o las partidas del propio

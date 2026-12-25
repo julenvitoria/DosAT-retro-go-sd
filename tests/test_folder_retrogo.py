@@ -64,8 +64,11 @@ returns (the firmware sits in HAL_GPIO_ReadPin).
 
 Then a third boot on that card with the state cut short and the card full:
 the load must be refused with nothing touched (x86_ss_refused), a save must fail
-and leave no file, and the guest go on parked after both. The core of 00cc549
-loads what there is (FAIL).
+and leave the file it was to replace as it was and no half of its own, both must
+be told on the screen (x86_ss_said), and the guest go on parked after both. The
+core of 00cc549 loads what there is (FAIL); c5f91de's loses the old file (FAIL).
+That boot also finds the whole state as POWER's file, which is one for every title,
+with another title's mark in it: refused without a word, the title starts afresh.
 
 The free-space step only checks that clusters stay at 32 KB or under: the
 gwemu card is 128 MB, so the 32 GB overflow Master of Orion hit (c752134)
@@ -81,6 +84,7 @@ import argparse
 import struct
 import atexit
 import copy
+import filecmp
 import os
 import re
 import shutil
@@ -458,15 +462,14 @@ def run_savestate(args, fw, fw_root, tmp, core, elf, syms, steps):
     return ok and run_cut(boot, sd2, work, syms)
 
 
-SAV = "::/roms/dos/dosat_ss_test.sav"       # ss_test_path in src/main.c
+SAV = "::/roms/dos/dosat_ss_test.sav"       # ss_test_path in src/main.c, "~" while it is being written
 
 
 def run_cut(boot, sd2, work, syms):
     """Third boot, on the first one's card with its state cut to 64 KB and the
     card filled up: loading that must be refused with nothing touched, and a save
-    with no room for it must fail without leaving a file or hurting the game.
-    (Little room: opening the file gives back what the cut one took, and this
-    boot's state is smaller, its guest having parked.)"""
+    with no room for it must fail with the file that was there intact, leaving
+    none of its own and not hurting the game."""
     sd3, sd4 = os.path.join(work, "sd3.img"), os.path.join(work, "sd4.img")
     os.rename(sd2, sd3)
     spec = QemuSDCardManager(sd3).spec
@@ -474,8 +477,21 @@ def run_cut(boot, sd2, work, syms):
 
     def mtool(*a, check=True):
         return subprocess.run(a, check=check, capture_output=True, text=True)
+
+    def is_there(spec, name):
+        return mtool("mdir", "-i", spec, name, check=False).returncode == 0
+    if is_there(spec, SAV + "~"):
+        print("FAIL: the first boot's save left its working file on the card")
+        return False
     mtool("mcopy", "-n", "-i", spec, SAV, sav)
     size = os.path.getsize(sav)
+    with open(sav, "r+b") as f:             # ss_hdr_t.title
+        f.seek(68)
+        mark = f.read(4)
+        f.seek(68)
+        f.write(bytes(c ^ 0xFF for c in mark))
+    mtool("mmd", "-D", "s", "-i", spec, "::/data", check=False)
+    mtool("mcopy", "-o", "-i", spec, sav, "::/data/off.sav")
     os.truncate(sav, 65536)
     mtool("mcopy", "-o", "-i", spec, sav, SAV)
     free = int("".join(re.search(r"([\d ]+) bytes free", mtool(
@@ -499,30 +515,40 @@ def run_cut(boot, sd2, work, syms):
 
         def now():
             return [b.read_uint32(syms["x86_ss_" + n])
-                    for n in ("loads", "saves", "refused", "errors")]
+                    for n in ("loads", "saves", "refused", "errors", "said")]
 
         def ask(what):
             n0 = now()
             b.write_uint32(syms["x86_ss_request"], what)
-            wait_for(lambda: now() != n0, 200, 1.0)
+            wait_for(lambda: now()[4] != n0[4] or now()[:2] != n0[:2], 200, 1.0)
             d = [y - x for x, y in zip(n0, now())]
             f0, i0 = b.read_uint32(syms["frames_rendered"]), b.read_uint32(syms["guest_insns_total"])
             alive = wait_for(lambda: b.read_uint32(syms["frames_rendered"]) > f0 + 5 and
                              b.read_uint32(syms["guest_insns_total"]) != i0, 40)
             return d, alive and guest_regs(b, syms)[0] == 0x5A5A
+        start = now()
         cut, cut_ok = ask(2)
         full, full_ok = ask(1)
     finally:
         runner.stop()
-    left = mtool("mdir", "-i", QemuSDCardManager(sd4).spec, SAV, check=False).returncode == 0
+    spec = QemuSDCardManager(sd4).spec
+    left = is_there(spec, SAV + "~")
+    old = os.path.join(work, "old.sav")
+    mtool("mcopy", "-n", "-i", spec, SAV, old, check=False)
+    kept = os.path.exists(old) and filecmp.cmp(old, sav, shallow=False)
+    print(f"third boot: another title's POWER file: {start}")
     print(f"third boot: a state of {size} bytes cut to 65536: loads, saves, refused, "
-          f"errors {cut}, the game goes on: {bool(cut_ok)}; a save on a full card: "
-          f"{full}, goes on: {bool(full_ok)}, a file is left: {left}")
+          f"errors, said {cut}, the game goes on: {bool(cut_ok)}; a save on a full card: "
+          f"{full}, goes on: {bool(full_ok)}, the file before it intact: {kept}, "
+          f"half a file left: {left}")
     ok = True
-    if cut != [0, 0, 1, 0] or not cut_ok:
-        print("FAIL: a state cut short was not refused untouched")
+    if start != [0, 0, 1, 0, 0]:
+        print("FAIL: another title's POWER file was not refused, or was told")
         ok = False
-    if full != [0, 0, 0, 1] or not full_ok or left:
+    if cut != [0, 0, 1, 0, 1] or not cut_ok:
+        print("FAIL: a state cut short was not refused untouched, and told")
+        ok = False
+    if full != [0, 0, 0, 1, 1] or not full_ok or left or not kept:
         print("FAIL: a save on a full card did not fail cleanly")
         ok = False
     return ok
