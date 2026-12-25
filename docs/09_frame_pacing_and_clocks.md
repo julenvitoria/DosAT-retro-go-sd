@@ -430,7 +430,10 @@ frame loop paints nothing: it waited for the swap of two equal pictures and queu
 another, 10.4 % of the wall in Wolf3D (zones, 2026-12-21). At Max `swap_free()` now
 drops both, unless the guest is halted (there the wait keeps the loop from spinning),
 new colours are owed (the panel takes them with a swap) or the title has gone quiet
-and the loop paints for it. Mode 13h, EGA and text with two buffers wait as before.
+and the loop paints for it. Nor while RETRO-GO's nine colours are away or on their way
+(docs/08): its menu gives the table back by itself, and the picture wore the theme's
+until something else asked for a swap (`test_hud_retrogo.py`, 2026-12-25; the first
+draft did). Mode 13h, EGA and text with two buffers wait as before.
 
 `x86_wait_old = 1`, by probe, is both waits as they were: `demo_ab.py HERETIC ... --arm
 "core=X" --arm "x86_wait_old=1"`. The tool counts the waits given to the guest
@@ -474,9 +477,22 @@ played twice a second:
 | the title copied to the flash | 0.00 -> 0.00 | 0.22 -> 0.00 |
 | nothing copied yet | 4.77 -> 0.00 | 16.10 -> 0.00 |
 
-**A simulation, not a measurement**: on the console it is `demo_ab.py`'s `sound`
-line, with `x86_run_cuts` beside it. It cannot help one card access longer than a
-half (16.7 ms), nor the silence of a copy to the flash.
+**A simulation.** On the console (tier 3, `demo_ab.py DOOM`, its `sound` line; Doom
+with `cpu.jit`, core `a0774b4` against `23c813f`), halves played twice:
+
+| | before | now |
+|---|---|---|
+| first launch, nothing copied: the 31 s until frame 60, nearly all of it silent | 362 | 14 |
+| the same launch, frames 60 to 660 (62 s) | 10 of 3,713 | 5 of 3,700 |
+| copied, frames 60 to 860 | 21 of 4,745 (79 s) | 0 of 4,307 (72 s) |
+
+About 48 runs a second end for it (`x86_run_cuts`) and Doom goes no slower (9.64 ->
+9.69 frames/s on the first launch). The light titles do not notice: Pinball
+Fantasies 1.98, 1.99 M insns/s before, 1.99, 1.99 now, one half in 1,082 twice now
+and then with either; Wolf3D 19.40 frames/s (19.45), none.
+
+It cannot help one card access longer than a half (16.7 ms), nor the silence of a
+copy to the flash: the last row had one of a second, not counted in it.
 
 What may not keep the budget in a register across a page fault any more: the
 translator's REP routine did, and would have written back a count of 2^32
