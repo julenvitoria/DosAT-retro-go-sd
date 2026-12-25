@@ -1,5 +1,12 @@
 # Cortex-M7 Pipeline & CPU Optimization Strategy
 
+**What this file is worth (2026-12-25).** §8 on is measured. §1 to §4 are the
+general rules; §2's "8KB page table" and §5 to §7 are the plan of August 2026,
+not the code. The registers are the contract in [`CLAUDE.md`](../CLAUDE.md) (R10
+is a HOST pointer, not the EIP), the loop is `.fetch_decode_loop` in
+`cpu_exec.S`, and a title with `[cpu] jit` runs translated code instead
+([`docs/16`](16_translator.md)).
+
 ## 1. The Cortex-M7 Microarchitecture
 The STM32H7B0VB utilizes an ARM Cortex-M7 core, which features a **6-stage, superscalar, dual-issue pipeline**. 
 This means the CPU can execute two instructions simultaneously per clock cycle, provided there are no data dependencies or resource conflicts.

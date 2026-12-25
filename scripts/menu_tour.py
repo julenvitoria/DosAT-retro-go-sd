@@ -305,7 +305,7 @@ def main():
     for f in os.listdir(RUN):
         if f.startswith(a.title.replace(" ", "") + "-"):
             os.remove(os.path.join(RUN, f))
-    arms = [("the menu's tour of " + a.title, d.Core(a.core), a.set, ())]
+    arms, half = [("the menu's tour of " + a.title, d.Core(a.core), a.set, ())], False
     if a.gwemu:
         out = d.gwemu(a, arms, tour)
     else:
@@ -332,12 +332,14 @@ def main():
                 try:
                     for n in slots(g, a.title):
                         g.sd_unlink("/data/dos/" + n)
+                        if n.endswith("~"):     # what a save is called while it is being written
+                            half = True; say(f"half a save was left: {n}")
                     say("its slots removed; left:", slots(g, a.title) or "none")
                 finally:
                     release(b)
                 time.sleep(8)
             say("in the launcher:", *d.in_menu())
-    sys.exit(1 if not out or any(r["bad"] for r in out) else 0)
+    sys.exit(1 if not out or half or any(r["bad"] for r in out) else 0)
 
 
 if __name__ == "__main__":
