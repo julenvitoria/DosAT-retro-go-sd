@@ -3662,7 +3662,9 @@ condition and a picture for every step (`build/run/menu_tour/`), and what is lef
 and in its list. Then LOOK at the pictures: the counters are part of the saved state, so
 only the picture says that the reload brought the saved moment back. Under the bars and a
 flash copy's box it counts the title's pixels left in RETRO-GO's nine colours (`docs/08`):
-each would be a dot of another colour on the panel, and there may be none.
+each would be a dot of another colour on the panel, and there may be none. Then four more
+presses of each key with PAUSE/SET down: the picture may not stand still. On the console the
+save's own picture is left too (`TITLE-thumb.png`), as the launcher draws it.
 
 ```bash
 F=build/run/fw                  # bank images of the console's own firmware, its fonts/ and lang/
