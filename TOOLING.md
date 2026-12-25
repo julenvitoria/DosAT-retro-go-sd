@@ -3635,7 +3635,10 @@ and in its list. Then LOOK at the pictures: the counters are part of the saved s
 only the picture says that the reload brought the saved moment back. Under the bars and a
 flash copy's box it counts the title's pixels left in RETRO-GO's nine colours (`docs/08`):
 each would be a dot of another colour on the panel, and there may be none. Then four more
-presses of each key with PAUSE/SET down: the picture may not stand still. On the console the
+presses of each key with PAUSE/SET down: the picture may not stand still. It is read without
+halting the core (a halt per look left Doom no time to draw, and a good core failed), and each line says how many
+pictures came and what the core was at. A title that stands still shows it by the bar, under gwemu only. `--presses N`
+counts single presses that arrive, `--copy-sound` what the audio DMA plays during a copy to the flash. On the console the
 save's own picture is left too (`TITLE-thumb.png`), as the launcher draws it.
 
 ```bash

@@ -51,6 +51,7 @@ from console_play import _grab, release, sd                     # noqa: E402
 RUN = os.path.join(ROOT, "build/run/menu_tour")
 L1PFCR = 0x50001094                     # & 7: 5 = a game's palette, 2 = the launcher's RGB565
 L1CFBAR = 0x500010AC                    # the buffer on the panel
+AUDIO = 0x3001E000                      # the firmware's .audio: the last 8 KB of AHB SRAM, not cached
 BAR = (265, 10, 304, 138)               # the firmware's volume and brightness panel: INGAME_OVERLAY_*, its common.c
 BOX = (56, 101, 264, 139)               # ours, of a copy to the flash: x86_osk_progress()
 say = d.say
@@ -157,6 +158,32 @@ def tour(b, core, a, label, png, pokes):
         def is_up(p):                   # not a picture between a paint and its bar, nor the bar before this one
             return nine(p, BAR)[0] > 1500 and sum(x != y for x, y in zip(icon(p), last)) > 40
 
+        WATCH = [w for w in ("frames_rendered", "guest_insns_total", "x86_modey_presents", "x86_vga_modey_flips") if w in S]
+        FLAGS = [w for w in ("fb_single", "slow_paint_skipping", "paint_defer_ms", "x86_hud_drawn", "fb_single_hold") if w in S]
+
+        def game():
+            """The title's own pixels on the panel, a few rows, and the core NOT halted: a halt of the
+            whole picture's length leaves a slow title no time to draw another."""
+            base = b.read_uint32(L1CFBAR)
+            return b"".join(bytes(b.read_memory(base + 320 * y + 32, 288)) for y in range(30, 130, 10))
+
+        def pictures(what, secs):
+            """How many times the picture was another one in SECS, and what the core was at."""
+            t, was, seen, longest, last_t = time.time(), game(), 0, 0., time.time()
+            c0, flags = [rd(w) for w in WATCH], d.Counter()
+            while time.time() - t < secs:
+                now = game()
+                flags[tuple(rd8(w) for w in FLAGS)] += 1
+                if now != was:
+                    seen += 1; longest = max(longest, time.time() - last_t); was, last_t = now, time.time()
+            longest = max(longest, time.time() - last_t); took = time.time() - t
+            print(f"    {what}: {seen} pictures in {took:.1f} s, the longest without one {longest:.1f} s; "
+                  + " ".join(f"{w}+{(rd(w) - c & 0xffffffff) / took:.0f}/s" for w, c in zip(WATCH, c0))
+                  + f"; {'/'.join(FLAGS)} {dict(flags.most_common(4))}", flush=True)
+            return seen
+
+        span = 4 if a.gwemu else 2
+        moves = pictures("no key", span)
         last = [0] * 39 * 32
         for name, k in ("volume", "left"), ("brightness", "down"):
             for _ in range(4):          # a copy to the flash reads no buttons for 2-3 s
@@ -170,19 +197,17 @@ def tour(b, core, a, label, png, pokes):
                 continue
             dots(f"the {name} bar", max(pix, key=lambda p: nine(p, BAR)[1]), BAR)
             look(name); last = icon(pix[-1])
-            still, slow = [], 0         # PAUSE/SET stays down and the key goes on: Doom stood still (docs/08)
-            for i in range(4):
+            still = []         # PAUSE/SET stays down and the key goes on: Doom stood still (docs/08)
+            other = {"left": "right", "down": "up"}[k]
+            for i in range(4):          # a title that stands still leaves the bar, which moves under gwemu only: both ends are 0 here
+                k = other if a.gwemu and not i & 1 else {"right": "left", "up": "down"}.get(k, k)
                 b.write_uint32(d.KEYS, d.BIT["pause"]); time.sleep(.2)
-                was = rd("frames_rendered")
                 b.write_uint32(d.KEYS, d.BIT["pause"] | d.BIT[k])
-                t = time.time()
-                while rd("frames_rendered") == was and time.time() - t < (12 if a.gwemu else 3):
-                    time.sleep(.1)
-                slow = max(slow, time.time() - t)
-                if rd("frames_rendered") == was:
+                if not pictures(f"press {i + 2} of {name}", span):
                     still.append(i + 1)
-            say(f"  four more presses of {name}, the picture stood still at: {still or 'none'}; the slowest to show took {slow:.1f} s")
-            if still:
+            say(f"  four more presses of {name}, the game's picture stood still at: {still or 'none'}"
+                if moves or a.gwemu else "  the picture does not move by itself: nothing to say of the presses")
+            if still and (moves or a.gwemu):
                 bad.append(f"frozen under the {name} bar")
             b.write_uint32(d.KEYS, 0)
             until("it is gone", lambda: not (rd8("x86_hud_drawn") if "x86_hud_drawn" in S else nine(panel(), BAR)[0] > 1500), 40 if a.gwemu else 12)
@@ -256,6 +281,49 @@ def tour(b, core, a, label, png, pokes):
         until("another picture", lambda: panel() != was, 25)
         time.sleep(1)
 
+    def single(what, count, gap):
+        """Presses of TIME one by one, never twice: which ones the core saw, and the guest read."""
+        seen, read = [], []
+        for _ in range(count):
+            s0, r0 = rd("input_scancodes"), rd("x86_kbd_port60_reads")
+            press("time"); time.sleep(gap)
+            seen.append(rd("input_scancodes") - s0); read.append(rd("x86_kbd_port60_reads") - r0)
+        say(f"  {what}: {count} single presses, {sum(v > 0 for v in seen)} seen by the core, "
+            f"{sum(v > 0 for v in read)} read by the title; scancodes {seen}, reads {read}")
+
+    def copy_sound():
+        """A copy to the flash asked for by hand, and what the audio DMA has to play all along: its buffer
+        is outside the cache, so it is read as it is, the core not halted. At volume 0, the console's,
+        all of it is zeros: there the halves written say when nobody fed it. --volume is gwemu's."""
+        dma = lambda: b.read_memory(AUDIO, 4096)                # noqa: E731
+        t0, log, c0, asked = time.time(), [], rd("x86_ft_captures"), 0
+        key, s0 = 0, 0
+        while time.time() - t0 < (40 if a.gwemu else 9):
+            t = time.time() - t0
+            if t > 1.5 and not asked:
+                b.write_uint32(S["x86_ft_capture_req"], 1); asked = t
+            raw = dma()
+            v = [int.from_bytes(raw[i:i + 2], "little", signed=True) for i in range(0, len(raw), 2)]
+            log.append((t, not rd("ft_index"), max(map(abs, v)), hash(bytes(raw)), rd("x86_audio_submits")))
+            if key in (0, 1) and log[-1][1]:                    # a press of TIME that begins and ends inside the copy
+                b.write_uint32(d.KEYS, 0 if key else d.BIT["time"]); key += 1; s0 = s0 if key == 2 else rd("input_scancodes")
+            if asked and rd("x86_ft_captures") != c0 and t > asked + 4 and not log[-1][1]:
+                break
+        say(f"  a copy asked for: {rd('x86_ft_captures') - c0} made, result {rd('x86_ft_result'):#x}, {rd('x86_ft_capture_ms')} ms")
+        b.write_uint32(d.KEYS, 0)
+        if key == 2:
+            say(f"  a press of TIME inside it: {rd('input_scancodes') - s0} scancodes of 2")
+        was = None
+        for t, copying, peak, h, sub in log:                    # one line a stretch of the same
+            now = (copying, peak > 0, was and h == was[3])
+            if was is None or now != was[:3]:
+                print(f"    {t - asked:6.2f} s  {'COPYING' if copying else 'playing'}  loudest {peak:5d}  "
+                      f"{'the same buffer again' if now[2] else 'a new one'}  halves {sub}", flush=True)
+            was = (*now[:2], now[2], h)
+
+    if a.presses:
+        until("the core runs", lambda: rd("core_ready") == 1, a.limit)
+        single("from the first moment", a.presses, .4)
     if not until("the title plays", plays, a.limit):
         look("no-start"); d.health(b, S)
         return dict(arm=label, bad=bad)
@@ -264,6 +332,10 @@ def tour(b, core, a, label, png, pokes):
         return dict(arm=label, bad=bad)
     keys(a.press)
     settle(a.settle); look("before"); well(False)
+    if a.presses:
+        single("in play", a.presses, .4)
+    if a.copy_sound:
+        copy_sound()
     bars()
     was, e0 = rd("x86_ss_saves"), rd("x86_ss_errors")   # a boot with nothing to resume counts one
     if a.no_save:
@@ -326,6 +398,10 @@ def main():
     p.add_argument("--limit", type=float, default=180, help="longest wait for a start, a save or a load")
     p.add_argument("--continue", dest="resume", action="store_true",
                    help="gwemu: then A, A in the launcher. The title must be the first of its list")
+    p.add_argument("--presses", type=int, default=0, metavar="N",
+                   help="N single presses of TIME as the core starts and N more in play: how many arrive")
+    p.add_argument("--volume", type=int, default=0, help="under gwemu; the console is always at 0")
+    p.add_argument("--copy-sound", action="store_true", help="what the audio DMA plays while a copy to the flash is made")
     p.add_argument("--no-save", action="store_true", help="the bars and the menu, then Quit: for a title with slots of its owner's")
     p.add_argument("--leave-copies", action="store_true", help="see demo_ab.py")
     p.add_argument("--heap", help="see demo_ab.py")
