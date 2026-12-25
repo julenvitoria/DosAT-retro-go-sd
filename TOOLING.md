@@ -3597,7 +3597,8 @@ flash copy is ever made there, and its clock runs several times faster for each
 instruction, so whatever the pager does by the clock it does more often.
 
 The `sound` line counts the audio halves the DMA played twice in the stretch, and
-apart the long stops (20 halves or more between two looks: a capture to the flash).
+apart the long stops (20 halves or more between two looks: a capture to the flash), and
+the runs of the guest that a page fault ended for it (`x86_run_cuts`, `docs/09` §12).
 
 Each arm ends with a `health` line: did the guest stop, the mouse events raised and
 handled, the flash captures and their last result, what is left of the AHB heap,
@@ -3624,11 +3625,13 @@ itself (tier 2: never a speed).
 ### The RETRO-GO menu, by itself: save, reload, quit — `menu_tour.py`
 
 `test_folder_retrogo.py` saves through the core's hook. This takes the player's road:
-PAUSE/SET, the firmware's menu, its list of slots, the save from inside that call,
+the volume and the brightness bar, PAUSE/SET, the firmware's menu, its list of slots, the save from inside that call,
 Reload and Quit to menu (gwemu's `--continue`: and Continue in the launcher), with a
 condition and a picture for every step (`build/run/menu_tour/`), and what is left of the firmware's heap in the menu
 and in its list. Then LOOK at the pictures: the counters are part of the saved state, so
-only the picture says that the reload brought the saved moment back.
+only the picture says that the reload brought the saved moment back. Under the bars and a
+flash copy's box it counts the title's pixels left in RETRO-GO's nine colours (`docs/08`):
+each would be a dot of another colour on the panel, and there may be none.
 
 ```bash
 F=build/run/fw                  # bank images of the console's own firmware, its fonts/ and lang/
@@ -3644,7 +3647,10 @@ buttons: the tour presses PAUSE up to three times, and waits for the copy to end
 it says that the flash index's reserve is missing.
 
 On the console the card goes back as `demo_ab.py` leaves it. It refuses a title that
-already has slots, because it saves in the first one, and removes what it made. POWER is
+already has slots, because it saves in the first one, and removes what it made;
+`--no-save` is for such a title: the bars, the menu and Quit. `--leave-copies` (in
+`demo_ab.py` too) leaves the title's new list of flash copies on the card, so that its
+owner's next start does not begin with half a minute of copying. POWER is
 not in it: only the button wakes the console up again.
 
 ### A new RETRO-GO: do the old one's saves open in it? — `firmware_cross.py`

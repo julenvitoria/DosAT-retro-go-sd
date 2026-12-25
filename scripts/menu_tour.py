@@ -11,7 +11,8 @@ saves is 2.1 KB of the firmware's AHB heap, taken without a check, and each file
 1 KB, where our sound buffers and open files live too (docs/12, "The flash tier").
 
 The steps, each with a picture under build/run/menu_tour/ and each a condition:
-the title plays -> PAUSE stops it -> saved in the first slot -> it plays on ->
+the title plays -> the volume bar and the brightness bar, by the keys -> it is as it was ->
+PAUSE stops it -> saved in the first slot -> it plays on ->
 PAUSE, Reload -> it plays on, and THE PICTURE IS THE ONE OF THE SAVE (look: the
 counters are part of the saved state, so they cannot tell) -> PAUSE, Quit -> the
 launcher. With `--continue`, gwemu only, on to Continue -> it plays on -> Quit: the
@@ -19,10 +20,18 @@ launcher does not come back on the title but where /CONFIG says, and on the cons
 was the owner's own place in another system: A, A opened a saved game of theirs
 (2026-12-24). A step that fails ends the tour, never the putting back.
 
+THE NINE COLOURS (docs/08): the firmware draws in entries 64..72 with colours of its
+own, so a pixel of the title left in them is a green or yellow dot on the panel -- the
+owner's photo of Doom, 2026-12-25. Under each bar, and under our own box of the flash if
+one comes up, none may be left outside it. Under the menu there may: the firmware darkens
+the title by the nearest colour there is, and for a grey that can be one of its own nine.
+There it is asked that the title's nine are away, and the picture is for looking. The
+table that goes with a picture can be read under gwemu only (tests/test_hud_retrogo.py).
+
 It is demo_ab.py's console() that keeps and gives back the card (core, modules,
 /CONFIG, the title's .dos, a Power off's state) and refuses a busy probe or a
-console outside its launcher. A title that already has slots is refused: this
-saves in the first one, and removes at the end what it made. Volume and backlight
+console outside its launcher. A title that already has slots is refused (but with
+--no-save): this saves in the first one, and removes at the end what it made. Volume and backlight
 at 0. POWER is not here: only the button wakes the console again.
 """
 import argparse
@@ -39,7 +48,17 @@ from console_play import _grab, release, sd                     # noqa: E402
 RUN = os.path.join(ROOT, "build/run/menu_tour")
 L1PFCR = 0x50001094                     # & 7: 5 = a game's palette, 2 = the launcher's RGB565
 L1CFBAR = 0x500010AC                    # the buffer on the panel
+BAR = (265, 10, 304, 138)               # the firmware's volume and brightness panel: INGAME_OVERLAY_*, its common.c
+BOX = (56, 101, 264, 139)               # ours, of a copy to the flash: x86_osk_progress()
 say = d.say
+
+
+def nine(pix, box=(0, 0, 0, 0)):
+    """Pixels in the firmware's nine entries: (in the box, outside it)."""
+    x0, y0, x1, y1 = box
+    at = [i for i, v in enumerate(pix) if 64 <= v <= 72]
+    n = sum(x0 <= i % 320 < x1 and y0 <= i // 320 < y1 for i in at)
+    return n, len(at) - n
 
 
 def slots(g, title):
@@ -51,6 +70,7 @@ def slots(g, title):
 def tour(b, core, a, label, png, pokes):
     S, bad, n = core.S, [], [0]
     rd = lambda k: b.read_uint32(S[k])                          # noqa: E731
+    rd8 = lambda k: b.read_memory(S[k], 1)[0]                   # noqa: E731
 
     def press(k, times=1):
         for _ in range(times):
@@ -103,6 +123,60 @@ def tour(b, core, a, label, png, pokes):
         im, about = _grab(b, S, menu)
         im.save(f"{RUN}/{a.title.replace(' ', '')}-{n[0]:02d}-{name}.png")
 
+    def dots(what, pix, box):
+        """What is left of the title in the nine, under something of the firmware's."""
+        left = nine(pix, box)[1]
+        say(f"  {what}: {left} pixels of the title in the firmware's colours" + (" -- DOTS" if left else ""))
+        if left:
+            bad.append(f"{left} dots, {what}")
+
+    def bars():
+        """At volume and backlight 0 the two keys change nothing, but the bar comes up. The title has
+        no warning: the bar is there before it has moved its colours (hud_slots_step(), src/main.c)."""
+        own = nine(panel())[1]
+        say(f"  {own} pixels of this picture are in the firmware's nine" + ("" if own else ": it cannot show the fault"))
+        def icon(p):                    # the speaker or the sun, at the foot of the panel
+            return [v if 64 <= v <= 72 else 0 for y in range(BAR[3] - 32, BAR[3]) for v in p[320 * y + BAR[0]:320 * y + BAR[2]]]
+
+        def is_up(p):                   # not a picture between a paint and its bar, nor the bar before this one
+            return nine(p, BAR)[0] > 1500 and sum(x != y for x, y in zip(icon(p), last)) > 40
+
+        last = [0] * 39 * 32
+        for name, k in ("volume", "left"), ("brightness", "down"):
+            for _ in range(4):          # a copy to the flash reads no buttons for 2-3 s
+                b.write_uint32(d.KEYS, d.BIT["pause"] | d.BIT[k]); time.sleep(.5)
+                pix = [p for p in (panel() for _ in range(5)) if is_up(p)]
+                if pix:
+                    break
+                b.write_uint32(d.KEYS, 0); time.sleep(1.2)
+            else:
+                say(f"  the {name} bar: NO"); bad.append(name + " bar"); look("no-" + name)
+                continue
+            dots(f"the {name} bar", max(pix, key=lambda p: nine(p, BAR)[1]), BAR)
+            look(name); last = icon(pix[-1])
+            b.write_uint32(d.KEYS, 0)
+            until("it is gone", lambda: not (rd8("x86_hud_drawn") if "x86_hud_drawn" in S else nine(panel(), BAR)[0] > 1500), 12)
+        look("no-bar")
+
+    def settle(secs):
+        """Wait, and for the end of a copy to the flash too: a first launch has one of half a minute, and
+        no button is read in it. Its box is looked at once."""
+        t, seen = time.time(), False
+        copying = lambda: "ft_index" in S and not rd("ft_index")        # noqa: E731
+        while time.time() - t < secs or copying() and time.time() - t < secs + 120:
+            time.sleep(.3)
+            if not seen and copying():
+                pix = panel()
+                seen = len(set(pix[320 * BOX[1] + BOX[0]:320 * BOX[1] + BOX[2]])) == 1
+                if seen:
+                    away = "x86_hud_drawn" in S and rd8("x86_hud_drawn") == 3
+                    say(f"  a copy to the flash, and its box; the title's nine colours are {'away' if away else 'in their place'}")
+                    if away:
+                        dots("the box of a copy to the flash", pix, BOX)
+                    look("flash")
+        if time.time() - t > secs + 1:
+            say(f"  the copy to the flash took it to {time.time() - t:.0f} s"); time.sleep(3)
+
     def well(lent):
         h = d.health(b, S)
         if "ft_index" not in S:
@@ -127,6 +201,9 @@ def tour(b, core, a, label, png, pokes):
         time.sleep(1)
         press("up" if downs < 0 else "down", abs(downs))
         time.sleep(1); look(name, True)
+        open(f"{RUN}/{a.title.replace(' ', '')}-{n[0]:02d}-{name}.pix", "wb").write(panel())    # its entries, as they are
+        if "x86_hud_drawn" in S and rd8("x86_hud_drawn") != 3:
+            say("  the menu is up, and the title's nine colours are not away"); bad.append("nine colours")
         return True
 
     def choose():
@@ -143,9 +220,13 @@ def tour(b, core, a, label, png, pokes):
         look("no-picture"); d.health(b, S)
         return dict(arm=label, bad=bad)
     keys(a.press)
-    time.sleep(a.settle); look("before"); well(False)
+    settle(a.settle); look("before"); well(False)
+    bars()
     was, e0 = rd("x86_ss_saves"), rd("x86_ss_errors")   # a boot with nothing to resume counts one
-    if menu(0, "menu"):
+    if a.no_save:
+        if menu(-1, "menu"):
+            press("a"); until("the launcher", launcher, 60)
+    elif menu(0, "menu"):
         well(True)
         choose(); look("slots", True); d.health(b, S)
         press("a")
@@ -192,6 +273,8 @@ def main():
     p.add_argument("--limit", type=float, default=180, help="longest wait for a start, a save or a load")
     p.add_argument("--continue", dest="resume", action="store_true",
                    help="gwemu: then A, A in the launcher. The title must be the first of its list")
+    p.add_argument("--no-save", action="store_true", help="the bars and the menu, then Quit: for a title with slots of its owner's")
+    p.add_argument("--leave-copies", action="store_true", help="see demo_ab.py")
     p.add_argument("--heap", help="see demo_ab.py")
     p.add_argument("--gwemu", action="store_true")
     p.add_argument("--card", help="gwemu: a card's files, with the title (read only)")
@@ -199,8 +282,9 @@ def main():
     p.add_argument("--firmware-dir", default=fw + "build", help="gwemu")
     p.add_argument("--content", default=fw + "sd_content", help="gwemu")
     p.add_argument("--any-rom", default=fw + "roms/dos/ALLEYCAT.dsk", help="gwemu")
+    p.add_argument("--gw-file", type=lambda s: int(s, 0), default=0, metavar="OFFSET", help="gwemu: see demo_ab.py")
     a = p.parse_args()
-    a.cmd, a.gw_file = "", 0
+    a.cmd = ""
     if a.heap:
         d.HEAP = tuple(int(x, 0) for x in a.heap.split(","))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))
@@ -224,20 +308,21 @@ def main():
             had = slots(g, a.title)
         finally:
             release(b)
-        if had:
+        if had and not a.no_save:
             sys.exit(f"{a.title} has saves ({had}): this would write over the first slot")
         time.sleep(8)
         try:
             out = d.console(a, arms, tour)
         finally:
-            b, g = sd()
-            try:
-                for n in slots(g, a.title):
-                    g.sd_unlink("/data/dos/" + n)
-                say("its slots removed; left:", slots(g, a.title) or "none")
-            finally:
-                release(b)
-            time.sleep(8)
+            if not a.no_save:
+                b, g = sd()
+                try:
+                    for n in slots(g, a.title):
+                        g.sd_unlink("/data/dos/" + n)
+                    say("its slots removed; left:", slots(g, a.title) or "none")
+                finally:
+                    release(b)
+                time.sleep(8)
             say("in the launcher:", *d.in_menu())
     sys.exit(1 if not out or any(r["bad"] for r in out) else 0)
 

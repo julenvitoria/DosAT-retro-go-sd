@@ -74,7 +74,7 @@ CNT = ZERO[1:] + (
     "x86_pg_fill_file", "x86_ft_reads", "x86_pg_wb_file", "x86_pg_direct_reads", "x86_pg_looks",
     "x86_jit_on", "x86_jit_total", "x86_jit_flushes", "x86_jit_drops", "x86_jit_bytes",
     "x86_jit_blocks", "x86_jit_slow_n", "x86_seam_overflow", "x86_disk_cache_bytes",
-    "x86_audio_submits", "x86_audio_blocks_missed", "x86_ft_captures")
+    "x86_audio_submits", "x86_audio_blocks_missed", "x86_run_cuts", "x86_ft_captures")
 STOP = 20           # audio halves missed between two looks: a third of a second, a stop (a flash capture), not a hiccup
 # Read once, at the end of an arm or where the guest stopped: is it healthy?
 SAYS = ("guest_halted", "x86_mouse_ev_raised", "x86_mouse_ev_done", "x86_ft_captures", "x86_ft_result",
@@ -258,8 +258,11 @@ def report(label, first, last, by):
         f"written to it {pg['written']}; read in place {pg['in_place']}; {d.get('x86_pg_looks', 0)} looks")
     stops = [j for j in jumps if j >= STOP]
     r["sound"] = dict(played=d["x86_audio_submits"], twice=sum(jumps) - sum(stops), stops=stops)
+    if "x86_run_cuts" in d:             # page faults that ended a run because the sound was due (docs/09 section 12)
+        r["sound"]["cuts"] = d["x86_run_cuts"]
     say(f"  sound: {r['sound']['twice']} halves of {r['sound']['played']} played twice ({r['sound']['twice'] / w:.2f} a second)"
-        f", and {len(stops)} stops of {[round(j / 60, 1) for j in stops]} s; {d['x86_ft_captures']} flash captures")
+        f", and {len(stops)} stops of {[round(j / 60, 1) for j in stops]} s; {d['x86_ft_captures']} flash captures; "
+        f"{r['sound'].get('cuts', 'no')} runs ended for it")
     tot = sum(by.values())
     if tot:
         r["pc"] = {k: round(100 * v / tot, 2) for k, v in by.most_common(60)}
@@ -300,8 +303,9 @@ def card_read(g, path):
         return None
 
 
-def keep(title):
-    """What is on the card now, into FOUND. Never over an earlier copy."""
+def keep(title, leave_copies=False):
+    """What is on the card now, into FOUND. Never over an earlier copy. leave_copies: not the title's list
+    of flash copies, which then stays as the run leaves it (its owner's next start has no copy to wait for)."""
     from console_play import release, sd
     if os.path.exists(FOUND):
         sys.exit(f"{FOUND} is there: a run was cut. demo_ab.py --restore first")
@@ -313,6 +317,8 @@ def keep(title):
         got = {p: card_read(g, p) for p in what}
     finally:
         release(b)
+    if leave_copies:
+        got[f"/data/dos/dosat/{title}.ftd"] = None
     if not got["/CONFIG"] or not got[f"/roms/dos/{title}.dos"] or not got["/cores/dosat.bin"]:
         sys.exit("could not read /CONFIG, the title's .dos or the core: nothing changed")
     os.makedirs(FOUND)
@@ -373,7 +379,7 @@ def console(a, arms, run=None):
         sys.exit(f"the console is not in its launcher ({pcs}): nothing done")
     from common.panel import reset_and_halt
     from console_play import release, sd
-    got, out, on_card = keep(a.title), [], None
+    got, out, on_card = keep(a.title, a.leave_copies), [], None
     text = got[f"/roms/dos/{a.title}.dos"].decode("latin-1")
     try:
         for i, (label, core, sets, pokes) in enumerate(arms):
@@ -476,6 +482,7 @@ def main():
     p.add_argument("--pcs", type=int, default=20, help="PC samples between two looks at the counters; 0 = none")
     p.add_argument("--fresh", type=int, default=0, metavar="ID",
                    help="every arm a FIRST launch: an empty list of flash copies, its ids from ID on (56000)")
+    p.add_argument("--leave-copies", action="store_true", help="the title's list of flash copies stays as the last arm leaves it")
     p.add_argument("--heap", help="END,LIST: the firmware's malloc words, to print the heap (2026-12-22's: 0x30004538,0x30007508)")
     p.add_argument("--restore", action="store_true")
     p.add_argument("--gwemu", action="store_true")
