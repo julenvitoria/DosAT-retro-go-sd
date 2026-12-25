@@ -1029,12 +1029,12 @@ OP .op_pop_ev_8F
     STREG_V R3, R2
     B.W .fetch_decode_loop
 L(POP_EV_8F_MEM):
-    /* Address first, then the pop: on a [BP] or [SP] form the 8086 computes
-       the effective address before SP moves. */
-    MODRM_CALL
-    PUSH {R7}
+    /* The pop, then the address: [ESP+n] is worked out with ESP already moved
+       (SDM, POP), and no other base sees the difference. */
     POP_V R3, R4, R12
-    POP {R7}
+    PUSH {R3}
+    MODRM_CALL
+    POP {R3}
     MEM_GET_PTR R12, R7
     VGA_ST_V R3, R12, R4
     B.W .fetch_decode_loop

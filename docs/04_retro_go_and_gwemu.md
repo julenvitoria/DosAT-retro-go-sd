@@ -136,6 +136,15 @@ no heap they fall back to the old path). `--only savestate` now fills
 conventional memory, XMS and EMS so the state carries pagefile records and
 compares every byte after the load.
 
+A save goes to the slot's name with a `~` behind and takes its place when it is
+whole (`ss_save`, 2026-12-25): cut short by a full card or the battery, it used
+to take the save before it along. RETRO-GO ignores what the core answers -- "Save
+& Quit" quits all the same -- so a save that failed and a load that was refused
+are told by the core, in a box for two seconds (`ss_say`); a start that finds
+nothing to resume is not one of them. POWER's file is ONE for every title, and
+now the one before outlives a save cut short: a state says whose it is
+(`ss_title`), and there another title's is refused without a word.
+
 Console, Doom in the attract demo, `console_play.py savestate` (2026-12-18):
 
 | core | save | load | Doom after the load |

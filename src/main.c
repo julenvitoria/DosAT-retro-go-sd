@@ -6346,6 +6346,7 @@ X86_UC_TEXT(arena_loan_tick) static void arena_loan_tick(void)
 /* The frame's vsync: the swap's own wait, or the panel's vblank with one buffer. */
 X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
 {
+    swap_freed = 0;
     single_enter(abi);
     if (fb_single) {
         /* A frame whose slice already ran past a panel period is late: waiting
@@ -6812,7 +6813,8 @@ typedef struct {
                                        the .dsk build and in states before
                                        2026-12-18, which then cannot resume a
                                        folder title's open files */
-    uint32_t    reserved[5];
+    uint32_t    title;              /* ss_title() */
+    uint32_t    reserved[4];
 } ss_hdr_t;
 
 X86_UC_BSS(ss_keep) static struct { void *p; uint32_t n; } ss_keep_tab[SS_KEEP_MAX];
@@ -6969,6 +6971,33 @@ X86_UC_TEXT(ss_xfer) static bool ss_xfer(FILE *f, void *p, uint32_t n, int wr,
     return true;
 }
 
+/* What there is to say of a save or a load that did not go (ss_say): in Spanish,
+   and in English for every other language of RETRO-GO's. 24 letters a line. */
+enum { SS_NOT_SAVED = 1, SS_OTHER, SS_NO_ROOM, SS_HALF };
+X86_UC_BSS(ss_why) static uint8_t ss_why;
+X86_UC_BSS(x86_ss_said) volatile uint32_t x86_ss_said;
+#define SS_PATH 256u                    /* RETRO-GO's own limit, 255 */
+__attribute__((section(".text.__uc.ss_said"))) static const char ss_said[5][2][2][25] = {
+    [SS_NOT_SAVED] = {{ "NO SE HA GUARDADO", "Tarjeta llena?" },
+                      { "NOT SAVED", "Is the card full?" }},
+    [SS_OTHER]     = {{ "NO SE ABRE LA PARTIDA", "Otra version o ajustes" },
+                      { "THIS SAVE DOES NOT OPEN", "Other version or setup" }},
+    [SS_NO_ROOM]   = {{ "NO SE ABRE LA PARTIDA", "Tarjeta llena?" },
+                      { "THIS SAVE DOES NOT OPEN", "Is the card full?" }},
+    [SS_HALF]      = {{ "LA TARJETA HA FALLADO", "Sal y entra otra vez" },
+                      { "THE CARD FAILED", "Quit and start again" }},
+};
+
+/* Whose state it is. POWER's file is one for every title, /data/off.sav, and a save
+   that does not finish leaves there the one before it. */
+X86_UC_TEXT(ss_title) static uint32_t ss_title(void)
+{
+    uint32_t h = 2166136261u;                                   /* FNV-1a */
+    for (const char *p = dsk_path; *p; p++)
+        h = (h ^ (uint8_t)*p) * 16777619u;
+    return h;
+}
+
 /* In RAM_EMU, not X86_UC_TEXT (2026-12-21): the FM renderers' registers-in-
    locals rewrite grew RAM_UC past the 4 KB step the video arena pays for, and
    RAM_EMU had ~2 KB before its next pager frame. Cold either way. */
@@ -7000,6 +7029,7 @@ __attribute__((noinline)) static bool ss_save_run(const char *path)
     h.hdr_bytes = sizeof h;
     h.sig_itcm = itcm_sum_entry;
     h.sig_code_end = (uint32_t)__CORE_DATA_START__;
+    h.title = ss_title();
     ss_regions(h.reg);
     for (uint32_t s = 0; s < X86_PGF_RING_SLOTS; s++)
         if (x86_pgf_slot_live(s))
@@ -7083,13 +7113,12 @@ __attribute__((noinline)) static bool ss_save_run(const char *path)
         goto out;
     ok = true;
 out:
-    abi->fclose(f);
+    if (abi->fclose(f) != 0)             /* the last of it was still in memory */
+        ok = false;
     SS_LAP(0, 3);
     if (!big) x86_ss_nobig++;
     ss_return(abi, big, heap);
-    if (ok)
-        x86_ss_saves++;
-    else {
+    if (!ok) {
         abi->remove(path);              /* half a state is worth nothing, and takes the room */
         x86_ss_errors++;
     }
@@ -7138,6 +7167,12 @@ X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
         || memcmp(h.reg, cur, sizeof cur) != 0 || !ss_whole(f, &h)) {
         /* Another build, another .cfg, half a file: nothing has been touched yet. */
         abi->fclose(f);
+        x86_ss_refused++;
+        ss_why = SS_OTHER;
+        return false;
+    }
+    if (h.title != ss_title() && strstr(path, "/off.sav")) {
+        abi->fclose(f);                 /* another title's: this one starts afresh */
         x86_ss_refused++;
         return false;
     }
@@ -7295,8 +7330,27 @@ X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
                         (uint32_t)(__MOD_ONCE_START__ - __MOD_XMS_START__));
 #endif
 
-    if (ok) x86_ss_loads++; else x86_ss_errors++;
+    if (ok) x86_ss_loads++; else x86_ss_errors++, ss_why = SS_HALF;
     return ok;
+}
+
+/* RETRO-GO says nothing of a save or a load that did not go, and after "Save & Quit"
+   there is no title left to tell: a box for two seconds, over whatever is up. */
+X86_UC_TEXT(ss_say) static void ss_say(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    const char *lang = abi->i18n_lang_code();
+    const char (*say)[25] = ss_said[ss_why][lang[0] != 'e' || lang[1] != 's'];
+
+    abi->audio_clear_buffers();          /* or the DMA replays its last half all along */
+    x86_osk_message(abi->lcd_get_active_buffer(), FRAME_W, say[0], say[1]);
+    if (!fb_single)                      /* the other one is guest memory then */
+        x86_osk_message(abi->lcd_get_inactive_buffer(), FRAME_W, say[0], say[1]);
+    for (unsigned i = 0; i < 20u; i++) {
+        abi->wdog_refresh();
+        abi->HAL_Delay(100);
+    }
+    x86_ss_said++;
 }
 
 /* The AHB block is the transfer buffer: the guest's pages leave it first and it
@@ -7309,9 +7363,15 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
     jit_pause();
 #endif
     bool ok = false;
+    char part[SS_PATH];                  /* the slot keeps its save until this one is whole */
+    snprintf(part, sizeof part, "%s~", path);
     if (x86_pager_flush_slot(3) == 0) {
         x86_pager_unlend_slot(3);
-        ok = ss_save_run(path);
+        ok = ss_save_run(part);
+        if (ok && hostio_rename(part, path) != 0) {
+            x86_ss_errors++;
+            ok = false;
+        }
         ahb_lend();
     } else {
         x86_ss_refused++;                /* a full card: the game goes on as it was */
@@ -7319,6 +7379,12 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
 #if X86_JIT
     jit_start();
 #endif
+    if (ok)
+        x86_ss_saves++;
+    else {
+        ss_why = SS_NOT_SAVED;
+        ss_say();
+    }
     return ok;
 }
 X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
@@ -7327,16 +7393,20 @@ X86_UC_TEXT(ss_load) static bool ss_load(const char *path)
     jit_pause();
 #endif
     bool ok = false;
+    ss_why = 0;                          /* no such file: a start with nothing to resume */
     if (x86_pager_flush_slot(3) == 0) {
         x86_pager_unlend_slot(3);
         ok = ss_load_run(path);
         ahb_lend();
     } else {
         x86_ss_refused++;                /* a full card: the game goes on as it was */
+        ss_why = SS_NO_ROOM;
     }
 #if X86_JIT
     jit_start();
 #endif
+    if (!ok && ss_why)
+        ss_say();
     return ok;
 }
 
@@ -7453,7 +7523,7 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
     ss_boot_pending = 0;
     ss_test_load_at = 0;
     x86_ss_request = 0;
-    x86_ss_saves = x86_ss_loads = x86_ss_refused = x86_ss_errors = 0;
+    x86_ss_saves = x86_ss_loads = x86_ss_refused = x86_ss_errors = x86_ss_said = 0;
     odroid_system_emu_init(ss_load, ss_save, NULL, NULL,
                            x86_sleep_wake, x86_sleep_flush, NULL);
     x86_io_ss_keep();

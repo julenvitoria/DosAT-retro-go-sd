@@ -2588,8 +2588,11 @@ python3 tests/test_folder_retrogo.py     # Tier 2: the FOLDER core, the one a
                                          # A third boot has that state cut
                                          # short and the card full: the load is
                                          # refused with nothing touched, the save
-                                         # fails and leaves no file, the guest
-                                         # goes on (00cc549's core loads it).
+                                         # fails with the file it was to replace
+                                         # intact and none of its own left, both
+                                         # are told on the screen, the guest
+                                         # goes on (00cc549's core loads it,
+                                         # c5f91de's loses the old file).
                                          # ~5 min: no quit in
                                          # its timeline, the test stops it.
                                          # --only folder|installer|sleep|

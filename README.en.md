@@ -133,8 +133,10 @@ saves, retro-go lets you choose between **Resume** and starting over.
   from the SD card.
 - **A save only works with the same `dosat.bin` and the same `.dos`.** After
   updating the core, or changing something that reserves memory
-  (`vga_pages`, the sound cards…), older saves are refused: nothing is loaded
-  and the game carries on as it was.
+  (`vga_pages`, the sound cards…), older saves are refused: nothing is loaded,
+  the game carries on as it was, and a message on the screen says so.
+- **If a save does not finish** (the card fills up, the battery runs out), the
+  one that was in that slot is still there. The card needs room for both.
 - **The game's disk is not rolled back.** Whatever the game wrote to its
   folder (its own saved games, high scores, settings) stays as it is. The
   safest thing is to use either retro-go's saves or the game's own, not both.

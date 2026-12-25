@@ -1308,6 +1308,19 @@ def run_test(args):
                 "regs_expected": {0: 0xAAAA1111, 4: 0x40},
                 "expected_eip": 4,
             },
+            {
+                "name": "POP [ESP+4] (8F) works its address out after the pop",
+                # POP DWORD PTR [ESP+4] ; HLT   ESP 40h -> 44h, so it lands at
+                # SS:48h; with the ESP of before the pop it was 44h.
+                "code": bytes([0x8F, 0x44, 0x24, 0x04, 0xF4]),
+                "segs_initial": {"SS": 0x200, "DS": 0x800},
+                "ram_setup": [(0x240, (0xAAAA1111).to_bytes(4, "little") + bytes(8))],
+                "regs_initial": {4: 0x40},
+                "regs_expected": {4: 0x44},
+                "mem_expected": [(0x244, bytes(4)),
+                                 (0x248, (0xAAAA1111).to_bytes(4, "little"))],
+                "expected_eip": 5,
+            },
 
             # --- 16-bit ------------------------------------------------------
             # These run through opcode_table_16 with CS.D clear. Before this
