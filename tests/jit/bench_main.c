@@ -92,6 +92,10 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
     if (write && x86_jit_watched(p)) x86_jit_wrote(lin, 16);        /* as pager_fault_inner() does */
     if (!(bench_ctl.vga && p >= 0xA0 && p < 0xB0))
         bench_fold[p] = x86_jit_watched(p) ? FOLD_INVALID : FOLD_K(frame_of(p), p);
+    if (bench_ctl.cut && bench_ctl.faults % bench_ctl.cut == 0 && cpu_state_ptr->pit_counter >= 2u) {
+        bench_ctl.cut_left += cpu_state_ptr->pit_counter - 1u;
+        cpu_state_ptr->pit_counter = 1;
+    }
     return frame_of(p) + (lin & 0xFFFu);
 }
 uint8_t *x86_pager_frame(uint32_t page)

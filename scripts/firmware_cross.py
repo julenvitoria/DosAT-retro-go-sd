@@ -97,13 +97,27 @@ class Boot:
             self.b.write_uint32(d.KEYS, d.BIT[k]); time.sleep(.25)
             self.b.write_uint32(d.KEYS, 0); time.sleep(gap)
 
+    def panel(self):
+        from PIL import Image as Pil
+        f = f"{RUN}/{self.a.tag}.ppm"
+        self.t.qmp.screendump(f)
+        try:
+            return Pil.open(f).convert("RGB")
+        finally:
+            os.remove(f)
+
+    def press_on(self, k, tries=4):
+        """Press `k` until what is under the panel's top bar changes: a press can fall where nobody reads the buttons."""
+        was = self.panel().crop((0, 80, 640, 380)).tobytes()
+        for _ in range(tries):
+            self.press(k, gap=4)
+            if self.panel().crop((0, 80, 640, 380)).tobytes() != was:
+                return True
+        return False
+
     def look(self, name):
         self.n += 1
-        f = f"{RUN}/{self.a.tag}-{self.tag}{self.n:02d}-{name}"
-        self.t.qmp.screendump(f + ".ppm")
-        from PIL import Image as Pil
-        Pil.open(f + ".ppm").convert("RGB").save(f + ".png")
-        os.remove(f + ".ppm")
+        self.panel().save(f"{RUN}/{self.a.tag}-{self.tag}{self.n:02d}-{name}.png")
 
     def until(self, what, test, limit, quiet=False):
         t = time.time()
@@ -127,8 +141,18 @@ class Boot:
         f = self.frames()
         return self.rd("core_ready") == 1 and f[0] < f[1] < f[2] < f[0] + 5000
 
+    def title(self):
+        """NAME of the title the core has open."""
+        path = bytes(self.b.read_memory(self.S["dsk_path"], 128)).split(b"\0")[0].decode("latin-1")
+        return path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+
     def launcher(self):
         return self.b.read_uint32(L1PFCR) & 7 != 5
+
+    def listed(self):
+        """The launcher's list, not the logo it starts with, where a key is lost: that one lights 1 % of the panel, the list 30 %."""
+        h = self.panel().convert("L").histogram()
+        return self.launcher() and sum(h[:16]) < .92 * sum(h)
 
     def menu_up(self):
         if len(set(self.frames())) != 1 or self.launcher():
@@ -216,13 +240,15 @@ def second(q, a, slot, off):
     if not q.menu(-1, "quit"):
         return
     q.press("a")
-    if not q.until("the launcher", q.launcher, 60):
-        return
-    time.sleep(4); q.look("launcher")
+    if not q.until("the launcher's list", q.listed, 90):
+        q.look("no-list"); return
+    time.sleep(2); q.look("launcher")
     if a.other:
         q.b.write_uint32(q.S["core_ready"], 0); q.b.write_uint32(q.S["frames_rendered"], 0)
-        q.press("right", gap=2); q.look("launcher-other"); q.press("a", gap=4); q.look("dialog"); q.press("a")
+        q.press_on("right"); q.look("launcher-other"); q.press_on("a"); q.look("dialog"); q.press_on("a")
         if q.until(f"{a.other} starts", q.plays, a.limit):
+            if q.title() != a.other:
+                say(f"    it is {q.title()}"); q.bad.append(f"{a.other} from the launcher")
             time.sleep(a.settle * 2); q.look("other")
             if q.menu(0, "other-menu"):
                 q.press("b"); q.until("B closes it, and it plays on", q.plays, 40); q.look("other-closed")

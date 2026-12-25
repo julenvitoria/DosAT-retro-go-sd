@@ -200,7 +200,7 @@ Heretic's and Hexen's the three they have, walls and floors. `frame df1`, 0 fail
 | cache emptied, a million instructions | 3.5 | 2.5 | 0 |
 
 It says nothing of the pages the cache takes from the guest, which is what ate the gain
-there (§7): that is for the console. `forms --parts r` is its test: random loops, entered
+there (§7): that is for the console. `forms --parts l` is its test: random loops, entered
 at any copy in slices of any length, that jump, store over their own code or have a
 copy changed by others; three bugs put in on purpose, all caught. A review of 2026-12-25
 found five more that it had missed, and each has a case of its own there now: two

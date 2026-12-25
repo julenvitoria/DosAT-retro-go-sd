@@ -3616,25 +3616,25 @@ static uint8_t *plain(uint32_t lin, int wr)
         return 0;
     return (uint8_t *)(uintptr_t)p;
 }
-/* info: address; STOS | size << 4. The block has paid for one element. */
+/* info: address; STOS | size << 4. The block has paid for one element. The
+   budget is read behind the page faults: one may have ended the run (x86_run_cut). */
 uint32_t x86_jit_rep_c(const uint16_t *info)
 {
     const uint32_t w = get_word(info + 2), stos = w & 1u, size = (w >> 4) & 7u;
-    uint32_t *r = CPU->regs, left = r[1], can = CPU->pit_counter, done = 0;
+    uint32_t *r = CPU->regs, left = r[1];
 
     if (!left)
         return 1;
-    if (can > left)
-        can = left;
+    CPU->pit_counter++;
     if (!(CPU->eflags & 0x400u))
-        while (done < can) {
+        while (left && CPU->pit_counter > 1u) {
             const uint32_t di = r[7], si = r[6];
             uint32_t c = (0x1000u - (di & 0xFFFu)) / size;
             uint8_t *d, *s = 0;
             if (!stos && (0x1000u - (si & 0xFFFu)) / size < c)
                 c = (0x1000u - (si & 0xFFFu)) / size;
-            if (c > can - done)
-                c = can - done;
+            if (c > left)
+                c = left;
             if (!c)
                 break;                          /* an element over a page's end */
             d = plain(di, 1);
@@ -3648,6 +3648,8 @@ uint32_t x86_jit_rep_c(const uint16_t *info)
                     || si + guest_page_table_ptr[(si >> 12) & 0xFFFu] != (uint32_t)(uintptr_t)s)
                     break;
             }
+            if (c > CPU->pit_counter - 1u && !(c = CPU->pit_counter - 1u))
+                break;
             if (stos) {
                 uint32_t v = r[0];
                 if (size == 1u)
@@ -3672,13 +3674,11 @@ uint32_t x86_jit_rep_c(const uint16_t *info)
                 r[6] = si + c * size;
             }
             r[7] = di + c * size;
-            done += c;
+            left -= c;
+            CPU->pit_counter -= c;
         }
-    r[1] = left - done;
-    CPU->pit_counter = CPU->pit_counter + 1u - done;
-    if (r[1])
-        return 0;                               /* the interpreter goes on with it */
-    return 1;
+    r[1] = left;
+    return !left;                               /* or the interpreter goes on with it */
 }
 
 /* ---- on and off -------------------------------------------------------------- */

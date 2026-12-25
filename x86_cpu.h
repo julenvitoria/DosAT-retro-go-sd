@@ -464,6 +464,19 @@ const uint32_t *x86_video_clut256(void);
 int x86_video_ui_colour(unsigned cga_colour);   /* -1: search clut256 */
 /* What to search when x86_video_ui_colour() says -1, and how many entries. */
 const uint32_t *x86_video_ui_palette(unsigned *n);
+/* RETRO-GO'S NINE COLOURS: entries 64..72 of the table while its bars or its
+   menu are up. A 256-colour picture's own move to other entries meanwhile
+   (x86_video.c, at hud_pick()). x86_hud_state is what the NEXT paint draws;
+   x86_hud_drawn what the last one drew, and what x86_video_clut256()'s table is
+   for. x86_video_hud_set(): `now` = the table at once, not with the paint. */
+#define X86_HUD_SLOT0 64u           /* LCD_OVERLAY_CLUT_BASE */
+#define X86_HUD_SLOTS 9u            /* LCD_OVERLAY_CLUT_MAX: 7 before the firmware of 2026-12-22 */
+enum { X86_HUD_OFF = 0,             /* nothing moved */
+       X86_HUD_VACANT,              /* the hosts vacated: right through either table */
+       X86_HUD_TABLE,               /* the same picture, the moved table */
+       X86_HUD_ON };                /* 64..72 drawn on the hosts */
+extern uint8_t x86_hud_state, x86_hud_drawn;
+void x86_video_hud_set(unsigned state, int now);
 /* VGA DAC, ports 0x3C6-0x3C9. 0x3C9 is a STREAM, not a latch: a guest sets the
    index once and writes 768 consecutive bytes, so this cannot be modelled as
    "the last value written". */
@@ -829,6 +842,11 @@ extern uint32_t x86_pit_insns;        /* instructions executed (x86_pit_sync) */
 void x86_pit_irq_withdrawn(void);
 void     x86_pit_sync(void);          /* accrue what the guest has just run */
 void     x86_pit_counter_forced(uint32_t v);  /* host write to pit_counter  */
+/* While the guest runs, what counts the halves of sound played, and the one last
+   refilled: x86_pager_fault() ends the run when they differ (x86_io.c). */
+extern const volatile uint32_t *x86_run_clock;
+extern uint32_t x86_run_clock_seen;
+void     x86_run_cut(void);
 void     x86_pit_advance_us(uint32_t us); /* INT 15h AH=86h: the wait passes */
 uint32_t x86_pit_ticks(void);         /* reporting and tier-1 assertions    */
 uint32_t x86_speaker_divisor(void);   /* the signal path's pitch source */
