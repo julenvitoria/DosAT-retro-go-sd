@@ -210,6 +210,12 @@ static uint8_t  *vga_dac;           /* 768 B: 256 x (r,g,b), 6 bits each     */
    32-entry CLUT is rebuilt only when the guest actually changes one of them. */
 static uint8_t  ega_clut_valid;
 static uint32_t *vga_clut256;       /* 1 KB: ARGB8888, what the LTDC scans   */
+/* RETRO-GO's nine colours: see hud_pick(). */
+X86_UC_BSS(x86_hud_state) uint8_t x86_hud_state, x86_hud_drawn;
+X86_UC_BSS(hud_host) static uint8_t hud_host[X86_HUD_SLOTS]; /* the entries 64..72 move to */
+X86_UC_BSS(hud_alt) static uint8_t hud_alt[X86_HUD_SLOTS];   /* where those draw meanwhile */
+X86_UC_BSS(hud_row) static const uint8_t *hud_row;           /* the map of the paint under way */
+static const uint8_t *hud_paint(void);
 static void text_render(uint8_t *dst, uint32_t stride);
 static void text_card_render(uint8_t *dst, uint32_t stride);
 /* Character sets a program loaded: 0 none, 1 letters only, 2 it draws with them. */
@@ -576,6 +582,7 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
     /* Follow the guest BEFORE anything reads the mode: the renderer, the
        palette and the letterbox clear must all be for the same frame. */
     mode_sync_from_bda();
+    hud_row = (x86_hud_state | x86_hud_drawn) ? hud_paint() : 0;
 
     unsigned band = (240u - CGA_HEIGHT) / 2u;
     /* Mode X at 240 rows fills the panel: no letterbox (vga13_blit). */
@@ -623,6 +630,8 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
             unsigned l = 2u * e[0] + 5u * e[1] + e[2];
             if (l < best) { best = l; clear = (uint8_t)i; }
         }
+        if (hud_row)
+            clear = hud_row[clear];
     }
     memset(dst, clear, band * stride);
     memset(dst + (band + CGA_HEIGHT) * stride, clear, band * stride);
@@ -722,7 +731,11 @@ static uint16_t vga_dac_wr;         /* byte offset into vga_dac, write side  */
 static uint16_t vga_dac_rd;         /* byte offset into vga_dac, read side   */
 static uint8_t  vga_dac_mask = 0xFF;    /* 0x3C6 PEL mask: latched, applied
                                            nowhere -- a guest reads it back  */
-static uint8_t  vga_dac_dirty;      /* rebuild vga_clut256 before the push   */
+static uint8_t  vga_dac_dirty;      /* DAC_*: what has not seen the DAC yet  */
+#define DAC_UNBUILT  1u             /* vga_clut256: rebuild before the push  */
+#define DAC_UNPICKED 2u             /* hud_host[]: hud_pick()                */
+#define DAC_MOVED    (DAC_UNBUILT | DAC_UNPICKED)
+static uint8_t *hud_map;            /* 256 B: the entry each colour is drawn in while moved */
 
 /* Host-visible: mode 13h with no aperture is refused, and this says so. */
 volatile uint32_t x86_vga13_ok;
@@ -738,6 +751,7 @@ void x86_video_set_aperture(void *aperture, void *palette_block)
     vga_dac      = (uint8_t *)palette_block;
     vga_clut256  = palette_block
                  ? (uint32_t *)((uint8_t *)palette_block + 768) : 0;
+    hud_map      = (uint8_t *)palette_block + 768 + 1024;
     x86_vga13_ok = (vga_aperture && vga_dac) ? 1 : 0;
     if (!x86_vga13_ok)
         return;
@@ -763,7 +777,7 @@ void x86_video_set_aperture(void *aperture, void *palette_block)
         vga_dac[i * 3 + 2] = (uint8_t)b;
     }
     vga_dac_wr = vga_dac_rd = 0;
-    vga_dac_dirty = 1;
+    vga_dac_dirty = DAC_MOVED;
 }
 
 /*
@@ -780,13 +794,158 @@ static inline uint32_t dac_expand(unsigned r, unsigned g, unsigned b)
 
 static void vga_clut_rebuild(void)
 {
-    if (!vga_dac_dirty || !vga_clut256)
+    if (!(vga_dac_dirty & DAC_UNBUILT) || !vga_clut256)
         return;
     for (unsigned i = 0; i < 256; i++)
         vga_clut256[i] = dac_expand(vga_dac[i * 3 + 0],
                                     vga_dac[i * 3 + 1],
                                     vga_dac[i * 3 + 2]);
-    vga_dac_dirty = 0;
+    if (x86_hud_drawn >= X86_HUD_TABLE)
+        for (unsigned k = 0; k < X86_HUD_SLOTS; k++)
+            vga_clut256[hud_host[k]] = vga_clut256[X86_HUD_SLOT0 + k];
+    vga_dac_dirty &= (uint8_t)~DAC_UNBUILT;
+}
+
+/*
+ * RETRO-GO'S NINE COLOURS, AND THE NINE OF THE GAME THAT WERE THERE.
+ *
+ * While its bars or its menu are up the firmware stamps its theme over entries
+ * 64..72 of the table (lcd_overlay_clut_begin()) -- under a 256-colour title
+ * there is nowhere else to put it -- and every pixel of those colours, anywhere
+ * on the screen, turned into a dot of the theme. In Doom they are the skin and
+ * the browns: the face in the bar, the hand on the pistol, the soldiers (owner,
+ * 2026-12-25). Until then they were redrawn as their nearest colour, and only
+ * in mode 13h: Mode Y -- Doom -- and the picture under the menu had nothing, and
+ * the nearest colour leaves Doom's hand green.
+ *
+ * SO THEY MOVE INSTEAD. A palette of 256 repeats itself (Doom has white four
+ * times over), so the nine entries with the closest twin -- the hosts -- give
+ * theirs up: their own pixels take the twin's entry, the table shows the
+ * colours of 64..72 there, and the pixels of 64..72 are drawn in them. The
+ * worst shade lost, as a distance in 8-bit RGB: Doom 4 and Heretic and Hexen 6,
+ * where the nearest colour lost 33, 12 and 22.
+ *
+ * PIXELS AND TABLE DO NOT CHANGE AT THE SAME INSTANT, and either may be first.
+ * The panel may be showing the buffer being painted (Mode Y paints both, and a
+ * title may have only one); and the firmware applies a staged table in the
+ * reload interrupt, which comes with the new picture at the vblank or, once a
+ * reload has gone by with that interrupt off, at every lcd_swap() -- a whole
+ * refresh early, over the OLD picture (seen under gwemu with v2.0.0 and with the
+ * one of November, not with others: it depends on how the boot went). So the
+ * four states are a ladder, one rung a paint: vacate the hosts, move the table
+ * while nothing on the screen uses them, draw 64..72 in them, and back down the
+ * same way. Every picture is right through its neighbours' tables, before or
+ * after. src/main.c climbs it (hud_slots_step()).
+ */
+X86_UC_TEXT(hud_pick) static void hud_pick(void)
+{
+    uint16_t dist[256];
+    uint8_t  twin[256];
+
+    /* Each entry's twin is a LOWER one, so following twins always ends, and
+       entry 0 -- the letterbox, the rows with no storage -- is never a host. */
+    dist[0] = 0xFFFFu;
+    for (unsigned j = 1; j < 256u; j++) {
+        const uint8_t *p = vga_dac + j * 3u;
+        unsigned best = 0xFFFFu;
+        if (j - X86_HUD_SLOT0 >= X86_HUD_SLOTS)
+            for (unsigned i = 0; i < j && best; i++) {
+                const uint8_t *q = vga_dac + i * 3u;
+                const int r = p[0] - q[0], g = p[1] - q[1], b = p[2] - q[2];
+                const unsigned d = (unsigned)(r * r + g * g + b * b);
+                if (d < best && i - X86_HUD_SLOT0 >= X86_HUD_SLOTS) {
+                    best = d;
+                    twin[j] = (uint8_t)i;
+                }
+            }
+        dist[j] = (uint16_t)best;
+    }
+    for (unsigned k = 0; k < X86_HUD_SLOTS; k++) {
+        unsigned h = 1;
+        for (unsigned j = 2; j < 256u; j++)
+            if (dist[j] < dist[h])
+                h = j;
+        dist[h] = 0xFFFFu;
+        hud_host[k] = (uint8_t)h;
+    }
+    for (unsigned k = 0; k < X86_HUD_SLOTS; k++) {
+        unsigned t = twin[hud_host[k]];
+        for (unsigned i = 0; i < X86_HUD_SLOTS; i++)
+            if (hud_host[i] == t) {         /* a host itself: its twin's, then */
+                t = twin[t];
+                i = ~0u;
+            }
+        hud_alt[k] = (uint8_t)t;
+    }
+}
+
+/* hud_map[] for x86_hud_state, and other hosts if the palette has moved. */
+X86_UC_TEXT(hud_remap) static void hud_remap(void)
+{
+    if (vga_dac_dirty & DAC_UNPICKED) {
+        hud_pick();
+        vga_dac_dirty = DAC_UNBUILT;
+        if (cur_desc->kind == VM_VGA8 && !cga_clut_dirty)
+            cga_clut_dirty = 2;
+    }
+    for (unsigned i = 0; i < 256u; i++)
+        hud_map[i] = (uint8_t)i;
+    for (unsigned k = 0; k < X86_HUD_SLOTS; k++) {
+        hud_map[hud_host[k]] = hud_alt[k];
+        if (x86_hud_state == X86_HUD_ON)
+            hud_map[X86_HUD_SLOT0 + k] = hud_host[k];
+    }
+}
+
+/* The map the paint about to be made draws through; NULL = none. */
+X86_UC_TEXT(hud_paint) static const uint8_t *hud_paint(void)
+{
+    const int vga8 = cur_desc->kind == VM_VGA8;
+
+    if (x86_hud_drawn != x86_hud_state) {
+        x86_hud_drawn = x86_hud_state;
+        vga_dac_dirty |= DAC_UNBUILT;
+        if (vga8 && !cga_clut_dirty)
+            cga_clut_dirty = 2;
+    }
+    if (!vga8 || !x86_hud_state)
+        return 0;
+    if (vga_dac_dirty & DAC_UNPICKED)
+        hud_remap();
+    return hud_map;
+}
+
+X86_UC_TEXT(x86_video_hud_set) void x86_video_hud_set(unsigned state, int now)
+{
+    if (!vga_dac)
+        return;
+    x86_hud_state = (uint8_t)state;
+    if (state)
+        hud_remap();
+    if (now && x86_hud_drawn != state) {
+        x86_hud_drawn = (uint8_t)state;
+        vga_dac_dirty |= DAC_UNBUILT;
+        if (cur_desc->kind == VM_VGA8)
+            cga_clut_dirty = 1;
+    }
+}
+
+/* A row, or a piece of one: as it is, or through the map. Whole words: every
+   start, pitch and wrap is in plane offsets, 4 pixels each. */
+X86_UC_TEXT(vga_row) static void vga_row(uint8_t *dst, const uint8_t *src, uint32_t n)
+{
+    const uint8_t *const m = hud_row;
+
+    if (!m) {
+        memcpy(dst, src, n);
+        return;
+    }
+    for (; n >= 4u; n -= 4u, src += 4, dst += 4) {
+        const uint32_t w = *(const uint32_t *)src;
+        *(uint32_t *)dst = m[w & 255u] | (uint32_t)m[(w >> 8) & 255u] << 8
+                         | (uint32_t)m[(w >> 16) & 255u] << 16
+                         | (uint32_t)m[w >> 24] << 24;
+    }
 }
 
 /*
@@ -874,7 +1033,7 @@ void x86_vga_dac_write(uint8_t v)
        its 256-entry darken map: 6.3% of wall in clut_nearest_cart. */
     if (!moved)
         return;
-    vga_dac_dirty = 1;
+    vga_dac_dirty = DAC_MOVED;
     /* A palette change is a CLUT reprogram, not a repaint: the pixels in the
        aperture do not move, so the frame loop only has to re-push. 2 = "the
        guest's DAC moved", which the frame loop may still find to be the table
@@ -908,7 +1067,7 @@ void x86_vga_dac_set_block(unsigned first, unsigned count, const uint8_t *rgb)
         count = 256u - first;
     for (unsigned i = 0; i < count * 3u; i++)
         vga_dac[first * 3u + i] = (uint8_t)(rgb[i] & 0x3F);
-    vga_dac_dirty = 1;
+    vga_dac_dirty = DAC_MOVED;
     x86_vga_dac_writes += count * 3u;
     if (cur_desc->kind == VM_VGA8)
         cga_clut_dirty = 1;
@@ -959,6 +1118,12 @@ void x86_vga_dac_set_block(unsigned first, unsigned count, const uint8_t *rgb)
 /* In RAM_UC, not RAM_EMU: 400 bytes that RAM_EMU did not have left after the
    hand-built-12h and same-mode-set fixes of 2026-11-24, and that segment had
    800 spare below its page boundary. Same memory, same speed. */
+static inline uint8_t vga12_entry(unsigned colour, unsigned cs)
+{
+    const uint8_t e = (uint8_t)x86_vga_attr16(colour, cs);
+    return hud_row ? hud_row[e] : e;
+}
+
 X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
 {
     const unsigned pitch = x86_vga_row_pitch();
@@ -968,7 +1133,7 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
     unsigned cs, cs2;
     const unsigned split = x86_vga_cs_split(240u, &cs, &cs2);
     for (unsigned i = 0; i < 16u; i++)
-        lut[i] = (uint8_t)x86_vga_attr16(i, cs);
+        lut[i] = vga12_entry(i, cs);
     /* A plane byte's four EVEN pixels, one per byte. Built per paint, on the
        stack: 2,560 shifts against 19,200 cells that each needed sixteen, and
        RAM_EMU has no kilobyte to keep it in. The odd pixels are the same
@@ -995,7 +1160,7 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
 
         if (y == split)
             for (unsigned i = 0; i < 16u; i++)
-                lut[i] = (uint8_t)x86_vga_attr16(i, cs2);
+                lut[i] = vga12_entry(i, cs2);
         while (x < 80u) {
             const uint8_t *pb, *c;
             uint32_t a, n;
@@ -1052,8 +1217,8 @@ X86_UC_TEXT(vga13_panned) static void vga13_panned(uint8_t *dst, uint32_t stride
 
         if (n > X86_VGA13_WIDTH)
             n = X86_VGA13_WIDTH;
-        memcpy(dst, vga_aperture + a, n);
-        memcpy(dst + n, vga_aperture, X86_VGA13_WIDTH - n);
+        vga_row(dst, vga_aperture + a, n);
+        vga_row(dst + n, vga_aperture, X86_VGA13_WIDTH - n);
     }
 }
 
@@ -1080,12 +1245,12 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
         }
         /* One contiguous 64,000-byte run, so a 2-D engine can take it whole --
            but ONLY at the panel stride, where dst rows abut. See the hook. */
-        if (x86_video_blit_hook && stride == X86_VGA13_WIDTH
+        if (x86_video_blit_hook && !hud_row && stride == X86_VGA13_WIDTH
             && x86_video_blit_hook(dst, src,
                                    X86_VGA13_WIDTH * X86_VGA13_HEIGHT) == 0)
             return;
         for (unsigned y = 0; y < X86_VGA13_HEIGHT; y++)
-            memcpy(dst + y * stride, src + y * X86_VGA13_WIDTH, X86_VGA13_WIDTH);
+            vga_row(dst + y * stride, src + y * X86_VGA13_WIDTH, X86_VGA13_WIDTH);
         return;
     }
 
@@ -1152,10 +1317,10 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
            end of the aliased page, which only a non-zero start can do. Split
            rather than read past the aperture. */
         if (a + VGA13_ROW_OFFSETS <= X86_MODEY_PLANE_OFFSETS) {
-            memcpy(dst, pb + 4u * a, X86_VGA13_WIDTH);
+            vga_row(dst, pb + 4u * a, X86_VGA13_WIDTH);
         } else {
             const unsigned head = (X86_MODEY_PLANE_OFFSETS - a) * 4u;
-            memcpy(dst, pb + 4u * a, head);
+            vga_row(dst, pb + 4u * a, head);
             if (x86_vga_modey_flat) {
                 /* Flat card: the rest of the row is the start of the NEXT
                    16 K chunk, which is other storage, not this one again. */
@@ -1163,11 +1328,11 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
                 uint32_t a2;
                 if (x86_vga_modey_row_at(row_a + (X86_MODEY_PLANE_OFFSETS - a),
                                          &pb2, &a2))
-                    memcpy(dst + head, pb2 + 4u * a2, X86_VGA13_WIDTH - head);
+                    vga_row(dst + head, pb2 + 4u * a2, X86_VGA13_WIDTH - head);
                 else
                     memset(dst + head, 0, X86_VGA13_WIDTH - head);
             } else {
-                memcpy(dst + head, pb, X86_VGA13_WIDTH - head);
+                vga_row(dst + head, pb, X86_VGA13_WIDTH - head);
             }
         }
 #endif
@@ -2290,7 +2455,7 @@ static void dac_load_ega200(unsigned n)
         if ((i & 0x1Fu) == 6u)
             e[1] = 0x15u;               /* brown, as on a CGA monitor */
     }
-    vga_dac_dirty = 1;
+    vga_dac_dirty = DAC_MOVED;
 }
 
 /* Mode 10h's DAC: the 64 colours of an EGA on its own monitor -- bits 0-2 are
@@ -2305,6 +2470,7 @@ static void dac_load_ega64(void)
         e[1] = (uint8_t)(((i >> 1) & 1u) * 0x2Au + ((i >> 4) & 1u) * 0x15u);
         e[2] = (uint8_t)((i & 1u) * 0x2Au + ((i >> 3) & 1u) * 0x15u);
     }
+    vga_dac_dirty = DAC_MOVED;
 }
 
 /*

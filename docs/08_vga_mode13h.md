@@ -61,6 +61,9 @@ than to a dimmed one, so **retro-go's menu backdrop shifts colour instead of
 dimming** while a 256-colour mode is up. The menu box and its text are drawn
 *after* the darken pass and are unaffected, so the menu stays readable.
 
+(The firmware of 2026-12-22 darkens through a map of nearest colours instead;
+what is left of the problem is in the next section.)
+
 This is agreed and documented rather than solved. `gnw-doom` tried to fix it
 with a bit-5-invariant palette; that collapses the palette to 128 entries and
 mangles about half the colours. **Do not repeat it.**
@@ -69,6 +72,51 @@ The core hands the table back automatically: leaving 13h pushes the 32-entry
 `GW_LCD_SET_CLUT` path again, and `tests/test_video.py` asserts exactly that —
 `x86_video_clut256()` must return NULL outside a 256-colour mode, or the
 firmware would keep a core-owned table that the overlay then draws through.
+
+### RETRO-GO's nine colours (2026-12-25)
+
+While its bars (volume, brightness, the box of a flash copy) or its menu are up,
+the firmware stamps its theme over entries **64..72** of the table
+(`LCD_OVERLAY_CLUT_BASE`, `_MAX`; 64..70 before 2026-12-22), and under the menu it
+draws every pixel through a darken map except those nine. In a 256-colour picture
+they are the guest's: Doom keeps skin and browns there, and they turned into
+green, yellow, white and black dots while a bar was up (the owner, 2026-12-25).
+Since 2026-11-04 the core had redrawn those pixels in their nearest other colour,
+but in mode 13h only. Doom is Mode Y, and nothing covered the menu: every core up
+to v0.3.10 does this, and `tests/test_hud_retrogo.py` fails on it.
+
+Now the nine colours **move** (`hud_pick()`, `x86_video.c`). The nine entries with
+the closest twin in the palette give theirs up: their pixels take the twin, the
+table shows the colours of 64..72 in the places left free, and pixels 64..72 are
+drawn there. What it loses is the distance to those twins, not to the nine's
+neighbours; the worst of them, in RGB of 0-255: Doom and Doom II 4 (it was 33),
+Heretic 6 (12), Hexen 6 (22).
+
+| | |
+|---|---|
+| A ladder | Pixels and table do not change together, and either may be first (below). `OFF, VACANT, TABLE, ON` (`X86_HUD_*`), one rung a paint, up and down: each picture is right through its neighbours' tables. `hud_checks()`, `tests/test_video.py`. |
+| The menu | Table first, then the picture (`hud_slots_now()`): `core_repaint()` is called with the bars already stamped. |
+| 45 turns more | The state stays after the bars go: `lcd_setup_framebuffers()` stamps the theme too, and the volume keys must not turn it on and off. |
+| One panel buffer | (`vsync_lock = 2`, Doom.) A staged table reaches the panel only behind an `lcd_swap()`, and a core with one buffer has nothing to swap: the theme STAYED after the bar had gone. `hud_unflushed` pushes once more. |
+| What it costs | ~0.7 ms a paint while a bar or the menu is up (an estimate, not tier 3), and ~1.6 ms when the palette changes meanwhile. Nothing otherwise. |
+
+**When a staged table lands.** The firmware writes it in the LTDC's reload
+interrupt, which it enables in every `lcd_swap()` and disables in the handler. If
+a reload ever happens with it disabled, its flag stays set: from then on the
+handler runs the moment the NEXT swap enables it, before that swap's vblank, and
+never catches up. The table is then a whole refresh ahead of its picture. Under
+gwemu it depends on how the boot went (v2.0.0 and the firmware of November do it);
+the console has the same code. The first version of the move asked for the table
+with the picture and showed one frame of wrong dots there, in 13h with two
+buffers. The console's firmware of December hid it from the test: it reads an
+empty battery under gwemu, whose warning keeps the nine moved all the time.
+
+**A screenshot of the console did not show this fault.** `console_play`'s capture
+painted 64..72 with the core's own palette unless told that the menu was up; the
+panel had the theme's. It paints them as the theme's now whenever the core has moved
+its own away (`x86_hud_drawn`), so a pixel left behind would show. To judge a core
+older than this, use gwemu's screendump, which has the firmware's own table
+(`test_hud_retrogo.py`), or a video of the console.
 
 ## 2. What the core does
 

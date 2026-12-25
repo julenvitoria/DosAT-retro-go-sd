@@ -436,6 +436,7 @@ volatile uint32_t vga_dac_readback[6];
    cursor having wrapped, so a wrap that does not land on a multiple of 3
    rotates every channel of the second palette. */
 volatile uint32_t vga_dac_prewrite = 0;
+volatile uint32_t vga_hud_arg = 0;      /* X86_HUD_* | now << 8 */
 volatile uint32_t vga_regs_out[9];   /* CRTC/Seq/GC/Attr write-then-read-back */   /* first two entries, read back via 0x3C7/0x3C9 */
 
 volatile uint32_t text_mode_arg = 0x03;
@@ -9468,6 +9469,11 @@ void Reset_Handler(void) {
             vga_regs_out[7] = x86_port_read(0x3D5, 1);        /* same file */
             x86_port_write(0x3C2, 0x67, 1);                   /* colour again */
             vga_regs_out[8] = x86_port_read(0x3B5, 1);        /* silent again */
+            run_video_flag = 0;
+        }
+        if (run_video_flag == 10) {
+            /* RETRO-GO's nine colours: hud_checks() in tests/test_video.py. */
+            x86_video_hud_set(vga_hud_arg & 0xFFu, (int)(vga_hud_arg >> 8));
             run_video_flag = 0;
         }
         if (run_video_flag == 7) {

@@ -475,6 +475,128 @@ def vga13_panned_checks(b, syms, plain):
     return ok
 
 
+def hud_checks(b, syms):
+    """RETRO-GO's nine colours: 64..72 of the table while its bars or menu are up.
+
+    A 256-colour picture's own move out of there and back, and nobody may see it:
+    in each state every pixel, through the table the core hands out, is the colour
+    the guest gave it. With the bars up no pixel is one of the nine. And because
+    the table and the pixels do not change at the same instant on the panel, and
+    either may be first (hud_pick(), x86_video.c), every picture on the way up and
+    down is right through the tables of the one before it AND the one after. The
+    palette has 56 exact twins, so exact is exact. tests/test_hud_retrogo.py looks
+    at it on the panel, with the firmware doing its part.
+    """
+    if "vga_hud_arg" not in syms:
+        print("FAIL: harness has no vga_hud_arg; the nine-colour arm cannot run")
+        return False
+    OFF, VACANT, TABLE, ON = range(4)
+    NINE = set(range(64, 73))
+    plain = bytes(b.read_memory(syms["vga_test_aperture"], 320 * 200))
+    ap = bytes((37 * (i % 320) + 11 * (i // 320)) & 0xFF for i in range(65536))
+    b.write_memory(syms["vga_test_aperture"], ap)
+
+    def dac(turn):
+        """No two alike but the twins; the darkest is entry 66, so that the letterbox moves too."""
+        own = [((i * 7 + turn) % 61 + 2, (i * 3 + turn) % 64, (i >> 2) + 8 & 63) for i in range(200)]
+        own[66] = (0, 0, 1)
+        own[0] = (9, 9, 9)
+        return [own[i] if i < 200 else own[i - 199 + turn] for i in range(256)]
+
+    def ask(flag, what):
+        b.write_uint32(syms["run_video_flag"], flag)
+        return wait_flag(b, syms["run_video_flag"], 0, what)
+
+    def load(pal):
+        b.write_memory(syms["vga_dac_arg"], bytes(v for c in pal for v in c))
+        return ask(6, "DAC stream hung")
+
+    def table():
+        if not ask(7, "CLUT snapshot hung"):
+            return None
+        raw = bytes(b.read_memory(syms["vga_clut_out"], 1024))
+        return [int.from_bytes(raw[i:i + 4], "little") for i in range(0, 1024, 4)]
+
+    def state(n, now=0):
+        b.write_uint32(syms["vga_hud_arg"], n | now << 8)
+        return ask(10, "x86_video_hud_set() hung")
+
+    def through(img, tab):
+        return [tab[p] for p in img]
+
+    def fail(why):
+        print("FAIL: the nine colours of the bars: " + why)
+        return False
+
+    def tour(name):
+        """Up the ladder and down again, each rung painted, and each against its neighbours' tables."""
+        if not state(OFF):
+            return False
+        img, tab = render(b, syms), table()
+        want = through(img, tab)
+        seen = [(OFF, img, tab)]
+        if not NINE <= set(img):
+            return fail(f"{name}: the pattern does not use them all")
+        for n in (VACANT, TABLE, ON, TABLE, VACANT, OFF):
+            if not state(n):
+                return False
+            img, tab = render(b, syms), table()
+            if through(img, tab) != want:
+                bad = sum(1 for g, w in zip(through(img, tab), want) if g != w)
+                return fail(f"{name}: {bad} pixels change colour in state {n}")
+            if n == ON and NINE & set(img):
+                return fail(f"{name}: with the bars up it still draws {sorted(NINE & set(img))}")
+            seen.append((n, img, tab))
+        for a, z in zip(seen, seen[1:]):
+            for (n, img, _), (m, _, tab) in ((a, z), (z, a)):
+                if through(img, tab) != want:
+                    return fail(f"{name}: the picture of state {n} is wrong through the table of state {m}")
+        off, on, back = seen[0], seen[3], seen[6]
+        if back[1] != off[1] or back[2] != off[2]:
+            return fail(f"{name}: it does not come back as it was")
+        if on[2] == off[2] or on[2][64:73] != off[2][64:73]:
+            return fail(f"{name}: the table did not move, or moved the nine themselves")
+        return True
+
+    def right(img, tab, why):
+        """The picture of `new`, or which colours are not."""
+        got = through(img, tab)[FB_TOP:FB_TOP + 64000]
+        bad = {p: g for p, g in zip(ap[:64000], got, strict=True) if g != new[p]}
+        return not bad or fail(why + ": " + ", ".join(f"{p} is {g:06x}, not {new[p]:06x}"
+                                                      for p, g in sorted(bad.items())[:9]))
+
+    ok = load(dac(0)) and tour("13h")
+    if ok and "vga_regs" in syms:               # the panned copy is another loop
+        saved = bytes(b.read_memory(syms["vga_regs"], 32))
+        crtc = bytearray(saved)
+        crtc[0x0C], crtc[0x0D] = 0x3F, 0xF0     # past the 64 KB wrap as well
+        b.write_memory(syms["vga_regs"], bytes(crtc))
+        ok = tour("13h from another start")
+        b.write_memory(syms["vga_regs"], saved)
+    if ok:                                      # another palette while they are up
+        ok = state(ON) and render(b, syms) is not None and table() is not None and load(dac(5))
+        img = render(b, syms)
+        tab = table()
+        e = [(v << 2 | v >> 4) & 0xFF for v in range(64)]
+        new = [e[r] << 16 | e[g] << 8 | e[c] for r, g, c in dac(5)]
+        ok = ok and right(img, tab, "a palette loaded with the bars up is not the one on the screen")
+    if ok:                                      # the menu: the table first, then the picture
+        ok = state(OFF) and render(b, syms) is not None
+        was = table()
+        ok = ok and state(ON, 1)
+        moved = table()
+        if ok and moved == was:
+            ok = fail("the table does not move at once when it is asked to")
+        img = render(b, syms)
+        ok = ok and right(img, moved, "the picture under the menu is not for the table that went before it")
+    state(OFF)
+    b.write_memory(syms["vga_test_aperture"], plain)
+    if render(b, syms) is None or not ok:
+        return False
+    print("PASS: the nine colours RETRO-GO borrows: the picture keeps them, bars, menu and new palette")
+    return True
+
+
 def vga13_checks(b, syms):
     """VGA mode 13h: 320x200x256 linear at 0xA0000, and its 256-entry DAC.
 
@@ -669,6 +791,9 @@ def vga13_checks(b, syms):
     print("PASS: letterbox bars untouched")
 
     if not vga13_panned_checks(b, syms, want):
+        return False
+
+    if not hud_checks(b, syms):
         return False
 
     # Leaving 13h must hand the 32-entry table back, or every later mode draws

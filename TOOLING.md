@@ -3212,6 +3212,15 @@ python3 tests/test_seam.py --frame-negative
                                          # objects, so a control's build left
                                          # behind would be tested as the fix.
 python3 tests/test_core_retrogo.py       # tier 2
+python3 tests/test_hud_retrogo.py        # tier 2: RETRO-GO's bars and menu over a
+                                         # picture with all 256 colours, on the
+                                         # PANEL: no pixel may change but the
+                                         # bar's. Every way to paint one (13h,
+                                         # panned, Mode Y, flipping, Mode X, 12h),
+                                         # with two panel buffers and with one.
+                                         # --core DIR [--firmware-dir DIR] tries
+                                         # another build, --shots DIR leaves its
+                                         # pictures. v0.3.10 fails it (docs/08)
 python3 tests/test_timeline.py           # tier 2: replays a timeline through
                                          # the HARDWARE player (shadow word at
                                          # 0x30001FF4, which gwemu maps) and
