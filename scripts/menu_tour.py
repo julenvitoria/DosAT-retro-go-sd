@@ -293,7 +293,7 @@ def tour(b, core, a, label, png, pokes):
 
     def copy_sound():
         """A copy to the flash asked for by hand, and what the audio DMA has to play all along: its buffer
-        is outside the cache, so it is read as it is, the core not halted. At volume 0, the console's,
+        is outside the cache, so it is read as it is, the core not halted. A mark is left in it as the copy is asked for. At volume 0, the console's,
         all of it is zeros: there the halves written say when nobody fed it. --volume is gwemu's."""
         dma = lambda: b.read_memory(AUDIO, 4096)                # noqa: E731
         t0, log, c0, asked = time.time(), [], rd("x86_ft_captures"), 0
@@ -301,6 +301,9 @@ def tour(b, core, a, label, png, pokes):
         while time.time() - t0 < (40 if a.gwemu else 9):
             t = time.time() - t0
             if t > 1.5 and not asked:
+                if a.gwemu:             # no title reads XMS enough there: 64 pages of it, called hot
+                    b.write_memory(S["ft_hot"], bytes(max(v, 2) for v in b.read_memory(S["ft_hot"], 64)))
+                b.write_memory(AUDIO, b"\x01\x00" * 2048)       # one step of the loudness: nobody hears it, and it shows here
                 b.write_uint32(S["x86_ft_capture_req"], 1); asked = t
             raw = dma()
             v = [int.from_bytes(raw[i:i + 2], "little", signed=True) for i in range(0, len(raw), 2)]
@@ -309,7 +312,7 @@ def tour(b, core, a, label, png, pokes):
                 b.write_uint32(d.KEYS, 0 if key else d.BIT["time"]); key += 1; s0 = s0 if key == 2 else rd("input_scancodes")
             if asked and rd("x86_ft_captures") != c0 and t > asked + 4 and not log[-1][1]:
                 break
-        say(f"  a copy asked for: {rd('x86_ft_captures') - c0} made, result {rd('x86_ft_result'):#x}, {rd('x86_ft_capture_ms')} ms")
+        say(f"  volume {rd('x86_audio_volume')}, the loudest of the launch {rd('x86_audio_peak_max')}; a copy asked for: {rd('x86_ft_captures') - c0} made, result {rd('x86_ft_result'):#x}, {rd('x86_ft_capture_ms')} ms")
         b.write_uint32(d.KEYS, 0)
         if key == 2:
             say(f"  a press of TIME inside it: {rd('input_scancodes') - s0} scancodes of 2")
