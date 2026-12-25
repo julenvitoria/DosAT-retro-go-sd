@@ -6065,6 +6065,11 @@ static int slow_paint_can_defer(void)
  * one: pacing, for a title that at Max wants every cycle. Wolfenstein 3D on the
  * console (zones, 2026-12-21): 10.4% of the wall. Not for a guest that is idle
  * (HLT): there the wait is what keeps the loop from spinning.
+ *
+ * The panel takes a palette only at a swap, so an iteration that sends one swaps
+ * (fb_single_clut, at the swap itself: the paint that owes it can come after this
+ * was asked), and so do all of them while the nine colours are away or on their
+ * way (hud_slots_step): the firmware stamps its own by itself then.
  */
 X86_UC_BSS(x86_swap_frees) volatile uint32_t x86_swap_frees;
 X86_UC_BSS(swap_freed) static uint8_t swap_freed;           /* this iteration queues no swap */
@@ -6072,7 +6077,8 @@ X86_UC_TEXT(swap_free) static int swap_free(void)
 {
     extern uint8_t x86_vga_lock_early;          /* the loop paints every frame then */
     return !x86_wait_old && guest_kips == 0u && !x86_vsync_lock && !x86_vga_lock_early
-        && x86_video_modey_quiet() && !last_slice_halted && !cga_clut_dirty && !x86_osk_visible();
+        && x86_video_modey_quiet() && !last_slice_halted && !cga_clut_dirty && !x86_osk_visible()
+        && !(hud_hold | x86_hud_state | x86_hud_drawn);
 }
 
 static int frame_owes_paint(void)
@@ -8775,7 +8781,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         FRAME_PHASE(X86_PHASE_SWAP);
         X86_ZONE_ENTER(X86_ZONE_SWAP);
         if (!fb_single) {
-            if (!swap_freed)
+            if (!swap_freed || fb_single_clut)
                 abi->lcd_swap();
         } else if (fb_single_clut) {
             x86_single_clut_swaps++;

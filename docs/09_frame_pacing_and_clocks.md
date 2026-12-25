@@ -430,7 +430,10 @@ frame loop paints nothing: it waited for the swap of two equal pictures and queu
 another, 10.4 % of the wall in Wolf3D (zones, 2026-12-21). At Max `swap_free()` now
 drops both, unless the guest is halted (there the wait keeps the loop from spinning),
 new colours are owed (the panel takes them with a swap) or the title has gone quiet
-and the loop paints for it. Mode 13h, EGA and text with two buffers wait as before.
+and the loop paints for it. Nor while RETRO-GO's nine colours are away or on their way
+(docs/08): its menu gives the table back by itself, and the picture wore the theme's
+until something else asked for a swap (`test_hud_retrogo.py`, 2026-12-25; the first
+draft did). Mode 13h, EGA and text with two buffers wait as before.
 
 `x86_wait_old = 1`, by probe, is both waits as they were: `demo_ab.py HERETIC ... --arm
 "core=X" --arm "x86_wait_old=1"`. The tool counts the waits given to the guest
