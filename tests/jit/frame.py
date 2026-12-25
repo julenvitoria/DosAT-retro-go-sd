@@ -236,6 +236,7 @@ def run(name, a):
     else: g.tick = a.tick_at
     v = lambda n: b.var("x86_jit_" + n).value; names = ("total", "flushes", "drops", "slow_n"); p.window = 100000
     ok = True
+    b.ctl.cut = a.cut
     if a.pool: b.ctl.pool = a.pool; b.call("bench_reset", 0)            # nothing is in memory yet; the reference does not need it to be
     if a.skip: p.off = 1; ok = g.run(int(a.skip * M)); p.off = 0
     ok = ok and g.run(int(a.warm * M), a.wall)

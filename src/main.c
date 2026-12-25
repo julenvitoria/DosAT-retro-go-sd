@@ -8093,7 +8093,13 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             uint32_t asm_start_ms = abi->HAL_GetTick();
             uint32_t asm_io_us0 = io_block_us;
             abi->wdog_refresh();
+            /* The page faults of the run end it when the DMA frees a half
+               (x86_run_cut): the refill is at the top of this loop. */
+            x86_run_clock_seen = audio_dma_last;
+            x86_run_clock = audio_dma_seen
+                          ? (const volatile uint32_t *)abi->dma_counter_ptr : 0;
             x86_cpu_interp_asm();
+            x86_run_clock = 0;
             X86_ZONE_EXIT();                        /* ZONES */
             /*
              * WHAT ONE CALL COST IN TIME, and the only bound on it.

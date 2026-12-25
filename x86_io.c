@@ -1211,6 +1211,36 @@ static void pit_write_ch0(uint8_t v)
 }
 
 /*
+ * THE SOUND IS DUE: END THE GUEST'S RUN AT ITS NEXT INSTRUCTION.
+ *
+ * src/main.c refills the half of the audio DMA just played between two runs of
+ * the guest, and a run's page faults are served inside it: a burst of them
+ * outlives a half, and the half is played twice. So the pager asks for this when
+ * a fault ends and a half is free (x86_run_clock, x86_pager_fault()). Simulated
+ * from recordings of Doom (tests/pager): 16 halves a second twice with every page
+ * still to come from the card, 0.2 with all of them in the flash; 0 and 0 with it.
+ *
+ * It is the end a load of channel 0 gives a run, above, with the reload at 1 as
+ * well. An interrupt already waiting is taken at that boundary, which starts the
+ * count again; and a translated block that gives back what it did not execute
+ * must not look like that to x86_pit_sync().
+ *
+ * The count is in memory at every fault. Whoever runs many elements at once by
+ * the budget reads it AFTER its faults: x86_jit_rep_c().
+ */
+X86_UC_BSS(x86_run_cuts) volatile uint32_t x86_run_cuts;
+X86_UC_TEXT(x86_run_cut) void x86_run_cut(void)
+{
+    if (cpu_state_ptr->pit_counter < 2u)
+        return;                      /* it ends there as it is */
+    if (!x86_pit_cut_left)
+        x86_pit_cut_left = cpu_state_ptr->pit_counter;
+    cpu_state_ptr->pit_reload = 1u;
+    x86_pit_counter_forced(1);
+    x86_run_cuts++;
+}
+
+/*
  * The system timer's divisor right now. A reload of 0 means the full 16-bit
  * period, i.e. 65536 -- which is also the boot value, so a guest that never
  * touches channel 0 gets exactly the 18.2065 Hz it always got.

@@ -427,3 +427,37 @@ unexplained "2.1 M with cycles = 1600" of the morning, and it shipped in v0.0.9.
 The quiet run of sixteen (deferred-paint commit) made it visible to the owner.
 With `if (x86_vsync_lock) return 0;`: 70 fps, 1.58 M, 0 skips in 2,399 frames.
 **Any paint-saving scheme must name the lock states it applies to.**
+
+## 12. A run that meets the card ends at its next instruction (2026-12-25)
+
+The DMA plays 60 halves a second, and `audio_pump()` fills the free one between
+two runs of the guest (`AUDIO_CHUNK_DIV`, `AUDIO_CHUNK_DIV_CARD`). A page fault is
+served INSIDE the run that takes it: a few of them in a row, or one that reads the
+card, and the DMA can cross a whole half before the loop is back. That half plays
+twice (`x86_audio_blocks_missed`): the click the owner hears in Doom now and then.
+
+So a fault that ends with the DMA on another half than when the run began
+(`x86_run_clock`, set around `x86_cpu_interp_asm()`) calls `x86_run_cut()`
+(`x86_io.c`). What was left of the run goes to `x86_pit_cut_left`, the account a
+port 0x40 load already uses, and the guest stops at its next instruction -- a
+translated block at its end or at its next side exit. The loop fills the half and
+the guest goes on.
+
+With the pager's own code and a recording of Doom (`tests/pager/replay.py L1
+--frames 140 --rule 1 --flash 1 0 --share 0.6 --runs 30 7.5 -30 -7.5`), halves
+played twice a second:
+
+| | runs of 7,500 instructions | runs of 30,000 |
+|---|---|---|
+| the title copied to the flash | 0.00 -> 0.00 | 0.22 -> 0.00 |
+| nothing copied yet | 4.77 -> 0.00 | 16.10 -> 0.00 |
+
+**A simulation, not a measurement**: on the console it is `demo_ab.py`'s `sound`
+line, with `x86_run_cuts` beside it. It cannot help one card access longer than a
+half (16.7 ms), nor the silence of a copy to the flash.
+
+What may not keep the budget in a register across a page fault any more: the
+translator's REP routine did, and would have written back a count of 2^32
+(`x86_jit_rep_c()`: it pays each piece and reads the count again after its
+faults). `bench.py --cut N` and its part `r` hold the translated code to it, and
+`tests/test_paging.py` the interpreter.

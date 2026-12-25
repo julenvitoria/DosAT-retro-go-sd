@@ -842,6 +842,11 @@ extern uint32_t x86_pit_insns;        /* instructions executed (x86_pit_sync) */
 void x86_pit_irq_withdrawn(void);
 void     x86_pit_sync(void);          /* accrue what the guest has just run */
 void     x86_pit_counter_forced(uint32_t v);  /* host write to pit_counter  */
+/* While the guest runs, what counts the halves of sound played, and the one last
+   refilled: x86_pager_fault() ends the run when they differ (x86_io.c). */
+extern const volatile uint32_t *x86_run_clock;
+extern uint32_t x86_run_clock_seen;
+void     x86_run_cut(void);
 void     x86_pit_advance_us(uint32_t us); /* INT 15h AH=86h: the wait passes */
 uint32_t x86_pit_ticks(void);         /* reporting and tier-1 assertions    */
 uint32_t x86_speaker_divisor(void);   /* the signal path's pitch source */

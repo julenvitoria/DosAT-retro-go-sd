@@ -8040,6 +8040,145 @@ static void direct_test_run(void)
         guest_page_table[SEAM_FIRST + i] = FOLD_INVALID;
 }
 
+/* ---- A RUN THAT ENDS AT A PAGE FAULT (x86_run_cut(), x86_io.c) ------------
+ *
+ * The frame loop refills the sound between two runs of the guest, so the pager
+ * ends the run when a fault finds a half of the DMA buffer free. The program
+ * writes, copies (REP MOVSD) and adds up eight pages in six frames. Played here
+ * as src/main.c does, with a run no budget would end: with the half never free it
+ * is one run; with one free at EVERY fault it ends at each of them, and what the
+ * guest computed, what is in the pages and the instructions counted must be the
+ * same.
+ *
+ * An interrupt waits from before the first instruction, behind an IF of 0: the
+ * first end after the STI delivers it, and must end the run all the same.
+ */
+volatile uint32_t run_cut_flag = 0;
+volatile uint32_t cut_r[20] __attribute__((section(".test_bss")));
+extern uint32_t x86_pit_cut_left;
+extern volatile uint32_t x86_run_cuts;
+
+struct cut_play { uint32_t why, calls, cuts, faults, insns, books, bx, dx, sum, ints; };
+static void cut_play(uint32_t free_half, struct cut_play *r)
+{
+    static const uint8_t prog[] = {             /* at 0400h */
+        0xB8, 0x00, 0xC0,  0x8E, 0xD8,  0x8E, 0xC0,  0xFC,  /* ds = es = C000h ; cld   */
+        0x31, 0xFF,  0xB9, 0x00, 0x20,          /* xor di,di ; mov cx,2000h            */
+        0x89, 0xF8,  0x6B, 0xC0, 0x1F,  0xAB,  0xE2, 0xF8,  /* mov ax,di ; imul ax,ax,31 ; stosw ; loop */
+        0xFB,                                   /* sti                                 */
+        0x31, 0xF6,  0xBF, 0x00, 0x40,  0xB9, 0x00, 0x10,  0x66, 0xF3, 0xA5, /* 16 KB: rep movsd */
+        0x31, 0xF6,  0x31, 0xDB,  0xB9, 0x00, 0x40,
+        0xAD,  0x01, 0xC3,  0xD1, 0xC3,  0xE2, 0xF9,        /* lodsw ; add bx,ax ; rol bx,1 ; loop */
+        0xFF, 0x06, 0xFE, 0x7F,  0x8B, 0x16, 0xFE, 0x0F,    /* inc word [7FFEh] ; mov dx,[0FFEh] */
+        0xF4,
+    };
+    static const uint8_t isr[] = { 0x2E, 0xFF, 0x06, 0xF0, 0x03, 0xCF };    /* inc word [cs:03F0h] ; iret */
+    const uint32_t clock = 1;
+    uint32_t i0, c0, f0;
+
+    x86_arena_reset();
+    x86_pager_reset();
+    x86_livemap_clear();
+    x86_pager_set_backing(pgf_read, pgf_write);
+    pgf_first_slot = PGT_FIRST;
+    x86_pager_own(PGT_FIRST, PGT_PAGES);
+    /* Six: what one run's REP has handed out stays put until the run is over.
+       Not at PGT_MEM_OFF, where the pagefile begins behind the fifth. */
+    x86_pager_add_frames(test_ram + 640u * 1024u, X86_PG_POOL_BYTES(6));
+    for (uint32_t i = 0; i < PGT_PAGES; i++)
+        guest_page_table[PGT_FIRST + i] = FOLD_INVALID;
+    memcpy(test_ram + 0x400, prog, sizeof prog);
+    memcpy(test_ram + 0x500, isr, sizeof isr);
+    *(uint32_t *)(test_ram + 0x20) = 0x500u;
+    *(uint32_t *)(test_ram + 0x3F0) = 0;
+    memset(&cpu_state_dtcm, 0, sizeof(cpu_state_dtcm));
+    cpu_state_dtcm.sp_wrap = X86_SP_WRAP_16;
+    for (int i = 0; i < 6; i++)
+        cpu_state_dtcm.segs[i].limit = 0xFFFFFFFF;
+    cpu_state_dtcm.regs[4] = 0x3000;
+    cpu_state_dtcm.eip = 0x400;
+    cpu_state_dtcm.hard_int_pending = 0x08;
+    x86_pit_cut_left = 0;
+    x86_pit_counter_forced(2);
+    memset(r, 0, sizeof *r);
+    i0 = x86_pit_insns;
+    c0 = x86_run_cuts;
+    f0 = x86_pg_faults_r + x86_pg_faults_w;
+    x86_run_clock_seen = clock - free_half;
+    for (r->calls = 0; r->calls < 500u;) {
+        uint32_t run = 900000u;                 /* x86_pit_sync() banks a million at most */
+
+        cpu_state_dtcm.pit_reload = run;
+        x86_pit_counter_forced(run);
+        x86_run_clock = &clock;
+        x86_cpu_interp_asm();
+        x86_run_clock = 0;
+        r->calls++;
+        r->why = cpu_state_dtcm.exit_reason;
+        if (r->why == X86_EXIT_TIMER)
+            cpu_state_dtcm.pit_counter = 0;
+        x86_pit_sync();
+        if (r->why != X86_EXIT_TIMER) {
+            r->books += run - cpu_state_dtcm.pit_counter;
+            break;
+        }
+        cpu_state_dtcm.exit_reason = 0;
+        if (x86_pit_cut_left) {                 /* src/main.c, "WHAT RAN" */
+            run -= x86_pit_cut_left - 1u;
+            x86_pit_cut_left = 0;
+        }
+        r->books += run;
+        x86_livemap_clear();
+    }
+    r->cuts = x86_run_cuts - c0;
+    r->faults = x86_pg_faults_r + x86_pg_faults_w - f0;
+    r->insns = x86_pit_insns - i0;
+    r->bx = cpu_state_dtcm.regs[3] & 0xFFFFu;
+    r->dx = cpu_state_dtcm.regs[2] & 0xFFFFu;
+    r->ints = *(uint16_t *)(test_ram + 0x3F0);
+    for (uint32_t i = 0; i < PGT_PAGES; i++) {
+        const uint8_t *h = (const uint8_t *)(uintptr_t)x86_pager_fault((PGT_FIRST + i) << 12, 0);
+        for (uint32_t k = 0; h && k < 4096u; k++)
+            r->sum = r->sum * 31u + h[k];
+        x86_livemap_clear();
+    }
+    x86_pager_reset();
+    x86_pager_set_backing(NULL, NULL);
+    for (uint32_t i = 0; i < PGT_PAGES; i++)
+        guest_page_table[PGT_FIRST + i] = FOLD_INVALID;
+}
+
+static void cut_test_run(void)
+{
+    struct cut_play a, b;
+    uint32_t bx = 0;
+
+    cut_play(0, &a);
+    cut_play(1, &b);
+    for (uint32_t i = 0; i < 0x4000u; i++) {    /* 8192 words, twice over */
+        bx = (bx + ((2u * (i & 0x1FFFu) * 31u) & 0xFFFFu)) & 0xFFFFu;
+        bx = (bx << 1 | bx >> 15) & 0xFFFFu;
+    }
+    cut_r[0] = a.why;                   /* 6 */
+    cut_r[1] = a.calls;                 /* 1 */
+    cut_r[2] = a.cuts;                  /* 0 */
+    cut_r[3] = a.bx == bx;              /* 1 */
+    cut_r[4] = a.ints;                  /* 0: the run never came to an end */
+    cut_r[5] = a.books == a.insns;      /* 1 */
+    cut_r[6] = b.why;                   /* 6 */
+    cut_r[7] = b.faults - b.cuts;
+    cut_r[8] = b.calls - b.cuts;        /* 1: every one of them ended a run */
+    cut_r[9] = b.bx == bx && b.dx == a.dx;          /* 1 */
+    cut_r[10] = b.sum == a.sum;         /* 1 */
+    cut_r[11] = b.ints;                 /* 1 */
+    /* A run's last count is an instruction that has not run: one for each end,
+       one more where the interrupt took it, and the three of its handler. */
+    cut_r[12] = b.insns - a.insns - b.cuts;         /* 1 + 2 */
+    cut_r[13] = b.insns - b.books;      /* 1: the interrupt's, which the loop does not see */
+    cut_r[14] = b.cuts;
+    cut_r[15] = a.insns;
+}
+
 /* ---- the CODE-STREAM seam -------------------------------------------------
  *
  * The arm above straddles the boundary with an OPERAND. This one straddles it
@@ -9093,6 +9232,11 @@ void Reset_Handler(void) {
         if (run_direct_flag == 1) {
             direct_test_run();
             run_direct_flag = 0;
+        }
+
+        if (run_cut_flag == 1) {
+            cut_test_run();
+            run_cut_flag = 0;
         }
 
         if (run_code_seam_flag == 1) {

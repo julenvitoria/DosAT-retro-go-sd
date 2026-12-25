@@ -42,7 +42,7 @@ def build(cflags):
     WORK.mkdir(parents=True, exist_ok=True)
     exe = WORK / f"replay-{os.getpid()}"
     r = subprocess.run(["cc", "-O3", "-w", "-no-pie", "-fno-pic", f"-I{ROOT}", "-DCONFIG_X86EMU", "-DIS_LITTLE_ENDIAN",
-                        *cflags.split(), "-o", exe, Path(__file__).with_name("replay.c"), ROOT / "x86_pager.c"],
+                        *cflags.split(), "-o", exe, Path(__file__).with_name("replay.c"), ROOT / "x86_pager.c", "-lm"],
                        capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[-3000:])

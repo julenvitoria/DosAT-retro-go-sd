@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include <sys/mman.h>
 #include "cutils.h"
 #include "x86_pager.h"
@@ -48,6 +49,7 @@ uint32_t x86_ems_frame_back(uint32_t p) { return 0; }
 void x86_ems_remap(void) {}
 int x86_livemap_holds(uint32_t p) { return 0; }
 int x86_page_is_pinned(uint32_t p) { return 0; }
+void x86_run_cut(void) {}
 
 #define NP 4096u                                /* 16 MB */
 #define FLASH 0x90000000u                       /* the file IS the flash here */
@@ -116,16 +118,21 @@ static void *at(uint32_t a, size_t bytes)
 
 /* THE SOUND: src/main.c refills the half of the DMA buffer just played between
    two runs of the guest (AUDIO_CHUNK_DIV); a run's page faults are inside it.
-   For each RUN (thousand instructions), the halves played twice. */
+   For each RUN (thousand instructions), the halves played twice. A negative RUN
+   also ends at the page fault that finds a half free (x86_run_cut()). */
 #define RUNS 8
 static double run_len[RUNS], run_end[RUNS], twice[RUNS];
-static uint32_t half_seen[RUNS], runs;
-static void turns(double t)
+static uint32_t half_seen[RUNS], runs, cuts[RUNS];
+static uint8_t cut[RUNS];
+static void turns(double t, int fault)
 {
+    const uint32_t h = (uint32_t)(T / (HZ / 60));
+
     for (uint32_t j = 0; j < runs; j++)
-        if (t >= run_end[j]) {
-            const uint32_t h = (uint32_t)(T / (HZ / 60)), d = h - half_seen[j];
+        if (fault ? cut[j] && h != half_seen[j] : t >= run_end[j]) {
+            const uint32_t d = h - half_seen[j];
             if (warm && d > 1) twice[j] += d - 1;
+            cuts[j] += fault && warm;
             half_seen[j] = h;
             run_end[j] = t + run_len[j];
         }
@@ -134,7 +141,10 @@ static void turns(double t)
 int main(int c, char **a)
 {
     if (c < 7) { fprintf(stderr, "replay RECORDING.pag FRAMES RULE SHARE CYCLES FLASH [WINDOW [RUN...]]\n"); return 2; }
-    for (int i = 8; i < c && runs < RUNS; i++) run_len[runs++] = atof(a[i]) * 1000;
+    for (int i = 8; i < c && runs < RUNS; i++, runs++) {
+        run_len[runs] = fabs(atof(a[i])) * 1000;
+        cut[runs] = a[i][0] == '-';
+    }
     const double share = atof(a[4]), cyc = atof(a[5]), win = c > 7 ? atof(a[7]) * 1e6 : 0;
     FILE *f = fopen(a[1], "rb");
     if (!f) { perror(a[1]); return 1; }
@@ -188,7 +198,7 @@ int main(int c, char **a)
         const uint32_t x = v[i][0], p = x & 0xFFFu, k = x >> 12 & 3u, dt = x >> 14;
         t += dt;
         T += dt * cyc;
-        turns(t);
+        turns(t, 0);
         if (!warm && t > WARM_UP) { warm = 1; t0 = tw = t; T0 = Tw = T; looks = x86_pg_looks; }
         if (win && warm && t - tw > win) {
             const double q = 1000 / (t - tw);
@@ -205,9 +215,12 @@ int main(int c, char **a)
         if (k == 2u) code %= 1000u;
         touch(p, k == 1u, k == 2u, v[i][2]);
         for (uint32_t m = v[i][1]; k == 0 && m > 1 && direct_now(p); m--) touch(p, 0, 0, v[i][2]);
+        turns(t, 1);
     }
     for (uint32_t j = 0; j < runs; j++)
-        printf("  runs of %5.1f k: %6.2f halves of sound a second played twice\n", run_len[j] / 1000, twice[j] / ((T - T0) / HZ));
+        printf("  runs of %5.1f k%s: %6.2f halves of sound a second played twice%s", run_len[j] / 1000,
+               cut[j] ? ", cut" : "     ", twice[j] / ((T - T0) / HZ), cut[j] ? "" : "\n"),
+        cut[j] && printf(", %.0f cuts a second\n", cuts[j] / ((T - T0) / HZ));
     const double q = 1000 / (t - t0), all = (T - T0) / (t - t0);
     printf("%.1f %.1f %.3f %.3f %.4f %.1f %.2f %u %u\n", all, all - cyc, n.flash * q, n.card * q, n.wrote * q, n.direct * q,
            n.back * q, x86_pg_looks - looks, x86_pg_io_errors + x86_pg_exhausted);

@@ -2289,9 +2289,11 @@ python3 tests/jit/bench.py sweep demo1 demo3 --kb 48 64 96   # one line per cach
 
 Run `self` and `forms --strict` after any change to `x86_jit*`, and `forms` once
 more with `--cflags=-DX86_JIT_WATCH_ALL=0x200` (data next to code; a few "not
-taken" of part `p` are right there). `--parts` picks the parts: `w` is addresses
-past 16 MB, `s` what a review found (the window in the DTCM, many patched operands,
-a store into the block's own code), `p` code and data in one page that comes and goes. The recordings are
+taken" of part `p` are right there) and once with `--cut 1`: every page fault ends
+the run it is in, as the sound asks (`x86_run_cut()`, `docs/09` §12). `--parts`
+picks the parts: `w` is addresses past 16 MB, `s` what a review found (the window
+in the DTCM, many patched operands, a store into the block's own code), `p` code and
+data in one page that comes and goes, `r` REP over pages that are not in memory. The recordings are
 those of `record.py`, below; one without a `rec` step counts whole. `frame` wants the
 title's data file: from the disk image, or `IMG.wad` beside it (a link to the file in
 the game's folder will do) once the image is gone.
@@ -2314,7 +2316,8 @@ walked by hand, looking at each `shot`.
 python3 tests/record/record.py demo1.img L1 --pages --steps "run 100; rec 300 1000; shot end; quit"
 python3 tests/pager/replay.py L1 --frames 132 145 --rule 0 1       # x86_pg_rule; copies in the flash
 python3 tests/pager/replay.py L1 --flash 0 --window 20             # none yet; a line every 20 M insns
-python3 tests/pager/replay.py L1 --flash 0 --runs 30 7.5           # audio halves played twice, by the length of a run
+python3 tests/pager/replay.py L1 --flash 0 --runs 30 7.5 -30 -7.5   # audio halves played twice, by the length of a run;
+                                                                   # negative: a run cut at a fault with a half free
 python3 tests/record/record.py doom.img W --steps "run 140; key up 4000; rec 12 60; quit"
 python3 tests/record/anal.py build/run/jit/qemu/W --top 20
 ```

@@ -168,6 +168,8 @@ tests/main.o: CFLAGS += -Os
 x86_osk.o: CFLAGS += -Os
 # And the BIOS's cold services (the test of a full card, 28 bytes over).
 x86_bios.o: CFLAGS += -Os
+# And EMS and XMS, a call each (the test of a run cut short, 800 bytes over).
+x86_ems.o x86_xms.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \

@@ -555,6 +555,27 @@ def part_p(b, a, s, r, t0):
     print(f"code and data in one page: {s.runs - r0} runs, {over} stores over code ({dropped} blocks dropped, {left} not taken after that), {b.ctl.evictions - ev0} times out of memory, {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
 
 
+def part_r(b, a, s, r, t0):
+    """REP MOVS and STOS, translated: over pages that are not in memory, with budgets of any size, and with the
+    run ended at some of the page faults (--cut: the sound is due). They have run what they took off the budget."""
+    j = s.j; r0, bad0, f0 = s.runs, j.bad, b.ctl.faults; ended = done = 0
+    for stos in (0, 1):
+        for size in (1, 2, 4):
+            what = f"rep {'stos' if stos else 'movs'}{'bw-d'[size - 1]}"
+            code = (b"\x66" if size == 2 else b"") + bytes((0xF3, (0xAA if stos else 0xA4) + (size > 1)))
+            for i in range(20 * a.k):
+                if j.full(): return
+                if i % 10 == 0: at = s.place(code + b"\xEB\x00"); s.snips += 1; entry, nb = translate(b, at)
+                st = rnd_state(r, at); st.fl &= ~DF; st.r[1] = r.choice((r.randrange(20), r.randrange(6000), 4096 // size, 3 * 4096 // size))
+                for q in (6, 7): st.r[q] = min(rnd_ptr(r), DATA + DATA_N - 6000 * size - 64)
+                if i % 5: st.r[6] &= ~3; st.r[7] &= ~3
+                cold(b); b.ctl.cut = i % 4; budget = r.choice((r.randrange(33, 60), r.randrange(33, 5000), 5000, 1000000))
+                b.ctl.port_n = b.ctl.in_seq = 0; b.lib.bh_seed(0, a.seed); ok, n = one_run(b, j, st, entry, nb, budget, f"{what}, budget {budget}, ended at one fault in {b.ctl.cut}")
+                s.runs += 1; s.insns += n; ended += b.ctl.cut_left > 0; done += n >= st.r[1]
+    b.ctl.cut = a.cut
+    print(f"rep movs/stos and the pager: {s.runs - r0} runs, {b.ctl.faults - f0} page faults, {ended} runs ended at one, {done} went through; {j.bad - bad0} mismatches, {time.time() - t0:.1f} s")
+
+
 # Addresses past 16 MB, on both sides of 2 GB: the core takes them modulo 16 MB. The
 # reference has no memory there and runs from the same state without the high part.
 # (what, code, the register with it, the one that has it afterwards if not the same)
@@ -707,6 +728,7 @@ def t_forms(b, a):
     if "v" in a.parts and (not a.match or "vga" in a.match): part_v(b, a, s, r, t0)
     if "w" in a.parts and not a.match: part_w(b, a, s, r, t0)
     if "s" in a.parts and not a.match: part_s(b, a, s, r, t0)
+    if "r" in a.parts and not a.match: part_r(b, a, s, r, t0)
     b.bh.stop_code_writes = 0
     if "p" in a.parts and not a.match: part_p(b, a, s, r, t0)
     print(f"total: {s.snips} snippets, {s.runs} runs, {s.insns} guest instructions, {j.bad} MISMATCHES, {j.masked} differed only in undefined flags, "
@@ -779,6 +801,7 @@ def main():
     c.add_argument("--cache", type=int); c.add_argument("--cflags", default=""); c.add_argument("--opt", default="-Os")
     c.add_argument("--toy", dest="standin", action="store_const", const=1, default=0, help="the toy translator of standin.c, not the real one")
     c.add_argument("--toy-bug", dest="standin", action="store_const", const=2); c.add_argument("-v", action="store_true")
+    c.add_argument("--cut", type=int, default=0, metavar="N", help="one page fault in N ends the run, as when the sound is due (x86_run_cut)")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     sp.add_parser("self", parents=[c])
@@ -787,7 +810,7 @@ def main():
     p.add_argument("--first", action="store_true", help="one mismatch per block is enough")
     p = sp.add_parser("forms", parents=[c]); p.add_argument("-n", type=int, default=6000, help="random sequences")
     p.add_argument("-k", type=int, default=8, help="states each"); p.add_argument("--reps", type=int, default=9, help="variants of each form")
-    p.add_argument("--parts", default="abcvwsp", help="a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, s: what a review found, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
+    p.add_argument("--parts", default="abcvwsrp", help="a: each form alone, b: conditions, c: sequences, v: pixel stores, w: addresses past 16 MB, s: what a review found, r: rep movs/stos and the pager, p: code and data in one page"); p.add_argument("--match", help="only forms with this in the name")
     p.add_argument("--first", action="store_true", help="one mismatch per snippet is enough")
     p = sp.add_parser("frame", parents=[c]); p.add_argument("snap", nargs="+", help="NAME for NAME.snap in the scratch folder, or a file"); p.add_argument("-n", type=float, default=3, help="million guest instructions measured")
     p.add_argument("--warm", type=float, default=1, help="... played and checked before that"); p.add_argument("--skip", type=float, default=0, help="... and before that by the reference alone")
@@ -806,7 +829,7 @@ def main():
     if a.cmd == "self": sys.exit(t_self(a))
     if a.cmd == "frame": sys.exit(t_frame(a))
     if a.cmd == "sweep": import frame; frame.sweep(a); return
-    b = Bench(a.standin, a.cache or 128, a.stride or 8192, strict=a.strict, extra=a.cflags.split(), opt=a.opt)
+    b = Bench(a.standin, a.cache or 128, a.stride or 8192, strict=a.strict, extra=a.cflags.split(), opt=a.opt); b.ctl.cut = a.cut
     sys.exit(1 if {"blocks": t_blocks, "forms": t_forms, "one": t_one}[a.cmd](b, a) else 0)
 
 
