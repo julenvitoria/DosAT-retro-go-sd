@@ -6692,6 +6692,50 @@ static void arm_tick_irq(void)
     guest_ticks++;
 }
 
+/*
+ * A FAST TIMER ON A LOCKED FRAME IS COUNTED IN GUEST TIME. The ticks owed come
+ * from whole milliseconds of wall time: a 14.3 ms frame reads 14 or 15, which
+ * at 140 Hz is nothing and at 11 kHz is 154 or 165 ticks where the PIT gives
+ * 157.8. Pinball Dreams 2's AdLib driver keeps its music on the vertical
+ * retrace by counting those ticks and aiming 5 of them early; with 11 of jitter
+ * it never locks: it holds the game up to half a frame spinning on 0x3DA, or
+ * misses the retrace and loses a whole one.
+ * So a frame gets the ticks its own slice is worth. The wall clock still rules
+ * in the long run: what it owes beyond a carry's worth is paid as before.
+ * Only for a timer of 1.1 kHz and up. Once a frame, hence RAM_UC.
+ */
+#define TICK_EVEN_DIV   1065u
+X86_UC_BSS(tick_even_acc)  static uint32_t tick_even_acc;   /* part of a tick */
+X86_UC_BSS(tick_even_bank) static int32_t  tick_even_bank;  /* owed, not given */
+X86_UC_TEXT(tick_frame_cold) static void tick_frame_cold(uint32_t slice, uint32_t div)
+{
+    /* The one-shot block is bounded in frames (x86_pic_eoi_nonspecific()). */
+    if (!x86_oneshot_block)
+        oneshot_block_frames = 0;
+    else if (++oneshot_block_frames >= ONESHOT_BLOCK_FRAMES) {
+        x86_oneshot_block = 0;
+        oneshot_block_frames = 0;
+        x86_oneshot_forced++;
+    }
+
+    /* At Max there is no guest rate to count in. */
+    if (!x86_vsync_lock || !x86_pit_kips || tick_phase_on || div > TICK_EVEN_DIV)
+        return;
+    const uint32_t den = x86_pit_kips * div;
+    const int32_t cap = (int32_t)(TICK_CARRY_MS * 1193u / div);
+    tick_even_acc += slice * 1193u;
+    uint32_t n = tick_even_acc / den;
+    tick_even_acc -= n * den;
+    tick_even_bank += (int32_t)tick_irqs_owed - (int32_t)n;
+    if (tick_even_bank > cap) {
+        n += (uint32_t)(tick_even_bank - cap);
+        tick_even_bank = cap;
+    } else if (tick_even_bank < -cap) {
+        tick_even_bank = -cap;
+    }
+    tick_irqs_owed = n > TICK_IRQ_MAX ? TICK_IRQ_MAX : n;
+}
+
 /* Stage identifiers for x86_frame_phase. Kept dense and in body order so a
    sample reads as a position in the iteration, not as a bare tag. */
 #define X86_PHASE_FWLOOP   1
@@ -8245,13 +8289,6 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
              * game reprogrammed the timer for itself. */
             uint32_t div = x86_pit0_divisor();
             guest_tick_divisor = div;
-            if (!x86_oneshot_block)
-                oneshot_block_frames = 0;
-            else if (++oneshot_block_frames >= ONESHOT_BLOCK_FRAMES) {
-                x86_oneshot_block = 0;
-                oneshot_block_frames = 0;
-                x86_oneshot_forced++;
-            }
             plan_div = div;
             plan_ms = dt ? dt : 1u;
 
@@ -8331,6 +8368,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
          * host cycles and nothing in the interpreter (delivery itself still
          * happens IN-GUEST, see .handle_pit_or_irq).
          */
+        tick_frame_cold(slice, plan_div);
         uint32_t subs, sub_slice, sub_left, phase_tail = 0;
         if (tick_phase_on) {
             uint32_t per = tick_plan_rate(slice, plan_ms) * plan_div / 1193u;
