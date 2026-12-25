@@ -170,21 +170,22 @@ def tour(b, core, a, label, png, pokes):
                 continue
             dots(f"the {name} bar", max(pix, key=lambda p: nine(p, BAR)[1]), BAR)
             look(name); last = icon(pix[-1])
-            still = []                  # PAUSE/SET stays down and the key goes on: Doom stood still (docs/08)
+            still, slow = [], 0         # PAUSE/SET stays down and the key goes on: Doom stood still (docs/08)
             for i in range(4):
                 b.write_uint32(d.KEYS, d.BIT["pause"]); time.sleep(.2)
                 was = rd("frames_rendered")
                 b.write_uint32(d.KEYS, d.BIT["pause"] | d.BIT[k])
                 t = time.time()
-                while rd("frames_rendered") == was and time.time() - t < 3:
+                while rd("frames_rendered") == was and time.time() - t < (12 if a.gwemu else 3):
                     time.sleep(.1)
+                slow = max(slow, time.time() - t)
                 if rd("frames_rendered") == was:
                     still.append(i + 1)
-            say(f"  four more presses of {name}, the picture stood still at: {still or 'none'}")
+            say(f"  four more presses of {name}, the picture stood still at: {still or 'none'}; the slowest to show took {slow:.1f} s")
             if still:
                 bad.append(f"frozen under the {name} bar")
             b.write_uint32(d.KEYS, 0)
-            until("it is gone", lambda: not (rd8("x86_hud_drawn") if "x86_hud_drawn" in S else nine(panel(), BAR)[0] > 1500), 12)
+            until("it is gone", lambda: not (rd8("x86_hud_drawn") if "x86_hud_drawn" in S else nine(panel(), BAR)[0] > 1500), 40 if a.gwemu else 12)
         look("no-bar")
 
     def settle(secs):
@@ -271,7 +272,11 @@ def tour(b, core, a, label, png, pokes):
     elif menu(0, "menu"):
         well(True)
         choose(); look("slots", True); d.health(b, S)
-        press("a")
+        for _ in range(4 if a.gwemu else 1):    # a slow PC: the list may not see a short press, and then nothing moves
+            list_ = panel()
+            press("a", hold=.6 if a.gwemu else .15)
+            if until("the list answers", lambda: panel() != list_ or rd("x86_ss_saves") != was, 15, False):
+                break
         if until("saved", lambda: rd("x86_ss_saves") != was, a.limit) and until("it plays on", plays, 60):
             look("saved"); well(False)
             keys(a.then)
@@ -292,7 +297,13 @@ def tour(b, core, a, label, png, pokes):
                         if until("the launcher", launcher, 60) and a.resume:
                             for k in ("core_ready", "frames_rendered", "x86_ss_loads"):
                                 b.write_uint32(S[k], 0)
-                            time.sleep(6); look("list"); press("a"); time.sleep(3); look("continue"); press("a")
+                            time.sleep(6)
+                            if a.title.lower() > os.path.basename(a.any_rom).lower():
+                                press("right"); time.sleep(3)       # the other title of this card comes first
+                            look("list"); press("a"); time.sleep(3); look("continue")
+                            # One save goes straight on; "Delete save" lists it, with its picture. B leaves.
+                            press("down", 2); press("a"); time.sleep(6); look("picture"); press("b"); time.sleep(3)
+                            press("a"); time.sleep(3); look("again"); press("a")
                             if until("Continue plays on", lambda: plays() and rd("x86_ss_loads"), a.limit):
                                 look("continued"); time.sleep(3); look("continued-on"); well(False)
                                 if menu(-1, "quit"):
