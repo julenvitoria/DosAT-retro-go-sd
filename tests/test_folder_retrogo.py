@@ -176,7 +176,6 @@ SLEEP_TL = """\
 4.0  press a
 5.0  press a
 20.0 hold pwr 0.6
-59.0 quit
 """
 
 
@@ -650,7 +649,9 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     other than POWER is pressed and released. The fixed timeline this had
     (POWER again at 27 s, B at 31 s) met that overlay before it opened, after,
     or slept a second time: 12 FAIL in 17 runs, none at a failed step. So B
-    is pressed from the moment the loop freezes until it moves on."""
+    is pressed from the moment the loop freezes until it moves on, for up to 150 s:
+    with another gwemu beside it the save outlived the 55 s this gave
+    (2026-12-25), and the console was found on its way to sleep."""
     def regs():
         st = b.read_uint32(syms["cpu_state_ptr"])
         if not st:
@@ -702,7 +703,7 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     # debounce, and the next one closes it.
     presses, t_wake = 0, None
     ax2, n2 = ax1, n1
-    while time.time() < t0 + 55.0:
+    while time.time() < t0 + 150.0:
         if t_wake is None and rd("x86_sleep_wakes") >= 1:
             t_wake = time.time() - t0
         ax2, n2 = regs()
