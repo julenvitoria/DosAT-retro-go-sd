@@ -6067,6 +6067,15 @@ X86_UC_TEXT(fb_single_clean) static void fb_single_clean(uint32_t a)
 
 /* The picture as it is now, bars and all, into a buffer: every switch between
    one buffer and two puts it there before the panel is pointed at it. */
+/* Until the last lcd_swap() is on the panel. Not for ever: a clock change can
+   leave the reload flag stuck (the firmware's own wait gives up after 100 ms). */
+X86_UC_TEXT(swap_done) static void swap_done(const gw_firmware_abi_t *abi)
+{
+    const uint32_t t = abi->HAL_GetTick();
+    while (abi->lcd_is_swap_pending() && abi->HAL_GetTick() - t < 100u)
+        ;
+}
+
 X86_UC_TEXT(single_repaint) static void single_repaint(uint8_t *fb)
 {
     if (!fb)
@@ -6089,8 +6098,7 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
         fb_single_hold--;
         return;
     }
-    while (abi->lcd_is_swap_pending())
-        ;
+    swap_done(abi);
     /* mpu_fb1_only() is hard-wired to the LOW buffer, so that one must be the
        buffer we draw in AND the one on the panel. lcd_setup_framebuffers()
        used to see to it, and it blackens both buffers and loses the table: a
@@ -6104,8 +6112,7 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
         return;                              /* not the layout we know: stay double */
     single_repaint((uint8_t *)abi->lcd_get_active_buffer());
     abi->lcd_swap();
-    while (abi->lcd_is_swap_pending())
-        ;
+    swap_done(abi);
     if ((uintptr_t)abi->lcd_get_active_buffer() == FB_LOW)
         single_repaint((uint8_t *)FB_LOW);
     else
@@ -6159,13 +6166,11 @@ X86_UC_TEXT(single_leave) static void single_leave(const gw_firmware_abi_t *abi)
        menu's need, and picture and table reach the panel in one swap. */
     if ((uintptr_t)abi->lcd_get_active_buffer() == FB_LOW)
         abi->lcd_swap();
-    while (abi->lcd_is_swap_pending())
-        ;
+    swap_done(abi);
     hud_slots_now(abi);
     single_repaint((uint8_t *)a);
     abi->lcd_swap();
-    while (abi->lcd_is_swap_pending())
-        ;
+    swap_done(abi);
     memcpy((void *)FB_LOW, (const void *)a, FB_LUT8_BYTES);
     cga_clut_dirty = 1;
     clut256_pushed = (const uint32_t *)1;
@@ -7321,8 +7326,7 @@ X86_UC_TEXT(ss_picture) __attribute__((optimize("Os"))) static void *ss_picture(
 
     if (!fb || fb_single)
         return NULL;                        /* the firmware takes what the panel shows */
-    while (abi->lcd_is_swap_pending())
-        ;
+    swap_done(abi);
     x86_video_render(fb, FRAME_W);
     dma2d_sync();
     if (!(pal = x86_video_clut256()))

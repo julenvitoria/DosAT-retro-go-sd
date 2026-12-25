@@ -11,7 +11,8 @@ saves is 2.1 KB of the firmware's AHB heap, taken without a check, and each file
 1 KB, where our sound buffers and open files live too (docs/12, "The flash tier").
 
 The steps, each with a picture under build/run/menu_tour/ and each a condition:
-the title plays -> the volume bar and the brightness bar, by the keys -> it is as it was ->
+the title plays -> the volume bar and the brightness bar, by the keys, and four more
+presses of each with PAUSE/SET down, the picture alive at every one -> it is as it was ->
 PAUSE stops it -> saved in the first slot -> it plays on ->
 PAUSE, Reload -> it plays on, and THE PICTURE IS THE ONE OF THE SAVE (look: the
 counters are part of the saved state, so they cannot tell) -> PAUSE, Quit -> the
@@ -40,6 +41,8 @@ import signal
 import sys
 import time
 
+from PIL import Image
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "scripts")]
 import demo_ab as d                                             # noqa: E402
@@ -65,6 +68,19 @@ def slots(g, title):
     """The title's saves on the card. By the whole name: DOOM is not DOOM2."""
     return sorted(n for n in (x.strip().rstrip("/") for x in g.sd_list_dir("/data/dos").splitlines())
                   if n.lower().startswith(title.lower() + ".dos"))
+
+
+def thumb(raw, title):
+    """The picture beside the save, as the launcher draws it: 32 colours, their 60 % twins, and black."""
+    if not raw or len(raw) != 76800 + 64:
+        return say(f"  the picture of the save: {len(raw or b'')} bytes")
+    c = [int.from_bytes(raw[76800 + 2 * i:76802 + 2 * i], "little") for i in range(32)]
+    rgb = [((v >> 11) * 255 // 31, (v >> 5 & 63) * 255 // 63, (v & 31) * 255 // 31) for v in c]
+    rgb += [tuple(q * 60 // 100 for q in v) for v in rgb]
+    im = Image.frombytes("P", (320, 240), raw[:76800])
+    im.putpalette([q for v in rgb + [(0, 0, 0)] * 192 for q in v])
+    im.convert("RGB").save(f"{RUN}/{title.replace(' ', '')}-thumb.png")
+    say(f"  the picture of the save: {sum(v >= 64 for v in raw[:76800])} pixels black for want of a colour")
 
 
 def tour(b, core, a, label, png, pokes):
@@ -154,6 +170,19 @@ def tour(b, core, a, label, png, pokes):
                 continue
             dots(f"the {name} bar", max(pix, key=lambda p: nine(p, BAR)[1]), BAR)
             look(name); last = icon(pix[-1])
+            still = []                  # PAUSE/SET stays down and the key goes on: Doom stood still (docs/08)
+            for i in range(4):
+                b.write_uint32(d.KEYS, d.BIT["pause"]); time.sleep(.2)
+                was = rd("frames_rendered")
+                b.write_uint32(d.KEYS, d.BIT["pause"] | d.BIT[k])
+                t = time.time()
+                while rd("frames_rendered") == was and time.time() - t < 3:
+                    time.sleep(.1)
+                if rd("frames_rendered") == was:
+                    still.append(i + 1)
+            say(f"  four more presses of {name}, the picture stood still at: {still or 'none'}")
+            if still:
+                bad.append(f"frozen under the {name} bar")
             b.write_uint32(d.KEYS, 0)
             until("it is gone", lambda: not (rd8("x86_hud_drawn") if "x86_hud_drawn" in S else nine(panel(), BAR)[0] > 1500), 12)
         look("no-bar")
@@ -331,6 +360,8 @@ def main():
                 b, g = sd()
                 try:
                     for n in slots(g, a.title):
+                        if n.lower().endswith(".raw"):
+                            thumb(d.card_read(g, "/data/dos/" + n), a.title)
                         g.sd_unlink("/data/dos/" + n)
                     say("its slots removed; left:", slots(g, a.title) or "none")
                 finally:
