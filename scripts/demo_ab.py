@@ -157,6 +157,81 @@ def health(b, S):
     return r
 
 
+def snapshot(b, S):
+    """Every resident page of the guest, {page: bytes}, of one moment: the CPU is halted for it."""
+    b.halt()
+    try:
+        fold = struct.unpack("<4096I", bytes(b.read_memory(b.read_uint32(S["guest_page_table_ptr"]), 16384)))
+        frame = bytes(b.read_memory(b.read_uint32(S["pg_frame"]), 4096))
+        ext = [struct.unpack("<3I", bytes(b.read_memory(S["extents"] + 12 * i, 12)))
+               for i in range(b.read_uint32(S["extent_count"]))]
+        out = {}
+        for pg in range(4096):
+            host = (pg * 4096 + fold[pg]) & 0xFFFFFFFF
+            if fold[pg] >> 31:          # aged or watched: the frame still has the bytes
+                host = next((e + (frame[pg] - f) * 4104 for e, f, n in ext if f <= frame[pg] < f + n), 0)
+            if frame[pg] != 0xFF and host:
+                out[pg] = bytes(b.read_memory(host, 4096))
+        return out
+    finally:
+        b.resume()
+
+
+def find_tic(b, S, gap=8.0):
+    """The guest's words that go up by the same small step between three looks: a
+    title in singletics (-timedemo) has several that count its frames, a timer's go up
+    by another. -> [(steps, [(linear address, value)...])], the largest families first."""
+    looks = []
+    for i in range(3):
+        looks.append(snapshot(b, S))
+        if i < 2:
+            time.sleep(gap)
+    fam = {}
+    for pg in set(looks[0]) & set(looks[1]) & set(looks[2]):
+        for i, (x, y, z) in enumerate(zip(*(struct.unpack("<1024I", q[pg]) for q in looks))):
+            if x < y < z < 20000:
+                fam.setdefault((y - x, z - y), []).append((pg * 4096 + 4 * i, z))
+    best = sorted(fam.items(), key=lambda kv: -len(kv[1]))[:12]
+    for d, w in best:
+        say(f"  steps {d}: " + "  ".join(f"{a:#x}={v}" for a, v in w[:10]) + (f"  and {len(w) - 10} more" if len(w) > 10 else ""))
+    return best
+
+
+def guest(b, S, lin, n):
+    """n bytes of the guest at lin, or 0xFF while the core has not laid its memory out."""
+    from common.probe import guest_read
+    pt = b.read_uint32(S["guest_page_table_ptr"])
+    k = b.read_uint32(pt + 4 * (lin >> 12)) if 0x20000000 <= pt < 0x30000000 else 0
+    host = (lin + k) & 0xFFFFFFFF
+    if not (k >> 31 or 0x20000000 <= host < 0x30020000):
+        return b"\xff" * n
+    return bytes(guest_read(b, S, lin, n))
+
+
+def frame_counter(b, S, a):
+    """A function that says how many frames the title has drawn: Mode Y's flips, or with
+    --tic the guest's own word. The word is read with the CPU running, so a look can fall
+    on a page that is just being changed: it counts once it has gone up three times by
+    small steps, and a value that does not follow is left out (eight in a row: start again)."""
+    tic, last, ups, bad = getattr(a, "tic", 0), None, 0, 0
+    if not tic:
+        return lambda: b.read_uint32(S["x86_vga_modey_flips"])
+
+    def look():
+        nonlocal last, ups, bad
+        v = struct.unpack("<I", guest(b, S, tic, 4))[0]
+        if last is not None and last <= v < last + 40:
+            ups, bad = ups + (v > last), 0
+        elif ups >= 3 and bad < 8:
+            bad += 1
+            return last
+        else:
+            ups = bad = 0
+        last = v
+        return v if ups >= 3 else 0
+    return look
+
+
 def play(b, core, a, png, pokes=()):
     """The core has just been (re)started, its counters at zero: wait for the
     stretch, sample it, and take its picture. -> (first, last, PCs) or None."""
@@ -165,6 +240,8 @@ def play(b, core, a, png, pokes=()):
                      for q in a.press.split(",") if q)
     side = "right"
     code, flips, missed, jumps = (0, 0), 0, 0, []
+    drawn = frame_counter(b, S, a)
+    text, _, answer = getattr(a, "at_text", "").rpartition(":")
     while True:
         t = time.monotonic() - t0
         if pokes and b.read_uint32(S["core_ready"]) == 1:
@@ -187,11 +264,20 @@ def play(b, core, a, png, pokes=()):
         if up and a.wiggle:
             b.write_uint32(KEYS, BIT[side]); time.sleep(.4); b.write_uint32(KEYS, 0)
             side = "left" if side == "right" else "right"
-        flips = b.read_uint32(S["x86_vga_modey_flips"])
+        if up and text:
+            if text.encode() in guest(b, S, 0xB8000, 4000)[::2]:
+                time.sleep(1)
+                b.write_uint32(KEYS, BIT[answer]); time.sleep(.3); b.write_uint32(KEYS, 0)
+                say(f"  '{text}' answered after {t:.0f} s"); text = ""
+        flips = drawn() if up else 0
         by_time = a.secs and t >= a.settle
+        if up and getattr(a, "find_tic", False) and t >= a.settle:
+            find_tic(b, S); shot(b, S, png)
+            return None
         if first is None:
             if flips < 1 << 30 and (by_time if a.secs else flips >= a.first):
                 first = counters(b, S); tf = t
+                first["x86_vga_modey_flips"] = flips
                 missed = first["x86_audio_blocks_missed"]
                 if "jit_code" in S:
                     base = b.read_uint32(S["jit_code"])     # 0 = off. Its memory: [cpu] jit_kb, or the AHB block
@@ -205,6 +291,7 @@ def play(b, core, a, png, pokes=()):
             jumps.append(now - missed); missed = now
         if (t >= tf + a.secs) if a.secs else (flips >= a.last):
             last = counters(b, S)
+            last["x86_vga_modey_flips"] = flips
             break
         for _ in range(a.pcs):
             pc = b.read_uint32(PCSR)
@@ -483,6 +570,11 @@ def main():
     p.add_argument("--last", type=int, default=500)
     p.add_argument("--secs", type=float, default=0, help="a stretch of time instead of frames (no demo)")
     p.add_argument("--settle", type=float, default=30, help="with --secs: where it starts")
+    p.add_argument("--tic", type=lambda s: int(s, 0), default=0, metavar="LINEAR",
+                   help="count frames by this word of the guest, not by Mode Y's flips (Heretic, Hexen: mode 13h)")
+    p.add_argument("--find-tic", action="store_true", help="look for that word at --settle seconds, and end the arm")
+    p.add_argument("--at-text", default="", metavar="TEXT:KEY",
+                   help="one press when TEXT is on the text screen (Hexen's demo version: \"Press any key:start\")")
     p.add_argument("--press", default="", help='"t:key[:hold],..." seconds from the start')
     p.add_argument("--wiggle", action="store_true",
                    help="right and left by turns all the time: a mouse title gets an event each frame")
