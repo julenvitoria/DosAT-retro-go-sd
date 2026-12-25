@@ -1,5 +1,12 @@
 # Protected mode
 
+**What this file is worth (2026-12-25).** The rules and what is built stand. What
+it says of titles is of August and September: the DOS/4GW ones of
+[`docs/13`](13_title_status.md) have run for months (Doom, Dark Forces, Heretic,
+Hexen), so "where Dark Forces stops" (§1, §9) and §9's paragraphs on tier 2
+being down are history. Still not built: paging, call gates, task switches,
+stack switches and the limit of each access.
+
 State: [`STATUS.md`](../STATUS.md). Roadmap: [`PLAN.md`](../PLAN.md) Queue C 4.
 Code: `x86_pmode.c`, `L(SET_SREG)` in `cpu_exec_handlers.S`, group 6/7 plus
 `L(HANDLE_INTERRUPT)` and `.op_iret_CF` in `cpu_exec_handlers_0f.S`. Tests: `tests/test_pmode.py`,

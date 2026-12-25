@@ -1,5 +1,14 @@
 # Memory Architecture & Paging Strategy
 
+**What this file is worth (2026-12-25).** §2, §4a and "The backing tiers" are
+the machine as it is. §1, §3, §5 and §6 are the PLAN of August 2026 and it was
+built otherwise: there is no PTE and no `LOCATION`/`DIRTY` bit, the translation
+is §2's fold table, and the regions are `dos_core.ld` over the symbols the
+firmware exports. §4's table is of that month too: today the pool is 152 frames
+of 4,104 bytes ([`docs/10`](10_granule_seam.md)) plus what is lent to it. How a
+page comes and goes, the pagefile, XMS, EMS and the copies in flash:
+[`docs/12`](12_memory_tiers.md).
+
 ## 1. System Constraints (STM32H7B0VB)
 - **AXI SRAM**: 870KB total. (32KB reserved for VRAM, leaving ~840KB for guest RAM).
 - **ITCM**: 64KB (Instruction Tightly Coupled Memory) - 0 wait states.
@@ -127,11 +136,13 @@ on `0x60`, which is the detail that makes a read-modify-write sequence work
 instead of writing a scancode into the output port. Port `0x92` bit 0 is fast
 RESET and is deliberately **not** modelled as a reset.
 
-With the gate open the HMA is left **unmapped** rather than aliased: nothing
-owns it yet (there is no XMS driver), so a guest that opens A20 and reads up
-there takes a clean fault instead of silently reading the interrupt vector
-table and believing it. `tests/test_paging.py` covers all of it, including the
-two arms — `0x110000` and `0x200000` not aliased — that fail on the old wrap.
+With the gate open the HMA is **its own memory**: sixteen ordinary pages of the
+pager, filled with zeroes on first touch and evictable like any other
+(`x86_mem_wrap_1mb()`, x86_mem.c). It used to be left unmapped, and DOS/4GW's
+memory hunt and Mortal Kombat's A20 test both read there. Masking the gate puts
+the alias back and leaves the HMA's data in its frames. `tests/test_paging.py`
+covers all of it, including the two arms — `0x110000` and `0x200000` not
+aliased — that fail on the old wrap.
 
 ## 5. Physical Memory Mapping (Linker Script)
 To implement this architecture, we define the exact physical boundaries of the STM32H7B0VB in our linker script. Crucially, while the AXI RAM is 1024KB total, we reclaim unused RGB565 framebuffer space (reserving only 154KB for LUT8 mode), giving the emulator an expanded ~870KB AXI pool.
