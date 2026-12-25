@@ -160,7 +160,7 @@ Left, by expected gain:
 4. Go on through a direct JMP or CALL inside a block.
 5. 16-bit code, for Wolf3D and the pinballs: another translator in practice.
 
-### 5a. Loops written out: a ROLL (2026-12-24, branch `bucles-escritos`; PC only)
+### 5a. Loops written out: a ROLL (2026-12-24, branch `bucles-escritos`; the console: end of §7)
 
 What Heretic, Hexen and Dark Forces draw with (§7): the same 5 to 28 instructions 80 to
 200 times in a row, the same bytes but for one displacement that goes up or down by a
@@ -352,3 +352,28 @@ whole demo (1.5) on heavier levels, its cache emptied 4.8 times a second for 2.2
 Sound in the long Doom run: 28 audio halves of 11,834 played twice (0.14 a second) and no
 long stop (`demo_ab.py`'s `sound` line; a flash capture is one, 0.7 s, in silence now). Wolf3D 19.43 frames/s in v0.3.10, 19.45 here; Pinball
 Fantasies 1.99 M insns/s in both, its own set speed; not one half lost in either.
+
+**With the loops written out once and the waits given to the guest** (core bc5c9a1,
+2026-12-25, RETRO-GO 2.0.0, volume 0; v0.4.0 = 7f786b2 the same hour, same script).
+Frames a second; a demo's frames are the title's own count (`demo_ab.py --tic`):
+
+| | v0.4.0, off | off | on, 96 KB | on, 48 KB |
+|---|---:|---:|---:|---:|
+| Hexen, `demo1`, frames 100-300 | 3.33 | 3.76 | **8.03** | 6.82 |
+| Heretic, `demo1`, frames 100-500 | 2.97, 2.95 | **3.33** | 3.05 | |
+| Dark Forces, mission 1, first room, standing | 2.3 | 2.3 | **3.5** | |
+| the same, seconds from Enter to the first frames | 75-84 | 75-84 | 69 | |
+
+Hexen's `off` and `on` differ in the audio too: 0.68 halves played twice a second in
+v0.4.0, 0.17 and 0.29 here (0.07 with 48 KB). Heretic runs its code faster with the
+translator (74 cycles an instruction outside the card for 94) and loses it to the card:
+151 guest pages for 191, 2,257 evictions a second for 273, 32 % of the time. 48 KB is
+not measured there. **Dark Forces' walk is not a comparison**: `turno_jit.py` holds keys
+for a time, a faster core walks further, and the pictures at the end are of two places
+(2.95 frames/s in v0.4.0, 2.84 off, 2.53 on). It needs a route by frames. Its line
+`load_s` is wrong too with the translator (33: it took an earlier pause for the end).
+
+Doom, `demo3`, 60-460, `on` in both: 15.36 in v0.4.0 and 14.88 here with the copies made
+(one flash capture of 0.7 s inside the second): the four shortcuts of the pager are worth
+nothing there. Doom II's tour with a save, a reload and the way out: right. Wolf3D and
+Pinball Fantasies are not measured with this core.
