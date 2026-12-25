@@ -509,7 +509,11 @@ def cmd_sweep(a):
         shot(a.elf, os.path.join(a.outdir, name + ".png"))
 
 
-MENU = (0x003C00, 0xE68C28, 0x78501E, 0x006E00, 0xFFFFFF, 0x5A5A5A, 0x323232, 0x00A0A0, 0xA000A0)
+# Entries 64..72 under the firmware's bars and menu: its first theme on a Zelda console, as gui.c packs them --
+# ground, bands, text, rules, white, the panel's grey, an empty box, the battery's green, and one not seen in use.
+# Under the menu the firmware darkens the title with the nearest colour of ALL the table: Doom's skin is the rules'
+# brown there. With invented colours here, that was a face with green dots (2026-12-25).
+MENU = (0x000000, 0x006100, 0xD68A29, 0x5A4110, 0xFFFFFF, 0x404040, 0x202020, 0x00FA00, 0xA000A0)
 
 
 def _grab(b, syms, menu=False):

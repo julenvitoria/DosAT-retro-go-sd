@@ -173,7 +173,8 @@ class Run:
         end, n, worst, seen = time.time() + secs, 0, 0, False
         out = np.ones((240, 320), bool)
         out[:BAR[1], BAR[0]:] = False
-        while not n or time.time() < end:
+        # A bar that has not come yet is waited for: a busy PC gives two looks in a second.
+        while not n or time.time() < end or bar and not seen and time.time() < end + 15:
             p = self.panel(what if bar and not seen else None)
             diff = (p != ref).any(axis=2)
             if black:
@@ -193,12 +194,33 @@ class Run:
         if not ok:
             self.bad.append(f"{self.tag} {what}")
 
+    def been(self):
+        """Sound buffers handed over, pictures drawn, and the processor's own clock."""
+        return [self.b.read_uint32(self.S[k]) for k in ("x86_audio_submits", "frames_rendered")] + [
+            self.b.read_uint32(0xE0001004), time.time()]
+
+    def doing(self, was):
+        """What it has done since: a machine that the PC gives no time looks like a core that hangs."""
+        now, at = self.been(), {}
+        for _ in range(12):
+            self.b.halt()
+            pc = f"{self.b.read_register('pc'):08x}"
+            self.b.resume()
+            at[pc] = at.get(pc, 0) + 1
+            time.sleep(.1)
+        return (f"in {now[3] - was[3]:.1f} s {now[0] - was[0]} sound buffers, {now[1] - was[1]} pictures, "
+                f"{((now[2] - was[2]) & 0xFFFFFFFF) / 1e6:.0f} M cycles; at {at}; load {os.getloadavg()[0]:.1f}")
+
     def menu(self, ref, cells):
         """Each colour under the menu: at least as near to 60 % of itself as the palette comes."""
+        was = self.been()
         self.keys(0)
-        if not self.wait(lambda: (self.panel() != ref).any(axis=2).mean() > .5, 12):
-            self.say(False, "menu", "it did not open")
-            return
+        # The firmware reads every letter of its menu off the card, a sector at a time
+        # (rg_i18n.c, get_font_data()): under gwemu that is a second, or fifteen.
+        if not self.wait(lambda: (self.panel() != ref).any(axis=2).mean() > .5, 60):
+            self.say(False, "menu", f"it did not open; {self.doing(was)}")
+            self.panel("menu WRONG")
+            return False
         time.sleep(.6)
         p = self.panel("menu")
         self.at = self.b.read_uint32(self.S["frames_rendered"])     # the loop stands still
@@ -223,6 +245,7 @@ class Run:
         bad = sorted(c for c, g in per.items() if not any(g))
         self.say(flat > 200 and not bad, "menu",
                  f"{flat} cells to look at, colours never right: {bad or 'none'}")
+        return True
 
     def once(self, secs, ref, what, bar=False):
         """One look, at the end of `secs` in which nobody looked."""
@@ -254,6 +277,11 @@ class Run:
                 return
         self.keys(PAUSE)
         self.film(.7, ref, "press")
+        # The nine leave a rung at a time, each on top of a paint. A bar that finds them on
+        # the way moves them in one go, and gwemu's snapshot is then the new picture with
+        # the old table (the panel's own is right from its next refresh on).
+        if "x86_hud_drawn" in self.S:
+            self.wait(lambda: self.b.read_memory(self.S["x86_hud_drawn"], 1)[0] == 3, 10)
         self.keys(PAUSE | RIGHT)
         self.film(.8, ref, "volume", bar=True)
         self.keys(PAUSE)
@@ -273,9 +301,10 @@ class Run:
         if num in (1, 3, 4, 5):
             self.keys(PAUSE)
             time.sleep(.5)
-            self.menu(ref, cells)
-            self.ask, ask = False, self.ask
-            for _ in range(4):          # a press can fall where nobody reads the buttons
+            if not self.menu(ref, cells):
+                return
+            self.ask, ask, was, bad = False, self.ask, self.been(), len(self.bad)
+            for n in range(12):         # a press can fall where nobody reads the buttons
                 self.keys(B)
                 time.sleep(.3)
                 self.keys(0)
@@ -286,6 +315,8 @@ class Run:
                 self.once(2.0, ref, "closed")
             else:
                 self.film(2.0, ref, "closed")
+            if len(self.bad) > bad:
+                print(f"              after {n + 1} presses of B; {self.doing(was)}", flush=True)
 
 
 def main():
