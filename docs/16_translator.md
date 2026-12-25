@@ -138,10 +138,10 @@ the rest jumps, constants and flags.
   block's own code.
 
 Bugs of the interpreter that turned up on the way. Fixed: a word stored at the last
-byte of a 16 KB chunk of the Mode Y card (`VGA_ST_H_FAST`). Not touched: `POP m`
-with ESP in the address uses ESP from before the pop (`cpu_exec_handlers.S`,
-`8F /0`); `IDIV r/m32` of -2^31 by -1 gives 80000000h, not a divide error; XADD
-and BSWAP (486) are missing.
+byte of a 16 KB chunk of the Mode Y card (`VGA_ST_H_FAST`); `POP m` with ESP in
+the address used ESP from before the pop (`8F /0`). Not touched: `IDIV r/m32` of
+-2^31 by -1 gives 80000000h, not a divide error (a title that did it would stop
+on a real 386); XADD and BSWAP (486) are missing.
 
 ## 5. What was tried and what is left
 
