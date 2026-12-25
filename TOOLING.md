@@ -3651,7 +3651,8 @@ already has slots, because it saves in the first one, and removes what it made;
 `--no-save` is for such a title: the bars, the menu and Quit. `--leave-copies` (in
 `demo_ab.py` too) leaves the title's new list of flash copies on the card, so that its
 owner's next start does not begin with half a minute of copying. A PAUSE that brings
-no menu says what the core was at, and is pressed again. POWER is
+no menu says what the core was at, and is pressed again (not while the title
+stands: under gwemu the firmware can take 15 s to read the menu's letters). POWER is
 not in it: only the button wakes the console up again.
 
 ### A new RETRO-GO: do the old one's saves open in it? — `firmware_cross.py`

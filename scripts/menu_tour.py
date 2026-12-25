@@ -191,11 +191,17 @@ def tour(b, core, a, label, png, pokes):
     def menu(downs, name):
         # The title may be in a flash capture (2-3 s) or in a burst of page faults, where
         # nobody reads the buttons: Doom's first minute on the console. Under gwemu one turn
-        # of its loop can take longer than a press.
+        # of its loop can take longer than a press; and the firmware reads every letter of
+        # its menu off the card, which there is a second or fifteen: while the title stands,
+        # another press would only close what is on its way.
         for left in (2, 1, 0):
             press("pause", hold=1 if a.gwemu else .15)
-            if until("PAUSE stops it, and its menu is up", menu_up, 40 if a.gwemu else 10, not left):
+            if until("PAUSE stops it, and its menu is up", menu_up, 40 if a.gwemu else 10, False):
                 break
+            if len(set(frames())) == 1 and until("the title stands, and the menu comes", menu_up, 60, False):
+                break
+            if not left:                    # the last of them
+                bad.append("the menu")
             look("no-menu-yet", True); d.health(b, S)       # what it was at: the next press may bring it
             at = []
             for _ in range(20):
