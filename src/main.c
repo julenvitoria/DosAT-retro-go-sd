@@ -6701,7 +6701,7 @@ static void arm_tick_irq(void)
  * it never locks: it holds the game up to half a frame spinning on 0x3DA, or
  * misses the retrace and loses a whole one.
  * So a frame gets the ticks its own slice is worth. The wall clock still rules
- * in the long run: what it owes beyond a carry's worth is paid as before.
+ * in the long run: what it owes beyond two carries' worth is paid as before.
  * Only for a timer of 1.1 kHz and up. Once a frame, hence RAM_UC.
  */
 #define TICK_EVEN_DIV   1065u
@@ -6727,9 +6727,13 @@ X86_UC_TEXT(tick_frame_cold) static void tick_frame_cold(uint32_t slice, uint32_
     uint32_t n = tick_even_acc / den;
     tick_even_acc -= n * den;
     tick_even_bank += (int32_t)tick_irqs_owed - (int32_t)n;
+    /* The panel and the wall clock differ by a little, so the bank fills in a
+       minute: past one carry it is worked off a tick a frame. Paying the whole
+       excess let the jitter through again (gwemu: 57 steps a second, not 68). */
     if (tick_even_bank > cap) {
-        n += (uint32_t)(tick_even_bank - cap);
-        tick_even_bank = cap;
+        uint32_t more = tick_even_bank > 2 * cap ? (uint32_t)(tick_even_bank - 2 * cap) : 1u;
+        n += more;
+        tick_even_bank -= (int32_t)more;
     } else if (tick_even_bank < -cap) {
         tick_even_bank = -cap;
     }
