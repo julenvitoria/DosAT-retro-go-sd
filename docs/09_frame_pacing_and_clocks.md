@@ -590,3 +590,29 @@ Doom with the translator, from the profile of §13's evening: 4 % and 7 % of the
 **Rejected: two bits a clock (DTR).** This chip cannot: ES0478 2.6.14, "OCTOSPI DDR mode
 not supported with DQS disabled", and 2.6.10, quad mode "not functional with DQS input
 enabled". Neither has a workaround.
+
+## A fast timer under `vsync_lock`: ticks in guest time (2026-12-26)
+
+The IRQ 0 ticks a frame owes come from whole milliseconds of wall time. At 11 kHz
+that gave 110 to 210 of them a frame where the PIT gives 157.8 (gwemu, `--icount 2`).
+Pinball Dreams 2's `ADLIB.SDR` counts its own ticks to keep the music on the vertical
+retrace, 5 early; it never settled, and either spun on 0x3DA with the game held or
+missed the retrace and lost a frame.
+
+`tick_frame_cold()` (`src/main.c`): with a paced title, `vsync_lock` and a divisor of
+1065 or less (1.1 kHz up), a frame gets the ticks its own slice is worth. The wall
+clock's account is kept beside it; past 16 ms of difference it is worked off a tick a
+frame, past 32 ms at once. Everything else is as it was: a one-shot timer (Pinball
+Fantasies) goes by the phase plan and never comes here.
+
+Console, same keys, scroll steps a second at the table (70 is the most):
+
+| | v0.4.0 candidate | with this |
+|---|---|---|
+| Pinball Dreams 2, 3600 | 50.6 (p10 37) | **68.9** (p10 61) |
+| Pinball Dreams, 2600 | 63.0 (median 69) | 61.5 (median 69) |
+
+**The ball.** What broke it before was a paint in the middle of the guest's erase and
+redraw. By 64ths of a frame from the paint, on the console: Pinball Dreams 2 draws in
+10-20 with and without this, Pinball Fantasies in 10-25 and 40-48. The paint is at 0.
+

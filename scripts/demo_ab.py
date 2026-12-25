@@ -41,6 +41,7 @@ pager moved per 1,000 instructions, the translator's counters, and where the PC
 was.
 """
 import argparse
+import shlex
 import bisect
 import json
 import os
@@ -300,19 +301,24 @@ def play(b, core, a, png, pokes=()):
     code, flips, missed, jumps = (0, 0), 0, 0, []
     drawn = frame_counter(b, S, a)
     text, _, answer = getattr(a, "at_text", "").rpartition(":")
+    # --icount: the seconds are the guest's own (it runs at a speed of its own against ours), the limit stays ours
+    clock = (lambda: b.read_uint32(S["guest_uptime_ms"]) / 1000) if a.icount is not None else (lambda: time.monotonic() - t0)
     while True:
-        t = time.monotonic() - t0
+        t = clock()
         if pokes and b.read_uint32(S["core_ready"]) == 1:
             for k, v in pokes:
                 b.write_uint32(S[k], v)
             pokes = ()
-        if t > a.limit:
+        if time.monotonic() - t0 > a.limit:
             say(f"  TIME OUT: {flips} frames after {t:.0f} s")
             health(b, S); shot(b, S, png)
             return None
         if presses and t >= presses[0][0]:
             _, k, h = presses.pop(0)
-            b.write_uint32(KEYS, BIT[k]); time.sleep(h); b.write_uint32(KEYS, 0)
+            b.write_uint32(KEYS, BIT[k])
+            while clock() < t + h:
+                time.sleep(.02)
+            b.write_uint32(KEYS, 0)
             continue
         up = b.read_uint32(S["core_ready"]) == 1
         if up and b.read_uint32(S["guest_halted"]):
@@ -613,7 +619,7 @@ def gwemu(a, arms, run=None):
                     h.seek(a.gw_file); h.write(len(d).to_bytes(4, "little")); h.seek(a.gw_file + 4096); h.write(d)
                 flash = fl
             t = GwemuTarget(Image(bank1=fw + "/qemu_bank1.bin", bank2=fw + "/qemu_bank2.bin", extflash=flash,
-                                  sdcard=img, elf=f"{core.dir}/dos_core.elf", intflash_bank=1))
+                                  sdcard=img, elf=f"{core.dir}/dos_core.elf", intflash_bank=1), icount=a.icount)
             t.start()
             try:
                 out.append(run(t.backend, core, a, label, f"{RUN}/gw-{a.title.replace(' ', '')}-{i}.png", pokes))
@@ -653,6 +659,8 @@ def main():
     p.add_argument("--heap", help="END,LIST: the firmware's malloc words, to print the heap (2026-12-22's: 0x30004538,0x30007508)")
     p.add_argument("--restore", action="store_true")
     p.add_argument("--gwemu", action="store_true")
+    p.add_argument("--icount", metavar="N", help="gwemu: time counted in instructions, 2^N ns each; 2 is the closest to the console, "
+                   "and the seconds of --press/--settle/--secs are then the guest's")
     p.add_argument("--card", help="gwemu: a mounted card with the title (read only)")
     p.add_argument("--firmware-dir", default="references/game-and-watch-retro-go-sd/build", help="gwemu")
     p.add_argument("--content", default="references/game-and-watch-retro-go-sd/sd_content", help="gwemu")
@@ -660,6 +668,8 @@ def main():
     p.add_argument("--gw-file", type=lambda s: int(s, 0), default=0, metavar="OFFSET",
                    help="gwemu: a core built with X86_GW_FILE=0x90000000+OFFSET")
     a = p.parse_args()
+    if a.icount and not a.gwemu:
+        p.error("--icount goes with --gwemu")
     if a.heap:
         global HEAP
         HEAP = tuple(int(x, 0) for x in a.heap.split(","))
@@ -673,7 +683,7 @@ def main():
     os.makedirs(RUN, exist_ok=True)
     arms, core = [], None
     for s in a.arm:
-        sets = s.split()
+        sets = shlex.split(s)               # a value with spaces goes in quotes
         for q in [q for q in sets if q.startswith("core=")]:
             core = Core(q[5:]); sets.remove(q)
         if core is None:

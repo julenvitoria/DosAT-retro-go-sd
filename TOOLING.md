@@ -3653,6 +3653,17 @@ It keeps the console's `/CONFIG`, core, modules and the title's `.dos`, and puts
 them back and reads them again at the end. `--gwemu --card DIR` tests the tool
 itself (tier 2: never a speed).
 
+**`--gwemu --icount 2`** makes gwemu keep time in instructions (4 ns each), not by
+this PC's clock. A title that is not short of host time then runs as on the console:
+Pinball Dreams 2's table read 48.5 steps a second there and 49.4-50.6 on silicon
+(12-25/26), where plain gwemu read 23. The seconds of `--press`, `--settle` and
+`--secs` are the guest's, and two runs side by side do not disturb each other. It is
+still not a cycle model: a speed claim needs the console.
+
+`--trace` prints a line a second of the stretch and, by `--eips` halts a second, where
+the guest was. A value with a space in it goes in quotes inside the arm:
+`--arm "core=DIR 'cpu.cycles_for=INTRO.PRG 3000'"`.
+
 ### The RETRO-GO menu, by itself: save, reload, quit — `menu_tour.py`
 
 `test_folder_retrogo.py` saves through the core's hook. This takes the player's road:
