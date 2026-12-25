@@ -3632,6 +3632,13 @@ python3 scripts/demo_ab.py "GABRIEL KNIGHT" --cmd "" --wiggle --settle 40 --secs
     --arm core=OLD --arm core=NEW --arm core=NEW
 ```
 
+Frames are Mode Y's flips. A mode 13h title has none: `--tic LINEAR` counts by a
+word of the guest's own that goes up once a frame, and `--find-tic` looks for it at
+`--settle` seconds (three looks at the guest's memory; under gwemu, where a frame
+takes a second, a family with small equal steps). Heretic: 0x8e0e1c. Hexen: 0x906f18.
+LOOK at the picture: a key too many opens the menu over the demo, so Hexen's demo
+version is answered once, when it asks: `--at-text "Press any key:start"`.
+
 `--heap 0x30004538,0x30007508` adds what is left of the firmware's AHB heap NOW (above
 its end, and the freed pieces) and which of our own buffers are in it: the pause
 menu's list of saves needs 2.1 KB there and each open file 1 KB. The two addresses are
