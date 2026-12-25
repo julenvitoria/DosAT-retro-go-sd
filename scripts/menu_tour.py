@@ -72,9 +72,9 @@ def tour(b, core, a, label, png, pokes):
     rd = lambda k: b.read_uint32(S[k])                          # noqa: E731
     rd8 = lambda k: b.read_memory(S[k], 1)[0]                   # noqa: E731
 
-    def press(k, times=1):
+    def press(k, times=1, hold=.15):
         for _ in range(times):
-            b.write_uint32(d.KEYS, d.BIT[k]); time.sleep(.15)
+            b.write_uint32(d.KEYS, d.BIT[k]); time.sleep(hold)
             b.write_uint32(d.KEYS, 0); time.sleep(.6)
 
     def keys(names):
@@ -189,12 +189,19 @@ def tour(b, core, a, label, png, pokes):
             bad.append("reserve")
 
     def menu(downs, name):
-        # .15 s, and the title may be in a flash capture (2-3 s) or in a burst of
-        # page faults, where nobody reads the buttons: Doom's first minute on the console
+        # The title may be in a flash capture (2-3 s) or in a burst of page faults, where
+        # nobody reads the buttons: Doom's first minute on the console. Under gwemu one turn
+        # of its loop can take longer than a press.
         for left in (2, 1, 0):
-            press("pause")
+            press("pause", hold=1 if a.gwemu else .15)
             if until("PAUSE stops it, and its menu is up", menu_up, 40 if a.gwemu else 10, not left):
                 break
+            look("no-menu-yet", True); d.health(b, S)       # what it was at: the next press may bring it
+            at = []
+            for _ in range(20):
+                b.halt(); at.append(core.where(b.read_register("pc") & ~1, (0, 0))); b.resume(); time.sleep(.05)
+            say(f"  pictures {frames()}, launcher {launcher()}, the panel's nine {sum(64 <= v <= 72 for v in panel())}, "
+                f"at {d.Counter(at).most_common(6)}")
         else:
             look("no-menu", True)
             return False

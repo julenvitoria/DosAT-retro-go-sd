@@ -462,8 +462,9 @@ with `cpu.jit`, core `a0774b4` against `23c813f`), halves played twice:
 | copied, frames 60 to 860 | 21 of 4,745 (79 s) | 0 of 4,307 (72 s) |
 
 About 48 runs a second end for it (`x86_run_cuts`) and Doom goes no slower (9.64 ->
-9.69 frames/s on the first launch). Pinball Fantasies: 31 runs in 18 s, 1.986 M
-insns/s against 1.988 M.
+9.69 frames/s on the first launch). The light titles do not notice: Pinball
+Fantasies 1.98, 1.99 M insns/s before, 1.99, 1.99 now, one half in 1,082 twice now
+and then with either; Wolf3D 19.40 frames/s (19.45), none.
 
 It cannot help one card access longer than a half (16.7 ms), nor the silence of a
 copy to the flash: the last row had one of a second, not counted in it.

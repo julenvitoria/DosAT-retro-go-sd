@@ -3650,7 +3650,8 @@ On the console the card goes back as `demo_ab.py` leaves it. It refuses a title 
 already has slots, because it saves in the first one, and removes what it made;
 `--no-save` is for such a title: the bars, the menu and Quit. `--leave-copies` (in
 `demo_ab.py` too) leaves the title's new list of flash copies on the card, so that its
-owner's next start does not begin with half a minute of copying. POWER is
+owner's next start does not begin with half a minute of copying. A PAUSE that brings
+no menu says what the core was at, and is pressed again. POWER is
 not in it: only the button wakes the console up again.
 
 ### A new RETRO-GO: do the old one's saves open in it? — `firmware_cross.py`
