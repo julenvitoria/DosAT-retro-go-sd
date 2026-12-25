@@ -266,6 +266,8 @@ static void ui_map_refresh(void)
         uint32_t best = 0xFFFFFFFFu;
         int r = (int)(ui_rgb[n] >> 16), g = (int)((ui_rgb[n] >> 8) & 0xFF), b = (int)(ui_rgb[n] & 0xFF);
         for (unsigned i = 0; i < npal; i++) {
+            if (x86_hud_state && i - X86_HUD_SLOT0 < X86_HUD_SLOTS)
+                continue;               /* RETRO-GO's meanwhile; they are in the hosts */
             int dr = (int)((pal[i] >> 16) & 0xFF) - r;
             int dg = (int)((pal[i] >> 8) & 0xFF) - g;
             int db = (int)(pal[i] & 0xFF) - b;

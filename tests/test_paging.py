@@ -494,6 +494,30 @@ def main(args):
             ("  ... into a frame",                            d[21], 1),
         ]
 
+        # A RUN THAT ENDS AT A PAGE FAULT: the sound is due (x86_run_cut()).
+        c = run_arm(b, syms, "run_cut_flag", "cut_r", 16)
+        if c is None:
+            print("FAIL: target never ran the test of a run that ends at a page fault")
+            return False
+        print(f"  the sound due at every page fault: {c[14]} runs ended, {c[15]} instructions")
+        checks += [
+            ("the sound never due: the guest ran to HLT",     c[0], HALT),
+            ("  ... in one run",                              c[1], 1),
+            ("  ... that nothing ended",                      c[2], 0),
+            ("  ... the guest's sum is right",                c[3], 1),
+            ("  ... the interrupt still waits",               c[4], 0),
+            ("  ... the loop's books agree with the clock",   c[5], 1),
+            ("due at every page fault: ran to HLT",           c[6], HALT),
+            ("  ... faults that ended none",                  c[7], 0),
+            ("  ... and there were a dozen or more",          int(c[14] >= 12), 1),
+            ("  ... each of them did end: runs less ends",    c[8], 1),
+            ("  ... the guest's sum is the same",             c[9], 1),
+            ("  ... and so are its eight pages",              c[10], 1),
+            ("  ... the interrupt came, once",                c[11], 1),
+            ("  ... instructions: its own three and no more", c[12], 3),
+            ("  ... the loop's books: less the interrupt",    c[13], 1),
+        ]
+
         bad = 0
         for name, got, want in checks:
             ok = got == want

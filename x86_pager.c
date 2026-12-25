@@ -1920,6 +1920,8 @@ uint32_t x86_pager_direct_hit(uint32_t bad, int write)
 __attribute__((weak)) volatile uint32_t io_block_us;
 extern volatile uint32_t x86_disk_cycles_per_us;
 volatile uint32_t x86_pg_fault_us;          /* fault service not spent in I/O */
+const volatile uint32_t *x86_run_clock;     /* x86_cpu.h */
+uint32_t x86_run_clock_seen;
 static uint32_t pager_fault_inner(uint32_t lin, int write);
 uint32_t x86_pager_fault(uint32_t lin, int write)
 {
@@ -1935,6 +1937,8 @@ uint32_t x86_pager_fault(uint32_t lin, int write)
             io_block_us += us - io;
         }
     }
+    if (x86_run_clock && *x86_run_clock != x86_run_clock_seen)
+        x86_run_cut();
     return r;
 }
 

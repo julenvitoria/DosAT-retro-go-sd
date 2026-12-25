@@ -288,9 +288,9 @@ static int play_arm(play_t *p, uint32_t pit, uint32_t *n)
     DT32(p->cpu + p->o_code_k) = k; DT32(p->cpu + p->o_pit) = pit - 1u;                 /* the dispatch has paid for it */
     DT32(p->cpu + p->o_eip) = 0xEEEEEEEEu;
     c->kind = 0xFFFFFFFFu; c->arg[0] = gmem[e]; c->arg[1] = k + e + 1u; c->arg[2] = p->rec2;
-    c->in_seq = in_seq; c->in_seed = in_seed; c->port_n = 0; c->v = bh.v;
+    c->in_seq = in_seq; c->in_seed = in_seed; c->port_n = 0; c->v = bh.v; c->cut_left = 0;
     if (bh_arm_run(p->a_wrap, p->a_stop, 0)) return -1;
-    *n = pit - DT32(p->cpu + p->o_pit);
+    *n = DT32(p->cpu + p->o_pit) > (c->cut_left ? 64u : pit) ? ~0u : pit - DT32(p->cpu + p->o_pit) - c->cut_left;
     memcpy(p->got.regs, s + p->o_regs, 32); p->got.eip = DT32(p->cpu + p->o_eip);
     p->got.eflags = (DT32(p->cpu + p->o_eflags) & ~4u) | (__builtin_parity(s[p->o_pf]) ? 0u : 4u);
     return (int)c->kind;

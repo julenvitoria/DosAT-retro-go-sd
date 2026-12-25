@@ -132,7 +132,7 @@ class Bh(C.Structure):
 
 class Ctl(C.Structure):
     _fields_ = [(n, C.c_uint32) for n in "kind sp r8 r9 fn".split()] + [("arg", C.c_uint32 * 4)] + [(n, C.c_uint32) for n in
-                "ret frames stride npages vga port_n in_seq in_seed faults slow_r slow_w slow_bad vga_stores bad_lin pool evictions move".split()] + [("v", Vga)]
+                "ret frames stride npages vga port_n in_seq in_seed faults slow_r slow_w slow_bad vga_stores bad_lin pool evictions cut cut_left move".split()] + [("v", Vga)]
 
 
 class St:
@@ -331,13 +331,14 @@ class Bench:
         c = self.ctl; self.c_regs[:] = st.r
         self.c_fl.value = (st.fl & ~PF) | (0 if st.r[0] & 1 else PF) | 2   # PF in the word is stale on purpose
         self.c_pf.value = (0x03 if st.fl & PF else 0x07); self.c_pit.value = budget; self.c_eip.value = 0xEEEEEEEE
-        c.fn = entry; c.kind = 0xFFFFFFFF
+        c.fn = entry; c.kind = 0xFFFFFFFF; c.cut_left = 0
         if self.L_arun(self.a_enter, self.a_stop, self.par): raise ArmFault(self, "running a block")
         if c.kind == 2: raise GuestFault()
         if c.kind != 1 or c.sp != 0x20020000 or c.r8 != self.cpu_addr or c.r9 != self.sym["bench_fold"]:
             raise ArmFault(self, f"left with kind={c.kind} sp={c.sp:08x} r8={c.r8:08x} r9={c.r9:08x} (expected 1, 20020000, "
                                  f"{self.cpu_addr:08x}, {self.sym['bench_fold']:08x})")
-        return St(self.c_regs[:], self.c_eip.value, (self.c_fl.value & ~PF) | PARITY[self.c_pf.value]), (budget - self.c_pit.value) & 0xFFFFFFFF
+        if self.c_pit.value > (64 if c.cut_left else budget): raise ArmFault(self, f"left with {self.c_pit.value:#x} instructions to go, of {budget}, {'ended at a page fault' if c.cut_left else 'not ended'}")
+        return St(self.c_regs[:], self.c_eip.value, (self.c_fl.value & ~PF) | PARITY[self.c_pf.value]), (budget - self.c_pit.value - c.cut_left) & 0xFFFFFFFF
 
     def x86(self, st, n):
         """Run the reference n instructions. (state, status); self.xr has the details."""

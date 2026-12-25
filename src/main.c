@@ -4387,7 +4387,7 @@ X86_ONCE_TEXT static void overclock_start(void)
  * RETRO-GO reads the flash at the HSI's 64 MHz, or at PLL1's Q output when the
  * console is overclocked (97, 104). At stock the PLL gives 560 MHz to be divided:
  *   1: Q = 7, 80 MHz: inside what the makers promise for the read RETRO-GO uses
- *      (84 the plain MX25U51245G, 104 a W25Q512NW: docs/09 section 13);
+ *      (84 the plain MX25U51245G, 104 a W25Q512NW: docs/09 section 14);
  *   2: Q = 2 as it was, and the controller's own divider by three: 93.3. Low two
  *      thirds of the time, so the data has 7.1 ns to arrive; it has 7.8 at 64,
  *      6.2 at 80 and 4.8 at 104.
@@ -5400,6 +5400,101 @@ static bool nor_snap_cb(odroid_dialog_choice_t *option,
 }
 #endif /* X86_NOR_SNAP */
 
+X86_UC_BSS(fb_single) static uint8_t fb_single;   /* single_enter(), below */
+X86_UC_BSS(fb_single_clut) static uint8_t fb_single_clut; /* a palette was staged this frame */
+
+/* The panel's table, when the guest's has moved: see "A guest write to 0x3D9"
+   in emulator_loop(). It lands with the next lcd_swap(). */
+X86_UC_TEXT(clut_sync) static void clut_sync(const gw_firmware_abi_t *abi)
+{
+    const uint32_t *ext = x86_video_clut256();
+    /* What the 256-entry table last pushed looked like (FNV-1a over its
+       words). A guest that swaps palettes inside a frame and ends on the
+       one already in the LTDC (cga_clut_dirty == 2, x86_vga_dac_write)
+       is not re-pushed: the push costs the firmware its darken map. */
+    static uint32_t clut256_hash;
+    uint32_t h = 2166136261u;
+    if (ext && (cga_clut_dirty || ext != clut256_pushed))
+        for (unsigned i = 0; i < 256u; i++)
+            h = (h ^ ext[i]) * 16777619u;
+    if (ext != clut256_pushed) {
+        /* Entering or leaving a 256-colour mode. */
+        if (ext)
+            fb_single_clut = 1, abi->lcd_set_clut(ext, 256);
+        else
+            fb_single_clut = 1, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
+        clut256_pushed = ext;
+        clut256_hash = h;
+        cga_clut_dirty = 0;
+    } else if (cga_clut_dirty) {
+        if (!ext)
+            fb_single_clut = 1, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
+        else if (cga_clut_dirty != 2u || h != clut256_hash)
+            fb_single_clut = 1, abi->lcd_set_clut(ext, 256);
+        clut256_hash = h;
+        cga_clut_dirty = 0;
+    }
+}
+
+/*
+ * RETRO-GO'S NINE COLOURS: WHEN THE PICTURE'S OWN MOVE (what and why are at
+ * hud_pick(), x86_video.c). While anything of the firmware's can be drawn, and
+ * HUD_HOLD_TURNS of the loop more: past single_enter(), because
+ * lcd_setup_framebuffers() stamps the theme too, and so that the volume keys do
+ * not turn it on and off. Costs ~0.7 ms a paint while it is on (tier 3 to be
+ * measured), nothing when it is not.
+ */
+#define HUD_HOLD_TURNS 45u              /* > fb_single_hold's 35 */
+X86_UC_BSS(hud_hold) static uint8_t hud_hold;
+X86_UC_BSS(hud_unflushed) static uint8_t hud_unflushed;
+
+/* Once a loop turn, before common_emu_input_loop(): PAUSE/SET and POWER raise
+   the bars and the menu, and the battery's blink stamps the theme by itself
+   (common_ingame_overlay(), which a Mode Y screen only calls for the bars). */
+X86_UC_TEXT(hud_slots_poll) static void hud_slots_poll(const gw_firmware_abi_t *abi,
+                                                       const odroid_gamepad_state_t *pad)
+{
+    if (common_emu_state.overlay && fb_single)
+        hud_unflushed = 1;
+    if (pad->values[ODROID_INPUT_VOLUME] || pad->values[ODROID_INPUT_POWER]
+        || common_emu_state.overlay || common_emu_state.pause_after_frames > 0
+        || (!x86_vga_is_unchained() && abi->odroid_input_read_battery().percentage <= 15))
+        hud_hold = HUD_HOLD_TURNS;
+    else if (hud_hold && --hud_hold == 8u && hud_unflushed) {
+        /* One buffer and no swap: the panel still has the theme that the
+           firmware gave back when the bars went. */
+        hud_unflushed = 0;
+        cga_clut_dirty = 1;
+    }
+}
+
+/* One rung towards what hud_hold asks for, each on top of a paint made in the
+   last (X86_HUD_*, x86_cpu.h). 1 = paint this turn, whatever the schedule. */
+X86_UC_TEXT(hud_slots_step) static int hud_slots_step(void)
+{
+    const uint8_t now = x86_hud_state;
+
+    if (common_emu_state.overlay) {     /* the bar is up already: no time to climb */
+        if (now == X86_HUD_ON)
+            return 0;
+        x86_video_hud_set(X86_HUD_ON, 0);
+        return 1;
+    }
+    if (x86_hud_drawn == now && now != (hud_hold ? X86_HUD_ON : X86_HUD_OFF))
+        x86_video_hud_set(hud_hold ? now + 1u : now - 1u, 0);
+    return 0;
+}
+
+/* All of it at once, table first: before the menu's picture is drawn, and
+   before lcd_setup_framebuffers(). */
+X86_UC_TEXT(hud_slots_now) static void hud_slots_now(const gw_firmware_abi_t *abi)
+{
+    hud_hold = HUD_HOLD_TURNS;
+    x86_video_hud_set(X86_HUD_ON, 1);
+    if (cga_clut_dirty && x86_video_clut256())
+        clut_sync(abi);
+}
+
 /*
  * Repaint the guest frame under the overlay.
  *
@@ -5419,6 +5514,7 @@ static void core_repaint(void)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
     uint8_t *fb = (uint8_t *)abi->lcd_get_active_buffer();
+    hud_slots_now(abi);
     if (fb) {
         x86_video_render(fb, FRAME_W);
         /* We are inside the retro-go overlay here, which is also the ONLY other
@@ -5715,8 +5811,6 @@ static void dma2d_sync(void) { }
  * milliseconds. When it goes, one more call lets the firmware give back the
  * CLUT slots it borrowed, and a repaint wipes the bars.
  */
-X86_UC_BSS(fb_single) static uint8_t fb_single;   /* single_enter(), below */
-X86_UC_BSS(fb_single_clut) static uint8_t fb_single_clut; /* a palette was staged this frame */
 X86_UC_BSS(x86_single_clut_swaps) volatile uint32_t x86_single_clut_swaps; /* double lcd_swap() for a palette, one buffer */
 X86_UC_BSS(x86_single_clut_offs) volatile uint32_t x86_single_clut_offs;   /* runs that gave up one buffer for it */
 X86_UC_BSS(fb_single_off) static uint8_t fb_single_off;       /* palette-heavy title: two buffers from now on */
@@ -6137,6 +6231,7 @@ X86_UC_TEXT(single_enter) static void single_enter(const gw_firmware_abi_t *abi)
     /* The firmware's wait and not our own loop: it gives up after 100 ms, and a
        clock change can leave the reload flag stuck (gw_lcd.c). */
     abi->lcd_sleep_while_swap_pending();
+    hud_slots_now(abi);
     abi->lcd_setup_framebuffers(1 /* LCD_MODE_LUT8 */);
     /* mpu_fb1_only() is hard-wired to the LOW buffer, so that one must be the
        buffer we draw in and the panel shows. setup does NOT reset the
@@ -6189,6 +6284,7 @@ X86_UC_TEXT(single_leave) static void single_leave(const gw_firmware_abi_t *abi)
         a = (uint32_t)(uintptr_t)abi->lcd_get_active_buffer();
     fb_single_clean(a);                 /* pager's dirty lines out, before the MPU flips */
     fb_single = 0;
+    hud_slots_now(abi);
     abi->lcd_setup_framebuffers(1);
     fb_single_clean(a);                 /* and setup's memset, if it went through the cache */
     {
@@ -6363,6 +6459,7 @@ static void poll_input(const gw_firmware_abi_t *abi)
 #endif
         ODROID_DIALOG_CHOICE_LAST,
     };
+    hud_slots_poll(abi, &pad);
     const int menu = single_before_menu(abi, &pad);
     abi->common_emu_input_loop(&pad, options, core_repaint);
 #if X86_FLASH_TIER
@@ -7542,63 +7639,6 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
     }
 }
 
-/*
- * THE HUD'S NINE PALETTE SLOTS, VACATED (owner: "a smear behind the volume
- * bars, in several games", 2026-11-04). While the volume / brightness / save
- * HUD is up, the firmware's lcd_overlay_clut_begin() stamps its theme colours
- * over CLUT slots 64..72 -- for a 256-colour cart there is nowhere else to put
- * them -- and restores them when the HUD goes. Every guest pixel of colours
- * 64..72, anywhere on the screen, took the HUD's whites and greys for those
- * seconds. So while the HUD shows, this frame's pixels in that range are
- * redrawn as their nearest colour outside it: the picture loses nine shades
- * for two seconds instead of growing patches. (64..70 until the firmware of
- * 22 December 2026, whose theme has two more; on an older one the two shades
- * are lost for nothing.) One pass over the frame, only
- * in 256-colour modes and only while the HUD is up. In RAM_EMU, paid for by
- * pure-diagnostic counters nothing read (2026-11-05); ITCM is full.
- */
-#define HUD_SLOT0 64u           /* LCD_OVERLAY_CLUT_BASE */
-#define HUD_SLOTS 9u            /* LCD_OVERLAY_CLUT_MAX: 7 before 2026-12-22 */
-__attribute__((noinline))
-static void hud_vacate_slots(uint8_t *fb, const uint32_t *pal,
-                             const uint8_t *src)
-{
-    uint8_t map[HUD_SLOTS];
-    for (unsigned k = 0; k < HUD_SLOTS; k++) {
-        uint32_t c = pal[HUD_SLOT0 + k], bd = 0xFFFFFFFFu;
-        unsigned best = 0;
-        for (unsigned j = 0; j < 256u; j++) {
-            if (j - HUD_SLOT0 < HUD_SLOTS)
-                continue;
-            int dr = (int)((c >> 16) & 255u) - (int)((pal[j] >> 16) & 255u);
-            int dg = (int)((c >> 8) & 255u) - (int)((pal[j] >> 8) & 255u);
-            int db = (int)(c & 255u) - (int)(pal[j] & 255u);
-            uint32_t d = (uint32_t)(dr * dr + dg * dg + db * db);
-            if (d < bd) { bd = d; best = j; }
-        }
-        map[k] = (uint8_t)best;
-    }
-    /* SCAN THE SOURCE, WRITE THE PANEL. The framebuffers are UNCACHED: the
-       first version read all 76,800 panel bytes back, several milliseconds a
-       frame, and the owner heard the music slow and click while the bars were
-       up (2026-11-05). The 13h aperture is the same picture (320x200, 20 rows
-       down) in cached memory, read a word at a time; a word with no byte in
-       64..79 is skipped on one test, and only the bytes that move are
-       written, as stores the bus buffers. */
-    const uint32_t *w = (const uint32_t *)src;
-    uint8_t *d = fb + 20u * FRAME_W;
-    for (unsigned i = 0; i < FRAME_W * 200u / 4u; i++) {
-        uint32_t t = (w[i] ^ 0x40404040u) & 0xF0F0F0F0u;
-        if (!((t - 0x01010101u) & ~t & 0x80808080u))
-            continue;
-        for (unsigned k = 0; k < 4u; k++) {
-            unsigned p = (unsigned)src[4u * i + k] - HUD_SLOT0;
-            if (p < HUD_SLOTS)
-                d[4u * i + k] = map[p];
-        }
-    }
-}
-
 static void emulator_loop(const gw_firmware_abi_t *abi)
 {
     /* Give the I/O layer the clock that timestamps speaker events BEFORE the
@@ -8251,7 +8291,13 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             uint32_t asm_start_ms = abi->HAL_GetTick();
             uint32_t asm_io_us0 = io_block_us;
             abi->wdog_refresh();
+            /* The page faults of the run end it when the DMA frees a half
+               (x86_run_cut): the refill is at the top of this loop. */
+            x86_run_clock_seen = audio_dma_last;
+            x86_run_clock = audio_dma_seen
+                          ? (const volatile uint32_t *)abi->dma_counter_ptr : 0;
             x86_cpu_interp_asm();
+            x86_run_clock = 0;
             X86_ZONE_EXIT();                        /* ZONES */
             /*
              * WHAT ONE CALL COST IN TIME, and the only bound on it.
@@ -8617,7 +8663,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                reason on modey_paint_both(); every other mode paints the active
                one and lets the swap carry it, which is correct because it
                repaints unconditionally every frame. */
-            if (frame_owes_paint()) {
+            const int hud_paint = hud_slots_step();
+            if (frame_owes_paint() || hud_paint) {
                 if (x86_vga_is_unchained()) {
                     /* VPROF: the FALLBACK paint. x86_modey_presents counts
                        only the guest's own flips, so this is the half of the
@@ -8646,11 +8693,6 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                        after everything of ours and before the swap. The Mode
                        Y arm above paints BOTH buffers on its own schedule and
                        draws it there (modey_hud_draw), into both. */
-                    {
-                        const uint32_t *pal = x86_video_clut256();
-                        if (pal && vga_aperture && common_emu_state.overlay)
-                            hud_vacate_slots((uint8_t *)fb, pal, vga_aperture);
-                    }
                     abi->common_ingame_overlay();
                 }
             }
@@ -8693,33 +8735,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
          * table as given and the overlay falls back to a nearest-match darken.
          * Calling the old slot index against this ABI called whatever function
          * now sits there -- the symptom was a Hardfault in printf() on launch. */
-        const uint32_t *ext = x86_video_clut256();
-        /* What the 256-entry table last pushed looked like (FNV-1a over its
-           words). A guest that swaps palettes inside a frame and ends on the
-           one already in the LTDC (cga_clut_dirty == 2, x86_vga_dac_write)
-           is not re-pushed: the push costs the firmware its darken map. */
-        static uint32_t clut256_hash;
-        uint32_t h = 2166136261u;
-        if (ext && (cga_clut_dirty || ext != clut256_pushed))
-            for (unsigned i = 0; i < 256u; i++)
-                h = (h ^ ext[i]) * 16777619u;
-        if (ext != clut256_pushed) {
-            /* Entering or leaving a 256-colour mode. */
-            if (ext)
-                fb_single_clut = 1, abi->lcd_set_clut(ext, 256);
-            else
-                fb_single_clut = 1, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
-            clut256_pushed = ext;
-            clut256_hash = h;
-            cga_clut_dirty = 0;
-        } else if (cga_clut_dirty) {
-            if (!ext)
-                fb_single_clut = 1, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
-            else if (cga_clut_dirty != 2u || h != clut256_hash)
-                fb_single_clut = 1, abi->lcd_set_clut(ext, 256);
-            clut256_hash = h;
-            cga_clut_dirty = 0;
-        }
+        clut_sync(abi);
         X86_ZONE_EXIT();                            /* ZONES: end VIDEO */
 
         /* Audio: one buffer of speaker output per frame.

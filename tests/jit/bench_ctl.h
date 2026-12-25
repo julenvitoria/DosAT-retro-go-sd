@@ -69,6 +69,7 @@ struct bench_ctl {
     uint32_t faults, slow_r, slow_w, slow_bad, vga_stores;
     uint32_t bad_lin;               /* the last address with no memory behind it */
     uint32_t pool, evictions;       /* pages resident at most, 0 = all of them; pages the pager has taken out */
+    uint32_t cut, cut_left;         /* every so many page faults the sound is due: x86_run_cut(); what that took off the budget */
     volatile uint32_t move;         /* a page's number written here: bench_host.c puts it in its other frame */
     struct bench_vga v;             /* v.on: the ports pick the planes (bench.py frame) */
 };
