@@ -602,7 +602,7 @@ def gwemu(a, arms, run=None):
             m = QemuSDCardManager(img)
             open(cfg, "w", encoding="latin-1").write(entry(text, sets, a.cmd))
             m.push_file(cfg, f"roms/dos/{a.title}.dos")
-            open(cfg, "wb").write(build(startup_file=rom_path("dos", a.title + ".dos"), volume=0))
+            open(cfg, "wb").write(build(startup_file=rom_path("dos", a.title + ".dos"), volume=getattr(a, "volume", 0)))
             m.push_file(cfg, "CONFIG")
             flash = fw + "/extflash.bin"
             if a.gw_file:               # a core built with X86_GW_FILE reads the title's biggest file from here

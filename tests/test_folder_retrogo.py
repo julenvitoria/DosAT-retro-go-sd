@@ -175,7 +175,6 @@ SLEEP_STEP = {0xBAD1: "open READ.TXT", 0xBAD2: "create OUT.TXT",
 SLEEP_TL = """\
 4.0  press a
 5.0  press a
-20.0 hold pwr 0.6
 """
 
 
@@ -649,9 +648,14 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     other than POWER is pressed and released. The fixed timeline this had
     (POWER again at 27 s, B at 31 s) met that overlay before it opened, after,
     or slept a second time: 12 FAIL in 17 runs, none at a failed step. So B
-    is pressed from the moment the loop freezes until it moves on, for up to 150 s:
-    with another gwemu beside it the save outlived the 55 s this gave
-    (2026-12-25), and the console was found on its way to sleep."""
+    is pressed from the moment the loop freezes until it moves on.
+
+    NOR IS POWER. At a fixed 20 s, with everything to be over at 55 s, a slow PC
+    had the guest still starting, or the console still saving: on 2026-12-25 the
+    core before and the core after a change both failed one run in four, and
+    every other wake came 15 to 33 s after POWER. So POWER is pressed once the
+    guest has gone round 20 times, and the wake has a minute: this fails when
+    the console does not wake, and says how long it took."""
     def regs():
         st = b.read_uint32(syms["cpu_state_ptr"])
         if not st:
@@ -680,15 +684,18 @@ def sleep_wait(runner, b, syms, t0, steps, work):
         print("FAIL: the sleep scenario presses B over QMP, which a "
               "--stdio-gdb run does not have")
         return False
-    at(18.0)                    # running, before POWER at 20 s
+    while regs()[1] < 20 and time.time() < t0 + 50.0:   # running
+        time.sleep(0.25)
     ax0, n0 = regs()
     held = rd("ft_index")
     clock = clocks()
+    t_pwr = time.time() - t0
+    runner.qmp.send_key("POWER", hold_ms=600)
     # The loop count stops at POWER and moves again only once the console is
     # back AND the overlay closed. Asleep = no loop for 2 s after the press.
-    at(21.0)
+    at(t_pwr + 1.0)
     last, t_last = regs()[1], time.time()
-    while time.time() < t0 + 50.0 and time.time() - t_last < 2.0:
+    while time.time() < t0 + t_pwr + 30.0 and time.time() - t_last < 2.0:
         n = regs()[1]
         if n != last:
             last, t_last = n, time.time()
@@ -703,7 +710,7 @@ def sleep_wait(runner, b, syms, t0, steps, work):
     # debounce, and the next one closes it.
     presses, t_wake = 0, None
     ax2, n2 = ax1, n1
-    while time.time() < t0 + 150.0:
+    while time.time() < t0 + t_pwr + 60.0:
         if t_wake is None and rd("x86_sleep_wakes") >= 1:
             t_wake = time.time() - t0
         ax2, n2 = regs()
@@ -717,12 +724,12 @@ def sleep_wait(runner, b, syms, t0, steps, work):
                                rd("x86_sleep_dropped"))
     back = rd("ft_index")
     clock = (clock, clocks())
-    print(f"loops: {n0} at 18 s (AX 0x{ax0:04x}), {n1} frozen at "
+    print(f"loops: {n0} at POWER ({t_pwr:.1f} s, AX 0x{ax0:04x}), {n1} frozen at "
           f"{t_frozen:.1f} s, {n3} after {presses} B (AX 0x{ax3:04x}, "
           f"{time.time() - t0:.1f} s; wake seen at "
-          f"{'%.1f s' % t_wake if t_wake is not None else 'none'}); "
+          f"{'%.1f s, %.1f after POWER' % (t_wake, t_wake - t_pwr) if t_wake is not None else 'none'}); "
           f"x86_sleep_flushes {flushes}, x86_sleep_wakes {wakes}, "
-          f"x86_sleep_dropped {dropped}; the flash index's heap {held:#x} at 18 s, "
+          f"x86_sleep_dropped {dropped}; the flash index's heap {held:#x} in play, "
           f"{lent:#x} asleep, {back:#x} after; PLL1 N, Q, the flash's clock and "
           f"divider {clock[0]} before the sleep, {clock[1]} after")
     ok = True
