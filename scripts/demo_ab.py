@@ -66,6 +66,7 @@ OFF = "/data/off.sav"                   # with it there, a launch RESUMES it: ou
 BIT = dict(up=1, down=2, left=4, right=8, a=16, b=32, start=64, select=128,
            pause=256, game=512, time=1024)
 PCSR = 0xE000101C
+CODE_K = 2248                           # x86_offsets.inc, CPU_CODE_K
 ZERO = ("core_ready", "x86_vga_modey_flips", "guest_insns_total", "guest_uptime_ms",
         "frames_rendered", "guest_halted")
 CNT = ZERO[1:] + (
@@ -232,6 +233,63 @@ def frame_counter(b, S, a):
     return look
 
 
+def guest_pc(b, S):
+    """Where the guest is, linear: R10 is the host pointer of its next byte (cpu_exec.S). The CPU is
+    halted for it. None in C that has R10 for something else, or in an interrupt."""
+    b.halt()
+    try:
+        r10, k = b.read_register("r10"), b.read_uint32(b.read_uint32(S["cpu_state_ptr"]) + CODE_K)
+    finally:
+        b.resume()
+    lin = (r10 - k) & 0xFFFFFFFF
+    return lin if 0x400 <= lin < 0x1000000 else None
+
+
+class Trace:
+    """--trace: a line a second of the stretch, and where the guest was (a halt every --eips-th of one)."""
+    WHAT = ("x86_vga_modey_flips", "frames_rendered", "guest_insns_total", "frame_overruns",
+            "guest_slice_overruns", "guest_insn_deficit", "x86_audio_blocks_missed", "guest_uptime_ms")
+
+    def __init__(self, b, S, rate):
+        self.b, self.S, self.gap, self.eips, self.next, self.lines = b, S, 1 / rate if rate else 0, Counter(), 0, []
+        self.what = [w for w in self.WHAT if w in S]
+        self.was, self.t = self.look(), time.monotonic()
+
+    def look(self):
+        return [self.b.read_uint32(self.S[w]) for w in self.what]
+
+    def step(self, t):
+        now = time.monotonic()
+        if self.gap and now >= self.next:
+            self.next = now + self.gap
+            lin = guest_pc(self.b, self.S)
+            if lin:
+                self.eips[lin] += 1
+        if now - self.t >= 1:
+            v = self.look()
+            d = dict(zip(self.what, ((x - y) & 0xFFFFFFFF for x, y in zip(v, self.was))))
+            s = d.pop("guest_uptime_ms") / 1000 or 1
+            self.lines.append((round(t, 1), {k: round(x / s, 1) for k, x in d.items()}))
+            self.was, self.t = v, now
+
+    def done(self):
+        for t, d in self.lines:
+            print(f"     {t:6.1f} s  pictures {d['x86_vga_modey_flips']:5.1f}  turns {d['frames_rendered']:5.1f}  "
+                  f"{d['guest_insns_total'] / 1e6:5.2f} M/s  late {d.get('frame_overruns', 0):4.1f}  cut {d.get('guest_slice_overruns', 0):4.1f}  "
+                  f"owed {d.get('guest_insn_deficit', 0):8.0f}  sound lost {d.get('x86_audio_blocks_missed', 0):4.1f}", flush=True)
+        n, top = sum(self.eips.values()), Counter()
+        for lin, c in self.eips.items():
+            top[lin & ~63] += c
+        code = {}
+        for lin, c in top.most_common(12):
+            try:
+                code[hex(lin)] = guest(self.b, self.S, lin - 64, 192).hex()     # its bytes stay on this PC
+            except Exception:           # noqa: BLE001 -- the page has gone
+                pass
+        say(f"  where the guest was ({n} looks), by 64 bytes: " + "  ".join(f"{a:#x} {100 * c / (n or 1):.0f}%" for a, c in top.most_common(14)))
+        return dict(lines=self.lines, eips={hex(k): v for k, v in self.eips.items()}, code=code)
+
+
 def play(b, core, a, png, pokes=()):
     """The core has just been (re)started, its counters at zero: wait for the
     stretch, sample it, and take its picture. -> (first, last, PCs) or None."""
@@ -283,6 +341,7 @@ def play(b, core, a, png, pokes=()):
                     base = b.read_uint32(S["jit_code"])     # 0 = off. Its memory: [cpu] jit_kb, or the AHB block
                     code = (base, base and (b.read_uint32(S["jit_bytes"]) or b.read_uint32(S["x86_disk_cache_bytes"])))
                 say(f"  stretch starts after {t:.0f} s")
+                tr = Trace(b, S, a.eips) if getattr(a, "trace", False) else None
             else:
                 time.sleep(.25)
             continue
@@ -293,12 +352,18 @@ def play(b, core, a, png, pokes=()):
             last = counters(b, S)
             last["x86_vga_modey_flips"] = flips
             break
+        if tr:
+            tr.step(t)
         for _ in range(a.pcs):
             pc = b.read_uint32(PCSR)
             if pc not in (0, 0xFFFFFFFF):
                 pcs[pc & ~1] += 1
         if not a.pcs:
             time.sleep(.1)
+    b.write_uint32(KEYS, 0)
+    if tr:
+        name = re.sub(r"\W+", "_", os.path.splitext(png)[0].rsplit("/", 1)[-1])
+        json.dump(tr.done(), open(os.path.join(RUN, name + "-trace.json"), "w"))
     by, fw = Counter(), Counter()
     for pc, n in pcs.items():
         w = core.where(pc, code)
@@ -580,6 +645,8 @@ def main():
                    help="right and left by turns all the time: a mouse title gets an event each frame")
     p.add_argument("--limit", type=float, default=300, help="give an arm up after this long")
     p.add_argument("--pcs", type=int, default=20, help="PC samples between two looks at the counters; 0 = none")
+    p.add_argument("--trace", action="store_true", help="a line a second of the stretch, and the guest's own addresses")
+    p.add_argument("--eips", type=float, default=4, help="with --trace: halts a second to see where the guest is; 0 = none")
     p.add_argument("--fresh", type=int, default=0, metavar="ID",
                    help="every arm a FIRST launch: an empty list of flash copies, its ids from ID on (56000)")
     p.add_argument("--leave-copies", action="store_true", help="the title's list of flash copies stays as the last arm leaves it")
