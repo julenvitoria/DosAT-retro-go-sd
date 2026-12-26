@@ -146,6 +146,11 @@ RGB565 after the firmware: all the colours, but then the list INSIDE the game
 converts it pixel by pixel, about a second a slot, and the files must be hidden
 while playing. With the native format that list ignores the file, as before.
 
+**What the player sees there: black** (the owner, 2026-12-26). In LUT8 that list takes a file of 76,800
+or 153,600 bytes and ours has 76,864, so nothing is drawn behind its box. It needs two saves: with one,
+Reload loads it at once. The same in v0.3.10 and v0.4.0 (`menu_tour.py WOLF3D --two --gwemu`, RETRO-GO
+2.0.0); the saves load.
+
 ## 2. What the core does
 
 | Piece | Where |

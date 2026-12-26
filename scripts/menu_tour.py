@@ -356,8 +356,20 @@ def tour(b, core, a, label, png, pokes):
             look("saved"); well(False)
             keys(a.then)
             time.sleep(a.play); look("later")
+            if a.two and menu(0, "menu-2"):         # with one save Reload loads it and asks nothing
+                choose(); c1 = rd("x86_ss_saves")
+                press("down", hold=.6 if a.gwemu else .15); time.sleep(2); look("slots-2", True)
+                press("a", hold=.6 if a.gwemu else .15)
+                until("saved in the second slot", lambda: rd("x86_ss_saves") != c1, a.limit)
+                until("it plays on", plays, 60)
+                keys(a.then); time.sleep(a.play)
             if menu(2, "reload"):
                 press("a")
+                if a.two:
+                    time.sleep(8); look("list-in-game", True)
+                    for k in "up", "down", "up":
+                        press(k, hold=.6 if a.gwemu else .15); time.sleep(6); look("list-in-game-" + k, True)
+                    press("a", hold=.6 if a.gwemu else .15)
                 if until("it plays on after the reload", plays, a.limit):
                     look("reloaded"); time.sleep(a.play); look("goes-on"); well(False)
                     say("  " + "  ".join(f"{k.removeprefix('x86_')} {rd(k)}" for k in (
@@ -401,6 +413,7 @@ def main():
     p.add_argument("--limit", type=float, default=180, help="longest wait for a start, a save or a load")
     p.add_argument("--continue", dest="resume", action="store_true",
                    help="gwemu: then A, A in the launcher. The title must be the first of its list")
+    p.add_argument("--two", action="store_true", help="save in two slots: Reload then shows its list, with the pictures")
     p.add_argument("--presses", type=int, default=0, metavar="N",
                    help="N single presses of TIME as the core starts and N more in play: how many arrive")
     p.add_argument("--volume", type=int, default=0, help="under gwemu; the console is always at 0")

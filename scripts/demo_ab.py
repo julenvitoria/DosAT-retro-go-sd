@@ -619,7 +619,7 @@ def gwemu(a, arms, run=None):
                     h.seek(a.gw_file); h.write(len(d).to_bytes(4, "little")); h.seek(a.gw_file + 4096); h.write(d)
                 flash = fl
             t = GwemuTarget(Image(bank1=fw + "/qemu_bank1.bin", bank2=fw + "/qemu_bank2.bin", extflash=flash,
-                                  sdcard=img, elf=f"{core.dir}/dos_core.elf", intflash_bank=1), icount=a.icount)
+                                  sdcard=img, elf=f"{core.dir}/dos_core.elf", intflash_bank=1), icount=getattr(a, "icount", None))
             t.start()
             try:
                 out.append(run(t.backend, core, a, label, f"{RUN}/gw-{a.title.replace(' ', '')}-{i}.png", pokes))
