@@ -35,6 +35,12 @@ the picture beside it, read off the card as the launcher draws it: 32 colours,
 their darkened twins, and black for any other index (which is what all of a
 256-colour picture used to come out as).
 
+Each boot starts with `own`: a picture of the old kind waits in the last slot, all
+of one mark, and the core makes it over a frame after the title starts. The mark
+may be nowhere in the AHB block, which is the guest's by then: the first version
+worked in it and left 6 KB there, and Prince of Persia stood still after every
+save (the owner, 26 December 2026).
+
 The palette has exact twins, so nothing at all may change; and the nine have
 their darkened colours in it, so under the menu they are known exactly.
 
@@ -69,6 +75,7 @@ from scripts.common import tier2_media                                # noqa: E4
 from scripts.common.elf import get_symbols                            # noqa: E402
 from scripts.common.fat12 import build_image                          # noqa: E402
 from scripts.common.probe import guest_read                           # noqa: E402
+from scripts.common.sdcard import QemuSDCardManager                  # noqa: E402
 from scripts.common.target import GwemuTarget, Image                  # noqa: E402
 
 KEYS = 0x30001FF4                       # the firmware's remote input word
@@ -88,6 +95,9 @@ vga_stride = 16384
 [gamepad]
 a = space
 """
+
+
+MARK = 0xB5A7                            # a colour and, its low five bits, an index: nothing else in memory is a run of it
 
 
 def eight(v):
@@ -278,9 +288,19 @@ class Run:
                  f"{flat} cells to look at, colours never right: {bad or 'none'}")
         return True
 
+    def own(self):
+        """The old picture of the last slot has been made over: was it in memory of the guest's?"""
+        if not self.wait(lambda: self.b.read_uint32(self.S["x86_thumbs_made"]), 40):
+            return self.say(False, "own", "the old picture was not made over")
+        at, n = (self.b.read_uint32(self.S[k]) for k in ("disk_cache_mem", "disk_cache_got"))
+        m = bytes(self.b.read_memory(at, n)) if at else b""
+        left = 16 * sum(m.count(k) for k in (bytes([MARK & 31]) * 16, MARK.to_bytes(2, "little") * 8))
+        self.say(bool(m) and not left, "own", f"{left} bytes of the picture in the {n} of the guest's")
+
     def thumb(self):
         """Save & Continue into the first slot, and the picture of it that the launcher shows."""
         ref, was = self.settled(), self.b.read_uint32(self.S["x86_ss_saves"])
+        made = self.b.read_uint32(self.S["x86_thumbs_made"])
         ask, self.ask = self.ask, False
         if ref is None:
             return self.say(False, "save", "the picture never settled")
@@ -302,13 +322,13 @@ class Run:
             return self.say(False, "save", "nothing was saved")
         at = self.b.read_uint32(self.S["frames_rendered"])
         self.wait(lambda: self.b.read_uint32(self.S["frames_rendered"]) > at + 2, 40)
-        self.wait(lambda: self.b.read_uint32(self.S["x86_thumbs_made"]), 40)
+        self.wait(lambda: self.b.read_uint32(self.S["x86_thumbs_made"]) > made, 40)
         self.ask = ask
         self.once(3.0, ref, "save")
         out = os.path.join(self.tmp, "thumb.raw")
         spec = os.path.join(self.t.tmpdir, "sdcard.img") + "@@1M"
         ls = subprocess.run(["mdir", "-/", "-b", "-i", spec, "::/data"], capture_output=True, text=True).stdout
-        raw = [n for n in ls.split("\n") if n.lower().endswith(".raw")]
+        raw = [n for n in ls.split("\n") if n.lower().endswith("-0.raw")]
         if not raw:
             return self.say(False, "thumb", "no picture on the card")
         subprocess.run(["mcopy", "-o", "-n", "-i", spec, raw[0], out], check=True)
@@ -451,6 +471,13 @@ def main():
             sd = os.path.join(tmp, "sd.img")
             subprocess.run([sys.executable, "scripts/sdcard.py", "--image", sd, "--size-mb", "64", "--core", core,
                             "--rom", dsk, "--content", content], check=True, stdout=subprocess.DEVNULL)
+            old = os.path.join(tmp, "old.raw")          # 76,800 indices and 32 colours, as the firmware writes one
+            with open(old, "wb") as f:
+                f.write(bytes([MARK & 31]) * 76800 + MARK.to_bytes(2, "little") * 32)
+            m = QemuSDCardManager(sd)
+            m.mkdir("data")
+            m.mkdir("data/dos")
+            m.push_file(old, "data/dos/HUDCOL.dos-3.raw")
             t = GwemuTarget(Image(bank1=os.path.join(fw, "qemu_bank1.bin"), bank2=os.path.join(fw, "qemu_bank2.bin"),
                                   extflash=os.path.join(fw, "extflash.bin"), sdcard=sd, elf=elf, intflash_bank=1))
             try:
@@ -461,6 +488,7 @@ def main():
                     print("  FAIL: the core never ran")
                     bad.append(f"boot {boot}")
                     continue
+                r.own()
                 for s in todo:
                     if not r.go(s):
                         print(f"  FAIL: screen {s} never came up (it says {r.screen()})")

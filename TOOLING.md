@@ -3239,7 +3239,9 @@ python3 tests/test_hud_retrogo.py        # tier 2: RETRO-GO's bars and menu over
                                          # bar's, which must follow each of four
                                          # presses, and no frame may be black. Then
                                          # a save, and its picture as the launcher
-                                         # draws it. Every way to paint one (13h,
+                                         # draws it; and that making an old picture
+                                         # over leaves nothing in the guest's memory.
+                                         # Every way to paint one (13h,
                                          # panned, Mode Y, flipping, Mode X, 12h),
                                          # with two panel buffers and with one.
                                          # --core DIR [--firmware-dir DIR] tries

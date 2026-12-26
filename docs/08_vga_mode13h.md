@@ -150,6 +150,11 @@ up to v0.4.0. The launcher takes 76,864 and 153,600. So `ss_thumbs_fix()` makes 
 does not come back to the core; saves of before). Written beside it and renamed, so a full card leaves the old
 one. `x86_thumbs_made`, `x86_thumbs_ms`.
 
+It works on the STACK, 256 pixels at a time. The first version (2a52529) took `ss_borrow()`'s buffer, which on
+the console is the AHB block: a save and a load may, because they take it back from the pager first, and a frame
+later it is the guest's frames again. It left 6 KB of picture in them, and Prince of Persia stood still after
+every save until that save was loaded. `tests/test_hud_retrogo.py`, `own`, looks for the picture in the block.
+
 - With ONE save Reload loads it and shows no list.
 - The list looks for the nearest of 256 colours for each of 76,800 pixels and reads no button meanwhile:
   **0.87 s a slot on the console**, and making a picture over 0.16 s (tier 3, Prince of Persia, 2026-12-26;

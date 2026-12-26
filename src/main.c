@@ -7452,16 +7452,23 @@ X86_UC_TEXT(ss_say) static void ss_say(void)
  * firmware writes after ss_save() has returned, so it is made over here: a frame
  * after the menu that saved, and at the start of a title for what is still the
  * old way -- "Save & Quit" never comes back here, and there are saves of before.
+ *
+ * ON THE STACK, a row's worth at a time. ss_borrow() is for a save and a load
+ * only: they take the AHB block back from the pager first. Here the guest is
+ * running and that block is 12 of its frames again, and the first version of
+ * this (2a52529) wrote 6 KB of picture over them: Prince of Persia stood still
+ * after every save (the owner, 2026-12-26).
  */
 #define THUMB_LUT8 (FB_LUT8_BYTES + 64u)
 X86_UC_BSS(ss_thumbs) static uint8_t ss_thumbs;         /* slots to look at, one bit each */
 X86_UC_BSS(x86_thumbs_made) volatile uint32_t x86_thumbs_made;
 X86_UC_BSS(x86_thumbs_ms) volatile uint32_t x86_thumbs_ms;      /* the last one */
 
-X86_UC_TEXT(thumb_565) __attribute__((optimize("Os"))) static bool thumb_565(FILE *f, FILE *to, uint8_t *b)
+X86_UC_TEXT(thumb_565) __attribute__((optimize("Os"))) static bool thumb_565(FILE *f, FILE *to)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-    uint16_t lut[64];
+    uint16_t lut[64], out[256];
+    uint8_t b[256];
 
     if (abi->fseek(f, (long)FB_LUT8_BYTES, SEEK_SET) || abi->fread(lut, 1, 64, f) != 64u
         || abi->fseek(f, 0L, SEEK_SET))
@@ -7472,14 +7479,13 @@ X86_UC_TEXT(thumb_565) __attribute__((optimize("Os"))) static bool thumb_565(FIL
                                   | (c & 31u) * 60u / 100u);
     }
     for (uint32_t left = FB_LUT8_BYTES; left; ) {
-        const uint32_t k = left < 2048u ? left : 2048u;
-        uint16_t *const out = (uint16_t *)(void *)(b + 4096);
+        const uint32_t k = left < sizeof b ? left : (uint32_t)sizeof b;
         abi->wdog_refresh();
-        if (sd_fread(b, k, f) != k)
+        if (abi->fread(b, 1, k, f) != k)
             return false;
         for (uint32_t i = 0; i < k; i++)
             out[i] = b[i] < 64u ? lut[b[i]] : 0u;
-        if (!ss_wr(to, out, 2u * k))
+        if (abi->fwrite(out, 1, 2u * k, to) != 2u * k)
             return false;
         left -= k;
     }
@@ -7493,24 +7499,21 @@ X86_UC_TEXT(ss_thumbs_fix) __attribute__((optimize("Os"))) static void ss_thumbs
 
     for (unsigned i = 0; i < 4u; i++) {
         char *path;
-        uint8_t *b;
-        uint32_t n, t = abi->HAL_GetTick();
-        bool heap, ok = false;
+        const uint32_t t = abi->HAL_GetTick();
+        bool ok = false;
         FILE *f, *to;
 
         if (!(ss_thumbs >> i & 1u) || !(path = abi->odroid_system_get_path(ODROID_PATH_SCREENSHOT + (int)i, dsk_path)))
             continue;
         abi->wdog_refresh();
         if ((f = abi->fopen(path, "rb"))) {
-            if (!abi->fseek(f, 0L, SEEK_END) && abi->ftell(f) == (long)THUMB_LUT8
-                && (b = ss_borrow(abi, &n, &heap))) {
+            if (!abi->fseek(f, 0L, SEEK_END) && abi->ftell(f) == (long)THUMB_LUT8) {
                 abi->audio_clear_buffers();
                 snprintf(part, sizeof part, "%s~", path);
                 if ((to = abi->fopen(part, "wb"))) {
-                    ok = thumb_565(f, to, b);
+                    ok = thumb_565(f, to);
                     ok = abi->fclose(to) == 0 && ok;
                 }
-                ss_return(abi, b, heap);
             } else
                 part[0] = 0;
             abi->fclose(f);
