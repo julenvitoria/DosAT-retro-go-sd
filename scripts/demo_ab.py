@@ -75,7 +75,7 @@ CNT = ZERO[1:] + (
     "ft_us_read", "hostfs_us", "x86_pg_evictions", "x86_pg_faults_r", "x86_pg_frames_total",
     "x86_pg_fill_file", "x86_ft_reads", "x86_pg_wb_file", "x86_pg_direct_reads", "x86_pg_looks",
     "x86_jit_on", "x86_jit_total", "x86_jit_flushes", "x86_jit_drops", "x86_jit_bytes",
-    "x86_jit_blocks", "x86_jit_slow_n", "x86_jit_rolls", "x86_jit_roll_ins", "x86_seam_overflow", "x86_disk_cache_bytes",
+    "x86_jit_blocks", "x86_jit_heat", "x86_jit_slow_n", "x86_jit_rolls", "x86_jit_roll_ins", "x86_seam_overflow", "x86_disk_cache_bytes",
     "x86_audio_submits", "x86_audio_blocks_missed", "x86_run_cuts", "x86_ft_captures", "x86_paint_defers", "x86_swap_frees")
 STOP = 20           # audio halves missed between two looks: a third of a second, a stop (a flash capture), not a hiccup
 # Read once, at the end of an arm or where the guest stopped: is it healthy?
@@ -406,7 +406,7 @@ def report(label, first, last, by):
              card_pct=round(100 * card / w, 1), evictions_s=round(d.get("x86_pg_evictions", 0) / w),
              start_s=round(first["guest_uptime_ms"] / 1000, 1), start_pages=first.get("x86_pg_fill_file"),
              frames=last.get("x86_pg_frames_total"),
-             jit={k[8:]: (last if k[8:] in ("on", "bytes", "blocks") else d)[k] for k in last if k.startswith("x86_jit_")},
+             jit={k[8:]: (last if k[8:] in ("on", "bytes", "blocks", "heat") else d)[k] for k in last if k.startswith("x86_jit_")},
              health=well)
     k = 1000 / n
     r["pages"] = pg = dict(

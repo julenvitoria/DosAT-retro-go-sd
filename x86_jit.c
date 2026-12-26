@@ -87,11 +87,25 @@ static uint32_t nthunk;
 #define ONE     16u
 static struct { uint32_t lin, n; uint8_t was[ONE]; } dirty[NDIRTY];
 static uint32_t lasthit[8], nlasthit;
+/* The pages with a loop written out that has a RET put into it now and then:
+   roll_ret(). What a block there hands on may be read by whoever called. */
+#define NRETPG  8u
+static uint16_t retpg[NRETPG];
+static uint32_t nretpg;
+static uint32_t ret_page(uint32_t page)
+{
+    for (uint32_t i = 0; i < nretpg; i++)
+        if (retpg[i] == page)
+            return 1;
+    return 0;
+}
 /* Loops written out: roll_make(). */
 typedef struct {
     uint32_t lo, hi;                /* the first copy and the last: that one is an ordinary block's */
     uint32_t disp, step;            /* the first copy's displacement, and how it goes on */
+    uint32_t ret;                   /* a copy that begins with a RET for now: roll_ret() */
     uint16_t len, insns, code;      /* of a copy; the entry, in half-words from code_base */
+    uint8_t  op;                    /* the byte a copy begins with */
 } Roll;
 #define NROLL 32u
 static Roll roll[NROLL];
@@ -1018,6 +1032,8 @@ static uint32_t live_at(uint32_t eip, uint32_t depth)
         const Blk *b;
         if (k < nji && ji[k].eip == eip)
             j = ji[k];
+        else if (nretpg && ret_page(eip >> 12))
+            break;
         else if ((b = find(eip)) != 0)
             return live | (b->sum & und);
         else
@@ -1156,7 +1172,7 @@ void x86_jit_flush(void)
     memset(head, 0xFF, sizeof head);
     for (uint32_t i = 0; i < 128u; i++)
         JT[i * 2u] = ~0u;
-    nblk = ndyn = nlasthit = nthunk = nroll = 0;
+    nblk = ndyn = nlasthit = nthunk = nroll = nretpg = 0;
     CPU_ROLL[0] = CPU_ROLL[1];
     CPU_DIRTY = 0;
     cp = code_base + 4u * V_N + RET_HW;
@@ -1286,6 +1302,60 @@ static uint32_t roll_drop(uint32_t lin, uint32_t n)
     }
     return any;
 }
+/* The floors of Heretic and Hexen: a RET is written over the first byte of the copy
+   where this strip ends, the loop is called, and the byte is put back. That is no other
+   code, it is where to stop. 1: it is that, and the rolls at lin know. */
+static uint32_t ret_habit(uint32_t lin)
+{
+    const uint32_t page = lin >> 12, from = (page << 12) - 1u;
+    if (ret_page(page))
+        return 1;
+    if (nretpg == NRETPG)
+        return 0;
+    retpg[nretpg++] = (uint16_t)page;
+    for (uint32_t i = 0; (i = block_at(i, from, 0x1001u)) < nblk; i++)
+        drop(&blk[i]);                          /* they took flags for dead */
+    return 1;
+}
+static uint32_t roll_ret(uint32_t lin)
+{
+    uint32_t mine = 0;
+    uint8_t v;
+    for (uint32_t i = 0; i < nroll; i++) {
+        Roll *r = &roll[i];
+        const uint32_t off = lin - r->lo;
+        if (off >= r->hi + r->len - r->lo)
+            continue;
+        if (off % r->len || (i == roll_on && CPU_ROLL[0] != CPU_ROLL[1]) || code_copy(&v, lin, 1, 0) != 1u)
+            return 0;
+        if (v == r->op) {
+            if (r->ret == lin)
+                r->ret = 0;
+        } else if (v == 0xC3u && (!r->ret || r->ret == lin))
+            r->ret = lin;
+        else
+            return 0;
+        mine = 1;
+    }
+    return mine && ret_habit(lin);
+}
+/* The same store, and there is no loop yet, or not of that copy: do not call the byte a
+   habit, or there never will be. */
+static uint32_t ret_in_copies(uint32_t lin, uint32_t n)
+{
+    static uint32_t at;
+    uint8_t c[64];
+    if (n != 1u || code_copy(c, lin, sizeof c, 0) != sizeof c)
+        return 0;
+    if (c[0] == 0xC3u)
+        at = lin;
+    else if (at != lin)
+        return 0;
+    for (uint32_t p = 8; p < 59u; p++)
+        if (rd32(c + 1) == rd32(c + p + 1u) && c[5] == c[p + 5u])
+            return ret_habit(lin);
+    return 0;
+}
 static void smc_add(uint32_t lin, uint32_t n)
 {
     for (uint32_t i = 0; i < nsmc; i++)
@@ -1364,7 +1434,7 @@ static uint32_t changed(uint32_t lin, uint32_t n)
     }
     if (!mask_hit(lin, n))
         return 0;
-    if (nroll)
+    if (nroll && !(n == 1u && roll_ret(lin)))
         any = roll_drop(lin, n);
     for (uint32_t i = 0; (i = block_at(i, lin, n)) < nblk; i++) {
         drop(&blk[i]);
@@ -1376,7 +1446,7 @@ static uint32_t changed(uint32_t lin, uint32_t n)
 /* A translated block has stored n bytes at lin. */
 static void stored(uint32_t lin, uint32_t n)
 {
-    if (changed(lin, n))
+    if (changed(lin, n) && !ret_in_copies(lin, n))
         hit(lin, n);
 }
 
@@ -1422,7 +1492,7 @@ void x86_jit_settle(void)
             for (uint32_t i = 0, e; i < ONE; i = e + 1u) {
                 for (e = i; e < ONE && now[e] != d[k].was[e]; e++)
                     ;
-                if (e != i && changed(lin + i, e - i) && i < 4u)
+                if (e != i && changed(lin + i, e - i) && i < 4u && !ret_in_copies(lin + i, e - i))
                     any = 1;
             }
             if (any)
@@ -2611,7 +2681,8 @@ static void emit_stubs(void)
  * height. As blocks, each way in is a translation of all that follows (docs/16 §7).
  * A ROLL is one copy, translated once as a loop, for all of them but the last, which
  * is an ordinary block with what comes behind it: so no flag is ever read across the
- * end of the loop. C lets everybody in: roll_in() works the count out of the guest
+ * end of the loop. (Nor the end a RET makes, roll_ret(): the interpreter does the copy
+ * before it.) C lets everybody in: roll_in() works the count out of the guest
  * address, pays the budget for all of it, and leaves a copy's displacement, the one to
  * stop at and the address that is then in CPU_ROLL.
  */
@@ -2634,6 +2705,13 @@ static uint32_t roll_in(uint32_t eip)
         if (n < ROLL_LEFT)
             continue;                           /* two may share a copy: the end of one, the start of another */
         once = 1;
+        if (r->ret >= eip) {                    /* that copy, and the one before it for its flags: the interpreter's */
+            const uint32_t d = (r->ret - eip) / r->len;
+            if (d < 2u)
+                return 0;
+            if (n >= d)
+                n = d - 1u;
+        }
         const uint32_t left = (uint32_t)CPU->pit_counter - 1u, m = left / r->insns;
         if (left >> 31 || !m)
             return 0;                           /* the slice ends here: the interpreter's */
@@ -2687,12 +2765,18 @@ static uint32_t roll_takes(const JI *j)
 static struct { uint8_t at, size; uint32_t disp; } field[NVARY];
 static uint32_t nfield;
 static uint8_t  body[2u * ROLL_BYTES + 16u];
-/* The copy at lin is the one in body[] with `by` added to those? */
-static uint32_t roll_copy(uint32_t lin, uint32_t len, uint32_t by)
+/* The copy at lin is the one in body[] with `by` added to those? One of them may have
+   a RET over its first byte (roll_ret). */
+static uint32_t roll_copy(uint32_t lin, uint32_t len, uint32_t by, uint32_t *ret)
 {
     uint8_t is[ROLL_BYTES];
+    uint32_t c3 = 0;
     if (lin >> 24 || (lin + len) >> 24 || code_copy(is, lin, len, 1) != len)
         return 0;
+    if (is[0] == 0xC3u && body[0] != 0xC3u && !*ret) {
+        is[0] = body[0];
+        c3 = lin;
+    }
     for (uint32_t q = 0; q < nfield; q++) {
         const uint32_t v = field[q].disp + by;
         uint8_t *b = &is[field[q].at];
@@ -2700,7 +2784,11 @@ static uint32_t roll_copy(uint32_t lin, uint32_t len, uint32_t by)
             return 0;
         memcpy(b, &body[field[q].at], field[q].size);
     }
-    return !memcmp(is, body, len);
+    if (memcmp(is, body, len))
+        return 0;
+    if (c3)
+        *ret = c3;
+    return 1;
 }
 /* body[] has len bytes, the instructions ji[0..p), and as many behind them. What
    differs are displacements, and all by the same? The instructions, by bit. */
@@ -2762,7 +2850,7 @@ static void roll_join(uint32_t t)
    enough of it left. */
 static uint32_t roll_make(uint32_t eip, uint32_t n)
 {
-    uint32_t step, p, len, lo, hi, joins = 0, sets = 0, bits;
+    uint32_t step, p, len, lo, hi, ret, joins = 0, sets = 0, bits;
     uint8_t skip[MAXI], in[MAXI + 1u], old[MAXI + 1u];
 
     if (nroll == NROLL || x86_jit_allflags)
@@ -2784,11 +2872,12 @@ static uint32_t roll_make(uint32_t eip, uint32_t n)
         if ((bits = roll_fields(p, len, &step)) == ~0u)
             continue;
         lo = hi = eip;
-        for (uint32_t k = 1; k < 1024u && roll_copy(hi + len, len, k * step); k++)
+        ret = 0;
+        for (uint32_t k = 1; k < 1024u && roll_copy(hi + len, len, k * step, &ret); k++)
             hi += len;
         if (hi - eip < ROLL_LEFT * len)
             continue;
-        for (uint32_t k = 1; k < 1024u && roll_copy(lo - len, len, 0u - k * step); k++)
+        for (uint32_t k = 1; k < 1024u && roll_copy(lo - len, len, 0u - k * step, &ret); k++)
             lo -= len;
         if (hi - lo >= (ROLL_COPIES - 1u) * len)
             break;
@@ -2876,6 +2965,8 @@ static uint32_t roll_make(uint32_t eip, uint32_t n)
     Roll *r = &roll[nroll++];
     r->lo = lo;
     r->hi = hi;
+    r->ret = ret;
+    r->op = body[0];
     r->step = step;
     r->disp = first - (eip - lo) / len * step;
     r->len = (uint16_t)len;
@@ -3737,7 +3828,7 @@ int x86_jit_init(void *mem, uint32_t bytes)
     memset(x86_jit_hot, (int)HOT0, NHOT);
     memset(x86_jit_wpage, 0xFF, X86_JIT_WPAGES * sizeof *x86_jit_wpage);
     ways_out();
-    nsmc = smc_n = 0;
+    nsmc = smc_n = nretpg = 0;
     x86_jit_flush();
     x86_pager_direct_drop(0);                   /* held from here on */
     x86_pager_direct_drop(X86_JIT_LAST);

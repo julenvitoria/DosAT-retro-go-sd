@@ -211,6 +211,35 @@ emptying the cache for a loop that the slice then has no room for, with the glue
 the way on from the stub, by then the loop's own code. In the three games' programs,
 entered at every copy: 0 loops that are not what they say.
 
+### 5b. A cache that is always too small: the threshold goes up (2026-12-26)
+
+With 96 KB Hexen emptied its cache 6 times in 200 pictures of its demo and Heretic 481
+times in 400 (§7): 326,825 translations, each made again 480 times over. It is a cliff,
+not a slope. In the bench (`frame`, a snapshot in Heretic's `demo1`) what it runs asks for
+~805 blocks, 110 KB; 96 hold 680. At 128 KB it never empties; and at 96 it does not
+either, if an address has to come up 32 times (16 from translated code) and not 16 and 8:
+610 blocks, translated code runs more of the instructions than before, not fewer.
+
+So the threshold moves by itself (`heat_full()`, `x86_jit.c`). The cache full again
+within 4 M guest instructions of the last time: twice the count, then four times. Full
+once more even so: back to 16 and 8, because with 48 KB nothing makes Heretic or Doom fit
+and translating less is then a loss. After 60 M without filling it, half the count.
+`x86_jit_heat` is 1, 2 or 4. The counters start at HOT0 and not at 0, so that the glue
+goes on comparing with a constant: nothing is added to any path.
+
+`bench.py sweep`, ARM instructions per guest instruction (ESTIMATE of §3), 3 to 6 M
+instructions after 2 of warm-up, 0 failures:
+
+| 96 KB | fixed | moving | translations a million, fixed -> moving |
+|---|---:|---:|---|
+| Heretic, `demo1` | 21.9 | **18.2** (15.4 once it has settled) | 597 -> 125 |
+| Doom, `demo1` / `demo3` | 14.5 / 13.0 | 12.7 / 12.3 | 370 -> 30 / 272 -> 48 |
+| Hexen, Dark Forces | 24.5, 11.5 | the same: they never fill it twice | |
+
+With 48 KB: the same to 3 %. It says nothing of the pages: each time the cache is emptied
+the guest's code has to come back into memory to be translated again, and on the console
+that was the larger part of what Heretic lost.
+
 ## 6. On the console, in this order
 
 `scripts/demo_ab.py` plays the same stretch of the title's recorded demo under

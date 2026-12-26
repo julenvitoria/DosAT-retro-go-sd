@@ -765,7 +765,9 @@ def part_l(b, a, s, r, t0):
                 if status == OK: exp, status = b.x86(exp, q)
             if status != OK: j.fault(st, f"it ran {n} instructions at {got.eip:x}, the reference {b.xr.count}: status {status}", what); return False
             s.runs += 1; s.insns += n
+            und = j.tainted
             if not j.check(st, exp, now, total, e, 900, what, 0): return False
+            if j.tainted != und: return True              # it read a flag that is not defined; and looking for that put the memory back
             got = now
         return True
     while cases < a.n // 6 and not j.full():
@@ -785,8 +787,9 @@ def part_l(b, a, s, r, t0):
             if r.random() < .5: body = [b"\x89\xC8", bytes((0x84, 0xC9, 0x74, 0x01, 0x40 + r.choice((0, 2, 3))))]
         body += ops; r.shuffle(body)
         # sib: a byte that is no displacement goes up with the copies. twin: the copy's first instruction is in it twice.
+        # ret: called from a driver that writes a RET over the first byte of a copy, and puts it back (roll_ret).
         # inc: the carry of before the loop goes through it. pair: two loops with a copy in common, and the first stores into the other.
-        kind = None if own else r.choice((None,) * 12 + ("sib", "sib", "twin", "twin", "inc", "inc", "pair", "pair"))
+        kind = None if own else r.choice((None,) * 12 + ("sib", "sib", "twin", "twin", "inc", "inc", "pair", "pair", "ret", "ret", "ret"))
         if kind == "sib": k = 16; mod = r.choice((0x04, 0x44))
         if kind == "twin":
             x = next((x for x in body if not isinstance(x, bytes)), None)
@@ -816,6 +819,18 @@ def part_l(b, a, s, r, t0):
             step = r.choice((0x4000, 0x6000)); s2 = r.choice((4, 80, -80)); ds = [i * step for i in range(k)] + [(k - 1) * step + (i + 1) * s2 for i in range(k2 + 30)]
             code = b"".join(plain + b"\x83\xC0\x05\x88\x8F" + gen.le(d, 4) for d in ds)
         b.call("x86_jit_flush"); b.restore(); b.put(at, code + tail); end = at + len(code) + 6; pages = (at >> 12, end + 48 >> 12)
+        start = None
+        if kind == "ret":                               # the driver, on pages of its own; now and then a second RET, or another instruction
+            start = drv = (end + 0x1FFF & ~0xFFF) + r.randrange(0x800); end_ = b""; b.put(at + len(code), b"\xC3" + tail)
+            ALUS = b"\x01\x09\x21\x29\x31\x39"            # each as long as the others
+            for _ in range(30):
+                ms = [(at + r.randrange(k + (r.random() < .1)) * ln, 0xC3) for _ in range(1 + (r.random() < .1))]
+                if r.random() < .1 and code[0] in ALUS: ms.append((at + r.randrange(k) * ln, r.choice(ALUS)))
+                ms = [m for q, m in enumerate(ms) if m[0] < at + len(code) and m[0] not in [x[0] for x in ms[:q]]]; i = r.choice((0, 0, r.randrange(k)))
+                for m, v in ms: end_ += b"\xC6\x05" + gen.le(m, 4) + bytes((v,)); assert drv + len(end_) < 0x1000000
+                end_ += b"\xE8" + gen.le(at + i * ln - (drv + len(end_) + 5), 4) + bytes((0x0F, 0x90 | r.randrange(16), 0xC0 | r.randrange(4)))
+                for m, v in ms: end_ += b"\xC6\x05" + gen.le(m, 4) + code[m - at:m - at + 1]
+            b.put(drv, end_ + b"\xF4" * 16)
         what = f"written out: {k} copies of {ln} bytes, {step:+d} each" + (", which write on themselves" if own else f", {kind}" if kind else ""); n0 = rolls.value; kinds[kind] += 1
         b.put(end + 32, b"\x39\xD8\xFF\xE2" + b"\xF4" * 16)                           # cmp eax,ebx ; jmp edx: its flags are pending when the loop starts
         for turn in range(5):
@@ -829,8 +844,10 @@ def part_l(b, a, s, r, t0):
                 else: i = r.randrange(3); q = i + r.randrange(2); st.eip = at + i * ln; st.r[7] = at + r.randrange(max(k, q + k2 + 2), k + k2 + 30) * ln + len(plain) + 2 - ds[q]
             elif not own and r.random() < .35: st.eip = end + 32; st.r[2] = at + i * ln
             if r.random() < .2: cold(b)
-            ok = go(st, end, f"{what}, from copy {i} (turn {turn})", [(p, p + 1) for p in range(pages[0], pages[1] + 1)] if own or r.random() < .2 else ())
+            if start: st.eip = start
+            ok = go(st, start + len(end_) if start else end, f"{what}, from copy {i} (turn {turn})", [(p, p + 1) for p in range(pages[0], pages[1] + 1)] if own or r.random() < .2 else ())
             if not ok: b.restore(); break
+            if start: b.call("x86_jit_flush")            # it may have given up half-way
             if not own and kind != "pair": b.restore()
             elif b.lib.bh_checkpoint() != 0xFFFFFFFF: b.restore()
             if turn == 3 and rolls.value != n0 and not own and not kind and body and isinstance(body[0], bytes) and body[0][0] == 0x83:         # an immediate changes, by the interpreter's hand
