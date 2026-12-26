@@ -219,6 +219,26 @@ def tour(b, core, a, label, png, pokes):
             until("it is gone", lambda: not (rd8("x86_hud_drawn") if "x86_hud_drawn" in S else nine(panel(), BAR)[0] > 1500), 40 if a.gwemu else 12)
         look("no-bar")
 
+    def moves(when, secs=6):
+        """How many different pictures the title draws by itself, or to --move held half of the time. The
+        frame counter is no witness: after the save that broke Prince of Persia (docs/08) the core went
+        on painting, one still picture, and this tour said that it played on."""
+        seen, t = set(), time.time()
+        secs *= 3 if a.gwemu else 1
+        while time.time() - t < secs:
+            b.write_uint32(d.KEYS, d.BIT[a.move] if a.move and int((time.time() - t) * 2) & 1 else 0)
+            base = b.read_uint32(L1CFBAR)
+            seen.add(hash(b"".join(bytes(b.read_memory(base + 320 * y, 320)) for y in range(4, 236, 8))))
+            if len(seen) > 12:
+                break
+        b.write_uint32(d.KEYS, 0)
+        say(f"  {when}: {len(seen)}{'+' if len(seen) > 12 else ''} different pictures")
+        return len(seen)
+
+    def alive(when):
+        if before > 3 and moves(when) < 3:
+            bad.append("stands still " + when); look("still"); d.health(b, S)
+
     def settle(secs):
         """Wait, and for the end of a copy to the flash too: a first launch has one of half a minute, and
         no button is read in it. Its box is looked at once."""
@@ -347,6 +367,9 @@ def tour(b, core, a, label, png, pokes):
         copy_sound()
     if not a.no_bars:
         bars()
+    before = 0 if a.no_save else moves("before the save")
+    if before <= 3 and not a.no_save:
+        say("  the picture does not move by itself: this says nothing of a title that stands (--press, --move)")
     was, e0 = rd("x86_ss_saves"), rd("x86_ss_errors")   # a boot with nothing to resume counts one
     if a.no_save:
         if menu(-1, "menu"):
@@ -360,7 +383,7 @@ def tour(b, core, a, label, png, pokes):
             if until("the list answers", lambda: panel() != list_ or rd("x86_ss_saves") != was, 15, False):
                 break
         if until("saved", lambda: rd("x86_ss_saves") != was, a.limit) and until("it plays on", plays, 60):
-            look("saved"); well(False)
+            look("saved"); well(False); alive("after the save")
             keys(a.then)
             time.sleep(a.play); look("later")
             if a.two and menu(0, "menu-2"):         # with one save Reload loads it and asks nothing
@@ -368,7 +391,8 @@ def tour(b, core, a, label, png, pokes):
                 press("down", hold=.6 if a.gwemu else .15); time.sleep(2); look("slots-2", True)
                 press("a", hold=.6 if a.gwemu else .15)
                 until("saved in the second slot", lambda: rd("x86_ss_saves") != c1, a.limit)
-                until("it plays on", plays, 60)
+                if until("it plays on", plays, 60):
+                    alive("after the second save")
                 if "x86_thumbs_ms" in S:        # a load brings the image's own counters
                     say(f"  pictures made over: {rd('x86_thumbs_made')}, the last in {rd('x86_thumbs_ms')} ms")
                 keys(a.then); time.sleep(a.play)
@@ -402,7 +426,7 @@ def tour(b, core, a, label, png, pokes):
                 if not until("it plays on after the reload", plays, a.limit):
                     look("no-reload", True); d.health(b, S)
                 else:
-                    look("reloaded"); time.sleep(a.play); look("goes-on"); well(False)
+                    look("reloaded"); alive("after the reload"); time.sleep(a.play); look("goes-on"); well(False)
                     say("  " + "  ".join(f"{k.removeprefix('x86_')} {rd(k)}" for k in (
                         "x86_ss_saves", "x86_ss_loads", "x86_ss_refused", "x86_ss_errors", "x86_ss_nobig", "x86_thumbs_made", "x86_thumbs_ms") if k in S))
                     for i, what in enumerate(("save", "load") if "x86_ss_ms" in S else ()):
@@ -452,6 +476,7 @@ def main():
     p.add_argument("--limit", type=float, default=180, help="longest wait for a start, a save or a load")
     p.add_argument("--continue", dest="resume", action="store_true",
                    help="gwemu: then A, A in the launcher. The title must be the first of its list")
+    p.add_argument("--move", metavar="KEY", help="held now and then while it looks whether the title moves: before the save, after it, after the reload")
     p.add_argument("--two", action="store_true", help="save in two slots: Reload then shows its list, with the pictures")
     p.add_argument("--no-bars", action="store_true", help="straight to the menu")
     p.add_argument("--presses", type=int, default=0, metavar="N",

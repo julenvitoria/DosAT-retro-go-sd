@@ -3673,7 +3673,9 @@ the guest was. A value with a space in it goes in quotes inside the arm:
 the volume and the brightness bar, PAUSE/SET, the firmware's menu, its list of slots, the save from inside that call,
 Reload and Quit to menu (gwemu's `--continue`: and Continue in the launcher), with a
 condition and a picture for every step (`build/run/menu_tour/`), and what is left of the firmware's heap in the menu
-and in its list. Then LOOK at the pictures: the counters are part of the saved state, so
+and in its list. The title must MOVE after each save and after the reload as it did before: different pictures are
+counted, not frames, since the core paints on over a guest that stands (`--press` takes it to a place where something
+moves, `--move KEY` holds a key now and then). Then LOOK at the pictures: the counters are part of the saved state, so
 only the picture says that the reload brought the saved moment back. Under the bars and a
 flash copy's box it counts the title's pixels left in RETRO-GO's nine colours (`docs/08`):
 each would be a dot of another colour on the panel, and there may be none. Then four more
