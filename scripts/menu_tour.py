@@ -405,10 +405,18 @@ def tour(b, core, a, label, png, pokes):
                             time.sleep(6)
                             if a.title.lower() > os.path.basename(a.any_rom).lower():
                                 press("right"); time.sleep(3)       # the other title of this card comes first
-                            look("list"); press("a"); time.sleep(3); look("continue")
+                            def opens(k):       # the launcher may not see a short press either
+                                for _ in range(4):
+                                    p0 = panel(); press(k, hold=.4)
+                                    if until(f"{k}: another picture", lambda: panel() != p0, 8, False):
+                                        break
+                                time.sleep(3)
+                            look("list"); opens("a"); look("continue")
                             # One save goes straight on; "Delete save" lists it, with its picture. B leaves.
-                            press("down", 2); press("a"); time.sleep(6); look("picture"); press("b"); time.sleep(3)
-                            press("a"); time.sleep(3); look("again"); press("a")
+                            opens("down"); opens("down"); opens("a"); time.sleep(3); look("picture"); opens("b")
+                            look("back")
+                            opens("a")
+                            look("again"); press("a", hold=.4)
                             if until("Continue plays on", lambda: plays() and rd("x86_ss_loads"), a.limit):
                                 look("continued"); time.sleep(3); look("continued-on"); well(False)
                                 if menu(-1, "quit"):
