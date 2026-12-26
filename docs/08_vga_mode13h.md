@@ -141,15 +141,19 @@ black. It is the format, so it happens to any core with more than 32 colours.
 buffer in 32 colours and their 60 % twins, chosen for that picture, and leaves
 their table for the firmware to read; the game's table goes back with the next
 paint. Over console captures of Doom, Hexen and Heretic the result is 2-3 of 255
-away from the original. The other way (ScummVM's) is to rewrite the file as
-RGB565 after the firmware: all the colours, but then the list INSIDE the game
-converts it pixel by pixel, about a second a slot, and the files must be hidden
-while playing. With the native format that list ignores the file, as before.
+away from the original.
 
-**What the player sees there: black** (the owner, 2026-12-26). In LUT8 that list takes a file of 76,800
-or 153,600 bytes and ours has 76,864, so nothing is drawn behind its box. It needs two saves: with one,
-Reload loads it at once. The same in v0.3.10 and v0.4.0 (`menu_tour.py WOLF3D --two --gwemu`, RETRO-GO
-2.0.0); the saves load.
+**Two lists, two sizes** (the owner, 2026-12-26: black inside the game). In LUT8 the list that Reload opens
+takes a file of 76,800 or 153,600 bytes, and the firmware's own has 76,864: it drew nothing, in every version
+up to v0.4.0. The launcher takes 76,864 and 153,600. So `ss_thumbs_fix()` makes each picture over as RGB565,
+153,600 bytes: a frame after the save, and at a title's start for what is left in the old size ("Save & Quit"
+does not come back to the core; saves of before). Written beside it and renamed, so a full card leaves the old
+one. `x86_thumbs_made`, `x86_thumbs_ms`.
+
+- With ONE save Reload loads it and shows no list.
+- The list looks for the nearest of 256 colours for each of 76,800 pixels and reads no button meanwhile: about
+  a second a slot by the count of its instructions (tier 3 pending), ~10 s under gwemu, where a short press is lost.
+- Proof: `menu_tour.py WOLF3D --two --gwemu` (RETRO-GO 2.0.0), and `test_hud_retrogo.py` reads the file.
 
 ## 2. What the core does
 

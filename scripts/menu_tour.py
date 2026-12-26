@@ -73,6 +73,12 @@ def slots(g, title):
 
 def thumb(raw, title):
     """The picture beside the save, as the launcher draws it: 32 colours, their 60 % twins, and black."""
+    if raw and len(raw) == 153600:          # as the core leaves it: RGB565, for the list inside the game too
+        v = [int.from_bytes(raw[i:i + 2], "little") for i in range(0, 153600, 2)]
+        im = Image.new("RGB", (320, 240))
+        im.putdata([((q >> 11) * 255 // 31, (q >> 5 & 63) * 255 // 63, (q & 31) * 255 // 31) for q in v])
+        im.save(f"{RUN}/{title.replace(' ', '')}-thumb.png")
+        return say(f"  the picture of the save: all its colours, {sum(q == 0 for q in v)} pixels black")
     if not raw or len(raw) != 76800 + 64:
         return say(f"  the picture of the save: {len(raw or b'')} bytes")
     c = [int.from_bytes(raw[76800 + 2 * i:76802 + 2 * i], "little") for i in range(32)]
@@ -366,14 +372,26 @@ def tour(b, core, a, label, png, pokes):
             if menu(2, "reload"):
                 press("a")
                 if a.two:
-                    time.sleep(8); look("list-in-game", True)
-                    for k in "up", "down", "up":
-                        press(k, hold=.6 if a.gwemu else .15); time.sleep(6); look("list-in-game-" + k, True)
-                    press("a", hold=.6 if a.gwemu else .15)
-                if until("it plays on after the reload", plays, a.limit):
+                    # The list reads no button while it draws a picture: 0.3 s to 1 s, and ten times that under
+                    # gwemu. So the key stays down until something happens, and a time is taken of it.
+                    def held(k, done):
+                        t = time.time(); b.write_uint32(d.KEYS, d.BIT[k])
+                        while not done() and time.time() - t < 40:
+                            time.sleep(.05)
+                        b.write_uint32(d.KEYS, 0); time.sleep(3 if a.gwemu else 1)
+                        return time.time() - t
+                    time.sleep(12 if a.gwemu else 4); look("list-in-game", True)
+                    for i, k in enumerate(("up", "down", "up")):
+                        was_ = panel()
+                        say(f"  the list, {k}: {held(k, lambda: panel() != was_):.1f} s"); look(f"list-in-game-{i}-{k}", True)
+                    l0 = rd("frames_rendered")
+                    held("a", lambda: rd("frames_rendered") != l0)
+                if not until("it plays on after the reload", plays, a.limit):
+                    look("no-reload", True); d.health(b, S)
+                else:
                     look("reloaded"); time.sleep(a.play); look("goes-on"); well(False)
                     say("  " + "  ".join(f"{k.removeprefix('x86_')} {rd(k)}" for k in (
-                        "x86_ss_saves", "x86_ss_loads", "x86_ss_refused", "x86_ss_errors", "x86_ss_nobig") if k in S))
+                        "x86_ss_saves", "x86_ss_loads", "x86_ss_refused", "x86_ss_errors", "x86_ss_nobig", "x86_thumbs_made", "x86_thumbs_ms") if k in S))
                     for i, what in enumerate(("save", "load") if "x86_ss_ms" in S else ()):
                         ms = [b.read_uint32(S["x86_ss_ms"] + 16 * i + 4 * k) for k in range(4)]
                         say(f"  the last {what}, ms: regions {ms[0]}, pagefile {ms[1]}, XMS {ms[2]}, rest {ms[3]}")

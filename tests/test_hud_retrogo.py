@@ -302,6 +302,7 @@ class Run:
             return self.say(False, "save", "nothing was saved")
         at = self.b.read_uint32(self.S["frames_rendered"])
         self.wait(lambda: self.b.read_uint32(self.S["frames_rendered"]) > at + 2, 40)
+        self.wait(lambda: self.b.read_uint32(self.S["x86_thumbs_made"]), 40)
         self.ask = ask
         self.once(3.0, ref, "save")
         out = os.path.join(self.tmp, "thumb.raw")
@@ -311,18 +312,16 @@ class Run:
         if not raw:
             return self.say(False, "thumb", "no picture on the card")
         subprocess.run(["mcopy", "-o", "-n", "-i", spec, raw[0], out], check=True)
-        d = np.fromfile(out, np.uint8)
-        if len(d) != 76800 + 64:
+        d = np.fromfile(out, np.uint8)      # RGB565: the one size both lists of saves draw (docs/08)
+        if len(d) != 153600:
             return self.say(False, "thumb", f"{len(d)} bytes")
-        c = d[76800:].view("<u2").astype(int)
-        lut = np.zeros((256, 3), int)
-        lut[:32] = np.stack([(c >> 11) * 255 // 31, (c >> 5 & 63) * 255 // 63, (c & 31) * 255 // 31], axis=1)
-        lut[32:64] = lut[:32] * 60 // 100
-        p = lut[d[:76800].reshape(240, 320)]
+        c = d.view("<u2").astype(int).reshape(240, 320)
+        p = np.stack([(c >> 11) * 255 // 31, (c >> 5 & 63) * 255 // 63, (c & 31) * 255 // 31], axis=2)
         if self.shots:
             Pil.fromarray(np.hstack([ref, p]).astype(np.uint8)).save(os.path.join(self.shots, f"{self.tag}-thumb.png"))
-        far, black = np.abs(p - ref).mean(), int((d[:76800] >= 64).sum())
-        self.say(far < 16 and not black, "thumb", f"{far:.1f} of 255 away from the picture, {black} pixels black for want of a colour")
+        far, black = np.abs(p - ref).mean(), int(((p.sum(axis=2) == 0) & (ref.sum(axis=2) > 96)).sum())
+        self.say(far < 16 and not black, "thumb", f"{far:.1f} of 255 away from the picture, {black} pixels black for want of a colour; "
+                 f"made over in {self.b.read_uint32(self.S['x86_thumbs_ms'])} ms")
 
     def once(self, secs, ref, what, bar=False):
         """One look, at the end of `secs` in which nobody looked."""

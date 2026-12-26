@@ -7444,6 +7444,88 @@ X86_UC_TEXT(ss_say) static void ss_say(void)
     x86_ss_said++;
 }
 
+/*
+ * THE SAME PICTURE FOR BOTH LISTS. The firmware writes a slot's picture as
+ * 76,800 indices and 32 colours, and only the launcher, whose panel is RGB565,
+ * can draw that: the list Reload opens inside the game drew nothing and stayed
+ * black (the owner, 2026-12-26). 153,600 bytes of RGB565 are drawn by both. The
+ * firmware writes after ss_save() has returned, so it is made over here: a frame
+ * after the menu that saved, and at the start of a title for what is still the
+ * old way -- "Save & Quit" never comes back here, and there are saves of before.
+ */
+#define THUMB_LUT8 (FB_LUT8_BYTES + 64u)
+X86_UC_BSS(ss_thumbs) static uint8_t ss_thumbs;         /* slots to look at, one bit each */
+X86_UC_BSS(x86_thumbs_made) volatile uint32_t x86_thumbs_made;
+X86_UC_BSS(x86_thumbs_ms) volatile uint32_t x86_thumbs_ms;      /* the last one */
+
+X86_UC_TEXT(thumb_565) __attribute__((optimize("Os"))) static bool thumb_565(FILE *f, FILE *to, uint8_t *b)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    uint16_t lut[64];
+
+    if (abi->fseek(f, (long)FB_LUT8_BYTES, SEEK_SET) || abi->fread(lut, 1, 64, f) != 64u
+        || abi->fseek(f, 0L, SEEK_SET))
+        return false;
+    for (unsigned i = 0; i < 32u; i++) {        /* the shades, as darken_rgb565() makes them */
+        const uint32_t c = lut[i];
+        lut[32u + i] = (uint16_t)((c >> 11) * 60u / 100u << 11 | (c >> 5 & 63u) * 60u / 100u << 5
+                                  | (c & 31u) * 60u / 100u);
+    }
+    for (uint32_t left = FB_LUT8_BYTES; left; ) {
+        const uint32_t k = left < 2048u ? left : 2048u;
+        uint16_t *const out = (uint16_t *)(void *)(b + 4096);
+        abi->wdog_refresh();
+        if (sd_fread(b, k, f) != k)
+            return false;
+        for (uint32_t i = 0; i < k; i++)
+            out[i] = b[i] < 64u ? lut[b[i]] : 0u;
+        if (!ss_wr(to, out, 2u * k))
+            return false;
+        left -= k;
+    }
+    return true;
+}
+
+X86_UC_TEXT(ss_thumbs_fix) __attribute__((optimize("Os"))) static void ss_thumbs_fix(void)
+{
+    const gw_firmware_abi_t *abi = gw_firmware_abi();
+    char part[SS_PATH];
+
+    for (unsigned i = 0; i < 4u; i++) {
+        char *path;
+        uint8_t *b;
+        uint32_t n, t = abi->HAL_GetTick();
+        bool heap, ok = false;
+        FILE *f, *to;
+
+        if (!(ss_thumbs >> i & 1u) || !(path = abi->odroid_system_get_path(ODROID_PATH_SCREENSHOT + (int)i, dsk_path)))
+            continue;
+        abi->wdog_refresh();
+        if ((f = abi->fopen(path, "rb"))) {
+            if (!abi->fseek(f, 0L, SEEK_END) && abi->ftell(f) == (long)THUMB_LUT8
+                && (b = ss_borrow(abi, &n, &heap))) {
+                abi->audio_clear_buffers();
+                snprintf(part, sizeof part, "%s~", path);
+                if ((to = abi->fopen(part, "wb"))) {
+                    ok = thumb_565(f, to, b);
+                    ok = abi->fclose(to) == 0 && ok;
+                }
+                ss_return(abi, b, heap);
+            } else
+                part[0] = 0;
+            abi->fclose(f);
+            /* No room on the card, or a file that does not read: the slot keeps the picture it had. */
+            if (ok && hostio_rename(part, path) == 0) {
+                x86_thumbs_made++;
+                x86_thumbs_ms = abi->HAL_GetTick() - t;
+            } else if (part[0])
+                (void)hostio_remove(part);
+        }
+        abi->free(path);
+    }
+    ss_thumbs = 0;
+}
+
 /* The AHB block is the transfer buffer: the guest's pages leave it first and it
    is lent again at the end, wherever it is in this launch. The translator is off
    from end to end: its cache may be that block, the pages it watches are ordinary
@@ -7470,9 +7552,12 @@ X86_UC_TEXT(ss_save) static bool ss_save(const char *path)
 #if X86_JIT
     jit_start();
 #endif
-    if (ok)
+    if (ok) {
+        const char *const e = strrchr(path, '-');       /* "NAME.dos-2.sav"; a Power off's has no picture */
         x86_ss_saves++;
-    else {
+        if (e && e[1] >= '0' && e[1] <= '3' && !strcmp(e + 2, ".sav"))
+            ss_thumbs |= (uint8_t)(1u << (e[1] - '0'));
+    } else {
         ss_why = SS_NOT_SAVED;
         ss_say();
     }
@@ -7509,6 +7594,8 @@ __attribute__((section(".text.__uc.ss_test_path"))) static const char ss_test_pa
 
 X86_UC_TEXT(ss_frame) static void ss_frame(void)
 {
+    if (ss_thumbs && frames_rendered > 0u)
+        ss_thumbs_fix();                 /* before the load: the image has its own ss_thumbs */
     if (ss_boot_pending && frames_rendered > 0u) {
         ss_boot_pending = 0;
         (void)gw_firmware_abi()->odroid_system_emu_load_state(ss_boot_slot);
@@ -7703,6 +7790,8 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
     ss_test_load_at = 0;
     x86_ss_request = 0;
     x86_ss_saves = x86_ss_loads = x86_ss_refused = x86_ss_errors = x86_ss_said = 0;
+    ss_thumbs = 15;                      /* the four slots, once */
+    x86_thumbs_made = x86_thumbs_ms = 0;
     odroid_system_emu_init(ss_load, ss_save, ss_picture, NULL,
                            x86_sleep_wake, x86_sleep_flush, NULL);
     x86_io_ss_keep();
