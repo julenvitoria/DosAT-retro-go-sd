@@ -272,7 +272,7 @@ copy BEHIND only, so a RET in one of the last copies was called a habit and that
 lost for good; and a RET written while nobody watched the page was not known when it was
 put back. Both are right now (either neighbour, with or without the RET). In gwemu, `demo1`
 to frame 200, the loops are entered 46,780 times for 34,618. Random tests: 0 mismatches.
-NOT measured on the console.
+On the console: 7.74 -> 10.84 (§7).
 
 ## 6. On the console, in this order
 
@@ -459,6 +459,18 @@ there (6.82) and is not measured again. Doom: 14.87 with its copies made; "befor
 11.46 and is no comparison, it was the arm that made them. Dark Forces, walking, 34 s:
 3.23 M insns/s; on the 25th 2.82 without the translator and 2.87 with it, another hour.
 Its frames/s are not compared (above).
+
+**With the RET of the last copies too** (core 1b464f0, commit 0bf55aa, 2026-12-26, 10:40-10:55,
+volume 0). Hexen, `demo1`, frames 100-300; the core of the night the same hour:
+
+| | b398b97, 96 KB | 96 KB | 64 KB | 48 KB |
+|---|---:|---:|---:|---:|
+| frames/s | 7.74 | **10.84**, 11.10 | 10.76 | 10.16 |
+| cycles an instruction outside the card | 40.2 | 26.7 | 29.9 | 32.1 |
+| guest pages; card, % of the time | 148; 15.6 | 148; 22.4 | 156; 14.1 | 160; 12.6 |
+
+The end pictures are the same pixel by pixel but for our own box ("Guardando en la flash"),
+which came up in one of them after the last frame counted. Heretic at 48 KB: 5.04 (4.88).
 
 **The bar of the volume, v0.4.0, Doom II.** The first launch makes one long copy to the
 flash: 24 s in which the title stands and no key is read; a test that met it said "no bar".
