@@ -345,7 +345,8 @@ def tour(b, core, a, label, png, pokes):
         single("in play", a.presses, .4)
     if a.copy_sound:
         copy_sound()
-    bars()
+    if not a.no_bars:
+        bars()
     was, e0 = rd("x86_ss_saves"), rd("x86_ss_errors")   # a boot with nothing to resume counts one
     if a.no_save:
         if menu(-1, "menu"):
@@ -368,24 +369,36 @@ def tour(b, core, a, label, png, pokes):
                 press("a", hold=.6 if a.gwemu else .15)
                 until("saved in the second slot", lambda: rd("x86_ss_saves") != c1, a.limit)
                 until("it plays on", plays, 60)
+                if "x86_thumbs_ms" in S:        # a load brings the image's own counters
+                    say(f"  pictures made over: {rd('x86_thumbs_made')}, the last in {rd('x86_thumbs_ms')} ms")
                 keys(a.then); time.sleep(a.play)
             if menu(2, "reload"):
                 press("a")
                 if a.two:
-                    # The list reads no button while it draws a picture: 0.3 s to 1 s, and ten times that under
-                    # gwemu. So the key stays down until something happens, and a time is taken of it.
-                    def held(k, done):
-                        t = time.time(); b.write_uint32(d.KEYS, d.BIT[k])
-                        while not done() and time.time() - t < 40:
-                            time.sleep(.05)
-                        b.write_uint32(d.KEYS, 0); time.sleep(3 if a.gwemu else 1)
-                        return time.time() - t
+                    # THE LIST READS NO BUTTON WHILE IT DRAWS A PICTURE, and that time is the player's wait. It is
+                    # taken without a halt: the list swaps buffers at every turn, so the panel's address stands
+                    # still for as long as a picture takes. (Reading the panel in a loop left the CPU a tenth of
+                    # the time and said 12 s on the console, 2026-12-26.)
+                    def held(k, secs):
+                        """k down until the list turned; the longest it stood still in SECS."""
+                        t = last_ = time.time(); was, longest = b.read_uint32(L1CFBAR), 0.
+                        b.write_uint32(d.KEYS, d.BIT[k])
+                        while time.time() - t < secs:
+                            if longest > .15 or time.time() - t > (4 if a.gwemu else .3):
+                                b.write_uint32(d.KEYS, 0)
+                            now = b.read_uint32(L1CFBAR)
+                            if now != was:
+                                longest = max(longest, time.time() - last_); was, last_ = now, time.time()
+                        b.write_uint32(d.KEYS, 0)
+                        return max(longest, time.time() - last_)
                     time.sleep(12 if a.gwemu else 4); look("list-in-game", True)
                     for i, k in enumerate(("up", "down", "up")):
-                        was_ = panel()
-                        say(f"  the list, {k}: {held(k, lambda: panel() != was_):.1f} s"); look(f"list-in-game-{i}-{k}", True)
-                    l0 = rd("frames_rendered")
-                    held("a", lambda: rd("frames_rendered") != l0)
+                        say(f"  the list, {k}: it stood still for {held(k, 20 if a.gwemu else 5):.2f} s"); look(f"list-in-game-{i}-{k}", True)
+                    l0, t = rd("frames_rendered"), time.time()
+                    b.write_uint32(d.KEYS, d.BIT["a"])
+                    while rd("frames_rendered") == l0 and time.time() - t < 40:
+                        time.sleep(.05)
+                    b.write_uint32(d.KEYS, 0)
                 if not until("it plays on after the reload", plays, a.limit):
                     look("no-reload", True); d.health(b, S)
                 else:
@@ -440,6 +453,7 @@ def main():
     p.add_argument("--continue", dest="resume", action="store_true",
                    help="gwemu: then A, A in the launcher. The title must be the first of its list")
     p.add_argument("--two", action="store_true", help="save in two slots: Reload then shows its list, with the pictures")
+    p.add_argument("--no-bars", action="store_true", help="straight to the menu")
     p.add_argument("--presses", type=int, default=0, metavar="N",
                    help="N single presses of TIME as the core starts and N more in play: how many arrive")
     p.add_argument("--volume", type=int, default=0, help="under gwemu; the console is always at 0")

@@ -151,8 +151,10 @@ does not come back to the core; saves of before). Written beside it and renamed,
 one. `x86_thumbs_made`, `x86_thumbs_ms`.
 
 - With ONE save Reload loads it and shows no list.
-- The list looks for the nearest of 256 colours for each of 76,800 pixels and reads no button meanwhile: about
-  a second a slot by the count of its instructions (tier 3 pending), ~10 s under gwemu, where a short press is lost.
+- The list looks for the nearest of 256 colours for each of 76,800 pixels and reads no button meanwhile:
+  **0.87 s a slot on the console**, and making a picture over 0.16 s (tier 3, Prince of Persia, 2026-12-26;
+  under gwemu 1.5-3.5 s and 1.9 s, where a short press is lost). The first tool said 12 s: it read the
+  whole panel in a loop, and every one of those reads halts the CPU.
 - Proof: `menu_tour.py WOLF3D --two --gwemu` (RETRO-GO 2.0.0), and `test_hud_retrogo.py` reads the file.
 
 ## 2. What the core does
