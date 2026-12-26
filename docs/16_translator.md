@@ -267,6 +267,13 @@ failed until both were in.
 | Heretic, `demo1` | 21.9 | 18.2 | **16.8** | 78 -> 85 % |
 | Dark Forces | 12.0 | 12.0 | 12.0 | 90 % |
 
+**Hexen on the console did not use it** (7.86 frames/s, §7): `ret_in_copies()` asked for the
+copy BEHIND only, so a RET in one of the last copies was called a habit and that loop was
+lost for good; and a RET written while nobody watched the page was not known when it was
+put back. Both are right now (either neighbour, with or without the RET). In gwemu, `demo1`
+to frame 200, the loops are entered 46,780 times for 34,618. Random tests: 0 mismatches.
+NOT measured on the console.
+
 ## 6. On the console, in this order
 
 `scripts/demo_ab.py` plays the same stretch of the title's recorded demo under
@@ -433,3 +440,28 @@ Doom, `demo3`, 60-460, `on` in both: 15.36 in v0.4.0 and 14.88 here with the cop
 (one flash capture of 0.7 s inside the second): the four shortcuts of the pager are worth
 nothing there. Doom II's tour with a save, a reload and the way out: right. Wolf3D and
 Pinball Fantasies are not measured with this core.
+
+**With the moving threshold and the RET (§5b, §5c)** (core b398b97, 2026-12-26, volume 0;
+"before" = 62e5e45, the same night, same script). Frames a second, `demo1` of each:
+
+| | off | before, 96 KB | 96 KB | 64 KB | 48 KB |
+|---|---:|---:|---:|---:|---:|
+| Heretic, frames 100-500 | 3.39 | 3.17 | 3.89 | 4.28 | **4.88** |
+| cycles an instruction outside the card | 93.0 | 71.8 | 51.0 | 64.5 | 63.5 |
+| pages copied from the flash, 1,000 insns | 0.09 | 0.80 | 0.91 | 0.32 | 0.12 |
+| guest pages | 190 | 150 | 150 | 158 | 162 |
+
+The 48 and 64 KB arms are of 0c31a41, which has one version of the fix above and not the
+last; "off" and the 96 KB arms are of b398b97 and 62e5e45. The end picture of the arms that
+were kept is the same, byte by byte. **Heretic wants `jit_kb = 48`**: it is short of guest
+pages, not of translations. Hexen at 96 KB: 7.86 (8.03 on the 25th, noise); 48 KB was worse
+there (6.82) and is not measured again. Doom: 14.87 with its copies made; "before" read
+11.46 and is no comparison, it was the arm that made them. Dark Forces, walking, 34 s:
+3.23 M insns/s; on the 25th 2.82 without the translator and 2.87 with it, another hour.
+Its frames/s are not compared (above).
+
+**The bar of the volume, v0.4.0, Doom II.** The first launch makes one long copy to the
+flash: 24 s in which the title stands and no key is read; a test that met it said "no bar".
+With the copies made the bar came 18 times of 18, two launches. With none, 13 of 14, and
+the one that failed was not in a copy: the title's nine colours were away and no bar was
+drawn. One time; its cause is not known.

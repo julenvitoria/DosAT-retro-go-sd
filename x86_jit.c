@@ -1343,16 +1343,19 @@ static uint32_t roll_ret(uint32_t lin)
    habit, or there never will be. */
 static uint32_t ret_in_copies(uint32_t lin, uint32_t n)
 {
-    static uint32_t at;
-    uint8_t c[64];
+    uint8_t c[6], d[6];
     if (n != 1u || code_copy(c, lin, sizeof c, 0) != sizeof c)
         return 0;
-    if (c[0] == 0xC3u)
-        at = lin;
-    else if (at != lin)
-        return 0;
+    for (uint32_t i = 0; i < nroll; i++)
+        if (lin - roll[i].lo < roll[i].hi + roll[i].len - roll[i].lo)
+            return ret_habit(lin);
+    /* It is like the copy behind it, or, the last ones, the one before: one of those
+       called a habit and the loop would be lost for good. (Put back: the RET may have
+       been written when nobody watched the page.) */
+    const uint32_t k = c[0] == 0xC3u;
     for (uint32_t p = 8; p < 59u; p++)
-        if (rd32(c + 1) == rd32(c + p + 1u) && c[5] == c[p + 5u])
+        if ((code_copy(d, lin + p, sizeof d, 0) == sizeof d && !memcmp(d + k, c + k, sizeof d - k))
+            || (code_copy(d, lin - p, sizeof d, 0) == sizeof d && !memcmp(d + k, c + k, sizeof d - k)))
             return ret_habit(lin);
     return 0;
 }
