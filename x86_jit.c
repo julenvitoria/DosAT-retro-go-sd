@@ -101,6 +101,7 @@ static uint32_t vary;
 #define VARIES(j) (vary && vary >> ((j) - ji) & 1u)
 
 volatile uint32_t x86_jit_on, x86_jit_blocks, x86_jit_bytes, x86_jit_total;
+volatile uint32_t x86_jit_heat = 1;
 volatile uint32_t x86_jit_flushes, x86_jit_drops, x86_jit_slow_n, x86_jit_slow_k[8], x86_jit_slow_lin;
 volatile uint32_t x86_jit_stops[8], x86_jit_stop_op, x86_jit_rolls, x86_jit_roll_ins;
 #ifdef X86_JIT_BENCH
@@ -1169,6 +1170,32 @@ void x86_jit_flush(void)
             x86_pager_refold(page);
     }
     watch_all();
+}
+
+/* The counters start at what is left to HOT_MAX, for the glue compares with a
+   constant. `heat`: times HOT_WRAP and HOT_LINK. */
+static uint32_t heat = 1, now, full_at, hopeless;
+#define HOT0 (X86_JIT_HOT_MAX - heat * X86_JIT_HOT_WRAP)
+/* The cache is full. Again, soon after the last time: what this title runs does
+   not fit. If only what is run more often goes in, it may; if it does not even
+   so, less of it translated is a loss, and it goes back. */
+static void heat_full(void)
+{
+    const uint32_t was = heat;
+    if (now - full_at < X86_JIT_FULL_SOON && !hopeless) {
+        if (heat * X86_JIT_HOT_WRAP < X86_JIT_HOT_MAX)
+            heat *= 2;
+        else {
+            heat = 1;
+            hopeless = 1;
+        }
+    }
+    full_at = now;
+    x86_jit_heat = heat;
+    x86_jit_flush();
+    x86_jit_flushes++;
+    if (heat != was)
+        memset(x86_jit_hot, (int)HOT0, NHOT);
 }
 
 /* May `page` hold translated code? */
@@ -2801,8 +2828,7 @@ static uint32_t roll_make(uint32_t eip, uint32_t n)
             return 0;
 
     if ((uint32_t)((uint8_t *)code_end - (uint8_t *)cp) < 256u + p * 128u) {
-        x86_jit_flush();
-        x86_jit_flushes++;
+        heat_full();
     }
     if ((uintptr_t)cp & 2u)
         H(0xBF00);
@@ -2967,8 +2993,7 @@ again:
     }
 
     if (nblk == NBLK || (uint32_t)((uint8_t *)code_end - (uint8_t *)cp) < 256u + n * 128u) {
-        x86_jit_flush();
-        x86_jit_flushes++;
+        heat_full();
     }
 
     /* emit */
@@ -3060,10 +3085,16 @@ static uint32_t flat(void)
 void x86_jit_tick(uint32_t insns)
 {
     static uint32_t last;
+    now = insns;
     if (!x86_jit_wpage || insns - last < X86_JIT_FORGET)
         return;
     last = insns;
-    memset(x86_jit_hot, 0, NHOT);
+    if (insns - full_at > X86_JIT_FULL_LONG) {  /* another level, less code */
+        x86_jit_heat = heat = heat > 1u ? heat / 2u : 1u;
+        full_at = insns;
+        hopeless = 0;
+    }
+    memset(x86_jit_hot, (int)HOT0, NHOT);
 }
 
 /* The interpreter is at a jump it has reached X86_JIT_HOT_WRAP times. */
@@ -3096,7 +3127,7 @@ static uint32_t target(uint32_t eip, uint32_t *never)
     if (nroll && ((h = roll_in(eip)) != 0 || once))
         return h;
     uint8_t *hot = &x86_jit_hot[HOT(eip)];
-    if (*hot == 255u || ++*hot < X86_JIT_HOT_LINK)
+    if (*hot == 255u || ++*hot < HOT0 + heat * X86_JIT_HOT_LINK)
         return 0;
     h = x86_jit_translate(eip);
     if (!h && !once) {
@@ -3129,7 +3160,7 @@ static uint32_t roll_wanted(uint32_t eip)
 {
     uint8_t *hot = &x86_jit_hot[HOT(~(eip >> 10))], c[64];
     uint32_t n, p;
-    if (*hot == 255u || ++*hot < 2u)
+    if (*hot == 255u || ++*hot < HOT0 + 2u)
         return 0;
     *hot = 255;                                 /* one try, until the next tick */
     if (code_copy(c, eip, sizeof c, 1) != sizeof c || !watchable(eip >> 12))
@@ -3702,7 +3733,8 @@ int x86_jit_init(void *mem, uint32_t bytes)
     x86_jit_wpage = wpages;
     x86_jit_wpg = wpg;
     x86_jit_hot = hots;
-    memset(x86_jit_hot, 0, NHOT);
+    full_at = now - X86_JIT_FULL_SOON;          /* the first time is not `again` */
+    memset(x86_jit_hot, (int)HOT0, NHOT);
     memset(x86_jit_wpage, 0xFF, X86_JIT_WPAGES * sizeof *x86_jit_wpage);
     ways_out();
     nsmc = smc_n = 0;

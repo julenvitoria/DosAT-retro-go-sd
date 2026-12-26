@@ -841,7 +841,7 @@ def part_l(b, a, s, r, t0):
     word = lambda q: C.c_uint32.from_address(b.host(b.sym[q])).value; at = s.LO + 0x9000; first = at + 7; f = s.LO + 0x10000; fl0 = b.var("x86_jit_flushes").value
     b.call("x86_jit_flush"); b.restore(); b.put(at, b"\x01\xD8\xE9" + bytes(4) + b"".join(b"\x8A\x86" + gen.le(i, 4) + b"\x04\x05\x34\x03\x88\x87" + gen.le(i, 4) for i in range(30)) + b"\xF4" * 16); e = b.translate(at)
     while (room := word("code_end") - word("cp")) >= 256 + 4 * 128 and f < at + 0x20000: b.put(f, b"\x01\x83\0\0\x20\0" * (24 if room > 4000 else 1) + b"\xEB\0\xF4"); b.translate(f); f += 160
-    (C.c_uint8 * 2048).from_address(b.host(b.sym["hots"]))[(first ^ first >> 10) & 2047] = 7          # its eighth time
+    hots = (C.c_uint8 * 2048).from_address(b.host(b.sym["hots"])); hots[(first ^ first >> 10) & 2047] = min(hots) + 7          # its eighth time; they start at HOT0
     st = rnd_state(r, at); st.r[3] = 0x1000; b.c_pit.value = 5; now, n = b.enter(e, st, 5)
     if (n, now.eip) != (2, first) or b.var("x86_jit_flushes").value == fl0: j.bad += 1; print(f"the jump whose stub went with the cache: {n} instructions, on to {now.eip:x} and not {first:x}")
     b.hold.value, b.allflags.value = hold, alls; b.bh.arm_blocks_limit = limit; b.call("x86_jit_flush"); b.restore()

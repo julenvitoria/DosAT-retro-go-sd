@@ -110,7 +110,7 @@ FN x86_jit_wrap
     EOR.W R1, R3, R3, LSR #10
     UBFX  R1, R1, #0, #X86_JIT_HOT_BITS
     LDRB  R4, [R5, R1]
-    CMP   R4, #(X86_JIT_HOT_WRAP - 1)
+    CMP   R4, #(X86_JIT_HOT_MAX - 1)
     BHS.N 5f
     ADDS  R4, R4, #1
     STRB  R4, [R5, R1]

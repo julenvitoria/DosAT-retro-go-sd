@@ -60,7 +60,7 @@ os.chdir(ROOT)
 from common.elf import get_symbols                              # noqa: E402
 from common.retrogo_config import build, patch, rom_path        # noqa: E402
 
-RUN = os.path.join(ROOT, "build/run/demo_ab")
+RUN = os.environ.get("DEMO_AB_RUN", os.path.join(ROOT, "build/run/demo_ab"))     # two at a time under gwemu: a folder each
 FOUND = os.path.join(RUN, "found")
 KEYS = 0x30001FF4                       # the firmware's remote input word
 OFF = "/data/off.sav"                   # with it there, a launch RESUMES it: out of the way for the runs

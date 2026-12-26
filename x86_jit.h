@@ -45,17 +45,32 @@
 #endif
 
 /* How often an address is reached before it is translated: from the
-   interpreter's jumps, and from the exits of blocks already translated. */
+   interpreter's jumps, and from the exits of blocks already translated.
+   When the cache fills up again and again both go up, to HOT_MAX, for as long as
+   that stops it (heat_full in x86_jit.c). HOT_MAX, a power of two times HOT_WRAP;
+   equal to it, they never move. */
 #ifndef X86_JIT_HOT_WRAP
 #define X86_JIT_HOT_WRAP  16
 #endif
 #ifndef X86_JIT_HOT_LINK
 #define X86_JIT_HOT_LINK  8
 #endif
+#ifndef X86_JIT_HOT_MAX
+#define X86_JIT_HOT_MAX   64
+#endif
 /* ...within this many guest instructions: lukewarm code would get there in the
    end, and push the hot code out of the cache. */
 #ifndef X86_JIT_FORGET
 #define X86_JIT_FORGET    100000u
+#endif
+
+/* The cache filled up twice within SOON guest instructions: it does not hold this
+   title. LONG without: try with more of it translated. */
+#ifndef X86_JIT_FULL_SOON
+#define X86_JIT_FULL_SOON 4000000u
+#endif
+#ifndef X86_JIT_FULL_LONG
+#define X86_JIT_FULL_LONG 60000000u
 #endif
 
 /* Counters, a power of two: addresses share them (HOT in x86_jit.c, HOTN in
@@ -133,6 +148,7 @@ extern volatile uint32_t x86_jit_on;            /* 1 = armed                 */
 extern volatile uint32_t x86_jit_blocks;        /* translated since the flush */
 extern volatile uint32_t x86_jit_bytes;         /* host bytes in use         */
 extern volatile uint32_t x86_jit_total;         /* translations ever made    */
+extern volatile uint32_t x86_jit_heat;          /* 1, 2, 4: times HOT_WRAP    */
 extern volatile uint32_t x86_jit_flushes;       /* cache full                */
 extern volatile uint32_t x86_jit_drops;         /* blocks lost to a store    */
 extern volatile uint32_t x86_jit_slow_n;        /* accesses served in C      */
