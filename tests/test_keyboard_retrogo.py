@@ -10,7 +10,7 @@ What it builds, in build/run/ (deleted afterwards unless --keep-temp):
   KBDT.cfg  `[autoexec] KBDT.COM`
 and a card carrying them.
 
-The keys are "aZ1!{F1}{UP}{ENTER}" -- a letter, Shift + letter, a digit,
+The keys are "aZk!x{F1}{UP}{ENTER}" -- a letter, Shift + letter, a digit,
 Shift + symbol, a function key, an E0-prefixed arrow and Enter -- so every
 shape of code keyboard.py writes reaches the guest's BIOS once. The guest
 skips what comes before the "a" and every space (the launch timeline's A presses
@@ -20,6 +20,10 @@ The same guest then hooks INT 16h with its own key queue and reads it through
 INT 21h AH=0Bh/08h/01h (BAD8..BADE): a DOS asks INT 16h for those, so a
 program that serves keys from its own INT 16h (California Games reads its
 ENTER NAME with getch()) is answered from that hook, not from the BIOS ring.
+
+And INT 15h is hooked from the start: INT 09h asks its AH=4Fh about every byte
+(Grand Prix drives by it). A "k" typed for the "1" comes back as one, an "x"
+more never arrives, and AX and the stack are as they were (BADF).
 
     python3 tests/test_keyboard_retrogo.py [--keep-temp]
 """
@@ -41,7 +45,7 @@ from scripts.common.fat12 import build_image                          # noqa: E4
 from scripts.common.keyboard import type_text                         # noqa: E402
 
 CORE_MAGIC = 0x54494E59
-KEYS = "aZ1!{F1}{UP}{ENTER}"
+KEYS = "aZk!x{F1}{UP}{ENTER}"             # the guest's INT 15h hook makes the k a 1 and keeps the x
 
 
 def main():

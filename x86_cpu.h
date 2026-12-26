@@ -557,6 +557,7 @@ static inline void x86_evr_put(uint32_t tag, uint32_t a, uint32_t b)
 #endif           /* OUT 20h,20h: highest TAKEN level */
 int  x86_pic_in_service(unsigned level);     /* 8259 ISR bit, for the tick arm */
 int x86_bios_kbd_irq(void);
+int x86_bios_kbd_key(uint8_t sc);
 /* Scancode -> ASCII, the same decode INT 09h uses. Shared with the on-screen
    keyboard, whose echo line must show what the guest was actually sent. */
 uint8_t x86_kbd_ascii(uint8_t sc, int shift);
@@ -566,6 +567,8 @@ const unsigned char (*x86_font8x8(void))[8];
 void x86_hle_set_zf(int set);
 /* INT 21h console input through a guest-installed INT 16h (x86_hle.c). */
 int x86_hle_con_int16(uint8_t func);
+/* INT 09h's own question, INT 15h AH=4Fh: 1 = the guest has that vector and is being asked. */
+int x86_hle_kb15(uint8_t sc);
 void x86_dos_con_key(uint16_t key, uint8_t func);
 int x86_video_map(void);
 uint8_t *x86_video_vram(void);

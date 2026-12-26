@@ -266,6 +266,9 @@ _Static_assert(X86_EMS_HDR_LIN + 0x12u <= X86_EMS_ENTRY_LIN,
 #define CON16_STAT_SEL  0xF4u
 #define CON16_GETC_OFF  0x0090u
 #define CON16_STAT_OFF  0x0094u
+/* INT 09h asks INT 15h AH=4Fh first: x86_hle_kb15(). */
+#define KB15_SEL        0xF3u
+#define KB15_OFF        0x00E4u
 static uint16_t ms_mask, ms_pend;
 
 /*
@@ -540,7 +543,11 @@ X86_UC_TEXT(x86_hle_install) int x86_hle_install(const uint8_t *vectors, unsigne
             0xB0, 0xFF, 0x75, 0x02, 0xB0, 0x00,     /* 0094: AL = ZF ? 0 : FFh */
             0x0F, 0x0B, CON16_STAT_SEL, 0xCF
         };
+        static const uint8_t kb15[10] = {
+            0xF9, 0xCD, 0x15, 0x73, 0x03, 0x0F, 0x0B, KB15_SEL, 0x58, 0xCF
+        };
         memcpy(stubs + CON16_GETC_OFF, con, sizeof(con));
+        memcpy(stubs + KB15_OFF, kb15, sizeof(kb15));
         ms_mask = 0;
         ms_busy = 0;
     }
@@ -745,6 +752,47 @@ int x86_hle_con_int16(uint8_t func)
     return 1;
 }
 
+/*
+ * THE KEYBOARD INTERCEPT. A BIOS of 1986 or later asks INT 15h AH=4Fh about
+ * every byte the keyboard sends, AL = the byte, CF set, before it does anything
+ * with it: a program on that vector sees the keys go down and up without taking
+ * INT 09h over. It may change AL, or answer CF clear to keep the key for itself.
+ * Grand Prix (MicroProse, 1992) drives by it: its menus read INT 16h and work,
+ * and in the race the car answered no key (2026-12-26).
+ *
+ * Only when the vector is not ours. INT 09h goes on in guest code, so the INT is
+ * a real one, with the interrupted AX on the stack underneath:
+ *
+ *   0060:00E4  F9 / CD 15 / 73 03 / 0F 0B F3 / 58 / CF
+ *              stc, int 15h, jnc +3, the key as usual, pop ax, iret
+ *
+ * Real mode only, as above, and only out of our own INT 09h stub.
+ */
+_Static_assert(TICK_EOI_OFF + 4u <= KB15_OFF && KB15_OFF + 10u <= IRET_OFF,
+               "the keyboard intercept must fit between the tick's EOI and the bare IRET");
+int x86_hle_kb15(uint8_t sc)
+{
+    X86CPUState *c = cpu_state_ptr;
+    const uint8_t *iv = (const uint8_t *)x86_guest_ptr(0x15u * 4u, 4);
+    uint32_t seg, sp;
+    uint8_t *p;
+
+    if (!iv || (c->cr0 & 1u) || c->segs[X86_CPU_SEG_CS].sel != STUB_SEG)
+        return 0;
+    seg = (uint32_t)iv[2] | ((uint32_t)iv[3] << 8);
+    if (seg == STUB_SEG || !(seg | iv[0] | iv[1]))
+        return 0;                       /* ours, or nobody's */
+    sp = (c->regs[4] - 2u) & 0xFFFFu;
+    p = (uint8_t *)x86_guest_ptr(c->segs[2].base + sp, 2);
+    if (!p)
+        return 0;
+    p[0] = (uint8_t)c->regs[0]; p[1] = (uint8_t)(c->regs[0] >> 8);
+    c->regs[4] = (c->regs[4] & 0xFFFF0000u) | sp;
+    x86_set_ax((uint16_t)(0x4F00u | sc));
+    c->eip = KB15_OFF;
+    return 1;
+}
+
 int x86_hle_dispatch(uint8_t vector)
 {
     /* Diagnostic: the last 32 services requested, as (vector << 8) | AH, with
@@ -793,6 +841,8 @@ int x86_hle_dispatch(uint8_t vector)
         return 1;
     case 0x09:
         return x86_bios_kbd_irq();
+    case KB15_SEL:                       /* INT 15h AH=4Fh let the key through */
+        return x86_bios_kbd_key((uint8_t)cpu_state_ptr->regs[0]);
     case 0x21:
         return x86_dos_int21(AH);
     case 0x2F:

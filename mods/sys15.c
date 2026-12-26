@@ -1,7 +1,7 @@
 /*
  * MODULE SYS15: the INT 15h system calls the core does not answer itself,
- * as DOSBox-X answers them (src/ints/bios.cpp) -- the BIOS joystick (84h),
- * the extended memory size in 32 bits (8Ah) and the keyboard intercept (4Fh).
+ * as DOSBox-X answers them (src/ints/bios.cpp) -- the BIOS joystick (84h) and
+ * the extended memory size in 32 bits (8Ah).
  * Rare in games, so they live on the card as /cores/dosat/SYS15.BIN and load
  * on the first such call (x86_mod.h); anything else still gets the core's
  * "unsupported" (CF=1, AH=86h).
@@ -15,7 +15,6 @@
 
 /* Only these: a key on the whole vector would load the module (and take the
    slot's two frames from the guest) for every unknown INT 15h probe. */
-X86_MOD_KEY(0x15, 0x4F, ANY)
 X86_MOD_KEY(0x15, 0x84, ANY)
 X86_MOD_KEY(0x15, 0x8A, ANY)
 
@@ -47,9 +46,6 @@ X86_MOD_ENTRY int sys15_entry(unsigned vec, unsigned ah, unsigned al)
         x86_hle_set_cf(0);
         return 1;
     }
-    case 0x4F:                  /* keyboard intercept: process the key */
-        x86_hle_set_cf(1);      /* AL, the scan code, untouched */
-        return 1;
     }
     return -1;
 }

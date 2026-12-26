@@ -308,7 +308,14 @@ int x86_bios_kbd_irq(void)
     x86_pic_eoi_level(1);
     /* Read the controller exactly as a real handler does, so the queue drains
        through the same path whichever handler is installed. */
-    uint8_t sc = (uint8_t)x86_port_read(0x60, 1);
+    const uint8_t sc = (uint8_t)x86_port_read(0x60, 1);
+    return x86_hle_kb15(sc) ? 1 : x86_bios_kbd_key(sc);
+}
+
+/* What the BIOS makes of one byte from the controller: after INT 15h AH=4Fh
+   when a program is listening there (x86_hle_kb15). */
+int x86_bios_kbd_key(uint8_t sc)
+{
     uint8_t make = (uint8_t)(sc & 0x7F);
     uint8_t bit = 0;
 
@@ -1008,6 +1015,9 @@ int x86_bios_system(uint8_t func)
         return 1;
     case 0x89:                      /* switch to protected mode */
         return bios_pm_switch();
+    case 0x4F:                      /* keyboard intercept: process the key, AL */
+        x86_hle_set_cf(1);          /* here and not in a module: a hook that chains asks at every key */
+        return 1;
     case 0x90:                      /* OS hook: device busy */
     case 0x91:                      /* OS hook: device post */
         x86_set_ah(0);
@@ -1039,7 +1049,7 @@ int x86_bios_system(uint8_t func)
         x86_hle_set_cf(1);
         return 1;
     default:
-        /* The rarer ones (joystick 84h, 8Ah, 4Fh) are the SYS15 module. */
+        /* The rarer ones (joystick 84h, 8Ah) are the SYS15 module. */
         if (x86_mod_call(0x15, func, cpu_state_ptr->regs[0] & 0xFFu) >= 0)
             return 1;
         /* Same answer, but counted, so an unknown INT 15h function is visible
