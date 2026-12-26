@@ -3657,7 +3657,8 @@ itself (tier 2: never a speed).
 this PC's clock. A title that is not short of host time then runs as on the console:
 Pinball Dreams 2's table read 48.5 steps a second there and 49.4-50.6 on silicon
 (12-25/26), where plain gwemu read 23. The seconds of `--press`, `--settle` and
-`--secs` are the guest's, and two runs side by side do not disturb each other. It is
+`--secs` are the guest's, and two runs side by side do not disturb each other: give
+each its own `DEMO_AB_RUN=FOLDER`. It is
 still not a cycle model: a speed claim needs the console.
 
 `--trace` prints a line a second of the stretch and, by `--eips` halts a second, where

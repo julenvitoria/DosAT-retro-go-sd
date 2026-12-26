@@ -240,6 +240,33 @@ With 48 KB: the same to 3 %. It says nothing of the pages: each time the cache i
 the guest's code has to come back into memory to be translated again, and on the console
 that was the larger part of what Heretic lost.
 
+### 5c. A RET put into a loop written out (2026-12-26)
+
+The floors of Heretic and Hexen are one long loop written out, and a strip of n pixels is
+drawn by writing a RET over the first byte of copy n, calling the loop, and putting the
+byte back. For the translator that was code that changes: the roll was thrown away twice a
+strip, the byte became one that "keeps changing", and from then on the whole loop was the
+interpreter's: a fifth of all Hexen runs.
+
+`roll_ret()`: a store of ONE byte, on the first byte of a copy, that is a RET or puts back
+what was there, does not change the loop but says where it stops (`Roll.ret`).
+`ret_in_copies()` is the same before there is a roll: it only keeps the byte from being
+called a habit. Any other store there still drops the roll. A second RET at the same time
+does too.
+
+**The flags.** The end of a block looks at the code behind it to see which flags are still
+read. If that is the next copy, and a RET is put there later, the caller reads flags nobody
+computed. So the copy before the RET is the interpreter's (as the last copy of all is an
+ordinary block's), and in the pages where such a RET has been seen (`retpg`) no block takes
+the flags it hands on for dead. No compiled code reads them; `forms --parts l` does, and
+failed until both were in.
+
+| `sweep`, 96 KB | before | §5b | and this | translated code runs |
+|---|---:|---:|---:|---|
+| Hexen, `demo1` | 24.5 | 25.4 | **10.9** | 71 -> 93 % |
+| Heretic, `demo1` | 21.9 | 18.2 | **16.8** | 78 -> 85 % |
+| Dark Forces | 12.0 | 12.0 | 12.0 | 90 % |
+
 ## 6. On the console, in this order
 
 `scripts/demo_ab.py` plays the same stretch of the title's recorded demo under
