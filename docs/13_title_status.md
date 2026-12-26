@@ -129,6 +129,7 @@ means the owner played it himself.
 | Epic Pinball | Excalibur, three balls, scoring | fine, no lost stores |
 | Pinball Dreams 2 | table | **not host-bound**: 59 fps and no instruction deficit when barely probed; the judder is the game's own pacing at `cycles = 1800`, and more cycles feed ADLIB.SDR (2100: 15.1 K IRQ 0/s against 11.0 K) |
 | Prince of Persia | first level, moving | fine |
+| Formula One Grand Prix | menus, Monza, a race driven (gwemu only, 2026-12-26) | the race reads its keys only through INT 15h `AH=4Fh`, asked by INT 09h since 2026-12-26: before, no key did anything on the track. With the track's texture on it runs at ~60 % of its speed, without it at 100 % (15 frames/s): T in the race, or byte 3FEh of `GP/f1prefs.dat` (80h on, 0 off; the last 4 bytes are its checksums). Keys: `examples/cfg/F1 GRAND PRIX.cfg` |
 | Monkey Island (VGA), Dune 2 | intro / menu | fine |
 | Monkey Island (EGA), Loom, Rick Dangerous | owner | fine |
 | Ironman | "Are you using a joystick (Y/N)" | plays (owner); the launch sequence needs N, then 3 for AdLib |
