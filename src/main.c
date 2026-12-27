@@ -6849,6 +6849,7 @@ X86_UC_TEXT(tick_frame_cold) static void tick_frame_cold(uint32_t slice, uint32_
  */
 static uint32_t audio_frames;       /* samples per half, set at audio start */
 static uint32_t audio_dma_last;
+static uint32_t audio_half_cyc;     /* DWT when it was seen to move */
 static int      audio_dma_seen;
 
 /* ====================================================================== *
@@ -7872,8 +7873,13 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
     if (abi->dma_counter_ptr) {
         uint32_t now = *(volatile uint32_t *)abi->dma_counter_ptr;
         uint32_t d = now - audio_dma_last;
-        if (audio_dma_seen && d == 0u)
-            return;                             /* this half is written */
+        if (audio_dma_seen && d == 0u) {        /* this half is written */
+            if (x86_mod_sb && audio_frames)     /* ...and a card goes on (x86_sb_tick) */
+                x86_sb_tick((DWT_CYCCNT - audio_half_cyc) / (x86_disk_cycles_per_us * 1000u / (SAMPLE_RATE / 1000u)),
+                            audio_frames, SAMPLE_RATE);
+            return;
+        }
+        audio_half_cyc = DWT_CYCCNT;
         if (audio_dma_seen && d > 1u && d < 64u) /* a pause is not a miss */
             x86_audio_blocks_missed += d - 1u;
         audio_dma_last = now;

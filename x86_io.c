@@ -1862,6 +1862,7 @@ static struct {
  * accepted and inert, and a DECREMENTING transfer is refused and counted rather
  * than silently played forwards.
  */
+static uint8_t sb_polled;             /* the guest reads where a DMA channel has got to */
 typedef struct {
     uint16_t base_addr, base_count;   /* the auto-init RELOAD latches       */
     uint16_t cur_addr,  cur_count;    /* what the running transfer uses     */
@@ -1969,6 +1970,7 @@ static uint32_t dma_read_reg(unsigned chip, unsigned reg)
 {
     if (reg < 8) {
         dma_chan_t *c = &dma_ch[chip * 4 + (reg >> 1)];
+        sb_polled = 3u;                /* bit 0: since the last refill */
         return (reg & 1u) ? dma_read_latch(chip, c->cur_count)
                           : dma_read_latch(chip, c->cur_addr);
     }
@@ -2446,7 +2448,27 @@ X86_SB_TEXT(sb_block_tick) static void sb_block_tick(void)
     }
 }
 
-/* Advance the source by one SAMPLE FRAME. Returns 0 when the source is dry. */
+/*
+ * NO BYTE TO BE HAD IS A PAUSE, NOT THE END. The channel is masked, or no frame can
+ * be found for the page just now: a DSP with its request unanswered waits, and goes
+ * on with the next byte. This used to end the transfer. Pinball Illusions masks
+ * channel 1 and opens it again at once, now and then in the middle of a game; a
+ * refill that landed in there stopped its sound for good, because its blocks are
+ * 64 KB long and only the end of one makes it start another (console, 2026-12-27:
+ * a table with no sound at all, 0x5740 samples of the block left).
+ * x86_sb_underruns counts the pauses.
+ */
+static uint8_t sb_is_dry;
+
+X86_SB_TEXT(sb_dry) static int sb_dry(void)
+{
+    if (!sb_is_dry)
+        x86_sb_underruns++;
+    sb_is_dry = 1;
+    return 0;
+}
+
+/* Advance the source by one SAMPLE FRAME. Returns 0 when there is none yet. */
 X86_SB_TEXT(sb_next_sample) static int sb_next_sample(void)
 {
     if (!sbp.active)
@@ -2457,11 +2479,8 @@ X86_SB_TEXT(sb_next_sample) static int sb_next_sample(void)
            spelling of these commands -- so this path ignores sbp.stereo. */
         if (sbp.adpcm_i >= sbp.adpcm_n) {
             uint32_t u = sb_dma_unit();
-            if (u == SB_DMA_END) {
-                x86_sb_underruns++;
-                sbp.active = 0;
-                return 0;
-            }
+            if (u == SB_DMA_END)
+                return sb_dry();
             if (sbp.adpcm_ref_pending) {
                 /* THE REFERENCE BYTE. It is an absolute sample, it is NOT a
                    packed set of codes, and it costs one byte of the block --
@@ -2473,11 +2492,8 @@ X86_SB_TEXT(sb_next_sample) static int sb_next_sample(void)
                 sbp.adpcm_step = 0;
                 sb_block_tick();
                 u = sb_dma_unit();
-                if (u == SB_DMA_END) {
-                    x86_sb_underruns++;
-                    sbp.active = 0;
-                    return 0;
-                }
+                if (u == SB_DMA_END)
+                    return sb_dry();
             }
             adpcm_expand((uint8_t)u);
             sb_block_tick();
@@ -2491,11 +2507,8 @@ X86_SB_TEXT(sb_next_sample) static int sb_next_sample(void)
     int32_t sum = 0;
     for (unsigned i = 0; i < chans; i++) {
         uint32_t u = sb_dma_unit();
-        if (u == SB_DMA_END) {
-            x86_sb_underruns++;
-            sbp.active = 0;
-            return 0;
-        }
+        if (u == SB_DMA_END)
+            return sb_dry();
         if (!sbp.silent)
             sum += sb_decode(u);
     }
@@ -2676,6 +2689,115 @@ static uint32_t sb_ring_w, sb_ring_r;
 static int32_t  sb_prev;                /* the sample before sbp.last */
 static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp in */
 
+/*
+ * AN AUTO-INIT TRANSFER IS SERVED AS TIME GOES BY, NOT A HALF AT A TIME (2026-12-27).
+ *
+ * A half is 16.7 ms, and Ms. Pac PC's blocks are 256 bytes at 16,129 Hz: 15.9.
+ * One refill in twenty ended two of them at once. The line is one line: the
+ * second interrupt was lost (650 blocks, 618 interrupts in ten seconds), and a
+ * driver that keeps its own "which half" was from then on writing the half that
+ * was being played -- old music, over and over, until the next loss put it right.
+ * So x86_sb_tick() runs between two refills as well, up to where the card would
+ * be by now, and the guest gets its interrupt, and its time to refill, in between.
+ *
+ * And NEVER THE END OF A SECOND BLOCK WHILE THE FIRST ONE'S INTERRUPT WAITS: a
+ * card would go on, but its guest is never held for a page of the card or for the
+ * panel. The transfer stands still instead, SB_WAIT_HALVES at most -- a driver
+ * that has stopped answering for good gets the card it expects. Only for a guest
+ * that has answered before and has IRQ 5 open: without a handler there is nobody
+ * to wait for.
+ */
+#define SB_LEAD        200u             /* samples made ahead of the clock: 4 ms, a late pump */
+#define SB_WAIT_HALVES 6u               /* 0.1 s */
+#define SB_MUTE_HALVES 15u              /* 0.25 s with no answer: see the mix */
+static uint8_t sb_acked;                /* the guest has read 22Eh / 22Fh */
+static uint8_t sb_held;                 /* halves without an answer: the interrupt's, or a look at the ring */
+volatile uint32_t x86_sb_waits;         /* refills cut short for it */
+
+static int sb_answers(void) { return sb_acked && sbp.autoinit && !(pic_imr & 0x20u); }
+
+X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate)
+{
+    unsigned n = 0;
+    const int wait = sb_answers() && sb_held < SB_WAIT_HALVES;
+    const uint32_t step = (uint32_t)(((uint64_t)sbp.rate << 16) / sample_rate);
+
+    while (sb_ring_w - sb_ring_r < want) {
+        while (sbp.frac >= 0x10000u) {
+            const int16_t was = sbp.last;
+            if (wait && sb_irq_line && sbp.blk_left <= 1u) {
+                x86_sb_waits++;
+                goto done;
+            }
+            if (!sb_next_sample())
+                goto done;
+            sb_is_dry = 0;
+            sbp.frac -= 0x10000u;
+            sb_prev = was;
+            if (sb_prime) {             /* a transfer's first sample: held,
+                                           not ramped in from the last one */
+                sb_prev = sbp.last;
+                sb_prime = 0;
+            }
+        }
+        /* Linear, not a zero-order hold (2026-11-06): an 8 kHz effect
+           held for six output samples puts its images at 8 kHz +- f at
+           nearly full level -- the harsh, "distorted" Risky Woods
+           effects against a DOSBox recording. Between the previous and
+           the current sample at the accumulator's fraction: one sample
+           of latency, one multiply. */
+        sb_ring[sb_ring_w++ & (SB_RING - 1u)] = (int16_t)(sb_prev +
+            (((int32_t)sbp.last - sb_prev) * (int32_t)sbp.frac >> 16));
+        n++;
+        sbp.frac += step ? step : 1u;
+    }
+done:
+    /* The window must not outlive the render: between two calls the pager is
+       free to move any page, and the livemap is cleared on every re-entry to
+       the guest. Holding it would be the live-pointer hazard exactly. */
+    sb_win_drop();
+    x86_sb_samples += n;
+    return n;
+}
+
+/* A single-cycle block LONGER than its AUTO-INIT DMA channel's count is a ring the
+   guest reads the position of (Pinball Illusions: 1,320 to 6,600 bytes, blocks of
+   64 KB). */
+X86_SB_TEXT(sb_is_ring) static int sb_is_ring(void)
+{
+    const dma_chan_t *c = &dma_ch[sbp.bits16 ? sbp.dma16 : sbp.dma8];
+    return !sbp.autoinit && (c->mode & 0x10u) && sbp.blk > c->base_count + 1u;
+}
+
+/* How far ahead of the clock a transfer is served: 0, not by the clock at all. The
+   ring is, too, or the position its guest mixes at jumps 370 bytes at a time; a
+   whole half ahead, for the gap at the end of its block. */
+X86_SB_TEXT(sb_lead) static uint32_t sb_lead(unsigned frames)
+{
+    return sbp.autoinit ? SB_LEAD : sb_is_ring() ? frames : 0u;
+}
+
+/* A transfer served by the clock begins where the clock is: silence up to there. */
+X86_SB_TEXT(sb_begin) static void sb_begin(uint32_t due)
+{
+    if (sb_prime && sb_ring_r == sb_ring_w)
+        while (due--)
+            sb_ring[sb_ring_w++ & (SB_RING - 1u)] = 0;
+}
+
+/* Between two refills. `due`: output samples played since the last one. */
+X86_SB_TEXT(x86_sb_tick) void x86_sb_tick(uint32_t due, unsigned frames, unsigned sample_rate)
+{
+    const uint32_t lead = sb_lead(frames);
+
+    if (!lead || !sbp.active || sbp.paused || !sbp.rate || !sb_ring)
+        return;
+    if (due > frames)
+        due = frames;
+    sb_begin(due);
+    (void)sb_make(due + lead, sample_rate);
+}
+
 X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned frames, unsigned sample_rate,
                            int16_t amplitude)
 {
@@ -2684,10 +2806,10 @@ X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned
         return 0;                       /* no ring: the card is mute, not wrong */
 
     unsigned n = 0;
+    const int ring = sb_is_ring();
+    sb_held = (ring ? !(sb_polled & 1u) : sb_irq_line) ? (uint8_t)(sb_held + (sb_held < 255u)) : 0;
+    sb_polled &= 2u;
     if (sbp.active && !sbp.paused && sbp.rate && sample_rate) {
-        uint32_t step = (uint32_t)(((uint64_t)sbp.rate << 16) / sample_rate);
-        if (!step)
-            step = 1;
         /* Ahead ONLY for single-cycle blocks, which are what leave the hole.
            An AUTO-INIT transfer has no gap to cover, and running ahead of it
            is wrong: a double-buffering driver refills the half that just
@@ -2699,39 +2821,27 @@ X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned
            words (11.6, 15.3, 34.1 s), i.e. the guest's next block came more
            than the half-half margin late -- typically behind a MONSTER.SOU
            read. 2,000 of the ring's 2,048 samples; ~25 ms more latency. */
-        uint32_t want = sbp.autoinit ? frames : 2u * frames + (frames >> 1);
-        while (sb_ring_w - sb_ring_r < want) {
-            while (sbp.frac >= 0x10000u) {
-                sbp.frac -= 0x10000u;
-                sb_prev = sbp.last;
-                if (!sb_next_sample())
-                    goto done;
-                if (sb_prime) {         /* a transfer's first sample: held,
-                                           not ramped in from the last one */
-                    sb_prev = sbp.last;
-                    sb_prime = 0;
-                }
-            }
-            /* Linear, not a zero-order hold (2026-11-06): an 8 kHz effect
-               held for six output samples puts its images at 8 kHz +- f at
-               nearly full level -- the harsh, "distorted" Risky Woods
-               effects against a DOSBox recording. Between the previous and
-               the current sample at the accumulator's fraction: one sample
-               of latency, one multiply. */
-            sb_ring[sb_ring_w++ & (SB_RING - 1u)] = (int16_t)(sb_prev +
-                (((int32_t)sbp.last - sb_prev) * (int32_t)sbp.frac >> 16));
-            n++;
-            sbp.frac += step;
-        }
+        const uint32_t lead = sb_lead(frames);
+        if (lead)
+            sb_begin(frames);
+        n = sb_make(lead ? frames + lead : 2u * frames + (frames >> 1), sample_rate);
     }
-done:
-    /* The window must not outlive the render: between two calls the pager is
-       free to move any page, and the livemap is cleared on every re-entry to
-       the guest. Holding it would be the live-pointer hazard exactly. */
-    sb_win_drop();
-    x86_sb_samples += n;
-    for (unsigned i = 0; i < frames && sb_ring_r != sb_ring_w; i++) {
-        int32_t v = ((int32_t)sb_ring[sb_ring_r++ & (SB_RING - 1u)]
+    /* THE SAME BLOCKS OVER AND OVER. A guest that stops answering in the middle of
+       its music -- a load, seconds of it on a slow card -- leaves the card playing
+       its last buffer round and round: a loud buzz of 40 to 100 Hz, which is the
+       worst thing to give a speaker this small at full volume. The transfer goes
+       on; it is not heard until the guest answers again -- or, with a ring, reads
+       the position again. */
+    if (sb_held > SB_MUTE_HALVES && (ring ? sb_polled : sb_answers())) {
+        for (unsigned i = 0; i < frames && sb_ring_r != sb_ring_w; i++)
+            sb_ring_r++;                /* at the card's own pace, not the whole ring */
+        return n;
+    }
+    int32_t v = 0;
+    for (unsigned i = 0; i < frames && (sb_ring_r != sb_ring_w || v); i++) {
+        if (sb_ring_r == sb_ring_w)
+            v -= v / 16 + (v > 0) - (v < 0);    /* cut short: down to nothing, not a step */
+        else v = ((int32_t)sb_ring[sb_ring_r++ & (SB_RING - 1u)]
                      * amplitude) >> 15;
         int32_t o = (int32_t)dst[i] + v;
         dst[i] = (int16_t)(o > 32767 ? 32767 : (o < -32768 ? -32768 : o));
@@ -3509,6 +3619,7 @@ static uint32_t port_read_inner(uint32_t port)
             sb_irq_kind &= (uint8_t)~0x01u;
             if (!sb_irq_kind)
                 sb_irq_line = 0;
+            sb_acked = 1;
             x86_sb_irqs_acked++;
         }
         return (dsp.out_head != dsp.out_tail) ? 0xFFu : 0x7Fu;
@@ -3518,6 +3629,7 @@ static uint32_t port_read_inner(uint32_t port)
             sb_irq_kind &= (uint8_t)~0x02u;
             if (!sb_irq_kind)
                 sb_irq_line = 0;
+            sb_acked = 1;
             x86_sb_irqs_acked++;
         }
         return 0xFFu;

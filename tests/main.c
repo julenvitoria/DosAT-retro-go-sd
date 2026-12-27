@@ -2760,6 +2760,119 @@ static void sbadpcm_test_run(void)
 
 
 /* ---------------------------------------------------------------------------
+ * HOW A TRANSFER IS SERVED (2026-12-27). Driven at the ports from C, with no guest
+ * in between: what is under test is WHEN the engine takes a byte and ends a block.
+ *
+ *   0..2  the channel masked in the middle of a block, then open again: the block
+ *         must reach its end (blocks, DMA bytes, pauses). It used to be dropped.
+ *   3..5  auto-init blocks a little shorter than a refill, answered once a refill:
+ *         no block may end while the last one's interrupt waits (blocks, answers,
+ *         samples).
+ *   6..9  a 64 KB block over a 256-byte ring: the position moves with the clock
+ *         between refills (bytes for 0 and for 32 samples), is silent when nobody
+ *         has read it for a quarter of a second, and is heard again when read.
+ *   10    ... and goes on at its own pace meanwhile (samples in twenty refills).
+ */
+volatile uint32_t run_sbserve_flag __attribute__((section(".test_bss")));
+volatile uint32_t sbs_r[11] __attribute__((section(".test_bss")));
+
+static void sbs_out(const uint16_t *pv, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        x86_port_write(pv[i] >> 8 ? 0x200u + (pv[i] >> 8) : 0, pv[i] & 0xFFu, 1);
+}
+
+static void sbs_dma(uint8_t mode, uint32_t count)
+{
+    const uint8_t pv[][2] = { { 0x0A, 5 }, { 0x0C, 0 }, { 0x0B, mode }, { 0x02, 0 }, { 0x02, SBD_BUF >> 8 },
+                              { 0x83, 0 }, { 0x03, (uint8_t)count }, { 0x03, (uint8_t)(count >> 8) }, { 0x0A, 1 } };
+    for (unsigned i = 0; i < sizeof(pv) / 2; i++)
+        x86_port_write(pv[i][0], pv[i][1], 1);
+}
+
+static uint32_t sbs_pos(void)
+{
+    x86_port_write(0x0C, 0, 1);
+    uint32_t lo = x86_port_read(0x02, 1) & 0xFFu;
+    return lo | (x86_port_read(0x02, 1) & 0xFFu) << 8;
+}
+
+static unsigned sbs_half(void)          /* one refill; how many of its samples sound */
+{
+    unsigned loud = 0;
+    memset(sbd_audio, 0, sizeof(sbd_audio));
+    x86_sb_render_mix(sbd_audio, SBD_FRAMES, SBD_RATE, 32767);
+    for (unsigned i = 0; i < SBD_FRAMES; i++)
+        loud += sbd_audio[i] != 0;
+    return loud;
+}
+
+static void sbserve_test_run(void)
+{
+    /* 0x2xx port in the high byte, value in the low one: reset, 24,000 Hz */
+    static const uint16_t open_dsp[] = { 0x2601, 0x2600, 0x2C41, 0x2C5D, 0x2CC0 };
+    static const uint16_t single[]   = { 0x2C14, 0x2CFF, 0x2C00 };                  /* 256       */
+    static const uint16_t autoin[]   = { 0x2C48, 0x2C1D, 0x2C00, 0x2C1C };          /* 30 a time */
+    static const uint16_t longone[]  = { 0x2C14, 0x2CFF, 0x2CFF };                  /* 65,536    */
+
+    x86_io_alloc = sbd_alloc;
+    memset(&test_ram[SBD_BUF], 0xC0, 512);
+    x86_port_write(0x21, 0x18, 1);      /* IRQ 5 open */
+
+    sbs_out(open_dsp, 5);
+    sbs_dma(0x49, 255);
+    uint32_t blocks = x86_sb_blocks, bytes = x86_sb_dma_bytes, dry = x86_sb_underruns;
+    sbs_out(single, 3);
+    sbs_half();
+    x86_port_write(0x0A, 5, 1);
+    for (unsigned i = 0; i < 4; i++)
+        sbs_half();
+    x86_port_write(0x0A, 1, 1);
+    for (unsigned i = 0; i < 12; i++)
+        sbs_half();
+    sbs_r[0] = x86_sb_blocks - blocks;
+    sbs_r[1] = x86_sb_dma_bytes - bytes;
+    sbs_r[2] = x86_sb_underruns - dry;
+    x86_port_read(0x22E, 1);
+
+    sbs_out(open_dsp, 5);
+    sbs_dma(0x59, 59);
+    blocks = x86_sb_blocks;
+    uint32_t acks = x86_sb_irqs_acked, samples = x86_sb_samples;
+    sbs_out(autoin, 4);
+    for (unsigned i = 0; i < 60; i++) {
+        sbs_half();
+        x86_port_read(0x22E, 1);
+        x86_sb_tick(SBD_FRAMES / 2u, SBD_FRAMES, SBD_RATE);
+        x86_port_read(0x22E, 1);
+    }
+    sbs_r[3] = x86_sb_blocks - blocks;
+    sbs_r[4] = x86_sb_irqs_acked - acks;
+    sbs_r[5] = x86_sb_samples - samples;
+
+    sbs_out(open_dsp, 5);
+    sbs_dma(0x59, 255);
+    sbs_out(longone, 3);
+    sbs_half();
+    x86_sb_tick(0, SBD_FRAMES, SBD_RATE);
+    uint32_t at = sbs_pos();
+    x86_sb_tick(0, SBD_FRAMES, SBD_RATE);
+    sbs_r[6] = (sbs_pos() - at) & 0xFFu;
+    x86_sb_tick(32, SBD_FRAMES, SBD_RATE);
+    sbs_r[7] = (sbs_pos() - at) & 0xFFu;
+    samples = x86_sb_samples;
+    for (unsigned i = 0; i < 20; i++)
+        sbs_r[8] = sbs_half();
+    sbs_r[10] = x86_sb_samples - samples;
+    sbs_pos();
+    sbs_half();
+    sbs_pos();
+    sbs_r[9] = sbs_half();
+    sbs_out(open_dsp, 2);
+}
+
+
+/* ---------------------------------------------------------------------------
  * OPL2 FM SYNTHESIS -- and this arm grades the SAMPLES, not a counter.
  *
  * The guest programs one voice through its own OUT instructions to 0x388 /
@@ -9548,6 +9661,11 @@ void Reset_Handler(void) {
         if (run_sbadpcm_flag == 1) {
             sbadpcm_test_run();
             run_sbadpcm_flag = 0;
+        }
+
+        if (run_sbserve_flag == 1) {
+            sbserve_test_run();
+            run_sbserve_flag = 0;
         }
 
         if (run_fm_flag == 1) {

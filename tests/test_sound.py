@@ -517,6 +517,42 @@ def adpcm(args, runner):
     return ok
 
 
+def serving(args, runner):
+    """When the engine takes a byte and ends a block (sbserve_test_run)."""
+    b = runner.backend
+    syms = get_symbols("test_core.elf")
+    b.write_uint32(syms["run_sbserve_flag"], 1)
+    for _ in range(600):
+        if b.read_uint32(syms["run_sbserve_flag"]) == 0:
+            break
+        time.sleep(0.05)
+    else:
+        print("FAIL: the serving arm never completed")
+        return False
+    r = [b.read_uint32(syms["sbs_r"] + 4 * i) for i in range(11)]
+    print("\n=== HOW A TRANSFER IS SERVED ===")
+    print(f"masked mid-block  blocks {r[0]} bytes {r[1]} pauses {r[2]}")
+    print(f"short auto-init   blocks {r[3]} answered {r[4]} samples {r[5]}")
+    print(f"64 KB over a ring moved {r[6]} and {r[7]} bytes, samples heard unread {r[8]}, read again {r[9]}, made meanwhile {r[10]}")
+    ok = True
+    for good, msg in (
+        (r[0] == 1 and r[1] == 256, "a channel masked in the middle of a block ended the transfer: the guest "
+                                    "waits for ever for that block's interrupt (Pinball Illusions went silent)"),
+        (r[2] == 1, "one pause expected"),
+        (r[4] <= r[3] <= r[4] + 1, "a block ended while the last one's interrupt was unanswered: the guest "
+                                   "counts one, and refills the wrong half from then on (Ms. Pac PC)"),
+        (r[5] >= 60 * 64, "and the transfer fell behind the clock"),
+        (r[6] == 0 and r[7] == 16, "the ring's position does not follow the clock between refills"),
+        (r[8] == 0, "a ring nobody reads any more is still heard, round and round"),
+        (1200 <= r[10] <= 1280, "while it is not heard it must go on at the card's pace"),
+        (r[9] == 64, "a ring that is read again must be heard again")):
+        if not good:
+            print("FAIL: " + msg)
+            ok = False
+    print("\nSERVING PASS" if ok else "\nSERVING FAIL")
+    return ok
+
+
 # ---------------------------------------------------------------------------
 # THE FM ARM. The OPL2 tone generator, graded on the SAMPLES.
 #
@@ -799,6 +835,7 @@ def main(args):
         # double every negative control's cost for nothing.
         ok = playback(args, runner) and ok
         ok = adpcm(args, runner) and ok
+        ok = serving(args, runner) and ok
         ok = fm(args, runner) and ok
 
         print("\nPASS" if ok else "\nFAIL")
