@@ -72,13 +72,14 @@ def main(args):
             print("FAIL: the OSK arm never completed")
             return False
 
-        r = [b.read_uint32(syms["osk_r"] + 4 * i) for i in range(28)]
+        r = [b.read_uint32(syms["osk_r"] + 4 * i) for i in range(30)]
         (px_max, overflow, vis0, vis1, key_a, key_s, key_bsp, key_at,
          shift_flags, vram_same, top_ink, bottom_ink, picture_ink,
          mouse_mode, vis_mouse, vis_off,
          irq_armed_if0, pit_if0, irq_refused, irq_armed_if1,
          key_colon, colon_shift_flags,
-         lock_1, lock_2, unlock, lock_flags, disk_mode, disk_back) = r
+         lock_1, lock_2, unlock, lock_flags, disk_mode, disk_back,
+         grey_two, grey_loop) = r
 
         def check(label, got, want, fmt=str):
             nonlocal ok
@@ -122,6 +123,9 @@ def main(args):
         check("pending slot not stolen from the tick", irq_refused, 0x0008, hexw)
         check("IF set: armed and boundary pulled in", irq_armed_if1, 0x10901,
               lambda v: f"0x{v:05x}")
+
+        check("E0 read twice in its interrupt stays", grey_two, 0xE0E0, hexw)
+        check("...read round and round: the next byte", grey_loop, 0x0648, hexw)
 
         # The bars must carry ink and the picture area must not have been
         # scribbled on by the keyboard (the pointer is off in KBD mode).

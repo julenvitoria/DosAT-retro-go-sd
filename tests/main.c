@@ -106,7 +106,7 @@ volatile uint32_t kbd_r[20];
    into the right SCANCODES and that the BIOS decodes them into the right BDA
    entry -- shift included, which is the part with no other witness. */
 volatile uint32_t run_osk_flag = 0;
-volatile uint32_t osk_r[28];
+volatile uint32_t osk_r[30];
 
 /* DOS file I/O self-test: INT 21h 3Dh/3Fh/42h/3Eh/43h/4Eh/4Fh, driven from
    GUEST code against a FAT12 volume the HOST built in dosfile_img.
@@ -3377,6 +3377,24 @@ static void osk_test_run(void)
     osk_r[19] = (uint32_t)((x86_kbd_raise_irq(&cpu_state_dtcm) << 16) |
                            (cpu_state_dtcm.hard_int_pending << 8) |
                            (cpu_state_dtcm.pit_counter == 1u));  /* 0x10901 */
+
+    /* An E0 read again and again inside its own interrupt becomes the byte after
+       it (Turbo Out Run); read twice, as a handler and the BIOS do, it does not. */
+    while (x86_kbd_pending())
+        x86_kbd_latch_next();
+    cpu_state_dtcm.hard_int_pending = 0;
+    x86_pic_eoi_level(1);
+    x86_kbd_scancode(0xE0);
+    x86_kbd_scancode(0x48);
+    (void)x86_kbd_raise_irq(&cpu_state_dtcm);
+    osk_r[28] = x86_port_read(0x60, 1) << 8;
+    osk_r[28] |= x86_port_read(0x60, 1);
+    osk_r[29] = 0;
+    for (unsigned i = 0; i < 64u && x86_port_read(0x60, 1) == 0xE0u; i++)
+        osk_r[29]++;
+    osk_r[29] = osk_r[29] << 8 | x86_port_read(0x60, 1);
+    x86_pic_eoi_level(1);
+    cpu_state_dtcm.hard_int_pending = 0;
 
     while (x86_kbd_pending())
         { x86_kbd_latch_next(); (void)x86_bios_kbd_irq(); }

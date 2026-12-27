@@ -1662,6 +1662,7 @@ int x86_kbd_pending(void)
  */
 static uint8_t  kbd_obf;          /* output buffer holds a byte not yet read */
 static uint16_t kbd_isr_stuck;    /* raise attempts refused by an un-EOI'd IRQ 1 */
+static uint8_t  kbd_spins;        /* times the handler has read the same E0 */
 
 volatile uint32_t x86_kbd_port60_reads = 0;
 volatile uint8_t x86_kbd_read_log[32];   /* bytes: a scancode is one (2026-10-24, -96 B RAM_EMU) */
@@ -1674,6 +1675,7 @@ static void kbd_load(void)
     x86_io.kbd_last = x86_io.kbd_queue[x86_io.kbd_head];
     x86_io.kbd_head = (uint8_t)((x86_io.kbd_head + 1u) & 15u);
     kbd_obf = 1;
+    kbd_spins = 0;
     x86_kbd_read_log[x86_kbd_read_log_idx & 31] = x86_io.kbd_last;
     x86_kbd_read_log_idx++;
 }
@@ -1751,10 +1753,19 @@ int x86_kbd_raise_irq(X86CPUState *cpu)
  * make and the BIOS the break, so no character was ever buffered: Monkey
  * Island's save-name field stayed empty. The next code is loaded by
  * x86_kbd_raise_irq() instead.
+ *
+ * ...UNLESS THE HANDLER STANDS AT THE PORT FOR IT (2026-12-27). A grey key is two
+ * bytes, E0 and the code, and the controller has the second one there a millisecond
+ * after the first is read, interrupt or no interrupt. Turbo Out Run's INT 09h, on an
+ * E0, reads the port round and round until it is something else: with an arrow held it
+ * stood at the first traffic light for good. Eight reads of the same E0 inside one
+ * interrupt are that loop; a handler and the BIOS behind it make two.
  */
 static uint8_t kbd_read_data(void)
 {
     x86_kbd_port60_reads++;
+    if (x86_io.kbd_last == 0xE0u && (pic_isr & 0x02u) && x86_kbd_pending() && ++kbd_spins > 8u)
+        kbd_load();
     kbd_obf = 0;
     return x86_io.kbd_last;
 }
