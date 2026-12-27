@@ -2493,6 +2493,14 @@ void x86_video_set_mode(uint8_t mode)
     x86_video_log_event(6, mode, video_mode);
     if (!mode_select(mode))
         return;
+    /* The BIOS programs 3D8h and 3D9h on EVERY set of a CGA mode, the current
+       one included: cyan/magenta/white on black, white on black in mode 6.
+       Lode Runner asks for green/red/brown on white, sets mode 4 again and
+       plays with the BIOS's colours. */
+    if (mode <= 6) {
+        x86_io.cga_color_select = mode == 6 ? 0x3F : 0x30;
+        x86_io.cga_mode = mode == 6 ? 0x1E : mode == 5 ? 0x2E : 0x2A;
+    }
     if (mode == 0x10)
         dac_load_ega64();
     else if (cur_desc->kind == VM_EGA4 || mode == 0x12)

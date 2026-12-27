@@ -229,6 +229,30 @@ def mode_switch_checks(b, syms):
         return False
     print("PASS: mode 6 (640x200x1, OR-decimated to 320) pixel-exact")
 
+    # ---- a mode set gives the BIOS's colours back --------------------------
+    # Lode Runner: AH=0Bh for green/red/brown on white, then mode 4 AGAIN, and
+    # it plays in cyan/magenta/white on black. Sixteen fixed entries, then the
+    # four the graphics modes draw with.
+    def four():
+        c = [b.read_uint32(syms["cga_test_palette"] + 4 * i) for i in range(20)]
+        return [c[:16].index(v) for v in c[16:20]]
+
+    guest_set_mode(b, syms, 4)
+    for ax, bx, want, what in ((0x0B00, 0x000F, [15, 11, 13, 15], "BH=0 BL=0Fh"),
+                               (0x0B00, 0x0100, [15, 10, 12, 14], "BH=1 BL=0"),
+                               (0x0004, 0, [0, 11, 13, 15], "mode 4 again"),
+                               (0x0006, 0, [0, 15, 15, 15], "mode 6"),
+                               (0x0004, 0, [0, 11, 13, 15], "mode 4 after 6")):
+        b.write_uint32(syms["msw_bx_arg"], bx)
+        if guest_set_mode(b, syms, ax) is None:
+            return False
+        got = four()
+        if got != want:
+            print(f"FAIL: INT 10h AX={ax:04x} ({what}): the four colours are "
+                  f"{got}, expected {want}")
+            return False
+    print("PASS: AH=0Bh moves the CGA colours and a mode set puts the BIOS's back")
+
     # ---- mode 0: 40 columns, which selects the 8x8 font --------------------
     r = guest_set_mode(b, syms, 0)
     if r is None:
