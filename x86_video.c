@@ -585,13 +585,16 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
     hud_row = (x86_hud_state | x86_hud_drawn) ? hud_paint() : 0;
 
     unsigned band = (240u - CGA_HEIGHT) / 2u;
+    unsigned rows = CGA_HEIGHT;
     /* Mode X at 240 rows fills the panel: no letterbox (vga13_blit). */
-    if (cur_desc && cur_desc->kind == VM_VGA8 && x86_vga_is_unchained()
-        && (x86_vga_modex_rows() == 240u || video_mode == 0x12
-            || x86_vga_planar16()))
-        band = 0;
+    if (cur_desc && cur_desc->kind == VM_VGA8 && x86_vga_is_unchained())
+        rows = video_mode == 0x12 || x86_vga_planar16() ? 240u
+                                                        : x86_vga_modex_rows();
+    if (cur_desc && cur_desc->kind == VM_EGA4 && video_mode == 0x0D)
+        rows = x86_vga_modex_rows();
+    band = (240u - rows) / 2u;
     if (cur_desc && cur_desc->kind == VM_EGA4 && video_mode == 0x10)
-        band = 0;                       /* 350 rows fill the panel */
+        band = 0, rows = 240u;          /* 350 rows fill the panel */
     const int own = text_sets == 2u && x86_video_is_text();
     int aa = X86_TEXT_AA && x86_video_is_text() && x86_text_aa && !own;
     /* Index 0 is CGA black everywhere EXCEPT under a per-frame anti-aliased
@@ -634,7 +637,7 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
             clear = hud_row[clear];
     }
     memset(dst, clear, band * stride);
-    memset(dst + (band + CGA_HEIGHT) * stride, clear, band * stride);
+    memset(dst + (band + rows) * stride, clear, (240u - rows - band) * stride);
 
     uint8_t *top = dst + band * stride;
     /* One entry per CHANGE of renderer, not per frame: the ring is 16 deep and
@@ -1224,6 +1227,45 @@ X86_UC_TEXT(vga13_panned) static void vga13_panned(uint8_t *dst, uint32_t stride
     }
 }
 
+/*
+ * A MODE X ROW WIDER THAN THE PANEL, squashed by dropping columns as the rows
+ * are: Pinball Illusions' tables are 336 pixels by 350. The columns dropped are
+ * the same ones in every row, or a straight edge would come out ragged. The
+ * strip under the split keeps its columns too, and loses the edges instead:
+ * `board`, a dot-matrix display with columns missing is not digits.
+ */
+X86_UC_TEXT(vga13_wide_row) static void vga13_wide_row(uint8_t *dst, uint32_t off,
+                                                       unsigned cols, bool board)
+{
+    uint32_t line[400u / 4u];
+    const unsigned over = cols - X86_VGA13_WIDTH;
+
+    for (unsigned x = 0; x < cols; ) {
+        const uint8_t *pb;
+        uint32_t a;
+        unsigned n = cols - x;
+
+        if (!x86_vga_modey_row_at(off + x / 4u, &pb, &a)) {
+            memset((uint8_t *)line + x, 0, n);
+            break;
+        }
+        if (n > 4u * (X86_MODEY_PLANE_OFFSETS - a))
+            n = 4u * (X86_MODEY_PLANE_OFFSETS - a);
+        vga_row((uint8_t *)line + x, pb + 4u * a, n);
+        x += n;
+    }
+    if (board) {
+        memcpy(dst, (const uint8_t *)line + over / 2u, X86_VGA13_WIDTH);
+        return;
+    }
+    for (unsigned k = 0, d = 0; k < over; k++) {
+        const unsigned end = (k + 1u) * X86_VGA13_WIDTH / over;
+
+        memcpy(dst + d, (const uint8_t *)line + d + k, end - d);
+        d = end;
+    }
+}
+
 static void vga13_blit(uint8_t *dst, uint32_t stride)
 {
     const uint8_t *src = vga_aperture;
@@ -1274,6 +1316,7 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
        restarting at offset 0 (x86_io.c, x86_vga_modex_rows). The caller has
        dropped the letterbox for 240. */
     const unsigned rows  = x86_vga_modex_rows();
+    const unsigned cols  = x86_vga_modex_cols();
     const unsigned split = x86_vga_split_row();
     /* A PICTURE TALLER THAN THE PANEL is squashed by dropping rows. Pinball
        Fantasies' tables are 350 rows -- shown one for one, the flippers and
@@ -1303,6 +1346,10 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
         const uint8_t *pb;
         uint32_t a;
 
+        if (cols > X86_VGA13_WIDTH) {
+            vga13_wide_row(dst, row_a, cols, y >= top && grows > rows);
+            continue;
+        }
         if (!x86_vga_modey_row_at(row_a, &pb, &a)) {
             /* No aperture storage for this row: off-screen, or a page tail.
                BLACK rather than whatever the previous frame left, so a
@@ -1580,7 +1627,9 @@ static void blit_ega16_wide(uint8_t *dst, uint32_t stride)
  * lower half of the one was plain blue. The split is 13h's (vga13_panned): from
  * that row down the card starts again at offset 0, and the pel pan stops there
  * when the Attribute Controller says so (10h bit 5). And a row can show fewer
- * than 320 pixels, to hide the column being drawn: the rest is border.
+ * than 320 pixels, to hide the column being drawn: the rest is border, which is
+ * black (entry 16) and not colour 0 -- Pinball Illusions' menus are 304 pixels
+ * by 224 rows on a ground of any colour, and had a bright strip at the right.
  *
  * Apart from blit_ega16 so that the plain window pays one test a frame.
  */
@@ -1591,11 +1640,13 @@ X86_UC_TEXT(ega16_window) static void ega16_window(uint8_t *dst, uint32_t stride
     const unsigned pitch = x86_vga_row_pitch();
     const unsigned mask  = x86_vga_display_mask();
     const unsigned wide  = x86_vga_display_width();
+    const unsigned left  = x86_vga_display_left();
+    const unsigned rows  = x86_vga_modex_rows();
     unsigned pan  = x86_vga_pel_panning();
     unsigned addr = x86_vga_crtc_start();
 
     x86_vga_ega_frame(addr & mask, 0u, 0u);     /* ages the card, once */
-    for (unsigned y = 0; y < EGA_ROWS; y++, dst += stride, addr += pitch) {
+    for (unsigned y = 0; y < rows; y++, dst += stride, addr += pitch) {
         uint32_t line[(EGA_WIDTH + 8u) / 4u];
         unsigned a, n;
 
@@ -1615,9 +1666,9 @@ X86_UC_TEXT(ega16_window) static void ega16_window(uint8_t *dst, uint32_t stride
             ega16_row(line + 2u * n, a, EGA_ROWBYTES + 1u - n, ptab);
             x86_vga_ega_shown(a, 0u, 0u);
         }
-        memcpy(dst, (const uint8_t *)line + pan, wide);
         if (wide < EGA_WIDTH)
-            memset(dst + wide, 0, EGA_WIDTH - wide);
+            memset(dst, 16, EGA_WIDTH);
+        memcpy(dst + left, (const uint8_t *)line + pan, wide);
     }
 }
 
@@ -1634,7 +1685,8 @@ EGA16_HOT static void blit_ega16(uint8_t *dst, uint32_t stride)
     unsigned addr = x86_vga_crtc_start();
 
     ega_sync_palette();
-    if (ptab && (split < EGA_ROWS || x86_vga_display_mask() != 0xFFFFu
+    if (ptab && (split != 0xFFFFu || x86_vga_modex_rows() != EGA_ROWS
+                 || x86_vga_display_mask() != 0xFFFFu
                  || x86_vga_display_width() < EGA_WIDTH)) {
         ega16_window(dst, stride, ptab, split);
         return;

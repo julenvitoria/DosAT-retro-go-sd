@@ -842,6 +842,27 @@ X86_UC_TEXT(x86_vga_display_width) unsigned x86_vga_display_width(void)
     return w < 160u || w > 320u ? 320u : w;
 }
 
+/* Where that picture starts: a title that narrows it brings the horizontal sync
+   (04h, 2Bh in 0Dh) forward by half as much, and the monitor centres it --
+   Pinball Illusions' menus, 304 pixels. Prehistorik 2 hides the column it is
+   drawing with 01h alone, and stays at the left edge as on a monitor. */
+X86_UC_TEXT(x86_vga_display_left) unsigned x86_vga_display_left(void)
+{
+    const unsigned sync = vga_regs.crtc[0x04], room = 320u - x86_vga_display_width();
+    const unsigned left = sync && sync < 0x2Bu ? 8u * (0x2Bu - sync) : 0u;
+
+    return left < room ? left : room;
+}
+
+/* Mode X WIDER than the panel: 336 pixels is Pinball Illusions' tables, whose
+   right edge was never shown. Up to 400; 320 for anything else. */
+X86_UC_TEXT(x86_vga_modex_cols) unsigned x86_vga_modex_cols(void)
+{
+    const unsigned w = 4u * (vga_regs.crtc[0x01] + 1u);
+
+    return w < 320u || w > 400u ? 320u : w;
+}
+
 /*
  * MODE X: 240 ROWS AND THE SPLIT SCREEN.
  *
@@ -881,11 +902,14 @@ unsigned x86_vga_guest_rows(void)
     return lines / vga_scan_per_row();
 }
 
-/* Rows the PANEL gives the picture: all 240 for a picture of 240 rows or
-   more (a taller one is squashed into them by the blit), 200 otherwise. */
+/* Rows the PANEL gives the picture, in Mode X and in 0Dh: all 240 for a
+   picture of 240 rows or more (a taller one is squashed into them by the
+   blit), as many as it has from 200 up -- 224 in Pinball Illusions' menus. */
 unsigned x86_vga_modex_rows(void)
 {
-    return x86_vga_guest_rows() >= 240u ? 240u : 200u;
+    const unsigned rows = x86_vga_guest_rows();
+
+    return rows >= 240u ? 240u : rows > 200u ? rows : 200u;
 }
 
 unsigned x86_vga_split_row(void)
@@ -894,7 +918,7 @@ unsigned x86_vga_split_row(void)
                 | ((vga_regs.crtc[0x09] >> 6) & 1u) << 9;
     unsigned row = (lc + 1u) / vga_scan_per_row();
     unsigned rows = x86_vga_guest_rows();
-    if (rows < 240u)
+    if (rows < 200u)
         rows = 200u;
     return row < rows ? row : 0xFFFFu;
 }

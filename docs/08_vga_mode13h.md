@@ -876,6 +876,23 @@ and `vga13_blit` drops rows to fit. When the split leaves a short strip below
 it, the strip keeps every row -- dots with rows missing are not digits -- and
 the part above takes the squash alone (317 -> 207).
 
+### A picture wider than the panel, and one of 304 by 224 (2026-12-27)
+
+Pinball Illusions' tables are Mode X at **336** by 350 (Horizontal Display End
+0x53, Offset 0x2A): the right 16 columns were never shown -- the owner saw the
+table cut. `x86_vga_modex_cols()` answers 320, or up to 400, and
+`vga13_wide_row` drops one column in 21, the same in every row so that a straight
+edge stays straight. The dot-matrix strip keeps its columns and loses 8 at each
+side.
+
+Its menus and credits are 0Dh at **304** by **224**: Horizontal Display End 0x25
+with the horizontal sync (04h) one character early, which centres it on a
+monitor, 448 scan lines in pairs, and the split at row 222 -- the bottom line of
+the frame round the picture, which nobody had seen. `x86_vga_modex_rows()` now
+answers any height from 200 to 240, for Mode X and 0Dh, and the letterbox is what
+is left. The border beside a narrow row is entry 16, black, and not colour 0,
+which the credits make grey: that was the bright strip at the right.
+
 ## Mode 0Dh: the window, and the same mode set twice (2026-12-17)
 
 Prehistorik 2 (the owner's videos: coloured dots under the score bar, figures of

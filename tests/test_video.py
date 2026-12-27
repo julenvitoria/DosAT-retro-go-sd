@@ -1068,6 +1068,44 @@ def expected_modey():
     return bytes(img)
 
 
+def modex_wide_checks(b, syms, say):
+    """Mode X at 336 pixels, whose right edge was off the panel: Pinball
+    Illusions' tables, with the registers it writes. 200 rows first; then its
+    350, of which the 33 under the split are a dot-matrix board and keep every
+    column. Only what the first 16 K offsets hold is compared."""
+    regs = syms["vga_regs"]
+    saved = bytes(b.read_memory(regs, 32))
+    base = b.read_uint32(syms["x86_vga_planar_aperture"])
+    ap = bytes((11 * (i // 336) + i) & 0xFF for i in range(65536))
+    b.write_memory(base, ap)
+    row = lambda gy: ap[336 * gy:336 * gy + 336]
+    squash = lambda l: b"".join(l[21 * k:21 * k + 20] for k in range(16))
+    tall = {0x07: 0x1F, 0x09: 0x00, 0x12: 0x5D, 0x15: 0x63, 0x18: 0x3C}
+    ok = True
+    for name, top, over, want in (
+            ("336 by 200", 20, {}, {y: squash(row(y)) for y in range(194)}),
+            ("336 by 350, split at row 317", 0, tall,
+             {**{y: squash(row(y * 317 // 207)) for y in range(207)
+                 if y * 317 // 207 < 194},
+              **{y: row(y - 207)[8:328] for y in range(207, 240)}})):
+        crtc = bytearray(saved)
+        for k, v in {0x01: 0x53, 0x0C: 0, 0x0D: 0, 0x13: 0x2A, **over}.items():
+            crtc[k] = v
+        b.write_memory(regs, bytes(crtc))
+        got = render(b, syms)
+        bad = [] if got is None else [
+            y for y, w in want.items()
+            if got[(top + y) * FB_STRIDE:(top + y) * FB_STRIDE + 320] != w]
+        if got is None or bad:
+            print(f"FAIL: Mode X {name}: {len(bad)} of {len(want)} rows wrong, "
+                  f"first {bad[:1]}")
+            ok = False
+        else:
+            say(f"PASS: Mode X {name}, squashed onto the panel")
+    b.write_memory(regs, saved)
+    return ok
+
+
 def modey_checks(b, syms, quiet=False):
     """Run the Mode Y program on the target and compare all 64,000 pixels."""
     def say(*a):
@@ -1160,6 +1198,8 @@ def modey_checks(b, syms, quiet=False):
     say("PASS: Mode Y 64000/64000 pixels exact (chain-4 off + map mask + "
         "interleave + CRTC start/stride + page fold + latch copy + off-screen "
         "cache)")
+    if not modex_wide_checks(b, syms, say):
+        return False
 
     # Put the fold back the way the harness set it up, so any arm that runs
     # after this one is not looking at the aperture through 0xA0000.
@@ -1538,17 +1578,18 @@ def ega_checks(b, syms):
     return ok
 
 
-def ega_decode(planes, start, pitch, pan, mask=0xFFFF, split=200, wide=320):
-    """The 320x200 picture a 0Dh CRTC window shows, worked out here from the
-    plane bytes: `planes` holds the four bytes of offset a at 4*a, as the card
-    stores them. An offset past them is a page with no storage: zero. Past
-    `wide` pixels a row is border."""
+def ega_decode(planes, start, pitch, pan, mask=0xFFFF, split=None, wide=320,
+               left=0, rows=200):
+    """The picture a 0Dh CRTC window shows, worked out here from the plane
+    bytes: `planes` holds the four bytes of offset a at 4*a, as the card stores
+    them. An offset past them is a page with no storage: zero. Before `left`
+    and past `wide` pixels a row is border: black, entry 16, not colour 0."""
     pic = bytearray()
-    for y in range(200):
-        row = start + y * pitch if y < split else (y - split) * pitch
-        for x in range(pan, pan + 320):
-            if x >= pan + wide:
-                pic.append(0)
+    for y in range(rows):
+        row = start + y * pitch if split is None or y < split else (y - split) * pitch
+        for x in range(pan - left, pan - left + 320):
+            if not pan <= x < pan + wide:
+                pic.append(16)
                 continue
             a = (row + (x >> 3)) & 0xFFFF & mask
             cell = planes[4 * a:4 * a + 4] or bytes(4)
@@ -1582,21 +1623,21 @@ def ega_window_checks(b, syms):
         return bytes(b.read_memory(b.read_uint32(syms["ega_planes"]),
                                    4 * EGA_PLANE))
 
-    def shown():
-        got = render(b, syms)
+    def shown(rows=200):
+        got, top = render(b, syms), (240 - rows) // 2 * FB_STRIDE
         return None if got is None else b"".join(
-            got[FB_TOP + y * FB_STRIDE:FB_TOP + y * FB_STRIDE + 320]
-            for y in range(200))
+            got[top + y * FB_STRIDE:top + y * FB_STRIDE + 320]
+            for y in range(rows))
 
     def check(name, want):
-        got = shown()
+        got = shown(len(want) // 320)
         if got == want:
             print(f"PASS: 0Dh {name}")
             return True
         if got is not None:
             bad = [i for i, (g, w) in enumerate(zip(got, want)) if g != w]
             y, x = divmod(bad[0], 320)
-            print(f"FAIL: 0Dh {name}: {len(bad)}/64000 pixels wrong, first "
+            print(f"FAIL: 0Dh {name}: {len(bad)}/{len(want)} pixels wrong, first "
                   f"({x},{y}) got {got[bad[0]]} want {want[bad[0]]}")
         return False
 
@@ -1614,24 +1655,30 @@ def ega_window_checks(b, syms):
               "one ega_checks passed; the cases below would prove nothing")
         return False
     ok = True
-    for name, start, mask, split, wide, over in (
+    for name, start, mask, split, wide, left, rows, over in (
             ("wrapping at 8 KB, start 0x162B (the MODE screen)",
-             0x162B, 0xDFFF, 200, 320, {0x17: 0xE2}),
+             0x162B, 0xDFFF, None, 320, 0, 200, {0x17: 0xE2}),
             ("wrapping at 8 KB in the middle of a row",
-             0x1FF0, 0xDFFF, 200, 320, {0x17: 0xE2}),
+             0x1FF0, 0xDFFF, None, 320, 0, 200, {0x17: 0xE2}),
             ("the same start with 17h = E3: no wrap",
-             0x162B, 0xFFFF, 200, 320, {0x17: 0xE3}),
-            ("01h = 26h: 312 pixels and the border", EGA_START, 0xFFFF, 200,
-             312, {0x01: 0x26}),
-            ("split at row 150", EGA_START, 0xFFFF, 150, 320,
-             {0x09: 0x80, 0x18: 0x2B, 0x17: 0xE3})):
+             0x162B, 0xFFFF, None, 320, 0, 200, {0x17: 0xE3}),
+            ("01h = 26h: 312 pixels and the border", EGA_START, 0xFFFF, None,
+             312, 0, 200, {0x01: 0x26}),
+            ("split at row 150", EGA_START, 0xFFFF, 150, 320, 0, 200,
+             {0x09: 0x80, 0x18: 0x2B, 0x17: 0xE3}),
+            # Pinball Illusions' menus, its registers read off the console: 24
+            # rows were cut, and the strip at the right had colour 0's colour.
+            ("304 by 224 centred, split at row 222", EGA_START, 0xFFFF, 222,
+             304, 8, 224, {0x01: 0x25, 0x04: 0x2A, 0x07: 0x3E, 0x09: 0x01,
+                           0x12: 0xBF, 0x15: 0xD6, 0x17: 0xE3, 0x18: 0xBC})):
         crtc = bytearray(saved)
         crtc[0x0C], crtc[0x0D] = start >> 8, start & 0xFF
         for k, v in over.items():
             crtc[k] = v
         b.write_memory(regs, bytes(crtc))
-        want = ega_decode(planes, start, EGA_PITCH, EGA_PAN, mask, split, wide)
-        if (mask != 0xFFFF or split != 200 or wide != 320) and \
+        want = ega_decode(planes, start, EGA_PITCH, EGA_PAN, mask, split, wide,
+                          left, rows)
+        if (mask != 0xFFFF or split or wide != 320) and \
                 want == ega_decode(planes, start, EGA_PITCH, EGA_PAN):
             print(f"FAIL: {name}: this picture cannot tell it from none")
             return False

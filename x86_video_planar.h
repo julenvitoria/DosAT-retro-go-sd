@@ -41,6 +41,8 @@ unsigned       x86_vga_pel_panning(void);   /* ATC index 0x13, low 3 bits     */
    for 480 scanlines doubled) and the split-screen row (line compare), or
    0xFFFF for none. Unchained 256-colour only. */
 unsigned       x86_vga_modex_rows(void);
+unsigned       x86_vga_modex_cols(void);    /* 320, or up to 400            */
+unsigned       x86_vga_display_left(void);  /* where 0Dh's narrow row starts */
 unsigned       x86_vga_guest_rows(void);
 int            x86_vga_planar16(void);
 unsigned       x86_vga_split_row(void);
