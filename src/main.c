@@ -5448,6 +5448,107 @@ static bool nor_snap_cb(odroid_dialog_choice_t *option,
 X86_UC_BSS(fb_single) static uint8_t fb_single;   /* single_enter(), below */
 X86_UC_BSS(fb_single_clut) static uint8_t fb_single_clut; /* a palette was staged this frame */
 
+/*
+ * 256 COLOURS WITHOUT THE FIRMWARE'S DARKEN MAP.
+ *
+ * lcd_set_clut(clut, 256) looks up, for each of the 256 entries, the entry
+ * nearest to it darkened by 40%: 65,536 distances, ~3.3 ms, for a menu that is
+ * not open. Jazz Jackrabbit running through a level spent 7% of the wall there
+ * (console, 2026-12-27: its palette moves ~20 times a second), and each one is
+ * a fifth of a frame.
+ *
+ * With 128 entries it has room for the darkened twins at 128..255, needs no
+ * search, and still sends the panel all 256. So: 128 entries through the
+ * firmware, and the guest's own upper half written over the twins, in its
+ * table, before its vblank interrupt can read it. Where that table is, the core
+ * finds out: the only 256 words of the firmware's RAM equal to a palette it was
+ * just given, and again after the next, different, one; and the twins must be
+ * where and what they should be. Anything else, and it is 256 entries for good.
+ *
+ * NOT while the bars or the menu may be drawn (hud_hold): those darken the
+ * picture through that map, so clut_whole() goes first.
+ */
+#define FW_RAM_LO  0x30000000u          /* AHB SRAM1 + SRAM2: the firmware's .bss */
+#define FW_RAM_HI  0x30020000u
+X86_UC_BSS(clut_fw) static uint32_t *clut_fw;
+X86_UC_BSS(clut_fw_state) static uint8_t clut_fw_state;   /* 0 looking, 1 seen once, 2 proven, 3 never */
+X86_UC_BSS(clut_fw_short) static uint8_t clut_fw_short;   /* the firmware's count is 128 now */
+X86_UC_BSS(hud_hold) static uint8_t hud_hold;             /* hud_slots_poll(), below */
+volatile uint32_t x86_clut_short, x86_clut_long;          /* pushes of each kind */
+
+X86_UC_TEXT(clut_same) static int clut_same(const uint32_t *a, const uint32_t *b)
+{
+    unsigned i = 0;
+    while (i < 256u && a[i] == b[i])
+        i++;
+    return i == 256u;
+}
+
+X86_UC_TEXT(clut_find) static void clut_find(const uint32_t *ext)
+{
+    unsigned moved = 0;
+    if (clut_fw_state == 1u) {
+        clut_fw_state = clut_same(clut_fw, ext) ? 2u : 3u;
+        return;
+    }
+    for (unsigned i = 1; i < 256u; i++)
+        moved += ext[i] != ext[i - 1u];
+    if (moved < 64u)                    /* a fade's black is everywhere */
+        return;
+    clut_fw = NULL;
+    for (uint32_t a = FW_RAM_LO; a <= FW_RAM_HI - 1024u; a += 4u) {
+        const uint32_t *p = (const uint32_t *)(uintptr_t)a;
+        if (p[0] != ext[0] || p == ext || !clut_same(p, ext))
+            continue;
+        if (clut_fw) {                  /* two of them: which? */
+            clut_fw_state = 3u;
+            return;
+        }
+        clut_fw = (uint32_t *)(uintptr_t)a;
+    }
+    clut_fw_state = clut_fw ? 1u : 3u;
+}
+
+X86_UC_TEXT(clut_push256) static void clut_push256(const gw_firmware_abi_t *abi,
+                                                   const uint32_t *ext)
+{
+    if (clut_fw_state == 2u && !hud_hold) {
+        uint32_t pm, bad = 0;
+        __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r" (pm) : : "memory");
+        abi->lcd_set_clut(ext, 128);
+        if (!clut_fw_short)             /* the first of a run says it is as we think */
+            for (unsigned i = 0; i < 128u; i++) {
+                const uint32_t e = ext[i];
+                bad |= clut_fw[i] ^ e;
+                bad |= clut_fw[128u + i] ^ ((((e >> 16) & 255u) * 60u / 100u) << 16
+                       | (((e >> 8) & 255u) * 60u / 100u) << 8 | (e & 255u) * 60u / 100u);
+            }
+        if (!bad)
+            memcpy(clut_fw + 128, ext + 128, 512);
+        __asm volatile ("dsb\n\tmsr primask, %0" : : "r" (pm) : "memory");
+        if (!bad) {
+            clut_fw_short = 1;
+            x86_clut_short++;
+            return;
+        }
+        clut_fw_state = 3u;
+    }
+    abi->lcd_set_clut(ext, 256);
+    clut_fw_short = 0;
+    x86_clut_long++;
+    if (clut_fw_state < 2u && !hud_hold)
+        clut_find(ext);
+}
+
+/* The bars or the menu are coming: give the firmware its darken map back. */
+X86_UC_TEXT(clut_whole) static void clut_whole(const gw_firmware_abi_t *abi)
+{
+    const uint32_t *ext = x86_video_clut256();
+    if (clut_fw_short && ext && ext == clut256_pushed)
+        abi->lcd_set_clut(ext, 256);
+    clut_fw_short = 0;
+}
+
 /* The panel's table, when the guest's has moved: see "A guest write to 0x3D9"
    in emulator_loop(). It lands with the next lcd_swap(). */
 X86_UC_TEXT(clut_sync) static void clut_sync(const gw_firmware_abi_t *abi)
@@ -5465,9 +5566,9 @@ X86_UC_TEXT(clut_sync) static void clut_sync(const gw_firmware_abi_t *abi)
     if (ext != clut256_pushed) {
         /* Entering or leaving a 256-colour mode. */
         if (ext)
-            fb_single_clut = 1, abi->lcd_set_clut(ext, 256);
+            fb_single_clut = 1, clut_push256(abi, ext);
         else
-            fb_single_clut = 1, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
+            fb_single_clut = 1, clut_fw_short = 0, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
         clut256_pushed = ext;
         clut256_hash = h;
         cga_clut_dirty = 0;
@@ -5475,7 +5576,7 @@ X86_UC_TEXT(clut_sync) static void clut_sync(const gw_firmware_abi_t *abi)
         if (!ext)
             fb_single_clut = 1, abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
         else if (cga_clut_dirty != 2u || h != clut256_hash)
-            fb_single_clut = 1, abi->lcd_set_clut(ext, 256);
+            fb_single_clut = 1, clut_push256(abi, ext);
         clut256_hash = h;
         cga_clut_dirty = 0;
     }
@@ -5490,7 +5591,6 @@ X86_UC_TEXT(clut_sync) static void clut_sync(const gw_firmware_abi_t *abi)
  * measured), nothing when it is not.
  */
 #define HUD_HOLD_TURNS 45u              /* > fb_single_hold's 35 */
-X86_UC_BSS(hud_hold) static uint8_t hud_hold;
 X86_UC_BSS(hud_unflushed) static uint8_t hud_unflushed;
 
 /* Once a loop turn, before common_emu_input_loop(): PAUSE/SET and POWER raise
@@ -5523,6 +5623,8 @@ X86_UC_TEXT(hud_slots_poll) static void hud_slots_poll(const gw_firmware_abi_t *
         hud_unflushed = 0;
         cga_clut_dirty = 1;
     }
+    if (hud_hold && clut_fw_short)
+        clut_whole(abi);
 }
 
 /* One rung towards what hud_hold asks for, each on top of a paint made in the
@@ -5547,6 +5649,8 @@ X86_UC_TEXT(hud_slots_step) static int hud_slots_step(void)
 X86_UC_TEXT(hud_slots_now) static void hud_slots_now(const gw_firmware_abi_t *abi)
 {
     hud_hold = HUD_HOLD_TURNS;
+    if (clut_fw_short)
+        clut_whole(abi);
     x86_video_hud_set(X86_HUD_ON, 1);
     if (cga_clut_dirty && x86_video_clut256())
         clut_sync(abi);

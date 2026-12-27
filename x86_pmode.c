@@ -237,6 +237,22 @@ static int read_desc_raw(X86CPUState *cpu, uint32_t sel,
     if (!NEGCTL(1) && off + 7u > limit)
         return -1;
 
+    /* STRAIGHT THROUGH THE FOLD when the page is there, in RAM or read in place
+       from the flash, as any load of the guest's is. A 16-bit protected-mode
+       program loads a segment for each far pointer it follows, and the general
+       path below (watched pages, live pointers, a call to memcpy) was ~8% of
+       Jazz Jackrabbit's wall (console, 2026-12-27). */
+    const uint32_t lin = base + off;
+    const uint32_t hp = lin + guest_page_table_ptr[(lin >> 12) & 0xFFFu];
+    if ((lin >> 24) == 0u && (lin & 0xFFFu) <= 0xFF8u
+            && (hp < 0x80000000u || (hp >= 0x90000000u && hp < 0xA0000000u))) {
+        typedef struct { uint32_t w[2]; } __attribute__((packed)) raw_desc_t;
+        const raw_desc_t *p = (const raw_desc_t *)(uintptr_t)hp;
+        *w1 = p->w[0];
+        *w2 = p->w[1];
+        return 0;
+    }
+
     /* The table lives in guest memory, so the read goes through the pager the
        same way any host-side guest access does. A descriptor may not straddle
        a granule from the caller's point of view -- x86_guest_copy_out splits
@@ -1641,7 +1657,7 @@ volatile uint32_t x86_pmode_ltrs;       /* task registers loaded      */
  * this reading a stale layout: quoting a reference for a BIT INDEX is the
  * mistake docs/14 Sec.3 names, and this is exactly the site it names it for.
  */
-int x86_pmode_lar(X86CPUState *cpu, uint32_t sel, uint32_t *ar)
+X86_UC_TEXT(x86_pmode_lar) int x86_pmode_lar(X86CPUState *cpu, uint32_t sel, uint32_t *ar)
 {
     uint32_t w1, w2, flags;
 
@@ -1661,7 +1677,7 @@ int x86_pmode_lar(X86CPUState *cpu, uint32_t sel, uint32_t *ar)
  * granularity too). decode_desc is reused rather than the shift rewritten,
  * so negative control 8 grades this arm as well as the load arms.
  */
-int x86_pmode_lsl(X86CPUState *cpu, uint32_t sel, uint32_t *limit)
+X86_UC_TEXT(x86_pmode_lsl) int x86_pmode_lsl(X86CPUState *cpu, uint32_t sel, uint32_t *limit)
 {
     uint32_t w1, w2;
     X86CPUSeg tmp;
@@ -1678,7 +1694,7 @@ int x86_pmode_lsl(X86CPUState *cpu, uint32_t sel, uint32_t *limit)
 
 /* VERR/VERW. `write` selects which. Both are pure predicates -- they touch
    only ZF and never fault (cpu.cpp:2904, :2937). */
-int x86_pmode_verrw(X86CPUState *cpu, uint32_t sel, uint32_t write)
+X86_UC_TEXT(x86_pmode_verrw) int x86_pmode_verrw(X86CPUState *cpu, uint32_t sel, uint32_t write)
 {
     uint32_t w1, w2;
 

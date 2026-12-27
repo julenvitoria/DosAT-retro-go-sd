@@ -43,6 +43,8 @@ save (the owner, 26 December 2026).
 
 The palette has exact twins, so nothing at all may change; and the nine have
 their darkened colours in it, so under the menu they are known exactly.
+Two others go before it on every screen, so that it is one the core sends without
+the firmware's darken map (clut_push256(), src/main.c), and `tables` says it was.
 
 ONE BUFFER NEEDS ASKING. gwemu composes the panel when the firmware asks for a
 reload, and a core that lends its second buffer hardly ever does; the panel of
@@ -504,6 +506,9 @@ def main():
                     r.ask = boot == 1
                     r.one(s)
                     r.ask = False
+                if "x86_clut_short" in syms:    # (with the bars about it sends them all the long way)
+                    short, long = (r.b.read_uint32(syms[n]) for n in ("x86_clut_short", "x86_clut_long"))
+                    r.say(short >= len(todo) - 1, "tables", f"{short} sent without the darken map, {long} with it")
                 r.ask = boot == 1
                 r.thumb()
                 bad += r.bad

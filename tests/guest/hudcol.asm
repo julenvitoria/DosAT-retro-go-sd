@@ -61,17 +61,33 @@ wait_key:
 .set:   mov [scr], al
         jmp next
 
+; Two other palettes first, a few refreshes each: from the third on the core
+; sends one by its short way (clut_push256(), src/main.c).
 palette:
-        mov dx, 0x3C8
+        mov bl, 2
+.next:  mov dx, 0x3C8
         xor al, al
         out dx, al
         inc dx
         mov si, pal
         mov cx, 768
 .p:     lodsb
+        xor al, bl
         out dx, al
         loop .p
-        ret
+        dec bl
+        js .done
+        mov cx, 12
+        mov dx, 0x3DA
+.in:    in al, dx
+        test al, 8
+        jnz .in
+.out:   in al, dx
+        test al, 8
+        jz .out
+        loop .in
+        jmp .next
+.done:  ret
 
 ; ---- the picture, linear: ES:DI, CX rows
 cells:  xor dx, dx
