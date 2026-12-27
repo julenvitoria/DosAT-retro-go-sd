@@ -173,6 +173,8 @@ def replay(args, out=print):
         seen = 0
         polls_seen = 0
         core_live = None     # when poll_input first ran, relative to t0
+        steady = None        # when it first ran thirty times a second
+        rate = []
         deadline = t0 + quit_at + 1.0
         while time.time() < deadline:
             try:
@@ -183,6 +185,10 @@ def replay(args, out=print):
                 break
             if core_live is None and polls_seen:
                 core_live = time.time() - t0
+            if steady is None:
+                rate = [q for q in rate if q[0] > time.time() - .6] + [(time.time(), polls_seen)]
+                if rate[-1][0] - rate[0][0] > .4 and polls_seen - rate[0][1] >= 30 * (rate[-1][0] - rate[0][0]):
+                    steady = time.time() - t0
             new = pad & ~seen
             if new:
                 now = time.time() - t0
@@ -214,10 +220,15 @@ def replay(args, out=print):
     # starts polling ~10 s in, after the file's first four presses: graded
     # from t=0 that read as 'start +19698ms', 'down MISSED' and a wrong order
     # on every run, with the shadow word itself delivered 78/78 at 0.2 ms.
-    # A press within the poll period of core_live is excluded too.
-    live = (core_live or 0.0) + 0.1
-    out(f"core polling from t={core_live:.3f}s" if core_live is not None
-        else "core never polled")
+    # AND NOT WHILE THE TITLE IS STILL STARTING: a press here is 40 to 140 ms of
+    # wall time, and the first frames of a title read the card for longer than
+    # that. Six runs of 2026-12-26/27 lost only presses made 0.3 to 4 s after the
+    # first poll, on a PC where the core came up anywhere from 3.6 to 21 s in. So
+    # from the moment it polls thirty times a second.
+    live = (steady if steady is not None else core_live or 0.0) + 0.1
+    out(f"core polling from t={core_live:.3f}s, thirty times a second from "
+        + (f"{steady:.3f}s" if steady is not None else "never")
+        if core_live is not None else "core never polled")
     want = {}
     skipped = []
     # A LAUNCHER PRESS STILL HELD WHEN THE CORE STARTS POLLING is seen by the
