@@ -135,6 +135,7 @@ static const x86_cfg_key_t x86_cfg_keys[] = {
     /* DOSBox's synthesis rate. Here: under 37,287 Hz is half the chip rate
        (x86_opl_set_rate), which is cheaper and loses the top octave. */
     { "oplrate",      "sblaster", X86_SET_OPL_RATE, X86_CFG_T_INT     },
+    { "lowcut",       "sblaster", X86_SET_LOWCUT,   X86_CFG_T_BOOL    },
 
     /* ---- [video] -----------------------------------------------------------
      *

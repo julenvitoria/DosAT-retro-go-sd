@@ -142,6 +142,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "overclock",    0, 0, 2 },
     /* X86_SET_FLASH_FAST: only from RETRO-GO's stock clock (flash_fast_start) */
     { "flash_fast",   0, 0, 2 },
+    /* X86_SET_LOWCUT: the speaker's high-pass over the digitised sound too */
+    { "lowcut",       0, 0, 1 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

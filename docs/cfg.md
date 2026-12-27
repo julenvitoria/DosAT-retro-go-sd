@@ -83,6 +83,7 @@ para **quitarlas**:
 | `oplmode` | `none` para quitarlo; cualquier otra cosa lo deja | El chip FM (OPL): la música AdLib y la parte FM de la Sound Blaster. |
 | `sbtype` | `none` para quitarla; cualquier otra cosa la deja | La Sound Blaster (voces y efectos digitalizados). Sin ella tampoco se anuncia la variable `BLASTER`. |
 | `oplrate` | Hz; sin poner o menos de 37287 (p. ej. `22050`) = **media frecuencia**; `44100`, `48000` o `49716` = completa | A qué frecuencia se sintetiza la música FM. **Desde el 2026-12-06 lo predeterminado es media frecuencia**: no hace falta poner nada, y quien quiera la música completa en un juego pone `oplrate = 49716`. A media frecuencia el juego va más rápido (Wolf3D: +8–11 % de fotogramas en la consola) y la música suena algo más apagada: mismo tono y mismo ritmo, pero sin la octava más aguda. |
+| `lowcut` | `true` / `false` | Quita también al sonido digital los graves que el altavoz de la consola no puede dar (por debajo de unos 140 Hz); la música FM ya va siempre sin ellos. `false` si no se pone, porque las voces gustaron más enteras. Para juegos con la música digitalizada y mucho bajo que petardean con el volumen alto, como Pinball Illusions. |
 
 Los nombres son los de DOSBox para que un `.cfg` copiado de allí funcione,
 pero aquí no se elige modelo: `sb16`, `sbpro2`, `opl3`… valen lo mismo que no

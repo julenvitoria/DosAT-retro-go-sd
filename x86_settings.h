@@ -323,6 +323,16 @@ typedef enum {
      */
     X86_SET_FLASH_FAST = 21,
 
+    /*
+     * `[sblaster] lowcut`: the bass the console's speaker cannot play is taken out
+     * of the digitised sound too (x86_audio_highpass, 140 Hz). The FM music always
+     * goes through it. Default false: speech was better liked with its body (Monkey
+     * Island 2's voices, 2026-11-04). For a title whose MUSIC is digitised: 46% of
+     * the energy of Pinball Illusions' is under 100 Hz, near full scale, and it
+     * crackled at full volume (2026-12-27).
+     */
+    X86_SET_LOWCUT = 22,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 

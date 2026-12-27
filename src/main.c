@@ -7969,15 +7969,20 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
            are silent; submits stuck at 0 says the frame loop never reaches
            the audio phase at all. Neither is inferable from the SB
            counters, and the difference is the whole question. */
-        AUD_T(2, x86_audio_highpass(abuf, audio_frames));
+        const int lowcut = x86_settings_get(X86_SET_LOWCUT) != 0;
+        if (!lowcut)
+            AUD_T(2, x86_audio_highpass(abuf, audio_frames));
 #if !X86_AUDIO_TONE
         /* The card goes in AFTER the high-pass: the filter is for the FM
            music's sub-bass, and speech kept its body without it -- the owner
            heard the MI2 talkie voices better in a build that had no filter
-           (2026-11-04). */
+           (2026-11-04). `[sblaster] lowcut` puts it before, for a title whose
+           music is digitised. */
         if (x86_mod_sb)
             AUD_T(3, x86_sb_render_mix(abuf, audio_frames, SAMPLE_RATE, amp));
 #endif
+        if (lowcut)
+            AUD_T(2, x86_audio_highpass(abuf, audio_frames));
         x86_audio_submits++;
         int32_t pk = 0;
         for (unsigned i = 0; i < audio_frames; i++) {
