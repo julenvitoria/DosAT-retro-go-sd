@@ -743,6 +743,16 @@ void x86_idle_spin(uint32_t lin)
 #define VGA_SEQ_REGS    8
 #define VGA_GC_REGS    16
 #define VGA_ATTR_REGS  32
+/* THE LAST INDEX A PLAIN VGA HAS, in each group. A write past it goes nowhere and
+   a read past it is 0: that is how a program finds out which SVGA it runs on. Ours
+   kept them, so writing 20h to Graphics 0Fh and reading 20h back made an Ahead V5000
+   of us -- Car and Driver then asked for its mode 61h (640x400x256), did not get it,
+   and drew its two 640-pixel halves on alternate rows. And index 33h, which it tries
+   for a Genoa, fell on 13h, the row pitch. */
+#define VGA_CRTC_LAST  0x18u
+#define VGA_SEQ_LAST   4u
+#define VGA_GC_LAST    8u
+#define VGA_ATTR_LAST  0x14u
 
 static struct {
     uint8_t crtc[VGA_CRTC_REGS], crtc_idx;
@@ -3818,19 +3828,20 @@ static uint32_t port_read_inner(uint32_t port)
         if (!vga_mono_decoded()) return 0xFFu;
         /* fall through */
     case 0x3D5:
-        return vga_regs.crtc[vga_regs.crtc_idx & (VGA_CRTC_REGS - 1)];
+        return vga_regs.crtc_idx > VGA_CRTC_LAST ? 0u : vga_regs.crtc[vga_regs.crtc_idx];
     case 0x3C4:
         return vga_regs.seq_idx;
     case 0x3C5:
-        return vga_regs.seq[vga_regs.seq_idx & (VGA_SEQ_REGS - 1)];
+        return vga_regs.seq_idx > VGA_SEQ_LAST ? 0u : vga_regs.seq[vga_regs.seq_idx];
     case 0x3CE:
         return vga_regs.gc_idx;
     case 0x3CF:
-        return vga_regs.gc[vga_regs.gc_idx & (VGA_GC_REGS - 1)];
+        return vga_regs.gc_idx > VGA_GC_LAST ? 0u : vga_regs.gc[vga_regs.gc_idx];
     case 0x3C0:
         return vga_regs.attr_idx;
     case 0x3C1:
-        return vga_regs.attr[vga_regs.attr_idx & (VGA_ATTR_REGS - 1)];
+        return (vga_regs.attr_idx & 0x1Fu) > VGA_ATTR_LAST
+             ? 0u : vga_regs.attr[vga_regs.attr_idx & 0x1Fu];
     case 0x3CC:
         return vga_regs.misc;
     case 0x3C2:
@@ -4079,7 +4090,9 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         if (!vga_mono_decoded()) break;
         /* fall through */
     case 0x3D5: {
-        unsigned idx = vga_regs.crtc_idx & (VGA_CRTC_REGS - 1);
+        unsigned idx = vga_regs.crtc_idx;
+        if (idx > VGA_CRTC_LAST)
+            break;
         vga_regs.crtc[idx] = (uint8_t)value;
         /* The display start pair is the only CRTC write with a side effect: it
            feeds the Mode Y page-stride learning and it is the present edge. */
@@ -4097,7 +4110,9 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         vga_regs.seq_idx = (uint8_t)value;
         break;
     case 0x3C5: {
-        unsigned idx = vga_regs.seq_idx & (VGA_SEQ_REGS - 1);
+        unsigned idx = vga_regs.seq_idx;
+        if (idx > VGA_SEQ_LAST)
+            break;
         vga_regs.seq[idx] = (uint8_t)value;
         /* Index 2 is the Map Mask and index 4 bit 3 is Chain-4. The adapter
            keeps no second copy of either -- it is fed from here. */
@@ -4109,7 +4124,9 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         vga_regs.gc_idx = (uint8_t)value;
         break;
     case 0x3CF: {
-        unsigned idx = vga_regs.gc_idx & (VGA_GC_REGS - 1);
+        unsigned idx = vga_regs.gc_idx;
+        if (idx > VGA_GC_LAST)
+            break;
         vga_regs.gc[idx] = (uint8_t)value;
         x86_vga_planar_gc_write(idx, (uint8_t)value);
         break;
@@ -4117,9 +4134,8 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
     case 0x3C0:
         if (!vga_regs.attr_flipflop)
             vga_regs.attr_idx = (uint8_t)value;
-        else
-            vga_regs.attr[vga_regs.attr_idx & (VGA_ATTR_REGS - 1)] =
-                (uint8_t)value;
+        else if ((vga_regs.attr_idx & 0x1Fu) <= VGA_ATTR_LAST)
+            vga_regs.attr[vga_regs.attr_idx & 0x1Fu] = (uint8_t)value;
         if (vga_regs.attr_flipflop && (vga_regs.attr_idx & 31u) == 0x14u)
             cs_split_note((uint8_t)value);
         vga_regs.attr_flipflop ^= 1u;

@@ -437,7 +437,7 @@ volatile uint32_t vga_dac_readback[6];
    rotates every channel of the second palette. */
 volatile uint32_t vga_dac_prewrite = 0;
 volatile uint32_t vga_hud_arg = 0;      /* X86_HUD_* | now << 8 */
-volatile uint32_t vga_regs_out[9];   /* CRTC/Seq/GC/Attr write-then-read-back */   /* first two entries, read back via 0x3C7/0x3C9 */
+volatile uint32_t vga_regs_out[11];   /* CRTC/Seq/GC/Attr write-then-read-back */   /* first two entries, read back via 0x3C7/0x3C9 */
 
 volatile uint32_t text_mode_arg = 0x03;
 volatile uint32_t text_scroll_arg = 0;      /* (attr << 8) | lines */
@@ -9943,6 +9943,14 @@ void Reset_Handler(void) {
             vga_regs_out[7] = x86_port_read(0x3D5, 1);        /* same file */
             x86_port_write(0x3C2, 0x67, 1);                   /* colour again */
             vga_regs_out[8] = x86_port_read(0x3B5, 1);        /* silent again */
+            /* PAST THE LAST REGISTER: Graphics 0Fh forgets the 20h an Ahead
+               V5000 would hand back, and CRTC 33h is not 13h, the row pitch. */
+            x86_port_write(0x3CE, 0x200F, 2);
+            vga_regs_out[9] = x86_port_read(0x3CF, 1);        /* 0 */
+            x86_port_write(0x3D4, 0x2813, 2);
+            x86_port_write(0x3D4, 0x0A33, 2);
+            x86_port_write(0x3D4, 0x13, 1);
+            vga_regs_out[10] = x86_port_read(0x3D5, 1);       /* 0x28 */
             run_video_flag = 0;
         }
         if (run_video_flag == 10) {

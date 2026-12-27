@@ -441,8 +441,8 @@ def vga_reg_file_checks(b, syms):
     b.write_uint32(syms["run_video_flag"], 8)
     if not wait_flag(b, syms["run_video_flag"], 0, "VGA register-file probe"):
         return False
-    got = [b.read_uint32(syms["vga_regs_out"] + 4 * i) for i in range(9)]
-    want = [0x66, 0xFF, 0x06, 0x40, 0x41, 0x04, 0x66, 0x66, 0xFF]
+    got = [b.read_uint32(syms["vga_regs_out"] + 4 * i) for i in range(11)]
+    want = [0x66, 0xFF, 0x06, 0x40, 0x41, 0x04, 0x66, 0x66, 0xFF, 0, 0x28]
     names = ["CRTC 0x0F via 0x3D5",
              "the 0x3B5 MONO alias while Misc Output selects colour "
              "(must be silent: answering both is what made WOLF3D poll a "
@@ -452,7 +452,10 @@ def vga_reg_file_checks(b, syms):
              "the Sequencer index latch itself",
              "the mono alias AFTER clearing Misc Output bit 0",
              "the colour address, same register file",
-             "the mono alias once Misc Output selects colour again"]
+             "the mono alias once Misc Output selects colour again",
+             "Graphics 0x0F, which a VGA has not (Car and Driver took us for "
+             "an Ahead V5000)",
+             "CRTC 0x13 after a write to index 0x33, which a VGA has not"]
     ok = True
     for g, w, n in zip(got, want, names):
         if g != w:
