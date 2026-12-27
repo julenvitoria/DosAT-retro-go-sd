@@ -2675,6 +2675,7 @@ static void pgf_close_file(void)
 #define FT_NOW_WIN 4u          /* the last seconds of that window ...             */
 #define FT_NOW_MS  1200u       /* ... 30% of them on the card: the title crawls   */
 #define FT_GAP_NOW_MS 5000u    /* and that write does not wait FT_GAP_MS          */
+#define FT_NOW_MIN_MS 200u     /* under 5% of them, none is made                  */
 /* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
    then its pages. A capture writes ONLY the pages no blob serves yet, so a new
    level costs its own pages and never a rewrite of the earlier ones. */
@@ -3083,7 +3084,7 @@ static void ft_poll(uint32_t dt)
        them, 40 card reads a second between them and ~10% of the wall, for good
        -- under FT_NEW_MIN, so never written (console, 2026-12-04). */
     uint32_t heat, n;
-    int now_heavy;
+    int now_heavy, now_quiet;
     /* FEWER AND BIGGER AS THE LAUNCH GOES ON: the wait doubles with every
        write (15 s, 30, 60, ... 8 min). A launch of Doom made five of them, two
        inside the level for 20 and 10 pages, and made them again on the next
@@ -3119,6 +3120,7 @@ static void ft_poll(uint32_t dt)
         for (uint32_t i = 1; i <= FT_NOW_WIN; i++)
             sum += win[(wi + FT_CARD_WIN - i) % FT_CARD_WIN];
         now_heavy = sum >= FT_NOW_MS * 1000u;
+        now_quiet = sum < FT_NOW_MIN_MS * 1000u;
     }
     /* ...AND SOONER WHEN THE TITLE CRAWLS NOW. Dark Forces reaches the first
        room of a mission two or three seconds after a write its load made, and
@@ -3141,7 +3143,12 @@ static void ft_poll(uint32_t dt)
         x86_ft_look_h1 = h1; x86_ft_look_valid = v;
     }
 #endif
-    if (x86_ft_card_ms < FT_CARD_MIN_MS) {
+    /* ...NOR ONE THAT HAS STOPPED COSTING IT. The window of FT_CARD_WIN seconds
+       still holds the load of a table when the gap ends: Pinball Illusions was
+       cut in the middle of a ball ("en medio del juego sale la carga de flash",
+       the owner, 2026-12-27) for pages it no longer asked for. They keep their
+       marks, and go in the next time the card is the one that waits. */
+    if (x86_ft_card_ms < FT_CARD_MIN_MS || now_quiet) {
         if (n >= FT_NEW_MIN) x86_ft_refused++;
         return;
     }
