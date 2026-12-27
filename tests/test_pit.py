@@ -247,6 +247,22 @@ def main(args):
                      "form, another condition, Max speed, the switch off, or a "
                      "stop already due)")
 
+        # ---- phase H: a mixer's unrolled loop, all but its last copy at once
+        if "unr_r" not in syms:
+            fail("missing symbol unr_r -- rebuild tests/main.c")
+        else:
+            u = [b.read_uint32(syms["unr_r"] + 4 * i) for i in range(4)]
+            print(f"\nphase H -- five mixer bodies x 32, three turns, four run lengths")
+            print(f"  same registers, EIP, flags and memory as the interpreter: {u[0]} of 40"
+                  f"   done at once: {u[1]} instructions, {u[3]} with the ninth copy altered")
+            if u[0] != 40:
+                fail(f"x86_unrolled() and the interpreter disagree (mask {u[2]:05x}, "
+                     "four run lengths a body)")
+            if not 2 * 30 * (5 + 6 + 6 + 8 + 5) * 0.8 <= u[1] <= 2 * 31 * (5 + 6 + 6 + 8 + 5):
+                fail("x86_unrolled() was not reached, or did not take the loop")
+            if not 0 < u[3] < u[1] // 2:
+                fail("an altered copy was taken for the first one's, or stopped it all")
+
         print("\nPASS" if ok else "\nFAIL")
         return ok
     finally:

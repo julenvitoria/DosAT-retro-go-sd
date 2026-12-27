@@ -2393,7 +2393,7 @@ void x86_video_policy_tick(void)
 
 static uint8_t mode_keep;          /* x86_video_set_mode_ex(): AL bit 7 */
 
-static int mode_select(uint8_t mode)
+X86_UC_TEXT(mode_select) static int mode_select(uint8_t mode)
 {
     const x86_vmode *d = vmode_find(mode);
     if (!d) {

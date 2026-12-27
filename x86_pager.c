@@ -1339,7 +1339,7 @@ void x86_pager_set_donate_reserve(uint32_t frames)
  * cheapest wins, so a donation costs nothing at all when enough of the pool is
  * idle -- which is the case this exists for.
  */
-uint32_t x86_pager_donate_to_arena(uint32_t bytes)
+X86_UC_TEXT(x86_pager_donate_to_arena) uint32_t x86_pager_donate_to_arena(uint32_t bytes)
 {
     uint32_t best_lo = 0, best_n = 0, best_cost = 0xFFFFFFFFu, best_got = 0;
     uint32_t best_ext = 0;

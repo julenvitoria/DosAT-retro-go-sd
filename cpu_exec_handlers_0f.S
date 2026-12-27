@@ -777,11 +777,24 @@ OP .op_0f_jcc_rel32
     BL L(EVAL_COND)
     CMP R3, #1
     BNE.W .fetch_decode_loop
+.if PASS_16_BIT == 1
+    CMN.W R4, #0x180               @ back over 384 bytes or more: a loop written
+    BLE.N 94f                      @ out many times over, x86_unrolled() (x86_io.c)
+.endif
     JUMP_NEAR R4, R3, R12
     EIP_LIN R12
     ADD R10, R4
     EIP_WRAP
     B.W .fetch_decode_loop
+.if PASS_16_BIT == 1
+94: EIP_LIN R12
+    ADD R10, R4
+    EIP_WRAP
+    MOV R0, R10
+    BL x86_unrolled                @ a linear EIP in, a linear EIP out
+    MOV R10, R0
+    B.W .fetch_decode_loop
+.endif
 
 /* The condition code is kept in R5, NOT in R2: R2 is the live mode record and
    the memory form must still reach the decoder through it. Extracting the

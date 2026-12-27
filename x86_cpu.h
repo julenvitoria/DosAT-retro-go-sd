@@ -450,6 +450,7 @@ void x86_video_set_aperture(void *aperture, void *palette_block);
 extern uint8_t *x86_vga_planar_aperture;
 extern volatile uint32_t x86_vga_planar_stores;
 void x86_vga_planar_store(uint32_t off, uint32_t val, uint32_t size);
+void x86_vga_tile_run(uint32_t lin);
 extern volatile uint32_t x86_vga13_ok;
 /* The EGA 0Dh card actually fitted, in PLANE OFFSETS (one offset is four
    interleaved bytes). Sized from the arena at the mode set rather than fixed,

@@ -1303,7 +1303,7 @@ static int dos_load_com(const char *path, const char *tail, unsigned tail_len,
  * bookkeeping beyond the block itself. A file without the MZ signature is a
  * .COM image and goes to dos_load_com().
  */
-static int dos_load_mz(const char *path, const char *tail, unsigned tail_len,
+X86_UC_TEXT(dos_load_mz) static int dos_load_mz(const char *path, const char *tail, unsigned tail_len,
                        uint16_t parent, uint16_t env_seg, const uint8_t *fcbs,
                        dos_prog_t *out)
 {

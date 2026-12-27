@@ -1886,6 +1886,8 @@ def flatrmw_checks(b, syms):
         ("  ... and loads the Read Map plane",        r[4], 0x0F),
         ("the store REACHED the plane (0x0F|0xA0)",   r[5], 0xAF),
         ("the bytes lent to the load are back",       r[6], 1),
+        ("a tile's pixels at once: the same as one by one", r[7], 1),
+        (f"  ... and they WERE at once ({r[8]})",     int(146 < r[8] < 438), 1),
     ]
     bad = 0
     for name, got, want in checks:

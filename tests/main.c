@@ -1657,6 +1657,7 @@ static void modeypage_test_run(void)
  */
 volatile uint32_t run_flatrmw_flag = 0;
 volatile uint32_t flatrmw_r[12];
+extern volatile uint32_t x86_vga_tile_off, x86_vga_tile_pixels;
 
 static void flatrmw_test_run(void)
 {
@@ -1717,6 +1718,65 @@ static void flatrmw_test_run(void)
             if (x86_vga_planar_aperture[d + i] != keep[i])
                 same = 0;
         flatrmw_r[6] = same;                            /* 1: lent bytes back   */
+    }
+
+    /* Jazz Jackrabbit's tile pixels (x86_vga_tile_run): by the interpreter
+       alone and with the hook, the same registers, flags, instructions and
+       card, for run lengths that stop it anywhere. */
+    {
+        static const uint8_t tile[] = {
+            0x64,0x8A,0x07, 0x3C,0xFF, 0x74,0x13, 0x3C,0x7F, 0x75,0x02, 0x8A,0xC5,
+            0x26,0x88,0x05, 0x26,0x88,0x85,0xBC,0x3A, 0x26,0x88,0x85,0x78,0x75,
+            0x83,0xC3,0x04, 0x47, 0xFE,0xC9, 0x75,0xDE, 0xF4 };
+        static const uint32_t pits[4] = { 20000u, 61u, 17u, 5u };
+        const uint32_t code = 0x2000u, tex = 0x2F40u;     /* the pixels cross a page */
+        uint32_t h[2] = { 0, 0 };
+        memcpy(&test_ram[code], tile, sizeof(tile));
+        for (i = 0; i < 0x400u; i++)
+            test_ram[tex + i] = i % 7u == 2u ? 0xFFu : i % 5u == 1u ? 0x7Fu : (uint8_t)(i * 29u);
+        x86_vga_tile_pixels = 0;
+        for (unsigned on = 0; on < 2; on++) {
+            x86_vga_tile_off = !on;
+            for (unsigned p = 0; p < 4; p++) {
+                uint32_t x = 2166136261u;
+                for (i = 0; i < 0x100u; i++) {
+                    x86_vga_planar_store(0x1000u + i, i, 1);
+                    x86_vga_planar_store(0x1000u + 0x3ABCu + i, i, 1);
+                    x86_vga_planar_store(0x1000u + 0x7578u + i, i, 1);
+                }
+                x86_vga_slow_access(0xA0000u + 0x1010u, 0);     /* bytes on loan meanwhile */
+                kbd_test_reset_cpu(code);
+                cpu_state_dtcm.vga_base = (uint32_t)(uintptr_t)x86_vga_planar_aperture;
+                cpu_state_dtcm.segs[0].base = 0xA0000u;
+                cpu_state_dtcm.segs[4].base = tex;
+                cpu_state_dtcm.regs[1] = 0x55660093u + 0x100u * p;
+                cpu_state_dtcm.regs[7] = 0x33331008u;
+                x86_vga_planar_fold_refresh();
+                do {
+                    cpu_state_dtcm.pit_counter = cpu_state_dtcm.pit_reload = pits[p];
+                    cpu_state_dtcm.exit_reason = 0;
+                    x86_cpu_interp_asm();
+                    for (i = 0; i < 8u; i++)
+                        x = (x ^ cpu_state_dtcm.regs[i]) * 16777619u;
+                    x = (x ^ cpu_state_dtcm.eip) * 16777619u;
+                } while (cpu_state_dtcm.exit_reason == X86_EXIT_TIMER);
+                x = (x ^ (cpu_state_dtcm.eflags & 0x8D5u)) * 16777619u;
+                x = (x ^ cpu_state_dtcm.pit_counter) * 16777619u;
+                x86_vga_slow_access(0xA0000u + 0x0100u, 0);     /* and back */
+                for (i = 0; i < 0x300u; i++) {
+                    const uint32_t at = 0x1000u + (i >> 8) * 0x3ABCu + (i & 0xFFu);
+                    const uint8_t *base;
+                    uint32_t off;
+                    if (x86_vga_modey_row_at(at, &base, &off))
+                        for (unsigned q = 0; q < 4; q++)
+                            x = (x ^ base[4u * off + q]) * 16777619u;
+                }
+                h[on] = (h[on] ^ x) * 16777619u;
+            }
+        }
+        flatrmw_r[7] = h[0] == h[1] && h[0] != 0;       /* 1 */
+        flatrmw_r[8] = x86_vga_tile_pixels;             /* 146, most of 146, none, none */
+        x86_vga_tile_off = 0;
     }
 
     x86_vga_modey_set_flat(0);
@@ -1940,6 +2000,8 @@ volatile uint32_t pit_r[10];
    published pit_r[10] layout tests/test_pit.py already reads stays untouched. */
 volatile uint32_t ztimer_r[8];
 volatile uint32_t idle_r[8];             /* phase G, x86_idle_spin */
+volatile uint32_t unr_r[4];              /* phase H, x86_unrolled */
+static void unr_test(void);
 extern volatile uint32_t x86_idle_skips, x86_idle_skip_insns;
 void x86_idle_spin(uint32_t lin);
 
@@ -2223,6 +2285,108 @@ static void pit_test_run(void)
 
         x86_retrace_skip = 0;
         x86_pit_kips = kips0; x86_pit_rt_kips = rt0;
+    }
+
+    /* ---- phase H: a mixer's unrolled loop (x86_unrolled) ---------------
+     * The five bodies of Jazz Jackrabbit's sound system, 32 copies each and
+     * three turns, by the interpreter alone and with the hook: the same
+     * registers and EIP at every stop of the run, whatever its length, the same
+     * flags at the end and the same memory. Buffers, samples and code all cross
+     * a page. Then with one byte of the ninth copy changed. */
+    unr_test();
+}
+
+extern volatile uint32_t x86_unrolled_off, x86_unrolled_insns;
+
+/* One run of body `k` to its HLT, `pit` instructions at a time; a hash of all that shows. */
+static uint32_t unr_run(int k, uint32_t pit)
+{
+    enum { CODE = 0x60000, IP = 0x0D10, DATA = 0x62080, SRC = 0x64080 };
+    uint32_t h = 2166136261u, x = 12345u + (uint32_t)k;
+#define UNR_H(v) (h = (h ^ (uint32_t)(v)) * 16777619u)
+    for (uint32_t i = 0; i < 0x1F00; i++) {
+        x = x * 1103515245u + 12345u;
+        test_ram[DATA + i] = (uint8_t)(x >> 16);
+        test_ram[SRC + i] = (uint8_t)(x >> 21);
+    }
+    for (uint32_t i = 0; i < 0x100; i += 2)
+        test_ram[DATA + 0xC01u + i] &= 3u;      /* body 4's words stay in its table */
+    test_ram[DATA + 0x10] = 3; test_ram[DATA + 0x11] = 0;
+    kbd_test_reset_cpu(IP);
+    cpu_state_dtcm.segs[1].base = CODE; cpu_state_dtcm.segs[1].sel = CODE >> 4;
+    cpu_state_dtcm.segs[3].base = DATA; cpu_state_dtcm.segs[3].sel = DATA >> 4;
+    cpu_state_dtcm.segs[4].base = DATA; cpu_state_dtcm.segs[4].sel = DATA >> 4;
+    cpu_state_dtcm.segs[0].base = SRC;  cpu_state_dtcm.segs[0].sel = SRC >> 4;
+    cpu_state_dtcm.regs[0] = 0xA5A51234u;
+    cpu_state_dtcm.regs[1] = 0x00000300u;       /* volumes: tables at 400h and 600h */
+    cpu_state_dtcm.regs[3] = k == 4 ? 0x77770000u : 0x00000200u;
+    cpu_state_dtcm.regs[2] = 0x5C290004u;       /* a step's fraction, and 4 */
+    cpu_state_dtcm.regs[5] = k == 4 ? 3u : 0x9E370001u;
+    cpu_state_dtcm.regs[6] = k == 4 ? 0x12340C00u : 0x40000F00u;
+    cpu_state_dtcm.regs[7] = 0x80000EC0u;
+    for (;;) {
+        cpu_state_dtcm.pit_counter = cpu_state_dtcm.pit_reload = pit;
+        cpu_state_dtcm.exit_reason = 0;
+        x86_cpu_interp_asm();
+        for (int i = 0; i < 8; i++)
+            UNR_H(cpu_state_dtcm.regs[i]);
+        UNR_H(cpu_state_dtcm.eip);
+        if (cpu_state_dtcm.exit_reason != X86_EXIT_TIMER)
+            break;
+    }
+    UNR_H(cpu_state_dtcm.exit_reason);
+    UNR_H(cpu_state_dtcm.eflags & 0x8D5u);
+    UNR_H(cpu_state_dtcm.pit_counter);
+    for (uint32_t i = 0; i < 0x2000; i++)
+        UNR_H(test_ram[0x62000 + i]);
+#undef UNR_H
+    return h;
+}
+
+static void unr_test(void)
+{
+    static const uint8_t body[5][24] = {
+        { 0x26,0x8A,0x1C, 0x67,0x8B,0x04,0x1B, 0x01,0x05, 0x66,0x03,0xFA, 0x66,0x13,0xF5 },
+        { 0x26,0x8A,0x1C, 0x67,0x8B,0x04,0x1B, 0x01,0x05, 0x01,0x45,0x02, 0x66,0x03,0xFA, 0x66,0x13,0xF5 },
+        { 0x26,0x8A,0x1C, 0x67,0x8B,0x04,0x1B, 0x01,0x05, 0x29,0x45,0x02, 0x66,0x03,0xFA, 0x66,0x13,0xF5 },
+        { 0x26,0x8A,0x1C, 0x8A,0xCB, 0x67,0x8B,0x04,0x1B, 0x01,0x05, 0x67,0x8B,0x04,0x09, 0x01,0x45,0x02,
+          0x66,0x03,0xFA, 0x66,0x13,0xF5 },
+        { 0x8B,0x1C, 0x8A,0x87,0x00,0x08, 0x88,0x05, 0x47, 0x83,0xC6,0x02 },
+    };
+    static const uint8_t len[5] = { 15, 18, 18, 24, 12 };
+    static const uint32_t pits[4] = { 20000u, 333u, 97u, 7u };
+
+    unr_r[0] = unr_r[1] = unr_r[2] = unr_r[3] = 0;
+    for (int k = 0; k < 5; k++) {
+        const uint32_t top = 0x60000u + 0x0D10u;
+        uint8_t *q = &test_ram[top];
+        for (int i = 0; i < 32; i++, q += len[k])
+            memcpy(q, body[k], len[k]);
+        if (k == 4) {
+            *q++ = 0x66; *q++ = 0x4D;                           /* dec ebp */
+        } else {
+            memcpy(q, "\x64\xFF\x0E\x10\x00", 5); q += 5;       /* dec word fs:[10h] */
+        }
+        const uint32_t rel = (uint32_t)(top - (uint32_t)(q + 4 - test_ram));
+        *q++ = 0x0F; *q++ = 0x85; *q++ = (uint8_t)rel; *q++ = (uint8_t)(rel >> 8);
+        *q = 0xF4;
+        for (int bad = 0; bad < 2; bad++) {
+            if (bad)                                            /* add di,dx becomes sub, or 47 48 */
+                test_ram[top + 8u * len[k] + (k == 4 ? 8u : len[k] - 5u)] ^= k == 4 ? 0x0Fu : 0x28u;
+            for (int p = 0; p < 4; p++) {
+                x86_unrolled_off = 1;
+                const uint32_t ref = unr_run(k, pits[p]);
+                x86_unrolled_off = 0;
+                x86_unrolled_insns = 0;
+                const uint32_t got = unr_run(k, pits[p]);
+                if (got == ref)
+                    unr_r[0]++;
+                else
+                    unr_r[2] |= 1u << (k * 4 + p);
+                if (p == 0)
+                    unr_r[bad ? 3 : 1] += x86_unrolled_insns;
+            }
+        }
     }
 }
 

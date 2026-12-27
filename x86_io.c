@@ -737,6 +737,175 @@ void x86_idle_spin(uint32_t lin)
     x86_idle_skip_insns += k;
 }
 
+/*
+ * A MIXER'S UNROLLED LOOP, ALL BUT ITS LAST TURN AT ONCE.
+ *
+ * Jazz Jackrabbit running through a level spends 20% of the wall (console, PC
+ * and EIP samples, 2026-12-27) in Epic's sound system: five little bodies, each
+ * written out 32 times and closed by a jump back over all of them.
+ *
+ *   0  mov bl,es:[si] / mov ax,[ebx+ebx] / add [di],ax / add edi,edx / adc esi,ebp
+ *   1  ... / add [di],ax / add [di+2],ax / ...       both sides alike
+ *   2  ... / add [di],ax / sub [di+2],ax / ...       "surround"
+ *   3  ... / mov cl,bl / ... / mov ax,[ecx+ecx] / add [di+2],ax / ...
+ *   4  mov bx,[si] / mov al,[bx+table] / mov [di],al / inc di / add si,2
+ *
+ * Called for a taken near Jcc of 16-bit code that goes back 384 bytes or more
+ * (.op_0f_jcc_rel32); `lin` is where it lands, and what comes back is where to
+ * go on. It is the guest's own code that is read, every byte, every time: only
+ * copies of the first body are done here, each instruction of them charged to
+ * pit_counter as if it had run. The LAST copy is left to the interpreter, and
+ * with it the flags: no body reads them before it has set them all.
+ *
+ * Plain RAM, and flash pages read in place. Anything else -- a page that is not
+ * there, the aperture, an access across a page or the segment's end -- stops it
+ * at that body with nothing of it done, and the interpreter goes on from there.
+ */
+volatile uint32_t x86_unrolled_off;     /* the tests': 1 = the interpreter does it all */
+X86_UC_BSS(x86_unrolled_calls) volatile uint32_t x86_unrolled_calls;
+X86_UC_BSS(x86_unrolled_insns) volatile uint32_t x86_unrolled_insns;
+
+typedef struct { uint32_t tag, k; } unr_win_t;      /* one page, resolved */
+typedef uint32_t __attribute__((may_alias, aligned(1))) unr_u32;
+typedef uint16_t __attribute__((may_alias, aligned(1))) unr_u16;
+
+static __attribute__((noinline)) int unr_fill(unr_win_t *w, uint32_t lin, uint32_t top)
+{
+    const uint32_t k = guest_page_table_ptr[(lin >> FOLD_SHIFT) & 0xFFFu], h = lin + k;
+    if ((lin >> 24) || (h >= 0x80000000u && (h < 0x90000000u || h >= top)))
+        return 0;
+    w->tag = lin >> FOLD_SHIFT;
+    w->k = k;
+    return 1;
+}
+#define UNR_READ   0xA0000000u
+#define UNR_WRITE  0x80000000u
+/* `n` bytes at `lin`, all in one page, or out of the loop */
+#define UNR_AT(p, w, lin, n, top) \
+    do { const uint32_t l_ = (lin); \
+         if ((l_ & 0xFFFu) > 0x1000u - (n) \
+             || ((l_ >> FOLD_SHIFT) != (w).tag && !unr_fill(&(w), l_, top))) \
+             goto out; \
+         (p) = (void *)(uintptr_t)(l_ + (w).k); } while (0)
+
+static const uint8_t unr_len[5] = { 15, 18, 18, 24, 12 }, unr_insns[5] = { 5, 6, 6, 8, 5 };
+static const uint8_t unr_body[4][24] = {
+    { 0x26,0x8A,0x1C, 0x67,0x8B,0x04,0x1B, 0x01,0x05, 0x66,0x03,0xFA, 0x66,0x13,0xF5 },
+    { 0x26,0x8A,0x1C, 0x67,0x8B,0x04,0x1B, 0x01,0x05, 0x01,0x45,0x02, 0x66,0x03,0xFA, 0x66,0x13,0xF5 },
+    { 0x26,0x8A,0x1C, 0x67,0x8B,0x04,0x1B, 0x01,0x05, 0x29,0x45,0x02, 0x66,0x03,0xFA, 0x66,0x13,0xF5 },
+    { 0x26,0x8A,0x1C, 0x8A,0xCB, 0x67,0x8B,0x04,0x1B, 0x01,0x05, 0x67,0x8B,0x04,0x09, 0x01,0x45,0x02,
+      0x66,0x03,0xFA, 0x66,0x13,0xF5 },
+};
+
+static inline int unr_same(const uint8_t *a, const uint8_t *b, uint32_t n)
+{
+    uint32_t i = 0;
+    do {
+        if (*(const unr_u32 *)(a + i) != *(const unr_u32 *)(b + i))
+            return 0;
+        i += 4u;
+    } while (i + 4u <= n);
+    return *(const unr_u32 *)(a + n - 4u) == *(const unr_u32 *)(b + n - 4u);
+}
+
+__attribute__((optimize("Os"))) uint32_t x86_unrolled(uint32_t lin)
+{
+    X86CPUState *cpu = cpu_state_ptr;
+    uint32_t *const r = cpu->regs;
+    unr_win_t code = { ~0u, 0 }, src = code, tab = code, dst = code;
+    const uint8_t *c;
+    uint32_t kind, len, n, i = 0;
+
+    if (x86_unrolled_off || (cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
+        return lin;
+    UNR_AT(c, code, lin, 48u, UNR_READ);
+    switch (*(const unr_u32 *)c) {
+    case 0x671C8A26u: kind = c[9] == 0x66u ? 0u : c[9] == 0x01u ? 1u : 2u; break;
+    case 0x8A1C8A26u: kind = 3u; break;
+    case 0x878A1C8Bu: kind = 4u; break;
+    default: return lin;
+    }
+    len = unr_len[kind];
+    if (kind == 4u ? (c[6] != 0x88u || c[7] != 0x05u || *(const unr_u32 *)(c + 8) != 0x02C68347u)
+                   : !unr_same(c, unr_body[kind], len))
+        return lin;
+    {   /* what is left of the run, of the page and of the segment */
+        const uint32_t ip = (lin - cpu->segs[X86_CPU_SEG_CS].base) & 0xFFFFu;
+        uint32_t room = 0x1000u - (lin & 0xFFFu), m = 1;
+        if (room > 0x10000u - ip)
+            room = 0x10000u - ip;
+        n = cpu->pit_counter ? (cpu->pit_counter - 1u) / unr_insns[kind] : 0u;
+        if (n > room / len)
+            n = room / len;
+        while (m < n && unr_same(c + m * len, c, len))
+            m++;
+        n = m - 1u;                     /* the last one is the interpreter's */
+    }
+    const uint32_t ds = cpu->segs[X86_CPU_SEG_DS].base, es = cpu->segs[X86_CPU_SEG_ES].base;
+    uint32_t ax = r[0], cx = r[1], bx = r[3], si = r[6], di = r[7];
+    const uint32_t dx = r[2], bp = r[5];
+
+    if (kind == 4u) {
+        const uint32_t disp = *(const unr_u16 *)(c + 4);
+        for (; i < n; i++) {
+            const unr_u16 *s;
+            const uint8_t *t;
+            uint8_t *d;
+            if ((si & 0xFFFFu) == 0xFFFFu)
+                break;
+            UNR_AT(s, src, ds + (si & 0xFFFFu), 2u, UNR_READ);
+            const uint32_t w = *s;
+            UNR_AT(t, tab, ds + ((w + disp) & 0xFFFFu), 1u, UNR_READ);
+            UNR_AT(d, dst, ds + (di & 0xFFFFu), 1u, UNR_WRITE);
+            bx = (bx & 0xFFFF0000u) | w;
+            ax = (ax & 0xFFFFFF00u) | *t;
+            *d = (uint8_t)ax;
+            di = (di & 0xFFFF0000u) | ((di + 1u) & 0xFFFFu);
+            si = (si & 0xFFFF0000u) | ((si + 2u) & 0xFFFFu);
+        }
+    } else {
+        for (; i < n; i++) {
+            const uint8_t *s;
+            const unr_u16 *t, *t2 = 0;
+            unr_u16 *d;
+            if ((di & 0xFFFFu) > 0xFFFCu)
+                break;
+            UNR_AT(s, src, es + (si & 0xFFFFu), 1u, UNR_READ);
+            const uint32_t b = *s, nbx = (bx & 0xFFFFFF00u) | b, ncx = (cx & 0xFFFFFF00u) | b;
+            UNR_AT(d, dst, ds + (di & 0xFFFFu), 4u, UNR_WRITE);
+            if (kind == 3u) {
+                unr_win_t two = tab;
+                UNR_AT(t2, two, ds + 2u * ncx, 2u, UNR_READ);
+            }
+            UNR_AT(t, tab, ds + 2u * nbx, 2u, UNR_READ);
+            uint32_t v = *t;
+            d[0] = (uint16_t)(d[0] + v);
+            if (kind == 1u) {
+                d[1] = (uint16_t)(d[1] + v);
+            } else if (kind == 2u) {
+                d[1] = (uint16_t)(d[1] - v);
+            } else if (kind == 3u) {
+                v = *t2;
+                d[1] = (uint16_t)(d[1] + v);
+                cx = ncx;
+            }
+            bx = nbx;
+            ax = (ax & 0xFFFF0000u) | v;
+            di += dx;
+            si += bp + (di < dx);
+        }
+    }
+out:
+    if (!i)
+        return lin;
+    r[0] = ax; r[1] = cx; r[3] = bx; r[6] = si; r[7] = di;
+    n = i * unr_insns[kind];
+    cpu->pit_counter -= n;
+    x86_unrolled_calls++;
+    x86_unrolled_insns += n;
+    return lin + i * len;
+}
+
 #define VGA_LINE_TICKS      38u
 #define VGA_HBLANK_TICKS    6u
 #define VGA_CRTC_REGS  32

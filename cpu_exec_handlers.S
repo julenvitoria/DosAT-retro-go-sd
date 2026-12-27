@@ -2626,6 +2626,10 @@ L(JCC_TAKEN):
     /* rel == -7 may be the idle spin tested below, which is on the slow path
        only: keep it there. */
     CMN.W R5, #7
+.if PASS_16_BIT == 1
+    IT NE
+    CMNNE.W R5, #34                @ or a tile's pixels: x86_vga_tile_run()
+.endif
     BEQ.N 92f
     JUMP_NEAR R5, R3, R12
 92: EIP_LIN R12
@@ -2638,6 +2642,10 @@ L(JCC_TAKEN):
        whether it is that loop and takes the wait off the slice. R2 is still
        the mode record: 16-bit addressing only, where ModRM 06/3E is [disp16]
        and the instruction really is five bytes. */
+.if PASS_16_BIT == 1
+    CMN.W R5, #34
+    BEQ.N 94f
+.endif
     CMN.W R5, #7
     BNE.W .fetch_decode_loop
     TST.W R2, #ADDRSIZE_XOR
@@ -2645,6 +2653,13 @@ L(JCC_TAKEN):
     MOV R0, R10
     BL x86_idle_spin
     B.W .fetch_decode_loop
+.if PASS_16_BIT == 1
+94: TST.W R2, #ADDRSIZE_XOR
+    BNE.W .fetch_decode_loop
+    MOV R0, R10
+    BL x86_vga_tile_run
+    B.W .fetch_decode_loop
+.endif
 
 OP .op_jcc_rel8_7X
     LDRSB R5, [R10], #1
