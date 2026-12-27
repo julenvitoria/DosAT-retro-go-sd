@@ -1,0 +1,104 @@
+# dosbox_compare.py: group, step, DosAT's answer where it is not DOSBox-X's
+planar	mode 12h case 28: write 0 map E 0=0F 1=06 2=0C 3=0B 4=00 5=08 7=0A 8=7D plane 1	dd1e6a00
+planar	mode 13h case 0: write 3 map D 0=02 1=0C 2=09 3=1D 4=03 5=43 7=01 8=FF plane 0	c21c4da6
+planar	mode 13h case 0: write 3 map D 0=02 1=0C 2=09 3=1D 4=03 5=43 7=01 8=FF plane 2	f51d42a3
+planar	mode 13h case 0: write 3 map D 0=02 1=0C 2=09 3=1D 4=03 5=43 7=01 8=FF plane 3	781b48ba
+planar	mode 13h case 39: write 2 map 9 0=08 1=0C 2=00 3=18 4=03 5=42 7=09 8=FF plane 0	90217e35
+planar	mode 13h case 39: write 2 map 9 0=08 1=0C 2=00 3=18 4=03 5=42 7=09 8=FF plane 3	511ceaea
+text	mode 7: clear: page	60900000
+text	mode 7: AH=09: page	60900000
+text	mode 7: AH=0A: page	60900000
+text	mode 7: AH=0E: page	60900000
+text	mode 7: AH=0E past the end: page	60900000
+text	mode 7: AH=06 window: page	60900000
+text	mode 7: AH=07 page: page	60900000
+text	mode 7: AH=06 AL=0: page	60900000
+text	mode 7: AH=13 AL=1: page	60900000
+text	mode 7: AH=13 AL=2: page	60900000
+text	mode 7: AH=09 over the row's end: page	60900000
+text	mode 7: page 1	60900000
+text	mode 7: page 1 start	00 00
+text	mode 7: page 1 number	00
+text	8x8 font: rows, height	18 10 00
+text	AX=1130 BH=1	cx=0008 dl=18
+text	8x14 font: rows, height	18 10 00
+text	AH=12 BL=10	bx=0003 cx=0009
+text	AX=1A00	ax=1A1A bx=0008
+pixels	mode 04h: AH=08	ax=0720
+pixels	mode 04h: pixel kept by mode+80h	al=00
+pixels	mode 06h: AH=08	ax=0720
+pixels	mode 0Dh: AH=08	ax=0720
+pixels	mode 0Eh: plane 0 after text	55058662
+pixels	mode 0Eh: plane 1 after text	ee0844e5
+pixels	mode 0Eh: AH=08	ax=0720
+pixels	mode 10h: plane 0 after text	55058662
+pixels	mode 10h: plane 1 after text	ee0844e5
+pixels	mode 10h: AH=08	ax=0720
+pixels	mode 12h: plane 0 after text	81004001
+pixels	mode 12h: plane 1 after text	0e004281
+pixels	mode 12h: AH=08	ax=0720
+pixels	mode 13h: memory after text	09010702
+pixels	mode 13h: AH=08	ax=0720
+palette	mode 0Dh: AX=101A	bx=0000
+palette	mode 0Dh: AX=101A page 2	bx=0000
+palette	mode 13h: AX=101A	bx=0000
+palette	mode 13h: AX=101A page 2	bx=0000
+palette	AH=0B border: BIOS data	00 00
+palette	AH=0B palette: BIOS data	00 00
+mouse	mode 03h: reset	ax=FFFF bx=0002
+mouse	mode 03h: soft reset	ax=FFFF bx=0002
+mouse	mode 0Dh: reset	ax=FFFF bx=0002
+mouse	mode 0Dh: put at 639,199	bx=0000 cx=027F dx=00C7
+mouse	mode 0Dh: put at 2000,2000	bx=0000 cx=027F dx=00C7
+mouse	mode 0Dh: soft reset	ax=FFFF bx=0002
+mouse	mode 13h: reset	ax=FFFF bx=0002
+mouse	mode 13h: put at 639,199	bx=0000 cx=027F dx=00C7
+mouse	mode 13h: put at 2000,2000	bx=0000 cx=027F dx=00C7
+mouse	mode 13h: soft reset	ax=FFFF bx=0002
+mouse	mode 12h: reset	ax=FFFF bx=0002
+mouse	mode 12h: soft reset	ax=FFFF bx=0002
+mouse	text cursor drawn	20 07
+chips	timer 2 status, mode 3	0F
+chips	timer 2 status, mode 0	0F
+chips	timer 2 status, mode 2	0F
+chips	clock memory: equipment	21
+chips	clock memory: status B	02
+chips	INT 11h equipment	ax=0021
+chips	INT 1Ah AH=04	cx=1990 CF=0
+chips	INT 13h AH=08 80h	ax=0800 cx=0000 dx=0080 CF=0
+chips	INT 13h AH=15 80h	ah=15 CF=0
+chips	INT 2Fh AX=4A01	bx=0000
+sound	ready for a command	00
+sound	mixer 04h after a reset	CC
+sound	mixer 0Ch after a reset	00
+sound	mixer 0Eh after a reset	00
+sound	mixer 22h after a reset	CC
+sound	mixer 26h after a reset	CC
+sound	mixer 28h after a reset	00
+sound	mixer 80h after a reset	02
+sound	mixer 82h after a reset	00
+sound	mixer 0Ah after 5Ah	5A
+sound	mixer 0Eh after 5Ah	5A
+sound	FM status, idle	06
+dos	INT 21 AX=3000 BX=0000 CX=0000 DX=0000	ax=0005 bh=00
+dos	INT 21 AX=0E02 BX=0000 CX=0000 DX=0002	al=03
+dos	INT 21 AX=3306 BX=0000 CX=0000 DX=0000	bx=0005 dh=00
+dos	AH=38 country	00 00 24 00 00 00 00 2C 00 2E 00 2D 00 3A 00 00 02 00 -- -- -- -- 2C 00
+dos	open on no drive 'Q:\\A.TXT'	ax=0002 CF=1
+dos	seek before the start	ax=FFF0 dx=FFFF CF=0
+dos	seek from nowhere	ax=0001 CF=1
+dos	AX=4409 file	al=09 CF=0
+dos	AX=4400 handle 4	dl=D3 CF=0
+dos	dup2 onto 9	ax=4600 CF=0
+dos	mkdir over a file 'TEST.TXT'	ax=0005 CF=1
+dos	unlink a directory 'NEWD'	ax=0005 CF=1
+dos	find '*.*': attributes	20
+dos	find '*.*': size, name	00 04 00 00 43 4F 4D 50 41 52 45 2E 43 4F 4D 00 00
+dos	find 'SUB\\*.*': size, name	00 00 00 00 2E 00 00 00 00 00 00 00 00 00 00 00 00
+dos	find 'SUB': size, name	00 00 00 00 53 55 42 00 00 00 00 00 00 00 00 00 00
+dos	AH=29	al=00 si=700C
+dos	AX=5D06	CF=1
+dos	AX=5E00	ax=0001 CF=1
+dos	AX=6300	al=01 CF=1
+ems	EMS version	ax=0032
+ems	EMS allocate too much	ah=87

@@ -1152,8 +1152,12 @@ python3 scripts/dosbox_compare.py --dosbox DIR/usr/bin/dosbox-x \
 Runs a list of calls and port accesses (`tests/guest/compare.asm`) in both and prints
 every answer that differs: video, planar memory, text, pixels, palette, keyboard, mouse,
 chips, sound, DOS, EMS. Needs `nasm`, gwemu and a DOSBox-X program; `--ref` uses answers
-kept by `--save`. A difference is a question to settle against the hardware's documents,
+kept by `--save`; `--known FILE` leaves out the differences already looked at. A difference is a question to settle against the hardware's documents,
 not a fault by itself. New steps go in the function of their group.
+
+`tests/test_compare.py` (tier 2, ~2 min, no DOSBox-X needed) runs all groups but `video`
+against the answers in `tests/compare/` and fails on any difference that is not in its
+`known.txt`. How to renew them is in its docstring.
 
 ### `dosbox_coverage.py` — which DOS/BIOS functions DOSBox-X has and we do not
 

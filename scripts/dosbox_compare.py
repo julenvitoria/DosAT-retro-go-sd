@@ -14,7 +14,8 @@ core), and the two files are read here side by side.
 
 A DIFFERENCE IS A QUESTION, NOT A FAULT: DOSBox-X is a program with quirks of its
 own, and some answers may differ on two real PCs. Settle each one against the
-hardware's documentation. What is known and accepted goes in KNOWN, with why.
+hardware's documentation. The ones looked at and left are listed in tests/compare/known.txt
+(`--known`), with OUR answer: a third answer is a new difference. tests/test_compare.py runs that.
 `--save FILE` keeps DOSBox-X's answers and `--ref FILE` uses them again without it.
 
 Nothing here measures speed.
@@ -40,7 +41,8 @@ REGS = ("ax", "bx", "cx", "dx", "si", "di", "bp", "fl", "es")
 CF, ZF = 1, 0x40
 
 # (group, step's text) -> why the difference is accepted
-KNOWN = {}
+# (group, step, our answer), from --known: a difference looked at and left as it is.
+KNOWN = set()
 
 
 class Steps:
@@ -789,7 +791,7 @@ def compare(s, dbx, at, everything):
             at_["same"] += 1
             if everything:
                 print(f"    = {group:8} {t}: {x}")
-        elif (group, t) in KNOWN:
+        elif (group, t, y) in KNOWN:
             at_["known"] += 1
         else:
             diffs.append((group, t, x, y))
@@ -806,6 +808,8 @@ def main():
     p.add_argument("--elf", default="build/core/dos_core.elf")
     p.add_argument("--save", help="keep DOSBox-X's answers in this folder")
     p.add_argument("--ref", help="answers kept by --save, in place of DOSBox-X")
+    p.add_argument("--known", help="the differences already looked at (tests/compare/known.txt): not reported")
+    p.add_argument("--write-known", help="write every difference of this run to that file")
     p.add_argument("--all", action="store_true", help="print the answers that agree too")
     p.add_argument("--dosbox-only", action="store_true", help="run DOSBox-X alone (to look at its answers)")
     p.add_argument("--firmware-dir", default="references/game-and-watch-retro-go-sd/build")
@@ -821,7 +825,10 @@ def main():
         if not args.keep_temp:
             shutil.rmtree(tmp, ignore_errors=True)
     atexit.register(clean)
-    total = 0
+    total, found = 0, []
+    if args.known:
+        with open(args.known, encoding="utf-8") as f:
+            KNOWN.update(tuple(x.rstrip("\n").split("\t")) for x in f if x.strip() and x[0] != "#")
     for name in args.only.split(",") if args.only else GROUPS:
         s = Steps()
         GROUPS[name](s)
@@ -839,9 +846,14 @@ def main():
         at = dbx if args.dosbox_only else in_dosat(args, tmp, name, s.code)
         n, diffs = compare(s, dbx, at, args.all)
         total += len(diffs)
+        found += [(g, t, y) for g, t, x, y in diffs]
         print(f"== {name}: {n['steps']} answers, {n['same']} the same, {n['known']} known, {len(diffs)} different", flush=True)
         for g, t, x, y in diffs:
             print(f"   {t}\n      DOSBox-X {x}\n      DosAT    {y}")
+    if args.write_known:
+        with open(args.write_known, "w", encoding="utf-8") as f:
+            f.write("# dosbox_compare.py: group, step, DosAT's answer where it is not DOSBox-X's\n")
+            f.writelines("\t".join(x) + "\n" for x in found)
     return total
 
 
