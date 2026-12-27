@@ -47,6 +47,7 @@ half of the card WOLF3D and KEEN4 actually probe. The source is restored in a
 finally, the way tests/test_pit.py does it.
 """
 import argparse
+import math
 import sys
 import time
 
@@ -240,7 +241,7 @@ def playback(args, runner):
                  f"First at output sample {k}: got {got}, expected {want} "
                  f"(the guest's byte {src} of the ramp, unsigned 8-bit). At "
                  f"{SBD_SRC_RATE} Hz into {SBD_OUT_RATE} Hz each source byte "
-                 f"must step through {SBD_HOLD} output samples (linear) -- so "
+                 f"must step through {SBD_HOLD} output samples (sb_fir) -- so "
                  f"this catches a wrong DMA address, a wrong decode AND a "
                  f"wrong resampler step")
         else:
@@ -376,15 +377,33 @@ def _apc_decode(data, fmt, have_ref):
     return out
 
 
+def _taps(p, phases=32, taps=8, fc=.42, beta=4.0):
+    """Row p of sb_fir in x86_io.c, worked out again: a sinc cut at fc of the source's
+    rate under a Kaiser window, Q14, the largest tap taking what rounding left over."""
+    def i0(x):
+        t = s = 1.0
+        for i in range(1, 30):
+            t *= (x / 2 / i) ** 2
+            s += t
+        return s
+    c = []
+    for i in range(taps):
+        t = i - (taps // 2 - 1) - p / phases
+        a = 2 * fc * t * math.pi
+        c.append((math.sin(a) / a if a else 1.0) * i0(beta * math.sqrt(max(0, 1 - (2 * t / taps) ** 2))))
+    q = [round(x / sum(c) * 16384) for x in c]
+    q[max(range(taps), key=lambda i: abs(q[i]))] += 16384 - sum(q)
+    return q
+
+
 def _lerp_out(src, k, hold):
-    """Output sample k of the SB resampler (x86_sb_render_mix, linear since
-    2026-11-06) for an integer ratio `hold`: the first source sample is held,
-    after that each output ramps from source j-1 to j at fraction (k % hold) /
-    hold -- one source sample of latency, the 16.16 arithmetic exactly."""
-    j = k // hold
-    prev = src[j - 1] if j else src[0]
-    frac = ((k % hold) << 16) // hold
-    return prev + (((src[j] - prev) * frac) >> 16)
+    """Output sample k of the SB resampler (sb_between, eight taps since 2026-12-27) for
+    an integer ratio `hold`: before the first source sample there is that same sample,
+    and the output is four of them behind."""
+    j, p = k // hold, ((((k % hold) << 16) // hold) + 0x400) >> 11
+    h = _taps(p) if p <= 16 else _taps(32 - p)[::-1]
+    v = (sum(src[max(0, j - 7 + i)] * h[i] for i in range(8)) + 0x2000) >> 14
+    return max(-32768, min(32767, v))
 
 
 def _apc_expect(cmd):

@@ -2715,7 +2715,7 @@ X86_SB_TEXT(sb_dac_render) static void sb_dac_render(int16_t *dst, unsigned fram
 #define SB_RING 2048u                   /* int16 samples; >= 2.5 x 800 */
 static int16_t *sb_ring;
 static uint32_t sb_ring_w, sb_ring_r;
-static int32_t  sb_prev;                /* the sample before sbp.last */
+static int16_t  sb_hist[8] __attribute__((aligned(4)));  /* the last eight samples, sbp.last the newest */
 static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp in */
 
 /*
@@ -2756,6 +2756,57 @@ volatile uint32_t x86_sb_waits;         /* refills cut short for it */
 
 static int sb_answers(void) { return sb_acked && sbp.autoinit && !(pic_imr & 0x20u); }
 
+/*
+ * FROM THE CARD'S RATE TO OURS: EIGHT TAPS (2026-12-27).
+ *
+ * A straight line between two samples was the answer to the zero-order hold
+ * (2026-11-06), and it leaves its images: a 7.8 kHz tone at 22,222 Hz came with
+ * another at 14.4 kHz only 11 dB under it, and lost 4 dB of its own. An 8-bit effect
+ * at 11 kHz is all hiss from there up. A windowed sinc (Kaiser, beta 4, cut at .42 of
+ * the source's rate) has them 40 dB under up to .4 of the rate. 33 phases, the
+ * nearest one; the second half is the first one read backwards. Q14, each row adds
+ * up to 16,384: a level goes through as it is. Four source samples of latency.
+ */
+static const int16_t sb_fir[17][8] __attribute__((aligned(4))) = {
+    {   561, -1384,  2236, 13662,  2236, -1384,   561,  -104 },
+    {   536, -1268,  1823, 13648,  2665, -1498,   584,  -106 },
+    {   507, -1149,  1427, 13602,  3108, -1606,   603,  -108 },
+    {   477, -1028,  1049, 13521,  3563, -1709,   619,  -108 },
+    {   445,  -907,   689, 13409,  4030, -1805,   630,  -107 },
+    {   412,  -786,   349, 13262,  4507, -1892,   637,  -105 },
+    {   377,  -666,    29, 13085,  4991, -1970,   638,  -100 },
+    {   342,  -549,  -269, 12877,  5480, -2037,   634,   -94 },
+    {   307,  -434,  -547, 12637,  5974, -2091,   624,   -86 },
+    {   272,  -323,  -802, 12369,  6469, -2133,   608,   -76 },
+    {   237,  -216, -1035, 12074,  6963, -2161,   586,   -64 },
+    {   204,  -114, -1246, 11751,  7455, -2173,   557,   -50 },
+    {   171,   -18, -1434, 11403,  7942, -2168,   521,   -33 },
+    {   139,    73, -1600, 11033,  8422, -2146,   478,   -15 },
+    {   109,   157, -1744, 10641,  8893, -2106,   428,     6 },
+    {    80,   235, -1866, 10229,  9352, -2046,   371,    29 },
+    {    54,   307, -1966,  9796,  9798, -1966,   307,    54 },
+};
+
+X86_SB_TEXT(sb_between) __attribute__((optimize("unroll-loops"))) static int16_t sb_between(uint32_t frac)
+{
+    typedef uint32_t __attribute__((may_alias)) pair_t;
+    const uint32_t p = (frac + 0x400u) >> 11;
+    const pair_t *s = (const pair_t *)(const void *)sb_hist;
+    int32_t v = 0x2000;
+
+    if (p <= 16u) {
+        const pair_t *h = (const pair_t *)(const void *)sb_fir[p];
+        for (unsigned i = 0; i < 4u; i++)
+            __asm__ ("smlad %0, %1, %2, %0" : "+r" (v) : "r" (s[i]), "r" (h[i]));
+    } else {
+        const pair_t *h = (const pair_t *)(const void *)sb_fir[32u - p];
+        for (unsigned i = 0; i < 4u; i++)
+            __asm__ ("smladx %0, %1, %2, %0" : "+r" (v) : "r" (s[i]), "r" (h[3u - i]));
+    }
+    v >>= 14;
+    return (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+}
+
 X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate)
 {
     unsigned n = 0;
@@ -2766,7 +2817,6 @@ X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate
 
     while (sb_ring_w - sb_ring_r < (whole && sb_first ? SB_FIRST : want)) {
         while (sbp.frac >= 0x10000u) {
-            const int16_t was = sbp.last;
             if (wait && sb_irq_line && sbp.blk_left <= 1u) {
                 x86_sb_waits++;
                 goto done;
@@ -2775,21 +2825,13 @@ X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate
                 goto done;
             sb_is_dry = 0;
             sbp.frac -= 0x10000u;
-            sb_prev = was;
-            if (sb_prime) {             /* a transfer's first sample: held,
-                                           not ramped in from the last one */
-                sb_prev = sbp.last;
-                sb_prime = 0;
-            }
+            for (unsigned i = 0; i < 7u; i++)
+                sb_hist[i] = sb_prime ? sbp.last : sb_hist[i + 1u];
+            sb_hist[7] = sbp.last;
+            sb_prime = 0;               /* a transfer's first sample: held, not
+                                           ramped in from the last one */
         }
-        /* Linear, not a zero-order hold (2026-11-06): an 8 kHz effect
-           held for six output samples puts its images at 8 kHz +- f at
-           nearly full level -- the harsh, "distorted" Risky Woods
-           effects against a DOSBox recording. Between the previous and
-           the current sample at the accumulator's fraction: one sample
-           of latency, one multiply. */
-        sb_ring[sb_ring_w++ & (SB_RING - 1u)] = (int16_t)(sb_prev +
-            (((int32_t)sbp.last - sb_prev) * (int32_t)sbp.frac >> 16));
+        sb_ring[sb_ring_w++ & (SB_RING - 1u)] = sb_between(sbp.frac);
         n++;
         sbp.frac += step ? step : 1u;
     }
