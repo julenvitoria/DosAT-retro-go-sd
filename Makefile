@@ -177,6 +177,8 @@ x86_ems.o x86_xms.o x86_hle.o: CFLAGS += -Os
 x86_x87.o: CFLAGS += -Os
 # And the CD drive, the mouse (a mode set with the ports alone, 44 bytes over).
 x86_cd.o x86_mouse.o: CFLAGS += -Os
+# And DOS (the next version's branches together, 584 bytes over): 3 KB of room.
+x86_dos.o x86_hostfs.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \
