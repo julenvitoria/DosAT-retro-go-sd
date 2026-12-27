@@ -1142,6 +1142,19 @@ Three things it does that the gate does not, each learned on the first run over
 
 It needs `gwemu` and the `mtools` binaries on `PATH` (it builds one SD image per title and core).
 
+### `dosbox_compare.py` — the same steps in DosAT and in DOSBox-X
+
+```bash
+python3 scripts/dosbox_compare.py --dosbox DIR/usr/bin/dosbox-x \
+    --core dosat.bin --elf dos_core.elf [--only video,dos] [--save DIR | --ref DIR]
+```
+
+Runs a list of calls and port accesses (`tests/guest/compare.asm`) in both and prints
+every answer that differs: video, planar memory, text, pixels, palette, keyboard, mouse,
+chips, sound, DOS, EMS. Needs `nasm`, gwemu and a DOSBox-X program; `--ref` uses answers
+kept by `--save`. A difference is a question to settle against the hardware's documents,
+not a fault by itself. New steps go in the function of their group.
+
 ### `dosbox_coverage.py` — which DOS/BIOS functions DOSBox-X has and we do not
 
 ```bash
