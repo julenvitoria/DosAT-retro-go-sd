@@ -893,6 +893,18 @@ answers any height from 200 to 240, for Mode X and 0Dh, and the letterbox is wha
 is left. The border beside a narrow row is entry 16, black, and not colour 0,
 which the credits make grey: that was the bright strip at the right.
 
+**Its credits and table menu are 0Dh** (304 x 224, pitch 46), and two things broke them
+(2026-12-27, the owner's video; both seen beside DOSBox-X's video memory):
+
+- *Rows of cubes missing.* Four sheets of cubes live off screen, offsets 0x7200 to 0xDA00,
+  in the card's second piece. The pager's SHRINK dropped it while the music unpacked, and the
+  loan came back blank. `vga_pages` in the title's file pins it now, as it did in Mode Y
+  (`x86_video_policy_tick`).
+- *The text missing, or in two places.* The title moves the display start right after the
+  retrace and then draws into the page it has just shown, until .57 to .93 of the frame. With
+  `vsync_lock = 3` and `retrace_skip` a 0Dh paint now waits until the title waits for the
+  retrace (`x86_vga_ega_unfinished`), three paints at most.
+
 ## Mode 0Dh: the window, and the same mode set twice (2026-12-17)
 
 Prehistorik 2 (the owner's videos: coloured dots under the score bar, figures of

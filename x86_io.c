@@ -616,13 +616,44 @@ X86_UC_TEXT(x86_vga_set_hz) void x86_vga_set_hz(unsigned hz)
    the owner's photo of the left flipper, 2026-11-30. */
 X86_UC_BSS(x86_vga_lock_early) uint8_t x86_vga_lock_early;
 
+/*
+ * 0Dh DRAWN IN THE OPEN (`vsync_lock = 3` with `retrace_skip`). Pinball
+ * Illusions' credits move the display start right after the retrace and THEN
+ * draw into the page they have just shown -- a row of cubes, the text, the
+ * frame round it -- until .57 to .93 of the frame, and wait for the next
+ * retrace. A paint at .78 found the text missing or in two places (the owner's
+ * video, 2026-12-27). The start pair opens a picture and the wait for the
+ * retrace closes it: a paint waits for the close, and the slice aims at the
+ * retrace itself (LOCK_EARLY_0D). At most three paints running are held, so a
+ * title that never waits this way is still shown.
+ */
+#define LOCK_EARLY_0D 2u
+extern uint8_t x86_video_mode_byte;
+X86_UC_BSS(x86_vga_drawing) static uint8_t x86_vga_drawing;
+X86_UC_BSS(ega_held) static uint8_t ega_held;
+X86_UC_BSS(x86_vga_ega_holds) volatile uint32_t x86_vga_ega_holds;
+
+int x86_vga_ega_unfinished(void)
+{
+    if (x86_video_mode_byte == 0x0Du && x86_vga_lock_early && x86_retrace_skip
+        && x86_vga_drawing && ega_held < 3u) {
+        ega_held++;
+        x86_vga_ega_holds++;
+        return 1;
+    }
+    ega_held = 0;
+    return 0;
+}
 
 uint32_t x86_vga_ticks_to_frame_end(uint32_t *frame)
 {
+    uint32_t early = x86_vga_lock_early;
+
+    if (early && x86_video_mode_byte == 0x0Du)
+        early = LOCK_EARLY_0D;
     x86_pit_sync();
     *frame = VGA_FRAME_TICKS;
-    return VGA_FRAME_TICKS
-         - (pit_rt + x86_vga_lock_early * (VGA_FRAME_TICKS / 64u)) % VGA_FRAME_TICKS;
+    return VGA_FRAME_TICKS - (pit_rt + early * (VGA_FRAME_TICKS / 64u)) % VGA_FRAME_TICKS;
 }
 
 /*
@@ -660,6 +691,8 @@ X86_UC_TEXT(retrace_skip_run) static void retrace_skip_run(void)
     if (!((p[0] == 0xA8u || p[0] == 0x24u) && p[1] == 0x08u &&
           (p[2] == 0x74u || p[2] == 0x75u) && p[3] == 0xFBu))
         return;                                   /* not THE retrace spin */
+    if (p[2] == 0x74u)
+        x86_vga_drawing = 0;                      /* x86_vga_ega_unfinished() */
     uint32_t cnt = cpu_state_ptr->pit_counter;
     if (cnt <= 1u)
         return;                                   /* a stop is due now */
@@ -4267,6 +4300,8 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         if (idx > VGA_CRTC_LAST)
             break;
         vga_regs.crtc[idx] = (uint8_t)value;
+        if (idx == 0x0Du)
+            x86_vga_drawing = 1;                    /* x86_vga_ega_unfinished() */
         /* The display start pair is the only CRTC write with a side effect: it
            feeds the Mode Y page-stride learning and it is the present edge. */
         /* The HIGH byte alone is half a display start: presenting on it

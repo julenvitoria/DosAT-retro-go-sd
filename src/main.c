@@ -6260,6 +6260,8 @@ static int frame_owes_paint(void)
         const int due = x86_video_modey_paint_due();   /* keeps the policy's state */
         if (slow_paint_skipping)
             return 0;
+        if (fb_single && x86_vga_ega_unfinished())   /* the panel keeps the last one */
+            return 0;
         return x86_vga_lock_early ? 1 : due;           /* see x86_video_page_flip() */
     }
 #else

@@ -2363,6 +2363,14 @@ void x86_video_policy_tick(void)
     if (act == X86_PG_POLICY_SHRINK) {
         if (!x86_pg_donated || !x86_vga_ega_planes2())
             return;                     /* nothing lent: nothing to give back */
+        /* THE .cfg's vga_pages PINS THE CARD HERE TOO, as in Mode Y above.
+           Pinball Illusions unpacks its credits' music while its four sheets
+           of cubes (offsets 0x7200..0xDA00) are already in the second piece:
+           the shrink dropped three of them, the loan came back blank, and the
+           credits had most of their rows of cubes missing (seen on the
+           console; DOSBox-X's video memory has all four). */
+        if (x86_video_modey_pages_pinned())
+            return;
         ega_card_trim();
         /* AND TAKE BACK WHAT THE GUEST CAN STILL SPARE, AT ONCE. The shrink
            returns the whole second piece -- the arena drops a lent region all
