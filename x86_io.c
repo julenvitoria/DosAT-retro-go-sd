@@ -1020,6 +1020,25 @@ uint8_t *x86_vga_attr_regs(void) { return vga_regs.attr; }
  * leaves behind: 0x28 (40 words = 80 bytes) for 13h, 0x14 (20 words = 40
  * bytes) for 0Dh, and a display start of zero for both.
  */
+/*
+ * A CGA MODE SET WITHOUT THE BIOS (2026-12-27). The 1983 Digger never calls INT 10h:
+ * it writes the 6845's fourteen registers and port 3D8h itself, and drew its four
+ * colours into what was still text for us -- the BIOS's byte is what says the mode
+ * (x86_video.c, rule 1). The mode bits of 3D8h alone are not to be believed, that is
+ * the rest of the rule; a 6845 with the table of that same mode in it is. The byte is
+ * then put right, as the program's own BIOS call would have left it.
+ */
+X86_UC_TEXT(cga_by_hand) static void cga_by_hand(uint8_t v)
+{
+    const uint8_t *c = vga_regs.crtc;
+
+    if ((v & 0x0Au) == 0x0Au && c[1] == 0x28u && c[6] == 0x64u && (c[9] & 31u) == 1u)
+        x86_bios_bda_video_set(v & 0x10u ? 6u : 4u, v & 0x10u ? 80u : 40u);
+    else if ((v & 0x0Au) == 0x08u && c[6] == 0x19u && (c[9] & 31u) == 7u
+             && (c[1] == 0x28u || c[1] == 0x50u))
+        x86_bios_bda_video_set(c[1] == 0x50u ? 3u : 1u, c[1]);
+}
+
 X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
 {
     vga_regs.crtc[0x0C] = 0;
@@ -1039,6 +1058,8 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
                                             x86_vga_display_mask); 13h: A3 below */
     vga_regs.crtc[0x01] = (mode == 0x0D) ? 0x27 : 0x4F; /* 40 or 80 characters
                                             (x86_vga_display_width) */
+    vga_regs.crtc[0x04] = (mode == 0x0D) ? 0x2B : 0x54; /* the sync after them
+                                            (x86_vga_display_left) */
     if (mode <= 0x03) {
         /* Text: rows of 16 scan lines, 80 (40) cells apart, the first one
            whole; character set 0 for both values of attribute bit 3, and
@@ -4077,6 +4098,7 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         break;
     case 0x3D8:
         x86_io.cga_mode = (uint8_t)value;
+        cga_by_hand((uint8_t)value);
         x86_video_log_event(2, 0, value);
         x86_video_refresh_palette();
         break;

@@ -131,6 +131,17 @@ int x86_bios_bda_video(uint8_t *mode, uint16_t *cols)
     return 1;
 }
 
+/* ...and for a program that set its mode with the ports (cga_by_hand). */
+X86_UC_TEXT(x86_bios_bda_video_set) void x86_bios_bda_video_set(uint8_t mode, uint16_t cols)
+{
+    uint8_t *p = x86_guest_ptr(BDA_MODE, 3);
+    if (!p)
+        return;
+    p[0] = mode;
+    p[1] = (uint8_t)cols;
+    p[2] = (uint8_t)(cols >> 8);
+}
+
 /* --------------------------------------------------------------------------
  * Keyboard buffer, shared by the INT 09h handler (producer) and INT 16h
  * (consumer). It is the real 16-entry ring at 0040:001E so a program reading

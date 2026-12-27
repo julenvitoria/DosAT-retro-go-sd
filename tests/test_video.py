@@ -274,6 +274,33 @@ def mode_switch_checks(b, syms):
 MODE_LOG_N = 8   # x86_video.c x86_video_mode_log[]
 
 
+def by_hand_checks(b, syms):
+    """A CGA mode set with the ports and no INT 10h (Digger, 1983): the 6845's table and
+    3D8h make it 320x200 for us as well, and 40-column text after it; 3D8h alone, which
+    a DOS prompt can leave with its graphics bit set, does not."""
+    import scripts.common.textmode as textmode
+    b.write_uint32(syms["x86_text_aa"], 0)
+    pattern, cells = make_pattern(), bytes(v for i in range(1000) for v in (0x21 + i % 90, 0x07))
+    for arg, what, mem, want in (
+            (0, "3D8h alone stays text", cells * 2, textmode.render(cells * 2, textmode.load_font(), 0)),
+            (1, "6845 table and 3D8h: 320x200", pattern, expected_image(pattern)),
+            (2, "and back to 40 columns", cells, expected_text40(cells, textmode.load_font("font8x8.h")))):
+        if not arg and guest_set_mode(b, syms, 3) is None:
+            return False
+        b.write_memory(syms["cga_test_vram"], mem)
+        b.write_uint32(syms["vga_hud_arg"], arg)
+        b.write_uint32(syms["run_video_flag"], 11)
+        if not wait_flag(b, syms["run_video_flag"], 0, "the port writes did not complete"):
+            return False
+        got = render(b, syms)
+        if got is None or got != want:
+            print(f"FAIL: a mode set by hand: {what}: "
+                  f"{sum(g != w for g, w in zip(got or b'', want))} bytes differ")
+            return False
+        print(f"PASS: a mode set by hand: {what}")
+    return True
+
+
 def read_mode_log(b, syms):
     """The mode ring, oldest-to-newest, as (tag, aux, value) triples."""
     idx = b.read_uint32(syms["x86_video_mode_log_idx"])
@@ -2360,7 +2387,7 @@ def main(args):
         print(f"PASS: {px} pixels exact")
         print(f"  blit: {cycles} cycles, {cycles / px:.2f} cyc/pixel")
 
-        if not mode_switch_checks(b, syms):
+        if not mode_switch_checks(b, syms) or not by_hand_checks(b, syms):
             return False
         # LAST, deliberately: the planar arms remap guest 0xA0000/0xB8000 onto
         # the real aperture and VRAM for the duration, which is what the core

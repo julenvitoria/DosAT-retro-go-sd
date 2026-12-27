@@ -504,6 +504,7 @@ int x86_video_is_text(void);
 unsigned x86_video_text_cols(void);
 /* BDA 0040:0049 mode and 0040:004A columns; 0 if the page is not backed. */
 int x86_bios_bda_video(uint8_t *mode, uint16_t *cols);
+void x86_bios_bda_video_set(uint8_t mode, uint16_t cols);
 /* Ordered trace of everything that can change the active renderer; layout in
    x86_video.c. probe.py --dump x86_video_mode_log:16x4 */
 extern volatile uint32_t x86_video_mode_log[8];

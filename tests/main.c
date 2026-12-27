@@ -9898,6 +9898,20 @@ void Reset_Handler(void) {
             x86_video_hud_set(vga_hud_arg & 0xFFu, (int)(vga_hud_arg >> 8));
             run_video_flag = 0;
         }
+        if (run_video_flag == 11) {
+            /* A CGA mode set with the ports alone: by_hand_checks() in tests/test_video.py.
+               vga_hud_arg: 0 3D8h and no more, 1 320x200, 2 text of 40 columns. */
+            static const uint8_t t[2][10] = {
+                { 0x38, 0x28, 0x2C, 0x0A, 0x7F, 0x06, 0x64, 0x70, 0x02, 0x01 },
+                { 0x38, 0x28, 0x2D, 0x0A, 0x1F, 0x06, 0x19, 0x1C, 0x02, 0x07 },
+            };
+            for (unsigned i = 0; vga_hud_arg && i < 10; i++) {
+                x86_port_write(0x3D4, i, 1);
+                x86_port_write(0x3D5, t[vga_hud_arg - 1u][i], 1);
+            }
+            x86_port_write(0x3D8, vga_hud_arg == 2u ? 0x08 : 0x0A, 1);
+            run_video_flag = 0;
+        }
         if (run_video_flag == 7) {
             const uint32_t *c = x86_video_clut256();
             unsigned i;
