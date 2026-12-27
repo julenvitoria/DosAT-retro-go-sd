@@ -866,6 +866,7 @@ def exec_test(b, syms):
 EXEC2_MARK = 0x0500              # DOS scratch, below the arena at 0x700
 EXEC2_TAIL = b" -k"
 EXEC2_RETCODE = 0x5A
+EXEC2_OWNCODE = 0x33             # what the child's own process exits with
 EXEC2_FCB1 = bytes([0x00]) + b"CHILD   EXE" + bytes(4)
 EXEC2_FCB2 = bytes([0x02]) + b"SECOND  FCB" + bytes(4)
 # Where each program's data lives inside its own image, and therefore what the
@@ -974,6 +975,36 @@ def build_child_exe():
         0x26, 0xA3, 0x1A, 0x00,              # mov es:[001A],ax
         0x8C, 0xC8,                          # mov ax,cs
         0x26, 0xA3, 0x1C, 0x00,              # mov es:[001C],ax
+        # A PROCESS OF ITS OWN, as a program that loads others itself makes one
+        # (Infogrames' TATOU.COM): AH=55h, the terminate address in its PSP,
+        # AH=50h, and that process's AH=4Ch must come back HERE and not to
+        # PARENT.EXE. Its PSP is inside this image, at 0400h.
+        0x8C, 0xCA,                          # mov dx,cs
+        0x83, 0xC2, 0x40,                    # add dx,40h
+        0x8B, 0x36, 0x02, 0x00,              # mov si,[0002]    memory top
+        0xB4, 0x55,                          # mov ah,55
+        0xCD, 0x21,                          # int 21h
+        0x8E, 0xDA,                          # mov ds,dx
+        0x8C, 0x0E, 0x0C, 0x00,              # mov [000C],cs
+        0x89, 0xD3,                          # mov bx,dx
+        0xB4, 0x50,                          # mov ah,50
+        0xCD, 0x21,                          # int 21h
+        0xC7, 0x06, 0x0A, 0x00,              # mov word [000A],back
+    ])
+    back = len(code) + 2 + 5
+    code += bytes([
+        back & 0xFF, back >> 8,
+        0xB8, EXEC2_OWNCODE, 0x4C,           # mov ax,4C33
+        0xCD, 0x21,                          # int 21h
+        # back:
+        0xB8, 0x50, 0x00,                    # mov ax,0050
+        0x8E, 0xC0,                          # mov es,ax
+        0xB4, 0x4D,                          # mov ah,4D        its code
+        0xCD, 0x21,                          # int 21h
+        0x26, 0xA3, 0x1E, 0x00,              # mov es:[001E],ax
+        0xB4, 0x62,                          # mov ah,62        who is current
+        0xCD, 0x21,                          # int 21h
+        0x26, 0x89, 0x1E, 0x20, 0x00,        # mov es:[0020],bx
         0xB8, EXEC2_RETCODE, 0x4C,           # mov ax,4C5A
         0xCD, 0x21,                          # int 21h
     ])
@@ -1012,8 +1043,9 @@ def exec2_test(b, syms):
     (mount, rc, ppsp, exit_reason, execs, fails, last_err,
      depth_max, nblocks, psp_after, largest_after) = r[:11]
 
-    m = bytes(b.read_memory(ram + EXEC2_MARK, 32))
+    m = bytes(b.read_memory(ram + EXEC2_MARK, 36))
     w = lambda o: m[o] | (m[o + 1] << 8)
+    own_code, own_psp = w(0x1E), w(0x20)
     parent_mark, child_mark = w(0x00), w(0x02)
     child_psp, child_parent, child_env = w(0x04), w(0x06), w(0x08)
     back_flags, back_ax, child_code = w(0x0A), w(0x0C), w(0x0E)
@@ -1106,6 +1138,11 @@ def exec2_test(b, syms):
         fail(f"the parent's BP came back as 0x{back_bp:04x}, expected "
              f"0x{E2_PARENT_BP:04x} -- the child left 0x{E2_CHILD_BP:04x} in "
              f"it, so the general registers were not restored")
+    if own_code != EXEC2_OWNCODE or own_psp != child_psp:
+        fail(f"the process the child made with AH=55h came back with code "
+             f"0x{own_code:04x} and PSP 0x{own_psp:04x}, expected "
+             f"0x{EXEC2_OWNCODE:04x} and the child's 0x{child_psp:04x} -- its "
+             f"AH=4Ch ended the child too")
     if child_code != EXEC2_RETCODE:
         fail(f"AH=4Dh reported 0x{child_code:04x}, expected 0x{EXEC2_RETCODE:04x} "
              f"(exit type 0, the code the child passed to AH=4Ch)")

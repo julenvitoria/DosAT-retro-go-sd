@@ -1718,8 +1718,50 @@ volatile uint32_t x86_dos_tsrs;          /* AH=31h calls honoured */
 static int dos_terminate(uint16_t code, int keep);
 int x86_dos_terminate_code(uint16_t code) { return dos_terminate(code, 0); }
 
+/* A process whose PSP was made by AH=55h and switched to with AH=50h --
+ * a loader's own child, not one of our EXECs. DOS ends it the way it ends
+ * any process: INT 22h/23h/24h come back from its PSP, the parent becomes
+ * current, its blocks are freed, and control goes to the terminate
+ * address at PSP:000Ah. Infogrames' TATOU.COM (Alone in the Dark) runs
+ * its menu and the game this way and gets back at CS:08DB; without this
+ * the menu's AH=4Ch fell through into its C runtime's next bytes and
+ * printed "Divide error" forever. The root program (parent = the shell)
+ * still ends the session, and an EXEC'd one gives its parent the machine back.
+ *
+ * At any depth (2026-12-27): with TATOU.COM itself EXEC'd, by a loader, its
+ * menu's AH=4Ch ended TATOU too and the game never started. 1 = it was one.
+ */
+X86_UC_TEXT(dos_end_own_child) static int dos_end_own_child(uint16_t code, int keep)
+{
+    uint8_t p[0x18];
+    if (x86_guest_copy_out(p, SEG(psp_seg), sizeof(p)) == sizeof(p)) {
+        uint16_t parent = (uint16_t)(p[0x16] | (p[0x17] << 8));
+        uint16_t t_ip = (uint16_t)(p[0x0A] | (p[0x0B] << 8));
+        uint16_t t_cs = (uint16_t)(p[0x0C] | (p[0x0D] << 8));
+        if (parent != SHELL_PSP_SEG && parent != psp_seg && parent &&
+            (t_ip || t_cs)) {
+            (void)x86_guest_copy_in(0x88u, p + 0x0A, 12);  /* INT 22h-24h */
+            if (!keep)
+                mcb_free_owner(psp_seg);
+            psp_seg = parent;
+            dos_ret_code = code;
+            uint8_t fr[4] = { (uint8_t)t_ip, (uint8_t)(t_ip >> 8),
+                              (uint8_t)t_cs, (uint8_t)(t_cs >> 8) };
+            (void)x86_guest_copy_in(cpu_state_ptr->segs[2].base +
+                                    (cpu_state_ptr->regs[4] & 0xFFFFu),
+                                    fr, 4);   /* the stub's IRET goes there */
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int dos_terminate(uint16_t code, int keep)
 {
+    if (dos_exec_depth && psp_seg != dos_exec_stack[dos_exec_depth - 1].child_psp
+            && psp_seg != dos_exec_stack[dos_exec_depth - 1].psp
+            && dos_end_own_child(code, keep))
+        return 1;
     if (dos_exec_depth) {
         /* A CHILD is exiting. Give the parent its machine back. */
         dos_exec_frame_t *fr = &dos_exec_stack[--dos_exec_depth];
@@ -1770,37 +1812,8 @@ static int dos_terminate(uint16_t code, int keep)
         return 1;                       /* keep running: as the parent */
     }
 
-    /* A process whose PSP was made by AH=55h and switched to with AH=50h --
-       a loader's own child, not one of our EXECs. DOS ends it the way it ends
-       any process: INT 22h/23h/24h come back from its PSP, the parent becomes
-       current, its blocks are freed, and control goes to the terminate
-       address at PSP:000Ah. Infogrames' TATOU.COM (Alone in the Dark) runs
-       its menu and the game this way and gets back at CS:08DB; without this
-       the menu's AH=4Ch fell through into its C runtime's next bytes and
-       printed "Divide error" forever. The root program (parent = the shell)
-       still ends the session below. */
-    {
-        uint8_t p[0x18];
-        if (x86_guest_copy_out(p, SEG(psp_seg), sizeof(p)) == sizeof(p)) {
-            uint16_t parent = (uint16_t)(p[0x16] | (p[0x17] << 8));
-            uint16_t t_ip = (uint16_t)(p[0x0A] | (p[0x0B] << 8));
-            uint16_t t_cs = (uint16_t)(p[0x0C] | (p[0x0D] << 8));
-            if (parent != SHELL_PSP_SEG && parent != psp_seg && parent &&
-                (t_ip || t_cs)) {
-                (void)x86_guest_copy_in(0x88u, p + 0x0A, 12);  /* INT 22h-24h */
-                if (!keep)
-                    mcb_free_owner(psp_seg);
-                psp_seg = parent;
-                dos_ret_code = code;
-                uint8_t fr[4] = { (uint8_t)t_ip, (uint8_t)(t_ip >> 8),
-                                  (uint8_t)t_cs, (uint8_t)(t_cs >> 8) };
-                (void)x86_guest_copy_in(cpu_state_ptr->segs[2].base +
-                                        (cpu_state_ptr->regs[4] & 0xFFFFu),
-                                        fr, 4);   /* the stub's IRET goes there */
-                return 1;
-            }
-        }
-    }
+    if (dos_end_own_child(code, keep))
+        return 1;
 
     /* Real DOS closes the process's handles on exit, and it matters here:
        FatFs is built FF_FS_TINY, so the last sector of a file the guest wrote
