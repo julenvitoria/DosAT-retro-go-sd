@@ -2729,7 +2729,11 @@ python3 tests/test_keyboard.py           # BDA ring -> INT 16h, consumed by
                                          # the IRET frame, AH=00 dequeue, the
                                          # empty case and a wrap at the end of
                                          # the ring
-python3 tests/test_audio.py              # PC-speaker wave generator, NATIVE --
+python3 tests/test_audio.py              # Sound Blaster samples a run at a time
+                                         # against one by one, bit for bit
+                                         # (tests/host_sb.c, cut out of x86_io.c)
+                                         # and the
+                                         # PC-speaker wave generator, NATIVE --
                                          # no target at all. Compiles
                                          # tests/host_audio.c against
                                          # x86_audio_wave.h with the host cc and

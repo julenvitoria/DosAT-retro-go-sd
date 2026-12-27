@@ -3039,6 +3039,13 @@ static const int16_t sb_fir[17][8] __attribute__((aligned(4))) = {
     {    54,   307, -1966,  9796,  9798, -1966,   307,    54 },
 };
 
+/* Two taps: v += lo * lo + hi * hi (smlad), or crossed (smladx). */
+#ifdef X86_SB_HOST
+#define SB_MAC(op, v, s, h) ((v) = sb_host_##op((s), (h), (v)))
+#else
+#define SB_MAC(op, v, s, h) __asm__ (#op " %0, %1, %2, %0" : "+r" (v) : "r" (s), "r" (h))
+#endif
+
 X86_SB_TEXT(sb_between) __attribute__((optimize("unroll-loops"))) static int16_t sb_between(uint32_t frac)
 {
     typedef uint32_t __attribute__((may_alias)) pair_t;
@@ -3049,14 +3056,103 @@ X86_SB_TEXT(sb_between) __attribute__((optimize("unroll-loops"))) static int16_t
     if (p <= 16u) {
         const pair_t *h = (const pair_t *)(const void *)sb_fir[p];
         for (unsigned i = 0; i < 4u; i++)
-            __asm__ ("smlad %0, %1, %2, %0" : "+r" (v) : "r" (s[i]), "r" (h[i]));
+            SB_MAC(smlad, v, s[i], h[i]);
     } else {
         const pair_t *h = (const pair_t *)(const void *)sb_fir[32u - p];
         for (unsigned i = 0; i < 4u; i++)
-            __asm__ ("smladx %0, %1, %2, %0" : "+r" (v) : "r" (s[i]), "r" (h[3u - i]));
+            SB_MAC(smladx, v, s[i], h[3u - i]);
     }
     v >>= 14;
     return (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+}
+
+/*
+ * THE SAME, A RUN AT A TIME, for what nearly every title plays: 8-bit PCM, mono or
+ * stereo. One output sample was five calls, each reading its state back from memory:
+ * 5.4% of the console in Pinball Illusions, 4.9 in Dark Forces (PC samples,
+ * 2026-12-27). A run ends before anything that is not a plain sample -- the last
+ * one of a block, the DMA's terminal count, the end of the page -- and those go
+ * through sb_next_sample() below, so the samples are the same ones, bit for bit
+ * (tests/host_sb.c). 0: none could be made this way.
+ */
+#ifndef X86_SB_RUN
+#define X86_SB_RUN 64u
+#endif
+X86_SB_TEXT(sb_make_run) static unsigned sb_make_run(uint32_t room, uint32_t step)
+{
+    typedef uint32_t __attribute__((may_alias, aligned(2))) half_pair_t;
+    dma_chan_t *const c = &dma_ch[sbp.dma8];
+    if (!sbp.active || sbp.bits16 || sbp.adpcm_fmt || sbp.silent || sb_prime
+        || sbp.blk_left < 2u || c->masked || (c->mode & 0x20u))
+        return 0;
+
+    const unsigned stereo = sbp.stereo != 0;
+    const uint32_t at = ((uint32_t)c->page << 16) | (uint32_t)c->cur_addr;
+    const uint8_t *p = sb_map(at);
+    if (!p)
+        return 0;
+    uint32_t m = sbp.blk_left - 1u, k = (sb_win_end - at) >> stereo;
+    if (m > k) m = k;
+    k = (uint32_t)c->cur_count >> stereo;
+    if (m > k) m = k;
+    if (m > X86_SB_RUN) m = X86_SB_RUN;
+
+    int16_t line[8u + X86_SB_RUN], *h = line;
+    for (unsigned i = 0; i < 8u; i++)
+        line[i] = sb_hist[i];
+    const int32_t flip = sbp.sign ? 0 : 128;
+    const uint8_t *const p0 = p;
+    const uint32_t w0 = sb_ring_w;
+    uint32_t frac = sbp.frac, w = w0;
+
+    for (; room; room--) {
+        while (frac >= 0x10000u) {
+            if (!m)
+                goto out;
+            m--;
+            int32_t v = sbp.sign ? (int8_t)*p : (int32_t)*p - flip;
+            p++;
+            if (stereo) {
+                v += sbp.sign ? (int8_t)*p : (int32_t)*p - flip;
+                p++;
+                v *= 128;
+            } else
+                v *= 256;
+            h++;
+            h[7] = (int16_t)v;
+            frac -= 0x10000u;
+        }
+        const half_pair_t *const q = (const half_pair_t *)(const void *)h;
+        const uint32_t ph = (frac + 0x400u) >> 11;
+        int32_t v = 0x2000;
+        if (ph <= 16u) {
+            const uint32_t *const t = (const uint32_t *)(const void *)sb_fir[ph];
+            SB_MAC(smlad, v, q[0], t[0]); SB_MAC(smlad, v, q[1], t[1]);
+            SB_MAC(smlad, v, q[2], t[2]); SB_MAC(smlad, v, q[3], t[3]);
+        } else {
+            const uint32_t *const t = (const uint32_t *)(const void *)sb_fir[32u - ph];
+            SB_MAC(smladx, v, q[0], t[3]); SB_MAC(smladx, v, q[1], t[2]);
+            SB_MAC(smladx, v, q[2], t[1]); SB_MAC(smladx, v, q[3], t[0]);
+        }
+        v >>= 14;
+        sb_ring[w++ & (SB_RING - 1u)] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+        frac += step;
+    }
+out:
+    k = (uint32_t)(p - p0);
+    if (k) {
+        c->cur_addr = (uint16_t)(c->cur_addr + k);
+        c->cur_count = (uint16_t)(c->cur_count - k);
+        x86_sb_dma_bytes += k;
+        sbp.blk_left -= k >> stereo;
+        sb_is_dry = 0;
+        for (unsigned i = 0; i < 8u; i++)
+            sb_hist[i] = h[i];
+        sbp.last = h[7];
+    }
+    sbp.frac = frac;
+    sb_ring_w = w;
+    return w - w0;
 }
 
 X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate)
@@ -3067,7 +3163,15 @@ X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate
     const uint32_t step = (uint32_t)(((uint64_t)sbp.rate << 16) / sample_rate);
     const int whole = (uint64_t)sbp.blk * sample_rate < (uint64_t)sbp.rate * (SB_FIRST - 800u);
 
-    while (sb_ring_w - sb_ring_r < (whole && sb_first ? SB_FIRST : want)) {
+    for (;;) {
+        const uint32_t goal = whole && sb_first ? SB_FIRST : want, have = sb_ring_w - sb_ring_r;
+        if (have >= goal)
+            break;
+        const unsigned run = sb_make_run(goal - have, step ? step : 1u);
+        if (run) {
+            n += run;
+            continue;
+        }
         while (sbp.frac >= 0x10000u) {
             if (wait && sb_irq_line && sbp.blk_left <= 1u) {
                 x86_sb_waits++;
