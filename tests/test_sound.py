@@ -529,7 +529,7 @@ def serving(args, runner):
     else:
         print("FAIL: the serving arm never completed")
         return False
-    r = [b.read_uint32(syms["sbs_r"] + 4 * i) for i in range(11)]
+    r = [b.read_uint32(syms["sbs_r"] + 4 * i) for i in range(13)]
     print("\n=== HOW A TRANSFER IS SERVED ===")
     print(f"masked mid-block  blocks {r[0]} bytes {r[1]} pauses {r[2]}")
     print(f"short auto-init   blocks {r[3]} answered {r[4]} samples {r[5]}")
@@ -542,6 +542,9 @@ def serving(args, runner):
         (r[4] <= r[3] <= r[4] + 1, "a block ended while the last one's interrupt was unanswered: the guest "
                                    "counts one, and refills the wrong half from then on (Ms. Pac PC)"),
         (r[5] >= 60 * 64, "and the transfer fell behind the clock"),
+        (r[11] == 1, "the first block of a transfer must end at once: a title that looks for the card "
+                     "with its clock running fast gives up (Ms. Pac PC started mute)"),
+        (r[12] == 1, "and only the first: the next ones go by the clock"),
         (r[6] == 0 and r[7] == 16, "the ring's position does not follow the clock between refills"),
         (r[8] == 0, "a ring nobody reads any more is still heard, round and round"),
         (1200 <= r[10] <= 1280, "while it is not heard it must go on at the card's pace"),

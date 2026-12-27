@@ -2774,7 +2774,7 @@ static void sbadpcm_test_run(void)
  *   10    ... and goes on at its own pace meanwhile (samples in twenty refills).
  */
 volatile uint32_t run_sbserve_flag __attribute__((section(".test_bss")));
-volatile uint32_t sbs_r[11] __attribute__((section(".test_bss")));
+volatile uint32_t sbs_r[13] __attribute__((section(".test_bss")));
 
 static void sbs_out(const uint16_t *pv, unsigned n)
 {
@@ -2813,6 +2813,7 @@ static void sbserve_test_run(void)
     static const uint16_t open_dsp[] = { 0x2601, 0x2600, 0x2C41, 0x2C5D, 0x2CC0 };
     static const uint16_t single[]   = { 0x2C14, 0x2CFF, 0x2C00 };                  /* 256       */
     static const uint16_t autoin[]   = { 0x2C48, 0x2C1D, 0x2C00, 0x2C1C };          /* 30 a time */
+    static const uint16_t halves[]   = { 0x2C48, 0x2CFF, 0x2C00, 0x2C1C };          /* 256       */
     static const uint16_t longone[]  = { 0x2C14, 0x2CFF, 0x2CFF };                  /* 65,536    */
 
     x86_io_alloc = sbd_alloc;
@@ -2849,6 +2850,16 @@ static void sbserve_test_run(void)
     sbs_r[3] = x86_sb_blocks - blocks;
     sbs_r[4] = x86_sb_irqs_acked - acks;
     sbs_r[5] = x86_sb_samples - samples;
+
+    sbs_out(open_dsp, 5);
+    sbs_dma(0x59, 511);
+    blocks = x86_sb_blocks;
+    sbs_out(halves, 4);
+    x86_sb_tick(0, SBD_FRAMES, SBD_RATE);
+    sbs_r[11] = x86_sb_blocks - blocks;
+    x86_port_read(0x22E, 1);
+    x86_sb_tick(0, SBD_FRAMES, SBD_RATE);
+    sbs_r[12] = x86_sb_blocks - blocks;
 
     sbs_out(open_dsp, 5);
     sbs_dma(0x59, 255);

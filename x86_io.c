@@ -2460,9 +2460,11 @@ X86_SB_TEXT(sb_decode) static int32_t sb_decode(uint32_t u)
    sample frame, for ADPCM it is a DMA BYTE -- the 2.x ADPCM commands carry
    their length in bytes, not in decoded samples, so a decoder that ticked per
    OUTPUT sample would interrupt two to four times too early. */
+static uint8_t sb_first;                /* no block of this transfer has ended yet */
 X86_SB_TEXT(sb_block_tick) static void sb_block_tick(void)
 {
     if (sbp.blk_left && --sbp.blk_left == 0u) {
+        sb_first = 0;
         x86_sb_blocks++;
         sb_irq_assert();
         if (sbp.autoinit)
@@ -2730,7 +2732,15 @@ static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp
  * that has stopped answering for good gets the card it expects. Only for a guest
  * that has answered before and has IRQ 5 open: without a handler there is nobody
  * to wait for.
+ *
+ * THE FIRST BLOCK IS NOT KEPT WAITING, if the queue holds all of it: its bytes were
+ * there when the transfer was started. Ms. Pac PC gives its card 20 vertical
+ * retraces to interrupt, 286 ms, and for a frame after a load the guest's clock
+ * (x86_pit_rt_kips, measured over the frame before) runs many times too fast: 20
+ * retraces went by in some 15 ms, the block was still being served at 16, and the
+ * title went on with no sound at all -- three starts out of four on the console.
  */
+#define SB_FIRST       (SB_RING - 48u)
 #define SB_LEAD        200u             /* samples made ahead of the clock: 4 ms, a late pump */
 #define SB_WAIT_HALVES 6u               /* 0.1 s */
 #define SB_MUTE_HALVES 15u              /* 0.25 s with no answer: see the mix */
@@ -2745,8 +2755,9 @@ X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate
     unsigned n = 0;
     const int wait = sb_answers() && sb_held < SB_WAIT_HALVES;
     const uint32_t step = (uint32_t)(((uint64_t)sbp.rate << 16) / sample_rate);
+    const int whole = (uint64_t)sbp.blk * sample_rate < (uint64_t)sbp.rate * (SB_FIRST - 800u);
 
-    while (sb_ring_w - sb_ring_r < want) {
+    while (sb_ring_w - sb_ring_r < (whole && sb_first ? SB_FIRST : want)) {
         while (sbp.frac >= 0x10000u) {
             const int16_t was = sbp.last;
             if (wait && sb_irq_line && sbp.blk_left <= 1u) {
@@ -2892,6 +2903,7 @@ X86_SB_TEXT(sb_start_fmt) static void sb_start_fmt(uint8_t bits16, uint8_t autoi
                          uint8_t adpcm_fmt, uint8_t ref)
 {
     sb_prime = 1;
+    sb_first = autoinit;
     /* The output ring is taken at the FIRST DMA transfer, not at the first
        refill: the AHB heap is small on the device, and taking it up front
        left the direct-DAC FIFO (sb_dac_put) nothing -- Another World, which
