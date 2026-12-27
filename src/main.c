@@ -6107,7 +6107,7 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
  * next 256-colour mode set takes the flat card, and every launch from then on starts
  * with it. A .cfg that names `vga_pages` has decided, and nothing is learnt.
  */
-#define PAGES_LEARN 8192u               /* half of one plane-chunk, drawn and lost */
+#define PAGES_LEARN 1024u               /* UGH loses 1,400 in its title and is unreadable */
 static int pages_told(void)
 {
     return x86_settings_base_is_set(X86_SET_VGA_PAGES)
