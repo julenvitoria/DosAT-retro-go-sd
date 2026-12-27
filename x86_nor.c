@@ -347,10 +347,20 @@ static inline int is_fold_miss(uint32_t bad, uint32_t *lin)
     return 1;
 }
 
+/*
+ * THE TRAPS THEMSELVES ARE HOT (2026-12-27). This file is in the RAM_UC segment
+ * (dos_core.ld), which has no cache, because the NOR snapshot is rare. But every
+ * access to a page whose fold entry is negative ends here: a watched page, a
+ * ROM, a stale 0Dh granule -- and, on the flat card, EVERY read and write of
+ * the screen. A console sample of Pinball Illusions on the table had 4% of the
+ * wall in these few instructions. dos_core.ld takes this section to RAM_EMU.
+ */
+#define NOR_HOT __attribute__((section(".text.nor_trap"), noinline))
+
 /* A page with translated code in it (x86_jit.h) is resident with its fold entry
    invalid on purpose. Its accesses are answered here: x86_pager_fault() would
    count, age and charge time to every one of them. */
-static inline int watched_hit(uint32_t bad, uint32_t wr)
+__attribute__((always_inline)) static inline int watched_hit(uint32_t bad, uint32_t wr)
 {
     uint32_t lin;
     uint8_t *p;
@@ -379,7 +389,7 @@ static inline int watched_hit(uint32_t bad, uint32_t wr)
     return 1;
 }
 
-void x86_nor_slow_r(uint32_t bad)
+NOR_HOT void x86_nor_slow_r(uint32_t bad)
 {
     uint32_t t0 = DWT_CYCCNT;
     uint32_t lin;
@@ -437,7 +447,7 @@ void x86_nor_slow_r(uint32_t bad)
    0: it runs in place and counts hits like a data read. From the probe. */
 volatile uint32_t x86_pg_code_promote = 1;
 
-void x86_nor_slow_x(uint32_t bad)
+NOR_HOT void x86_nor_slow_x(uint32_t bad)
 {
     uint32_t lin;
     if (!X86_FOLD_IS_VGA(bad) && !is_fold_miss(bad, &lin)
@@ -475,14 +485,12 @@ uint32_t x86_nor_cow(uint32_t bad)
     return nor_cow_locked(off);
 }
 
-void x86_nor_slow_w(uint32_t bad);
-
 /* A READ-MODIFY-WRITE site's trap. The same as the write trap except on the
    video card, where the site READS first (flat card: see below) -- and for one
    case: a stale 0Dh shadow granule, where the site is about to READ through
    the pointer and so must get the latch record its inline stub would have
    made (x86_vga_slow_access, mode 2). */
-void x86_nor_slow_rmw(uint32_t bad)
+NOR_HOT void x86_nor_slow_rmw(uint32_t bad)
 {
     uint32_t lin;
 
@@ -500,7 +508,7 @@ void x86_nor_slow_rmw(uint32_t bad)
         if (x86_vga_readfix && x86_vga_slow_access(lin, 0))
             return;
     }
-    x86_nor_slow_w(bad);
+    x86_nor_trap_w(bad);
 }
 
 /* The BYTE forms of the read and read-modify-write traps (MEM_TRAP_R8,
@@ -508,7 +516,7 @@ void x86_nor_slow_rmw(uint32_t bad)
    neither the eight-byte stage nor its put-back: a read is handed the plane
    byte's own cell, a read-modify-write borrows the one aperture byte under it
    (x86_vga_slow_access, modes 3 and 4). Everything else is the word form. */
-void x86_nor_slow_rb(uint32_t bad)
+NOR_HOT void x86_nor_trap_rb(uint32_t bad)
 {
     uint32_t lin;
 
@@ -517,7 +525,7 @@ void x86_nor_slow_rb(uint32_t bad)
     x86_nor_slow_r(bad);
 }
 
-void x86_nor_slow_rmwb(uint32_t bad)
+NOR_HOT void x86_nor_trap_rmwb(uint32_t bad)
 {
     uint32_t lin;
 
@@ -526,7 +534,7 @@ void x86_nor_slow_rmwb(uint32_t bad)
     x86_nor_slow_rmw(bad);
 }
 
-void x86_nor_slow_w(uint32_t bad)
+NOR_HOT void x86_nor_trap_w(uint32_t bad)
 {
     uint32_t t0 = DWT_CYCCNT;
     uint32_t lin;

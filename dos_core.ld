@@ -74,6 +74,9 @@ SECTIONS
        that asks for half-rate FM runs them, and RAM_UC has no room for them
        without costing the video arena a 4 KB step. */
     *emu8950.o(.ramemu_text*)
+    /* Hot pieces of files that otherwise go to RAM_UC, which has no cache:
+       the memory traps (x86_nor.c, NOR_HOT). */
+    *x86_nor.o(.text.nor_trap)
     *(.glue_7)
     *(.glue_7t)
 

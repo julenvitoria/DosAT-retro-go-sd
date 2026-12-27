@@ -1832,7 +1832,7 @@ X86_UC_TEXT(x86_pager_frame) uint8_t *x86_pager_frame(uint32_t page)
     return frame_addr(pg_frame[page]);
 }
 
-X86_UC_TEXT(x86_pager_watched) uint8_t *x86_pager_watched(uint32_t lin, uint32_t wr)
+uint8_t *x86_pager_watched(uint32_t lin, uint32_t wr)
 {
     uint8_t *f;
 

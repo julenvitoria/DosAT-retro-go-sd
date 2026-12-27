@@ -172,7 +172,8 @@ x86_osk.o: CFLAGS += -Os
 # And the BIOS's cold services (the test of a full card, 28 bytes over).
 x86_bios.o: CFLAGS += -Os
 # And EMS, XMS and the HLE's traps, a call each (the test of a run cut short, 800 bytes over; then 24).
-x86_ems.o x86_xms.o x86_hle.o: CFLAGS += -Os
+# And the coprocessor, which the core builds for size as well (the FM mix and the flat card's traps, 1,012 over).
+x86_ems.o x86_xms.o x86_hle.o x86_x87.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \
