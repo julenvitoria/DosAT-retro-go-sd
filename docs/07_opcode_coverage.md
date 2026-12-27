@@ -1102,8 +1102,7 @@ prints `cpu_exit_info` alongside `cpu_cs_sel`/`cpu_eip`/`cpu_cr0` — the report
     than a silent success.
 27. **`0x9D` POPF loads EFLAGS with no mask**, so a guest can set reserved bits, IOPL and
     VM directly.
-28. **`0xCF` IRET still contains debug instrumentation**, writing four words to
-    `x86_iret_log` on every single execution.
+28. **`0xCF` IRET's log (`x86_iret_log`)** is behind `X86_CS_LOG` since 2026-12-28.
 29. **`0xFB` STI does not implement the one-instruction interrupt shadow.** The SS
     half is FIXED (2026-10-17): every real-mode SS load (`MOV SS`, `POP SS`, `LSS`)
     goes through `L(SET_SREG)`, which moves the boundary check one instruction on

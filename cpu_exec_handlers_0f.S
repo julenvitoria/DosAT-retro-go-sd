@@ -692,24 +692,28 @@ OP .op_iret_CF
     BNE.W L(IRET_PMODE)
     /* Pops IP, CS, FLAGS -- the exact inverse of the frame above. The old
        version popped 32-bit values, skipped a word, and never installed CS. */
-    MOVW R3, #:lower16:x86_iret_log
-    MOVT R3, #:upper16:x86_iret_log
+    /* What came off the stack, for a guest that walks away on an IRET. Behind
+       X86_CS_LOG: it was four stores and eight MOVW/MOVT on every one. */
+    .macro IRET_LOG reg, off, t
+#if X86_CS_LOG
+        MOVW \t, #:lower16:x86_iret_log
+        MOVT \t, #:upper16:x86_iret_log
+        STR \reg, [\t, #\off]
+#endif
+    .endm
+#if X86_CS_LOG
     LDR.W R12, [R8, #CPU_ESP]
-    STR R12, [R3, #12]             @ SP before the pops
+    IRET_LOG R12, 12, R3           @ SP before the pops
+#endif
     POP_V R0, R3, R12              @ IP
-    MOVW R3, #:lower16:x86_iret_log
-    MOVT R3, #:upper16:x86_iret_log
-    STR R0, [R3]
+    IRET_LOG R0, 0, R3
     POP_V R5, R3, R12              @ CS
     UXTH R5, R5
-    MOVW R3, #:lower16:x86_iret_log
-    MOVT R3, #:upper16:x86_iret_log
-    STR R5, [R3, #4]
+    IRET_LOG R5, 4, R3
     POP_V R11, R3, R12             @ FLAGS
     PF_FROM_R11 R3
-    MOVW R3, #:lower16:x86_iret_log
-    MOVT R3, #:upper16:x86_iret_log
-    STR R11, [R3, #8]
+    IRET_LOG R11, 8, R3
+    .purgem IRET_LOG
     PUSH {R0, LR}
     MOV.W R4, #1
     BL L(SET_SREG)
