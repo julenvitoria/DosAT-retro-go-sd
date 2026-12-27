@@ -425,6 +425,7 @@ uint32_t x86_div_fault_eip(uint32_t r10, uint32_t op16, uint32_t seg_ovr)
             }
             if (i > 14u || (b[i] != 0xF6 && b[i] != 0xF7))
                 continue;
+            uint32_t bytes = b[i] == 0xF6;       /* no operand size to agree on */
             uint32_t m = b[i + 1], mod = m >> 6, rm = m & 7u;
             if (((m >> 3) & 7u) < 6u)
                 continue;
@@ -441,7 +442,7 @@ uint32_t x86_div_fault_eip(uint32_t r10, uint32_t op16, uint32_t seg_ovr)
                     i += (mod == 1u) ? 1u : (mod == 2u || base == 5u) ? 4u : 0u;
                 }
             }
-            if (i != 16u || (n66 != 0) != has66)
+            if (i != 16u || (!bytes && (n66 != 0) != has66))
                 continue;
             if (strict && (nseg != 0) != (seg_ovr != 0))
                 continue;

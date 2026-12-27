@@ -3537,7 +3537,12 @@ L(DIVIDE_ERROR):
     BL x86_div_fault_eip
     MOV R10, R0
     MOV.W R4, #0
-    B.W L(HANDLE_INTERRUPT)
+    /* The 16-bit frame, from either pass: F6 is written once, in the 32-bit
+       one, and an exception in real mode pushes three words whatever the
+       operand size was. Turbo Out Run lets IDIV BL overflow on purpose and
+       its handler IRETs: six words sent it to 0000h (2026-12-27). Protected
+       mode leaves this path for the gate, which has its own width. */
+    B.W HANDLE_INTERRUPT_16
 
 OP .op_grp3_ev_F7
     LDRB R1, [R10], #1

@@ -4008,6 +4008,21 @@ def run_test(args):
                 "regs_expected": {0: 8},
                 "expected_eip": 0x6ED,
             },
+            {
+                # The BYTE form is emitted once, in the 32-bit pass, and it
+                # delivered a 32-bit frame to 16-bit code: SP after the three
+                # pops of a real handler says how wide the frame was, and the
+                # EIP was the next instruction's (Turbo Out Run, 2026-12-27).
+                "name": "#DE from IDIV r/m8 in 16-bit code: three WORDS, its own EIP",
+                "code": bytes([0xEB, 0x06, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90,
+                               0xF6, 0xF9, 0xF4]),
+                "mode": 16,
+                "segs_initial": {"SS": 0x0000},
+                "ram_setup": [(0x6EB, bytes([0x58, 0x5B, 0x59, 0xF4]))],
+                "regs_initial": {0: 0x7F00, 1: 2, 3: 0x5555, 4: 0x3800},
+                "regs_expected": {0: 8, 3: 0, 4: 0x3800},
+                "expected_eip": 0x6EF,
+            },
             # ---- THE LAZY PARITY FLAG (cpu_exec_handlers.S, X86_PF) ----------
             # PF is not kept in the flags register while the interpreter runs:
             # it is put there wherever the flags word LEAVES (LAHF, PUSHF, an
