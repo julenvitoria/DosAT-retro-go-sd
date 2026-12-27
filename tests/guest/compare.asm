@@ -42,7 +42,7 @@ next:
     mov bx,ax
     jmp [tab+bx]
 
-tab dw op_end,op_int,op_out8,op_out16,op_in8,op_peek,op_poke,op_fill,op_sum,op_copy,op_flush,op_retrace
+tab dw op_end,op_int,op_out8,op_out16,op_in8,op_peek,op_poke,op_fill,op_sum,op_copy,op_flush,op_retrace,op_code
 
 op_end:
     call flush
@@ -240,11 +240,26 @@ op_retrace:
     jz .b
     jmp next
 
+op_code:                        ; len, a routine: ES:DI is where its answers go, it ends in RET
+    lodsw
+    mov [ssi],si
+    add [ssi],ax
+    mov di,[lp]
+    mov [ssp],sp
+    call si
+    mov ax,cs
+    mov ss,ax
+    mov sp,[cs:ssp]
+    mov [cs:lp],di
+    mov si,[cs:ssi]
+    jmp next
+
 fsteps db "STEPS.BIN",0
 fout   db "OUT.BIN",0
 hout dw 0
 lp   dw 0
 ssi  dw 0
+ssp  dw 0
 g0 dw 0
 g1 dw 0
 g2 dw 0

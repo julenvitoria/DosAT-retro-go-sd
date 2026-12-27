@@ -96,6 +96,81 @@ extern void x86_cpu_interp_asm(void);
  * mechanism (0F 0B imm8) does not exist yet. Callers should expect
  * X86_EXIT_TIMER and X86_EXIT_UNIMPLEMENTED today.
  */
+/*
+ * SINGLE STEP. What was left of the run when a step began, 0 = none under way.
+ * Copy protections (Rob Northen's) decrypt their next instruction in INT 1.
+ * Called from cpu_exec.S: `due` 0 after a POPF or IRET with TF in the old or
+ * the new flags, 1 when the count of a step ran out. Returns 1 to raise INT 1.
+ * The interrupt's entry clears TF, so an INT n that is itself stepped ends the
+ * step without a trap, as on the real one. Protected mode never steps.
+ */
+uint32_t x86_tf_left;
+
+__attribute__((cold, optimize("Os"))) uint32_t x86_tf_step(uint32_t due, uint32_t flags)
+{
+    uint32_t left = x86_tf_left;
+
+    if (!left) {
+        if (!(flags & 0x100u) || ((cpu_state_ptr->cr0 | cpu_state_ptr->v86) & 1u))
+            return 0;
+        left = cpu_state_ptr->pit_counter;
+        x86_tf_left = left < 3u ? 3u : left;
+        x86_pit_counter_forced(2);
+        return 0;
+    }
+    if (!due && (flags & 0x100u))
+        return 0;                       /* its count runs out next */
+    x86_tf_left = 0;
+    x86_pit_counter_forced(left - 1u);
+    /* A POPF that takes TF away is still stepped itself. */
+    return !due || (flags & 0x100u);
+}
+
+/*
+ * AN OPCODE WE DO NOT HAVE IS #UD, and a program that hooked INT 6 to find out
+ * what machine this is gets it, with the IP of that instruction in the frame.
+ * Only when it hooked it: otherwise the guest stops and says which opcode.
+ * Real mode only. Returns 1 when it was delivered.
+ */
+__attribute__((cold, optimize("Os"))) int x86_invalid_opcode(X86CPUState *s)
+{
+    uint8_t b[8], v[4];
+    uint32_t op = s->exit_info, n = op > 0xFFu ? 2u : 1u, at = 0;
+    uint32_t cs = s->segs[X86_CPU_SEG_CS].base, sp;
+
+    if ((s->cr0 | s->v86) & 1u)
+        return 0;
+    if (x86_guest_copy_out(v, 6u * 4u, 4) != 4)
+        return 0;
+    if ((v[2] | v[3] << 8) == 0x60 || (v[2] | v[3] << 8) == 0xF000 || !(v[2] | v[3]))
+        return 0;                       /* the default (x86_hle.c) */
+    if (x86_guest_copy_out(b, cs + ((s->eip - 8u) & 0xFFFFu), 8) != 8)
+        return 0;
+    /* The handler stops right after the opcode or after its ModRM. */
+    for (uint32_t past = 0; past < 2u && !at; past++) {
+        uint32_t i = 8u - past - n;
+        if (b[i + n - 1u] == (uint8_t)op && (n == 1u || b[i] == 0x0Fu))
+            at = 8u - i;
+    }
+    if (!at)
+        return 0;
+    while (at < 8u && (b[8u - at - 1u] == 0x66u || b[8u - at - 1u] == 0x67u ||
+                       b[8u - at - 1u] == 0xF0u))
+        at++;
+    sp = s->regs[4];
+    uint16_t fr[3] = { (uint16_t)(s->eip - at), (uint16_t)s->segs[X86_CPU_SEG_CS].sel,
+                       (uint16_t)s->eflags };
+    sp = (sp & 0xFFFF0000u) | ((sp - 6u) & 0xFFFFu);
+    if (x86_guest_copy_in(s->segs[X86_CPU_SEG_SS].base + (sp & 0xFFFFu), fr, 6) != 6)
+        return 0;
+    s->regs[4] = sp;
+    s->eflags &= ~0x300u;
+    s->eip = v[0] | (uint32_t)v[1] << 8;
+    s->segs[X86_CPU_SEG_CS].sel = (uint16_t)(v[2] | v[3] << 8);
+    s->segs[X86_CPU_SEG_CS].base = (uint32_t)(v[2] | v[3] << 8) << 4;
+    return 1;
+}
+
 void x86_cpu_interp(X86CPUState *s, int max_cycles1)
 {
     s->exit_reason = X86_EXIT_NONE;

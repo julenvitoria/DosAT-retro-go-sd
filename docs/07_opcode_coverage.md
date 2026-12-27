@@ -226,7 +226,7 @@ Warning legend:
 | 66 | reached | `.op_pfx_66` | AGN | - | no flag macro reachable |
 | 67 | reached | `.op_pfx_67` | AGN | - | REVIEW: AGN body mixes width primitives with 50 bare word op(s), no flag macro reachable |
 | 68 | reached | `.op_push_imm32_68` | dual | - | no flag macro reachable |
-| 69 | reached | `.op_imul_imm32_69` | dual | - | - |
+| 69 | reached | `.op_imul_imm32_69` | dual | ARITH, LOGIC | - |
 | 6A | reached | `.op_push_imm8_6A` | dual | - | no flag macro reachable |
 | 6B | reached | `.op_imul_imm8_6B` | dual | - | no flag macro reachable |
 | 6C | reached | `.op_insb_6C` | AGN | - | no flag macro reachable |
@@ -333,7 +333,7 @@ Warning legend:
 | D1 | reached | `.op_shift_ev_1_D1` | dual | - | no flag macro reachable |
 | D2 | reached | `.op_shift_eb_cl_D2` | AGN | - | - |
 | D3 | reached | `.op_shift_ev_cl_D3` | dual | - | - |
-| D4 | reached | `.op_aam_D4` | AGN | - | no flag macro reachable |
+| D4 | reached | `.op_aam_D4` | AGN | ARITH, LOGIC | REVIEW: AGN body mixes width primitives with 17 bare word op(s) |
 | D5 | reached | `.op_aad_D5` | AGN | - | no flag macro reachable |
 | D6 | reached | `.op_salc_D6` | AGN | - | no flag macro reachable |
 | D7 | reached | `.op_xlat_D7` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
@@ -367,7 +367,7 @@ Warning legend:
 | F3 | reached | `.op_rep_F3` | AGN | - | REVIEW: no width primitive, 10 bare word op(s), no flag macro reachable |
 | F4 | reached | `.op_hlt_F4` | AGN | - | REVIEW: no width primitive, 10 bare word op(s), no flag macro reachable |
 | F5 | reached | `.op_cmc_F5` | AGN | - | no flag macro reachable |
-| F6 | reached | `.op_grp3_eb_F6` | AGN | ARITH, LOGIC | REVIEW: AGN body mixes width primitives with 20 bare word op(s) |
+| F6 | reached | `.op_grp3_eb_F6` | AGN | ARITH, LOGIC | REVIEW: AGN body mixes width primitives with 6 bare word op(s) |
 | F7 | reached | `.op_grp3_ev_F7` | dual | ARITH, LOGIC | - |
 | F8 | reached | `.op_clc_F8` | AGN | - | no flag macro reachable |
 | F9 | reached | `.op_stc_F9` | AGN | - | no flag macro reachable |

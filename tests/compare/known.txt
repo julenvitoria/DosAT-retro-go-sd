@@ -102,3 +102,11 @@ dos	AX=5E00	ax=0001 CF=1
 dos	AX=6300	al=01 CF=1
 ems	EMS version	ax=0032
 ems	EMS allocate too much	ah=87
+program	vector 75h is there	01
+program	AC and ID can change	24 00
+program	CHILD.COM Q: AH=4D again	00 00
+program	CHILD.COM T: AH=4D again	00 00
+program	CHILD.EXE Q: AH=4D again	00 00
+program	CHILD.EXE T: AH=4D again	00 00
+program	CHILDL.EXE Q: AH=4D again	00 00
+program	CHILDL.EXE T: AH=4D again	00 00

@@ -473,7 +473,8 @@ static void psp_build(uint16_t seg, uint16_t mem_top,
     p[2] = (uint8_t)mem_top;                    /* first segment past us */
     p[3] = (uint8_t)(mem_top >> 8);
     p[5] = 0x9A;                                /* far call to the dispatcher */
-    p[0x0A] = 0x00; p[0x0B] = 0x00;             /* INT 22h terminate vector */
+    (void)x86_guest_copy_out(p + 0x0A, 0x22u * 4u, 12);  /* INT 22h-24h, put
+                                                   back when it ends */
     p[0x16] = (uint8_t)parent;                  /* parent PSP -- see above */
     p[0x17] = (uint8_t)(parent >> 8);
     p[0x2C] = (uint8_t)env_seg;                 /* environment block */
@@ -487,14 +488,16 @@ static void psp_build(uint16_t seg, uint16_t mem_top,
        handles must not read 256 open files. */
     memset(p + 0x18, 0xFF, 20);
     p[0x18] = 0x01; p[0x19] = 0x01; p[0x1A] = 0x01;  /* stdin/out/err */
-    p[0x1B] = 0x00; p[0x1C] = 0x00;                  /* AUX, PRN */
+    p[0x1B] = 0x00; p[0x1C] = 0x02;                  /* AUX, PRN */
     p[0x32] = 20;   p[0x33] = 0;
     p[0x34] = 0x18; p[0x35] = 0x00;
     p[0x36] = (uint8_t)seg; p[0x37] = (uint8_t)(seg >> 8);
 
     /* The two parsed FCBs an EXEC caller hands us. Nothing here parses a
-       command tail into an FCB, so with no caller-supplied pair they stay
-       zeroed rather than being invented. */
+       command tail into an FCB, so with no caller-supplied pair they are the
+       ones of an empty tail: default drive, a blank name. */
+    memset(p + 0x5D, ' ', 11);
+    memset(p + 0x6D, ' ', 11);
     if (fcbs) {
         memcpy(p + 0x5C, fcbs, 16);
         memcpy(p + 0x6C, fcbs + 16, 16);
@@ -1436,7 +1439,33 @@ static void dos_prog_enter_data(const dos_prog_t *p)
         cpu_state_ptr->segs[i].base = SEG(p->psp);
         cpu_state_ptr->segs[i].limit = 0xFFFF;
     }
-    cpu_state_ptr->regs[0] = 0;
+    /* What DOS leaves in them (dosbox-x src/dos/dos_execute.cpp). An EXEC'd
+       child had its PARENT's registers, and small programs count on these:
+       BX = 0, CX = 00FFh, SI = the entry point. */
+    for (int i = 0; i < 8; i++)
+        if (i != 4)
+            cpu_state_ptr->regs[i] = 0;
+    cpu_state_ptr->regs[1] = 0xFF;
+    cpu_state_ptr->regs[2] = p->psp;
+    cpu_state_ptr->regs[6] = p->ip;
+    cpu_state_ptr->regs[7] = p->sp;
+}
+
+/* The program's name in its memory block's header, bytes 8-15: what a memory
+   map prints and what a TSR compares to find itself already there. */
+__attribute__((cold, noinline, optimize("Os"))) static void dos_name_block(uint16_t psp, const char *path)
+{
+    char nm[8] = { 0 };
+    const char *b = path;
+    unsigned n = 0;
+    for (const char *c = path; *c; c++)
+        if (*c == '/' || *c == '\\' || *c == ':')
+            b = c + 1;
+    while (n < 8u && b[n] && b[n] != '.') {
+        nm[n] = (b[n] >= 'a' && b[n] <= 'z') ? (char)(b[n] - 32) : b[n];
+        n++;
+    }
+    (void)x86_guest_copy_in(SEG((uint16_t)(psp - 1u)) + 8u, nm, 8);
 }
 
 /*
@@ -1579,6 +1608,7 @@ int x86_dos_exec(const char *path, const char *cmdline)
                     NULL, &p) != 0)
         return -1;
     dos_root_parent(p.psp);
+    dos_name_block(p.psp, path);
     dos_prog_enter(&p);
     return 0;
 }
@@ -1784,7 +1814,12 @@ static int dos_terminate(uint16_t code, int keep)
 
         /* ONE call frees both: the child's program block and the environment
            block are both OWNED by the child's PSP, which is the only reason
-           freeing by owner works at all. */
+           freeing by owner works at all. INT 22h-24h go back to what they
+           were when it started: a child that hooked Ctrl-C or the critical
+           error left them pointing into memory that is no longer its own. */
+        uint8_t v[12];
+        if (x86_guest_copy_out(v, SEG(fr->child_psp) + 0x0Au, 12) == 12)
+            (void)x86_guest_copy_in(0x22u * 4u, v, 12);
         if (!keep)                      /* a TSR keeps its blocks */
             mcb_free_owner(fr->child_psp);
 
@@ -1850,6 +1885,7 @@ int x86_dos_exec_next(const char *path, const char *cmdline)
                     (uint16_t)x86_dos_env_seg, NULL, &p) != 0)
         return -1;
     dos_root_parent(p.psp);
+    dos_name_block(p.psp, path);
     uint16_t sp = (uint16_t)(p.sp - 6u);
     uint8_t frame[6] = {
         (uint8_t)p.ip, (uint8_t)(p.ip >> 8),
@@ -2293,6 +2329,13 @@ static int dos_exec_child(void)
        child once the child has a PSP. */
     uint16_t pre_env = env_seg ? dos_env_copy(env_seg, path, psp_seg) : 0;
 
+    /* INT 22h: where the child ends, the instruction after this EXEC. */
+    uint8_t v22[4], old22[4];
+    (void)x86_guest_copy_out(old22, 0x22u * 4u, 4);
+    if (x86_guest_copy_out(v22, cpu_state_ptr->segs[2].base +
+                                (cpu_state_ptr->regs[4] & 0xFFFFu), 4) == 4)
+        (void)x86_guest_copy_in(0x22u * 4u, v22, 4);
+
     dos_prog_t p;
     if (dos_load_mz(path, (const char *)tail, tail_len, fr->psp,
                     pre_env ? pre_env : env_seg, fcbs, &p) != 0) {
@@ -2302,6 +2345,7 @@ static int dos_exec_child(void)
            until dos_exec_depth moves, and a failed load never reached
            psp_build(). x86_dos_last_error carries the DOS code the loader
            chose (2 = not found, 8 = no memory, 0x0B = bad format). */
+        (void)x86_guest_copy_in(0x22u * 4u, old22, 4);
         x86_dos_exec_fails++;
         x86_dos_exec_last_err = x86_dos_last_error;
         fail((uint16_t)x86_dos_last_error);
@@ -2323,6 +2367,7 @@ static int dos_exec_child(void)
     }
     fr->child_psp = p.psp;
     fr->child_env = built_env;
+    dos_name_block(p.psp, path);
 
     /*
      * The child's entry frame, six bytes below the stack its header asked for.
@@ -3485,6 +3530,7 @@ static int dos_int21_raw(uint8_t func)
     case 0x4A: {                                /* resize */
         uint16_t largest = 0;
         if (mcb_resize(cpu_state_ptr->segs[0].sel, bx, &largest)) {
+            x86_set_ax((uint16_t)cpu_state_ptr->segs[0].sel);   /* as DOS */
             ok_clear_cf();
         } else {
             x86_set_bx(largest);

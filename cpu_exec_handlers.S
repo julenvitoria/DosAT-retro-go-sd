@@ -1088,14 +1088,17 @@ OP .op_pushfd_9C
 
 OP .op_popfd_9D
     POP_V R3, R4, R12
+    ORR.W R5, R11, R3              @ TF before or after: .tf_popf
 #if NSH
-    BFI R11, R3, #0, #16           @ POPF at 16 bits leaves EFLAGS[31:16] alone
+    BFI R11, R3, #0, #15           @ POPF at 16 bits leaves EFLAGS[31:16] alone; bit 15 is always 0
 #else
     /* POPFD never sets VM or RF: a V86 monitor pops a V86 frame's EFLAGS in
        protected mode, and a VM left in R11 would reach the next frame. */
     BIC.W R11, R3, #0x30000
 #endif
     PF_FROM_R11 R4
+    TST.W R5, #0x100
+    BNE.W .tf_popf
     B.W .fetch_decode_loop
 
 OP_AGNOSTIC .op_mov_al_moffs8_A0
@@ -2983,7 +2986,7 @@ OP .op_retf_imm16_CA
 OP_AGNOSTIC .op_aam_D4
     LDRB R5, [R10], #1
     CMP R5, #0
-    BEQ.W .exit_loop
+    BEQ 9f
     LDRB.W R3, [R8, #REG_EAX]
     UDIV R4, R3, R5
     MLS R3, R4, R5, R3
@@ -2998,6 +3001,10 @@ OP_AGNOSTIC .op_aam_D4
     X86_SF_ZF R0, R1
     X86_PF R3, R1
     B.W .fetch_decode_loop
+
+9:  EIP_LIN R0                     @ AAM 0 is a divide error, at the AAM
+    SUB.W R10, R10, #2
+    B.W L(DIVIDE_ERROR_AT)
 
 OP_AGNOSTIC .op_aad_D5
     LDRB R5, [R10], #1
@@ -3568,6 +3575,7 @@ L(DIVIDE_ERROR):
     SUB.W R2, R6, R8               @ non-zero = a segment override is live
     BL x86_div_fault_eip
     MOV R10, R0
+L(DIVIDE_ERROR_AT):
     MOV.W R4, #0
     /* The 16-bit frame, from either pass: F6 is written once, in the 32-bit
        one, and an exception in real mode pushes three words whatever the

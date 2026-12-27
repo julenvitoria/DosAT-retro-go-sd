@@ -861,6 +861,7 @@ extern uint32_t x86_pit_rt_kips;      /* ...and the real-time clock's rate */
 extern uint32_t x86_pit_insns;        /* instructions executed (x86_pit_sync) */
 void x86_pit_irq_withdrawn(void);
 void     x86_pit_sync(void);          /* accrue what the guest has just run */
+int      x86_invalid_opcode(X86CPUState *s);
 void     x86_pit_counter_forced(uint32_t v);  /* host write to pit_counter  */
 /* While the guest runs, what counts the halves of sound played, and the one last
    refilled: x86_pager_fault() ends the run when they differ (x86_io.c). */
