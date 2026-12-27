@@ -52,6 +52,7 @@ class Steps:
         self.code = bytearray()
         self.log = []                       # (group, text, kind, size, detail)
         self.group = "?"
+        self._asm = []
 
     def _add(self, text, kind, size, detail=None):
         self.log.append((self.group, text, kind, size, detail))
@@ -101,6 +102,32 @@ class Steps:
 
     def retrace(self):
         self.code.append(11)
+
+    def run(self, asm, *answers):
+        """A routine in nasm's words, its answers written with ES:DI. `answers`: (text, bytes[, skip])."""
+        self._asm.append((len(self.code), asm))
+        self.code += b"\x0c\0\0"
+        for t, n, *skip in answers:
+            self._add(t, "mem", n, (0, set(*skip)))
+
+    def link(self):
+        """Assemble the routines, all in one go, and put them in their places."""
+        if not self._asm:
+            return
+        with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build", "run")) as d:
+            src = "bits 16\ncpu 386\norg 0\n"
+            for i, (_, a) in enumerate(self._asm):
+                src += f"dw e{i}-b{i}\nb{i}:\n{a}\nret\ne{i}:\n"
+            with open(os.path.join(d, "a.asm"), "w") as f:
+                f.write(src)
+            subprocess.run(["nasm", "-f", "bin", "-o", os.path.join(d, "a"), os.path.join(d, "a.asm")], check=True)
+            raw = open(os.path.join(d, "a"), "rb").read()
+        out, at, i = bytearray(), 0, 0
+        for pos, _ in self._asm:
+            n = 2 + struct.unpack_from("<H", raw, i)[0]
+            out += self.code[at:pos + 1] + raw[i:i + n]
+            at, i = pos + 3, i + n
+        self.code = out + self.code[at:]
 
 
 # --- the steps, a function a group ------------------------------------------------
@@ -676,8 +703,264 @@ def memory(s):
     s.int(0x67, 0x9900, see="ah", text="EMS no such call")
 
 
+CHILD = 121                             # bytes compchil.asm writes
+
+
+def program(s):
+    """What a program is given when it starts, how it starts others, and how it finds
+    out what machine this is."""
+    s.begin("program")
+    # The PSP of a .COM of ours and what DOS says of it.
+    s.peek(OWN, 0, 2, "PSP: INT 20h")
+    s.peek(OWN, 0x50, 3, "PSP: INT 21h, RETF")
+    s.peek(OWN, 0x32, 2, "PSP: how many handles")
+    s.peek(OWN, 0x18, 5, "PSP: the five handles")
+    s.run("push ds\n mov ah,62h\n int 21h\n mov ax,cs\n sub ax,bx\n stosw\n"
+          "mov ah,51h\n int 21h\n mov ax,cs\n sub ax,bx\n stosw\n pop ds", ("AH=62 and 51", 4))
+    # Every block from the first to the last.
+    s.run("""push ds
+ push es
+ mov ah,52h
+ int 21h
+ mov ax,[es:bx-2]
+ pop es
+ xor cx,cx
+.l: mov ds,ax
+ inc cx
+ cmp cx,60
+ ja .bad
+ mov dl,[0]
+ cmp dl,'Z'
+ je .z
+ cmp dl,'M'
+ jne .bad
+ add ax,[3]
+ inc ax
+ jmp .l
+.z: add ax,[3]
+ inc ax
+ jmp .o
+.bad: xor ax,ax
+.o: stosw
+ pop ds""", ("memory chain: where it ends", 2))
+    s.begin("program")
+    # Interrupt vectors a program may call or chain without looking.
+    for n in (*range(0, 0x20), *range(0x20, 0x30), 0x33, 0x67, *range(0x70, 0x78)):
+        s.run(f"push ds\n xor ax,ax\n mov ds,ax\n lds si,[{4 * n}]\n mov ax,ds\n or ax,si\n setnz al\n stosb\n pop ds",
+              (f"vector {n:02X}h is there", 1))
+    s.begin("program")
+    # What processor.
+    s.run("pushf\n pop ax\n push ax\n and ax,0FFFh\n push ax\n popf\n pushf\n pop ax\n and ax,0F000h\n stosw\n"
+          "mov ax,0F000h\n push ax\n popf\n pushf\n pop ax\n and ax,0F000h\n stosw\n popf",
+          ("flags 12-15 cleared, then set", 4))
+    s.run("mov ax,sp\n push sp\n pop bx\n sub ax,bx\n stosw", ("PUSH SP", 2))
+    s.run("mov dx,sp\n and sp,0FFFCh\n pushfd\n pop eax\n mov ecx,eax\n xor eax,240000h\n push eax\n popfd\n pushfd\n pop eax\n"
+          "push ecx\n popfd\n xor eax,ecx\n shr eax,16\n mov sp,dx\n stosw", ("AC and ID can change", 2))
+    s.run("smsw ax\n and ax,0Fh\n stosw", ("SMSW", 2))
+    s.run("mov cl,33\n mov ax,1\n shl ax,cl\n stosw", ("shift by 33", 2))
+    s.run("mov ax,1234h\n mov bx,0\n bsf bx,ax\n xchg ax,bx\n stosw", ("BSF", 2))
+    s.run("mov ax,5A5Ah\n mov cx,5A5Ah\n fninit\n mov [cs:7000h],ax\n fnstsw [cs:7000h]\n mov ax,[cs:7000h]\n stosw\n"
+          "fnstcw [cs:7000h]\n mov ax,[cs:7000h]\n stosw", ("FPU: status and control after FNINIT", 4))
+    s.run("fninit\n fld1\n fldz\n fdivp st1,st0\n fld st0\n fchs\n fcompp\n fnstsw [cs:7000h]\n mov ax,[cs:7000h]\n and ax,4500h\n stosw\n fninit",
+          ("FPU: -infinity against infinity (287 or 387)", 2))
+    s.begin("program")
+    # The exceptions a program hooks to find out.
+    trap = """push ds
+ xor ax,ax
+ mov ds,ax
+ push dword [{v}*4]
+ mov ax,cs
+ shl eax,16
+ call .here
+.here: pop ax
+ add ax,.h-.here
+ mov [{v}*4],eax
+ mov bp,sp
+ xor bx,bx
+ {code}
+.back: xor ax,ax
+ mov ds,ax
+ pop dword [{v}*4]
+ pop ds
+ mov al,{k}
+ stosb
+ mov ax,bx
+ stosw
+ jmp .end
+.h: inc bx
+ {inh}
+.end:"""
+    leave = "mov sp,bp\n sti\n jmp .back"
+    for k, (v, code, inh, t) in enumerate(((0, "xor dx,dx\n mov ax,1\n div dx", leave, "DIV by 0 calls INT 0"),
+                            (0, "mov ax,8000h\n mov dl,1\n idiv dl", leave, "IDIV overflow calls INT 0"),
+                            (0, "db 0D4h,0", leave, "AAM 0 calls INT 0"),
+                            (6, "db 0Fh,0FFh", leave, "an invalid opcode calls INT 6"),
+                            (6, "db 0F0h,90h", leave, "LOCK NOP calls INT 6"),
+                            (4, "mov al,7Fh\n inc al\n into", "iret", "INTO"),
+                            (3, "int3", "iret", "INT 3"),
+                            (5, "mov word [cs:7000h],1\n mov word [cs:7002h],5\n mov ax,9\n bound ax,[cs:7000h]", leave, "BOUND calls INT 5"),
+                            (1, "pushf\n pop ax\n or ah,1\n push ax\n popf\n nop\n nop\n nop\n pushf\n pop ax\n and ah,0FEh\n push ax\n popf\n nop",
+                             "push bp\n mov bp,sp\n pop bp\n iret", "single step: how many"))):
+        s.begin("program")
+        s.run(trap.format(v=v, k=k, code=code, inh=inh), (t, 3))
+    s.run("xor ax,ax\n db 0D6h\n stosb\n stc\n db 0D6h\n stosb\n mov ax,0203h\n db 0D5h,7\n stosw\n mov ax,0063h\n db 0D4h,16\n stosw",
+          ("SALC, AAD 7, AAM 16", 6))
+    s.begin("program")
+    # Interrupts: the tick, the hook, and HLT.
+    s.run("push ds\n mov ax,40h\n mov ds,ax\n sti\n mov bx,[6Ch]\n mov cx,4\n.h: hlt\n loop .h\n mov ax,[6Ch]\n cmp ax,bx\n setne al\n stosb\n pop ds",
+          ("HLT wakes, the clock runs", 1))
+    s.begin("program")
+    # Memory: blocks, their neighbours, what a program shrinks and grows.
+    s.run("mov bx,1000h\n mov ah,4Ah\n int 21h\n sbb ax,ax\n stosw", ("AH=4A: we keep 64 KB", 2))
+    s.run("""mov bx,10h
+ mov ah,48h
+ int 21h
+ mov si,ax
+ mov ah,48h
+ int 21h
+ mov bp,ax
+ sub ax,si
+ stosw
+ mov ah,48h
+ int 21h
+ mov dx,ax
+ sub ax,bp
+ stosw
+ push es
+ mov es,bp
+ mov ah,49h
+ int 21h
+ mov bx,8
+ mov ah,48h
+ int 21h
+ mov cx,ax
+ sub ax,bp
+ pop es
+ stosw
+ push es
+ mov es,si
+ mov bx,0FFFFh
+ mov ah,4Ah
+ int 21h
+ pop es
+ stosw
+ mov ax,bx
+ cmp ax,10h
+ sete al
+ stosb
+ push es
+ mov es,cx
+ mov ah,49h
+ int 21h
+ mov es,si
+ mov bx,20h
+ mov ah,4Ah
+ int 21h
+ pop es
+ stosw
+ push es
+ mov es,dx
+ mov ah,49h
+ int 21h
+ mov es,si
+ mov ah,49h
+ int 21h
+ mov ax,1234h
+ mov es,ax
+ mov ah,49h
+ int 21h
+ pop es
+ stosw
+ mov ax,5801h
+ mov bx,2
+ int 21h
+ mov ah,48h
+ mov bx,10h
+ int 21h
+ mov si,ax
+ add ax,10h
+ stosw
+ push es
+ mov es,si
+ mov ah,49h
+ int 21h
+ pop es
+ mov ax,5801h
+ xor bx,bx
+ int 21h""", ("three blocks, a hole, first fit", 6), ("grow into a neighbour: error, what there was", 3),
+          ("grow over a freed one", 2, (0, 1)), ("AH=49 of no block", 2), ("last fit: where it ends", 2))
+    s.begin("program")
+    # Children.
+    exe = """push di
+ mov cx,CHILD
+ mov al,0EEh
+ rep stosb
+ pop di
+ push ds
+ push es
+ xor ax,ax
+ mov ds,ax
+ mov word [180h],di
+ mov ax,cs
+ mov [182h],ax
+ mov ds,ax
+ mov es,ax
+ mov word [7100h],0
+ mov word [7102h],7000h
+ mov [7104h],ax
+ mov word [7106h],5Ch
+ mov [7108h],ax
+ mov word [710Ah],6Ch
+ mov [710Ch],ax
+ mov dx,7040h
+ mov bx,7100h
+ push di
+ mov [cs:70F0h],sp
+ mov ax,4B00h
+ int 21h
+ cli
+ mov bx,cs
+ mov ss,bx
+ mov sp,[cs:70F0h]
+ sti
+ pop di
+ pop es
+ pop ds
+ add di,CHILD
+ pushf
+ stosw
+ pop ax
+ and ax,1
+ stosw
+ mov ah,4Dh
+ int 21h
+ stosw
+ mov ah,4Dh
+ int 21h
+ stosw"""
+    for prog in ("CHILD.COM", "CHILD.EXE", "CHILDL.EXE"):
+        for how in "QRIT":
+            if how in "RI" and prog != "CHILD.COM":
+                continue
+            s.text(prog, 0x7040)
+            s.poke(OWN, 0x7000, b"\x06 " + how.encode() + b" X.Y\r")
+            n = f"{prog} {how}"
+            s.run(exe.replace("CHILD", str(CHILD)),
+                  (f"{n}: AX BX CX DX SI DI BP FL", 14, (6, 7, 13)), (f"{n}: DS ES CS SS against the PSP", 8), (f"{n}: SP", 2),
+                  (f"{n}: the word a RET takes", 2), (f"{n}: PSP 0", 2), (f"{n}: PSP top against its block", 2),
+                  (f"{n}: block: M/Z, owner", 3), (f"{n}: block: name", 8), (f"{n}: PSP 5", 1),
+                  (f"{n}: handles, where", 6), (f"{n}: handles", 8, (5,)), (f"{n}: PSP 50", 3), (f"{n}: FCB 1", 12), (f"{n}: FCB 2", 12),
+                  (f"{n}: command line", 10), (f"{n}: vectors 22h 23h", 2), (f"{n}: environment: count, path", 26, range(15, 26)),
+                  (f"{n}: EXEC: AX", 2, (0, 1)), (f"{n}: EXEC: CF", 2), (f"{n}: AH=4D", 2), (f"{n}: AH=4D again", 2))
+            s.begin("program")
+    for prog, t in (("NOFILE.EXE", "no file"), ("TEST.TXT", "not a program")):
+        s.text(prog, 0x7040)
+        if prog == "NOFILE.EXE":
+            s.run("push es\n mov ax,cs\n mov es,ax\n mov dx,7040h\n mov bx,7100h\n mov ax,4B00h\n int 21h\n pop es\n stosw\n sbb ax,ax\n stosw", (f"EXEC: {t}", 4))
+
+
 GROUPS = {"video": video, "planar": planar, "text": text, "pixels": pixels, "palette": palette,
-          "keyboard": keyboard, "mouse": mouse, "chips": chips, "sound": sound, "dos": dos, "memory": memory}
+          "keyboard": keyboard, "mouse": mouse, "chips": chips, "sound": sound, "dos": dos, "memory": memory, "program": program}
 
 
 # --- the two machines -------------------------------------------------------------
@@ -686,6 +969,9 @@ def lay(d, steps):
     os.makedirs(os.path.join(d, "SUB"))
     subprocess.run(["nasm", "-f", "bin", "-o", os.path.join(d, "COMPARE.COM"),
                     os.path.join(ROOT, "tests", "guest", "compare.asm")], check=True)
+    for n, flags in (("CHILD.COM", ()), ("CHILD.EXE", ("-DEXE", "-DMAXA=0FFFFh")), ("CHILDL.EXE", ("-DEXE", "-DMAXA=40h"))):
+        subprocess.run(["nasm", "-f", "bin", *flags, "-o", os.path.join(d, n),
+                        os.path.join(ROOT, "tests", "guest", "compchil.asm")], check=True)
     for n, data in (("STEPS.BIN", steps), ("TEST.TXT", b"DosAT compare test file\r\n"), ("SUB/IN.TXT", b"in\r\n")):
         with open(os.path.join(d, n), "wb") as f:
             f.write(data)
@@ -734,9 +1020,12 @@ def in_dosat(args, tmp, name, steps):
         b, ax, end = runner.backend, 0, time.time() + 55
         while time.time() < end and ax != 0xC0DE:
             time.sleep(0.5)
-            if b.read_uint32(syms["core_magic"]) == 0x54494E59 and b.read_uint32(syms["core_ready"]):
-                st = b.read_uint32(syms["cpu_state_ptr"])
-                ax = b.read_uint32(st) & 0xFFFF if st else 0
+            try:
+                if b.read_uint32(syms["core_magic"]) == 0x54494E59 and b.read_uint32(syms["core_ready"]):
+                    st = b.read_uint32(syms["cpu_state_ptr"])
+                    ax = b.read_uint32(st) & 0xFFFF if st else 0
+            except Exception:           # the timeline's end stops the emulator
+                break
         if ax != 0xC0DE:
             print(f"  {name}: DosAT did not reach the end (AX {ax:04X})")
         time.sleep(1)
@@ -833,6 +1122,7 @@ def main():
         s = Steps()
         GROUPS[name](s)
         s.code.append(0)
+        s.link()
         if len(s.code) > BUF - 0x500:
             sys.exit(f"{name}: {len(s.code)} bytes of steps, {BUF - 0x500} fit")
         keep = os.path.join(args.ref or args.save or tmp, name + ".bin")

@@ -1427,6 +1427,10 @@ x86_interp_new_eip:
     POP {R0-R3, R12, LR}
 95:
 #endif
+    MOVW R1, #:lower16:x86_tf_left
+    MOVT R1, #:upper16:x86_tf_left
+    LDR R1, [R1]
+    CBNZ R1, .tf_due               @ the count that ran out was a single step's
     LDR R1, [R8, #CPU_PIT_RELOAD]
     STR R1, [R8, #CPU_PIT_COUNTER]
 
@@ -1467,6 +1471,28 @@ x86_interp_new_eip:
     ADD R4, R4, R12
     UXTB R4, R4
     MOV.W R0, #0x100               @ "an IRQ" to x86_v86_int: no opcode
+    B.W HANDLE_INTERRUPT_16
+
+/* SINGLE STEP (TF), REAL MODE. No test per instruction: the POPF or IRET that
+   leaves TF set comes here, x86_tf_step() (x86_cpu.c) puts the run's count
+   aside and leaves 2 in it, so the count runs out right after the next
+   instruction and .handle_pit_or_irq finds x86_tf_left. */
+.tf_popf:
+    EIP_LIN R0
+.tf_iret:
+    MOVS R0, #0                    @ R10 is linear
+    STR.W R0, [R8, #CPU_CODE_K]
+    B .tf_step
+.tf_due:
+    EIP_LIN R0
+    MOVS R0, #1
+.tf_step:
+    MOV R1, R11
+    BL x86_tf_step
+    CMP R0, #0
+    BEQ.W .fetch_new_eip
+    MOV.W R4, #1
+    MOV.W R0, #0x100
     B.W HANDLE_INTERRUPT_16
 
 .exit_timer:

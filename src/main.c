@@ -563,6 +563,12 @@ static void frame_hist_add(uint32_t ms, uint32_t panel)
    the slice on that reading is how the controller inflated to its ceiling and
    then ran a multi-second slice that tripped the watchdog. */
 static uint32_t   last_slice_halted = 0;
+/* The guest is IN a HLT: it does not run again until an interrupt goes in. It
+   used to come out of it with the next frame, and a wait written as "eighteen
+   HLTs" lasted a third of a second. hlt_wait_ms bounds it: a line we would
+   never raise must not stop a title. */
+static uint32_t   hlt_wait = 0, hlt_wait_ms;
+#define HLT_WAIT_MAX_MS 300u
 /*
  * THE PACING CONTROLLER'S OWN STATE, published because it is otherwise
  * invisible and it is what decides throughput.
@@ -8204,6 +8210,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
 
     guest_reset();
     guest_halted = 0;
+    hlt_wait = 0;
 #if X86_JIT
     jit_start();
 #endif
@@ -8821,6 +8828,17 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                one has returned. Clearing the ring here is what keeps it from
                growing stale and vetoing evictions forever. */
             x86_livemap_clear();
+            if (hlt_wait) {
+                if (!cpu_state_ptr->hard_int_pending
+                    && abi->HAL_GetTick() - hlt_wait_ms < HLT_WAIT_MAX_MS) {
+                    last_slice_halted = 1;
+                    guest_slice_halted++;
+                    break;
+                }
+                hlt_wait = 0;
+                if (cpu_state_ptr->hard_int_pending)
+                    x86_pit_counter_forced(1);
+            }
             X86_ZONE_ENTER(X86_ZONE_GUEST);         /* ZONES */
             /* THE WATCHDOG WINDOW IS PER FRAME, AND ONE CALL CAN OUTLIVE IT.
              * Refresh here as well: this loop can run several sub-slices and
@@ -9118,7 +9136,13 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                    time it asked, so its music ran at our loop rate instead of
                    at 18.2 Hz. Go and draw a frame instead; the real-time
                    driver raises the tick when it is actually owed. */
+                hlt_wait = 1;
+                hlt_wait_ms = abi->HAL_GetTick();
                 break;
+            }
+            if (reason == X86_EXIT_UNIMPLEMENTED && x86_invalid_opcode(cpu_state_ptr)) {
+                cpu_state_ptr->exit_reason = 0;
+                continue;
             }
             /* Fault, HLT or unimplemented: latch it. Re-entering re-executes
                the same faulting instruction forever, spinning the frame loop

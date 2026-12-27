@@ -1151,7 +1151,7 @@ python3 scripts/dosbox_compare.py --dosbox DIR/usr/bin/dosbox-x \
 
 Runs a list of calls and port accesses (`tests/guest/compare.asm`) in both and prints
 every answer that differs: video, planar memory, text, pixels, palette, keyboard, mouse,
-chips, sound, DOS, EMS. Needs `nasm`, gwemu and a DOSBox-X program; `--ref` uses answers
+chips, sound, DOS, EMS, and what a program is given, starts and asks of the processor. Needs `nasm`, gwemu and a DOSBox-X program; `--ref` uses answers
 kept by `--save`; `--known FILE` leaves out the differences already looked at. A difference is a question to settle against the hardware's documents,
 not a fault by itself. New steps go in the function of their group.
 

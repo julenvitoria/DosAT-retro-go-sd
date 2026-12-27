@@ -716,6 +716,8 @@ OP .op_iret_CF
     POP {R0, LR}
     LDR.W R3, [R8, #SEG_CS_BASE]
     ADD.W R10, R0, R3
+    TST.W R11, #0x100
+    BNE.W .tf_iret
     B.W .fetch_new_eip
 
 /* ---------------------------------------------------------------------------
