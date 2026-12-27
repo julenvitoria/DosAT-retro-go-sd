@@ -144,6 +144,8 @@ static const x86_setting_desc_t x86_setting_desc[X86_SET_COUNT] = {
     { "flash_fast",   0, 0, 2 },
     /* X86_SET_LOWCUT: the speaker's high-pass over the digitised sound too */
     { "lowcut",       0, 0, 1 },
+    /* X86_SET_HISS: a 4 kHz low-pass over the digitised sound */
+    { "hiss_filter",  0, 0, 1 },
 };
 
 /* String rows. Separate from the table above because they are .cfg-only and

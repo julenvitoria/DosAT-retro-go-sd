@@ -333,6 +333,15 @@ typedef enum {
      */
     X86_SET_LOWCUT = 22,
 
+    /*
+     * `[sblaster] hiss_filter`: the digitised sound through a low-pass at 4 kHz
+     * (sb_soften, x86_io.c). 8-bit music carries a floor of noise that is nearly
+     * flat above 5 kHz, and the console's speaker is loudest at 4-8. The FM and
+     * the PC speaker keep their treble. The Mega-CD core has the same filter for
+     * the same complaint, and 4 kHz was the owner's pick there. Default false.
+     */
+    X86_SET_HISS = 23,
+
     X86_SET_COUNT
 } x86_setting_id_t;
 

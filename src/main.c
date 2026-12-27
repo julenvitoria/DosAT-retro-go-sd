@@ -4158,6 +4158,7 @@ static const uint8_t pad_scancode[10] = {
 #define CPU_OPTION_ID     100
 #define NOR_OPTION_ID     101
 #define BASS_OPTION_ID    102
+#define HISS_OPTION_ID    103
 
 /*
  * The label carries the rung's OWN kips number, because the name alone cannot
@@ -4916,20 +4917,23 @@ static bool cpu_profile_cb(odroid_dialog_choice_t *option,
     return event == ODROID_DIALOG_ENTER;
 }
 
-/* `[sblaster] lowcut` as a row of PAUSE/SET, under the speed: it is a matter of
-   ear, so it is changed while the title is heard. Kept per title, like the speed. */
-static char speaker_bass_value[4];
+/* `[sblaster] lowcut` and `hiss_filter` as rows of PAUSE/SET, under the speed: they
+   are a matter of ear, so they are changed while the title is heard. Kept per
+   title, like the speed. */
+static char ear_value[2][4];
 
-X86_UC_TEXT(speaker_bass_cb) static bool speaker_bass_cb(odroid_dialog_choice_t *option,
+X86_UC_TEXT(ear_cb) static bool ear_cb(odroid_dialog_choice_t *option,
                                                         odroid_dialog_event_t event, uint32_t repeat)
 {
     (void)repeat;
-    int cut = x86_settings_get(X86_SET_LOWCUT);
+    const int bass = option->id == BASS_OPTION_ID;
+    const x86_setting_id_t id = bass ? X86_SET_LOWCUT : X86_SET_HISS;
+    int on = x86_settings_get(id);
     if (event == ODROID_DIALOG_PREV || event == ODROID_DIALOG_NEXT) {
-        x86_settings_set(X86_SET_LOWCUT, cut = !cut);
+        x86_settings_set(id, on = !on);
         settings_save();
     }
-    strcpy(option->value, cut ? "Off" : "On");
+    strcpy(option->value, on == bass ? "Off" : "On");      /* the cut on = the bass off */
     return event == ODROID_DIALOG_ENTER;
 }
 
@@ -6545,7 +6549,8 @@ static void poll_input(const gw_firmware_abi_t *abi)
        has to outlive the call, and it is static. */
     odroid_dialog_choice_t options[] = {
         {CPU_OPTION_ID, "CPU Speed", cpu_profile_value, 1, &cpu_profile_cb},
-        {BASS_OPTION_ID, "Speaker bass", speaker_bass_value, x86_mod_sb, &speaker_bass_cb},
+        {BASS_OPTION_ID, "Speaker bass", ear_value[0], x86_mod_sb, &ear_cb},
+        {HISS_OPTION_ID, "Hiss filter", ear_value[1], x86_mod_sb, &ear_cb},
 #if X86_NOR_SNAP
         {NOR_OPTION_ID, "Cold RAM->NOR", nor_snap_value, 1, &nor_snap_cb},
 #endif
@@ -8020,6 +8025,7 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
            heard the MI2 talkie voices better in a build that had no filter
            (2026-11-04). `[sblaster] lowcut` puts it before, for a title whose
            music is digitised. */
+        x86_sb_soft = (uint8_t)x86_settings_get(X86_SET_HISS);
         if (x86_mod_sb)
             AUD_T(3, x86_sb_render_mix(abuf, audio_frames, SAMPLE_RATE, amp));
 #endif

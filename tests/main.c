@@ -2781,7 +2781,7 @@ static void sbadpcm_test_run(void)
  *   10    ... and goes on at its own pace meanwhile (samples in twenty refills).
  */
 volatile uint32_t run_sbserve_flag __attribute__((section(".test_bss")));
-volatile uint32_t sbs_r[16] __attribute__((section(".test_bss")));
+volatile uint32_t sbs_r[20] __attribute__((section(".test_bss")));
 
 static void sbs_out(const uint16_t *pv, unsigned n)
 {
@@ -2812,6 +2812,29 @@ static unsigned sbs_half(void)          /* one refill; how many of its samples s
     for (unsigned i = 0; i < SBD_FRAMES; i++)
         loud += sbd_audio[i] != 0;
     return loud;
+}
+
+/* A square wave of `half` samples a half period at 24,000 Hz, with and without
+   `hiss_filter`: the mean level of what is mixed. */
+static uint32_t sbs_level(unsigned half, int soft)
+{
+    static const uint16_t open_dsp[] = { 0x2601, 0x2600, 0x2C41, 0x2C5D, 0x2CC0 };
+    static const uint16_t halves[]   = { 0x2C48, 0x2CFF, 0x2C00, 0x2C1C };
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < 512u; i++)
+        test_ram[SBD_BUF + i] = (i / half) & 1u ? 0xA0 : 0x60;
+    x86_sb_soft = (uint8_t)soft;
+    sbs_out(open_dsp, 5);
+    sbs_dma(0x59, 511);
+    sbs_out(halves, 4);
+    for (unsigned n = 0; n < 24u; n++) {
+        x86_port_read(0x22E, 1);
+        sbs_half();
+        for (unsigned i = 0; n >= 8u && i < SBD_FRAMES; i++)
+            sum += (uint32_t)(sbd_audio[i] < 0 ? -sbd_audio[i] : sbd_audio[i]);
+    }
+    x86_sb_soft = 0;
+    return sum / (16u * SBD_FRAMES);
 }
 
 static void sbserve_test_run(void)
@@ -2899,6 +2922,10 @@ static void sbserve_test_run(void)
     sbs_half();
     sbs_pos();
     sbs_r[9] = sbs_half();
+    sbs_r[16] = sbs_level(2, 0);        /* 6,000 Hz */
+    sbs_r[17] = sbs_level(2, 1);
+    sbs_r[18] = sbs_level(16, 0);       /*   750 Hz */
+    sbs_r[19] = sbs_level(16, 1);
     sbs_out(open_dsp, 2);
 }
 

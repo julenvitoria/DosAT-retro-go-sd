@@ -2914,6 +2914,25 @@ X86_SB_TEXT(x86_sb_tick) void x86_sb_tick(uint32_t due, unsigned frames, unsigne
     (void)sb_make(due + lead, sample_rate);
 }
 
+/* `hiss_filter`: fourth-order Butterworth at 4 kHz for the console's 48 kHz, two
+   biquads one after the other (Q 0.5412 and 1.3066), samples in Q8 and
+   coefficients in Q28. The second's input history is the first's output. */
+static int32_t sb_lp[6];
+uint8_t x86_sb_soft;                /* `[sblaster] hiss_filter`, from src/main.c */
+
+X86_SB_TEXT(sb_soften) static int32_t sb_soften(int32_t v)
+{
+    int32_t *h = sb_lp, x = v * 256;
+    int32_t y = (int32_t)((12299936ll * ((int64_t)x + 2ll * h[0] + h[1])
+                           + 318032151ll * h[2] - 98796440ll * h[3]) >> 28);
+    int32_t z = (int32_t)((15093710ll * ((int64_t)y + 2ll * h[2] + h[3])
+                           + 390269091ll * h[4] - 182208473ll * h[5]) >> 28);
+    h[1] = h[0]; h[0] = x;
+    h[3] = h[2]; h[2] = y;
+    h[5] = h[4]; h[4] = z;
+    return z >> 8;
+}
+
 X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned frames, unsigned sample_rate,
                            int16_t amplitude)
 {
@@ -2954,12 +2973,13 @@ X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned
         return n;
     }
     int32_t v = 0;
-    for (unsigned i = 0; i < frames && (sb_ring_r != sb_ring_w || v); i++) {
+    const int soft = x86_sb_soft;
+    for (unsigned i = 0; i < frames && (sb_ring_r != sb_ring_w || v || soft); i++) {
         if (sb_ring_r == sb_ring_w)
             v -= v / 16 + (v > 0) - (v < 0);    /* cut short: down to nothing, not a step */
         else v = ((int32_t)sb_ring[sb_ring_r++ & (SB_RING - 1u)]
                      * amplitude) >> 15;
-        int32_t o = (int32_t)dst[i] + v;
+        int32_t o = (int32_t)dst[i] + (soft ? sb_soften(v) : v);
         dst[i] = (int16_t)(o > 32767 ? 32767 : (o < -32768 ? -32768 : o));
     }
     return n;
