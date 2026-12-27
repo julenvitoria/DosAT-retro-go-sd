@@ -19,7 +19,8 @@
 #define X86_UC_BSS(n)
 #define CPU_PROFILE_KEY "Palette"
 
-typedef struct { char *value; } odroid_dialog_choice_t;
+enum { BASS_OPTION_ID = 1, HISS_OPTION_ID };
+typedef struct { char *value; int id; } odroid_dialog_choice_t;
 typedef enum { ODROID_DIALOG_INIT, ODROID_DIALOG_PREV, ODROID_DIALOG_NEXT, ODROID_DIALOG_ENTER } odroid_dialog_event_t;
 typedef struct {
     int32_t (*odroid_settings_app_int32_get)(const char *, int32_t);
@@ -63,10 +64,11 @@ static void launch(int cycles, int lock, int profile)
     x86_settings_load(file_len ? file : NULL, file_len);
     cpu_profile_init(&abi_stub);
 }
+static int ear = BASS_OPTION_ID;
 static void press(bool (*row)(odroid_dialog_choice_t *, odroid_dialog_event_t, uint32_t), odroid_dialog_event_t e)
 {
     char v[64];
-    odroid_dialog_choice_t o = { v };
+    odroid_dialog_choice_t o = { v, ear };
     row(&o, e, 0);
 }
 /* 1 = the file names a speed */
@@ -84,6 +86,7 @@ int main(void)
     static const int locks[] = { 0, 1, 2, 3, 4 };
     static const int rates[] = { 1200, 1800, 2000, 3000 };
 
+    for (ear = BASS_OPTION_ID; ear <= HISS_OPTION_ID; ear++) {
     /* 1. Another row never writes the speed, whatever the .cfg says. */
     for (unsigned l = 0; l < 5; l++)
         for (unsigned r = 0; r < 4; r++) {
@@ -91,10 +94,10 @@ int main(void)
             launch(rates[r], locks[l], -1);
             const uint32_t was = guest_kips;
             if (locks[l]) ck((long)was, rates[r], "the .cfg's rate, exactly", rates[r]);
-            press(speaker_bass_cb, ODROID_DIALOG_NEXT);
-            ck(file_len != 0, 1, "speaker bass is saved", rates[r]);
-            ck(file_has_speed(), 0, "speaker bass saves no speed", rates[r]);
-            press(speaker_bass_cb, ODROID_DIALOG_NEXT);
+            press(ear_cb, ODROID_DIALOG_NEXT);
+            ck(file_len != 0, 1, "an ear row is saved", rates[r]);
+            ck(file_has_speed(), 0, "an ear row saves no speed", rates[r]);
+            press(ear_cb, ODROID_DIALOG_NEXT);
             ck(file_has_speed(), 0, "nor does putting it back", rates[r]);
             ck(file[8], 0, "and the file is empty again", rates[r]);
             launch(rates[r], locks[l], -1);
@@ -102,10 +105,10 @@ int main(void)
         }
     /* ... nor in a title with no speed of its own, or one that names a rung. */
     fresh(); app_store = 3; launch(0, 0, -1);
-    press(speaker_bass_cb, ODROID_DIALOG_NEXT);
+    press(ear_cb, ODROID_DIALOG_NEXT);
     ck(file_has_speed(), 0, "no speed in the .cfg", 0);
     fresh(); launch(0, 3, 2);
-    press(speaker_bass_cb, ODROID_DIALOG_NEXT);
+    press(ear_cb, ODROID_DIALOG_NEXT);
     ck(file_has_speed(), 0, "cpu_profile in the .cfg", 2);
     launch(0, 3, 2);
     ck((long)guest_kips, cpu_profile_kips[2], "cpu_profile in the .cfg, next launch", 2);
@@ -121,7 +124,7 @@ int main(void)
             launch(2000, locks[l], -1);
             ck((long)guest_kips, (long)chosen, "a chosen speed survives a launch", row);
             ck(cpu_profile_idx, row, "and the row shows it", row);
-            press(speaker_bass_cb, ODROID_DIALOG_NEXT);
+            press(ear_cb, ODROID_DIALOG_NEXT);
             launch(2000, locks[l], -1);
             ck((long)guest_kips, (long)chosen, "and survives speaker bass", row);
         }
@@ -138,9 +141,10 @@ int main(void)
     ck(file_has_speed(), 1, "the spoiled file", 0);
     launch(2000, 3, -1);
     ck((long)guest_kips, 2000, "a file v0.5.0 spoiled", 0);
-    press(speaker_bass_cb, ODROID_DIALOG_NEXT);
+    press(ear_cb, ODROID_DIALOG_NEXT);
     ck(file_has_speed(), 0, "the next save drops the rung", 0);
 
+    }
     printf("cpu speed row: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

@@ -61,8 +61,8 @@ def cut_profile():
         src = f.read()
     out = re.findall(r"^#define KIPS_\w+ .*$", src, re.M)
     for a, b in (("static const uint16_t cpu_profile_kips[]", "_Static_assert("),
-                 ("volatile uint32_t cpu_profile_persisted", "/* `[sblaster] lowcut` as a row"),
-                 ("X86_UC_TEXT(speaker_bass_cb)", "\n}\n"),
+                 ("volatile uint32_t cpu_profile_persisted", "/* `[sblaster] lowcut` and"),
+                 ("X86_UC_TEXT(ear_cb)", "\n}\n"),
                  ("static int cpu_profile_from_kips(", "\n}\n"),
                  ("static void cpu_profile_init(", "\n}\n")):
         i = src.index(a)
