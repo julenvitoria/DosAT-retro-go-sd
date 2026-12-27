@@ -19,9 +19,9 @@ screen's *shading* with `--attr`, never `--text`.
 
 | title | state | numbers |
 |---|---|---|
-| Doom, Doom II | play; save, reload and quit from RETRO-GO's menu are right; `[cpu] jit = on` with `jit_kb = 96` | Doom's `demo1` 17.8 to 18.1 frames/s, Doom II 5.9 with v0.4.0 ([`docs/12`](12_memory_tiers.md) §9m, [`docs/16`](16_translator.md) §7) |
+| Doom, Doom II | play; save, reload and quit from RETRO-GO's menu are right; `[cpu] jit = on` with `jit_kb = 96` | Doom's `demo1` 17.8 to 19.3 frames/s, Doom II 5.9 with v0.4.0 ([`docs/12`](12_memory_tiers.md) §9m, [`docs/16`](16_translator.md) §7) |
 | Dark Forces | plays, with sound and mouse; `jit = on`, `jit_kb = 96` | walking in mission 1: 4.02 M insns/s with code out of the flash, 3.76 without, 3.23 on 12-26; 4 to 5 frames/s (no two walks end in the same place, so the pictures do not compare) |
-| Heretic, Hexen | play; `jit = on`, `jit_kb = 96` | `demo1`: Heretic 7.4 to 10.1 frames/s, Hexen 11.5 to 13.6 ([`docs/12`](12_memory_tiers.md) §9m) |
+| Heretic, Hexen | play; `jit = on`, `jit_kb = 96` | `demo1`: Heretic 9.3 to 10.1 frames/s, Hexen 11.5 to 13.6 ([`docs/12`](12_memory_tiers.md) §9m) |
 
 Older entries on these below are the way there, not their state.
 

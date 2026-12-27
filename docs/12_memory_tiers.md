@@ -1194,14 +1194,17 @@ Console, frames/s of each `demo1`, volume 0, translator on, 96 KB, warm arms:
 
 | | before | now |
 |---|---:|---:|
-| Doom | 13.4 | 17.8, 18.1 |
+| Doom | 13.4 | 17.8, 18.1, 19.1, 19.3 (16.9 cold) |
 | Hexen | 10.6, 10.7 | 11.5, 12.3, 12.6, 13.1, 13.6 |
-| Heretic | 5.8, 6.5, 8.4 | 7.4, 9.9, 10.1 |
+| Heretic | 5.8, 6.5, 8.4 | 7.4, 9.9, 10.1; the final core 9.8, 9.4, 9.3 |
 
 Dark Forces, walking in mission 1: 3.76 -> 4.02 M insns/s. Wolf3D and Pinball Fantasies have no page in the flash: equal. **Heretic wants
 `jit_kb = 96`**: at 48 its cache is emptied a thousand times in one demo and it stays
 at 4.6-5.1 with any core; how often it is emptied at 96 (4 to 9 times) is also why its
 figures spread so much.
+
+The number of folds hardly matters once it is not 1: 0 (as a data read, 255), 16, 24 and
+64 are within the noise in Doom and Heretic.
 
 **Compare a warm arm with a warm arm.** The first arm of a `demo_ab.py` run finds the
 flash as another title left it, and the same core gives 9.0 frames/s in Doom there and
