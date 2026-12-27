@@ -63,9 +63,15 @@ void *emu8950_ext_mem;
 #define TL2EG(tl) ((tl) << 2)
 
 
+/* The two tables every rendered sample of every operator reads. This file's data
+   goes to dos_core.ld's RAM_UC segment, which has no cache: there each look-up
+   is a bus read, twice an operator update. The linker script puts this section
+   in RAM_EMU (2026-12-27). Everywhere else it is an ordinary data section. */
+#define OPL_SAMPLE_TABLE __attribute__((section(".data.opl_sample_tables")))
+
 /* clang-format off */
 /* exp_table[255-x] = round((exp2((double)x / 256.0) - 1) * 1024) */
-static uint16_t exp_table[256] = {
+OPL_SAMPLE_TABLE static uint16_t exp_table[256] = {
         1018,  1013,  1007,  1002,   996,   991,   986,   980,   975,   969,   964,   959,   953,   948,   942,   937,
         932,   927,   921,   916,   911,   906,   900,   895,   890,   885,   880,   874,   869,   864,   859,   854,
         849,   844,   839,   834,   829,   824,   819,   814,   809,   804,   799,   794,   789,   784,   779,   774,
@@ -90,7 +96,7 @@ static uint16_t exp_table[256] = {
 #else
 #define LOGSIN_TABLE_SIZE PG_WIDTH / 2
 #endif
-static uint16_t logsin_table[LOGSIN_TABLE_SIZE] = {
+OPL_SAMPLE_TABLE static uint16_t logsin_table[LOGSIN_TABLE_SIZE] = {
         2137, 1731, 1543, 1419, 1326, 1252, 1190, 1137, 1091, 1050, 1013, 979, 949, 920, 894, 869,
         846, 825, 804, 785, 767, 749, 732, 717, 701, 687, 672, 659, 646, 633, 621, 609,
         598, 587, 576, 566, 556, 546, 536, 527, 518, 509, 501, 492, 484, 476, 468, 461,
@@ -2133,11 +2139,14 @@ void OPL_calc_buffer_linear(OPL *opl, int32_t *buffer, uint32_t nsamples) {
     assert(nsamples <= sizeof(lfo_am_buffer_lsl3));
     opl->lfo_am_buffer_lsl3 = lfo_am_buffer_lsl3;
 #elif EMU8950_EXT_MEM
-    /* After the OPL struct: the int16 buffer first, so it stays 2-aligned. */
+    /* Scratch of this one call, read and written once per sample of every
+       operator: on the stack, which is DTCM. Behind the OPL struct, where it
+       was, dos_core.ld's RAM_UC segment has no cache (2026-12-27). */
+    int16_t mod_scratch[SAMPLE_BUF_SIZE];
+    uint8_t lfo_scratch[SAMPLE_BUF_SIZE];
     assert(nsamples <= SAMPLE_BUF_SIZE);
-    opl->mod_buffer = (int16_t *) ((uint8_t *) emu8950_ext_mem + EMU8950_OPL_BYTES);
-    opl->lfo_am_buffer = (uint8_t *) emu8950_ext_mem + EMU8950_OPL_BYTES
-                         + 2u * SAMPLE_BUF_SIZE;
+    opl->mod_buffer = mod_scratch;
+    opl->lfo_am_buffer = lfo_scratch;
 #else
     static DOOMX_DTCM_BSS uint8_t lfo_am_buffer[SAMPLE_BUF_SIZE];
     assert(nsamples <= sizeof(lfo_am_buffer));
