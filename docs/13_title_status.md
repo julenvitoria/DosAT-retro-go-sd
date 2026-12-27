@@ -44,7 +44,7 @@ was heard or played on the console, Alone in the Dark apart.
 | Car and Driver | plays: title, menus and road; registers a plain VGA has not were read back, and it took us for another card (13971d6) | `vga_pages = 3` |
 | Mille Miglia (MIDI3DRV, then MM1) | plays: it waited for a mouse | `[gamepad] mouse = on` |
 | Pirates! Gold | NEVER: its DOS extender turns 386 paging on | |
-| Aces Over Europe | flies its missions: a block of expanded memory could not grow with another one behind it ("DAMAGE 430"), and it asks for more than 16 at once ("BSTREAM 134") (ca1be05, f2b3091) | `vga_pages = 3` |
+| Aces Over Europe | flies its missions: a block of expanded memory could not grow with another one behind it ("DAMAGE 430"), and it asks for more than 16 at once ("BSTREAM 134") (ca1be05, f2b3091). **Console: 3.2 pictures a second, not playable yet.** 55% of the time is card reads: it uses ~165 pages in flight and gets 135 (the flat card takes the second panel buffer, so `vsync_lock = 2` lends nothing), 530 faults per million instructions, 80% of them conventional memory, most of them reads. The flash tier serves XMS only: serving the pagefile's slots too is the lead | `vga_pages = 3` |
 
 ## THE "THREE TITLES CONVERGE ON ONE ADDRESS" FINDING IS RETRACTED — MEASURED 2026-08-15
 
