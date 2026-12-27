@@ -159,7 +159,8 @@ void x86_ems_set_version(unsigned bcd);
 
 /* Handles. Handle 0 is the driver's own in the LIM spec and is never issued,
    so AH=4Bh reports one more than the number in use here. */
-#define X86_EMS_HANDLES      16u
+#define X86_EMS_HANDLES      40u   /* EMM386 gives 64; 1.2 KB of RAM_UC, what is left of its page.
+                                      Aces Over Europe holds more than 16 */
 
 /* ---- the INT 67h entry, and the device header --------------------------- */
 /*

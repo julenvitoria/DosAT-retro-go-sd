@@ -50,7 +50,7 @@ PAGES = 6           # what the harness advertises
 ALLOC = 4           # what the guest allocates
 FRAME = 0xE000      # the page frame segment
 DEV_HANDLE = 0x00F3  # DOS_DEV_HANDLE(DOS_DEV_EMS)
-HANDLES = 16        # x86_ems.h X86_EMS_HANDLES
+HANDLES = 40        # x86_ems.h X86_EMS_HANDLES
 
 
 def run_arm(b, syms, flag, result, count):

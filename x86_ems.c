@@ -36,7 +36,8 @@ volatile uint32_t x86_ems_unhandled;
 static uint8_t ems_version = 0x32;
 void x86_ems_set_version(unsigned bcd) { ems_version = (bcd == 0x40) ? 0x40 : 0x32; }
 
-static ems_handle_t ems_h[X86_EMS_HANDLES];
+/* RAM_UC: 1.2 KB, looked at once a call. */
+X86_UC_BSS(ems_h) static ems_handle_t ems_h[X86_EMS_HANDLES];
 
 /* What each window currently shows. EMS_NO_PAGE in `lpage` means unmapped, and
    then `gpage` is meaningless. `gpage` is the GLOBAL logical page, which is what
@@ -95,7 +96,7 @@ static void ems_account(void)
     x86_ems_total_pages = ems_pages;
 }
 
-/* First fit over the live handles, in logical pages. Sixteen handles, so
+/* First fit over the live handles, in logical pages. Few handles, so
    walking them beats any structure that would keep them sorted -- the same
    trade x86_dos.c's XMS allocator makes for the same reason. */
 #define EMS_NO_OFF 0xFFFFFFFFu
@@ -259,7 +260,8 @@ X86_UC_TEXT(ems_move) static int move_block(ems_handle_t *h, uint32_t to)
  */
 X86_UC_TEXT(ems_room) int x86_ems_make_room(ems_handle_t *h, uint32_t want)
 {
-    uint32_t mine = h->first, pos, moved = 0;
+    uint32_t mine = h->first, pos;
+    uint64_t moved = 0;
     int rc = 0;
 
     /* In place, if the pages after it are free. */
@@ -278,10 +280,10 @@ X86_UC_TEXT(ems_room) int x86_ems_make_room(ems_handle_t *h, uint32_t want)
         ems_handle_t *n = h;
         for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
             ems_handle_t *o = &ems_h[i];
-            if (o->used && o->count && !(moved & (1u << i)) && o->first < n->first)
+            if (o->used && o->count && !(moved >> i & 1u) && o->first < n->first)
                 n = o;
         }
-        moved |= 1u << (n - ems_h);
+        moved |= 1ull << (n - ems_h);
         rc |= move_block(n, pos);
         pos += n->count;
         if (n == h)
@@ -293,7 +295,7 @@ X86_UC_TEXT(ems_room) int x86_ems_make_room(ems_handle_t *h, uint32_t want)
         ems_handle_t *n = 0, *low = 0;
         for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
             ems_handle_t *o = &ems_h[i];
-            if (!o->used || !o->count || (moved & (1u << i)))
+            if (!o->used || !o->count || (moved >> i & 1u))
                 continue;
             if (!n || o->first > n->first)
                 n = o;
@@ -302,7 +304,7 @@ X86_UC_TEXT(ems_room) int x86_ems_make_room(ems_handle_t *h, uint32_t want)
         }
         if (!n || low->first >= h->first + want)
             break;
-        moved |= 1u << (n - ems_h);
+        moved |= 1ull << (n - ems_h);
         pos -= n->count;
         rc |= move_block(n, pos);
     }
