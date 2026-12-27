@@ -25,6 +25,26 @@ screen's *shading* with `--attr`, never `--text`.
 
 Older entries on these below are the way there, not their state.
 
+## Titles tried in gwemu only, 2026-12-27 (one short pass each)
+
+What follows says whether a title starts and draws. gwemu gives no speed, and nothing here
+was heard or played on the console, Alone in the Dark apart.
+
+| title | state | needs |
+|---|---|---|
+| Alone in the Dark (with a loader that skips the manual's question) | plays, console too: attic, fights, its own saves | a core with 29e130b: the loader makes the game's process itself (AH=55h) |
+| Lode Runner | plays; it was drawn green and red on white until a mode set gave the BIOS's CGA colours back (fa628fe) | |
+| Batman The Movie | plays | `4` (VGA) and then `1` (keyboard) |
+| Ms. Pac PC, IBM Centipede, Carmen Sandiego | play | `1`; `1` and a skill letter; a name on the on-screen keyboard |
+| 3D Pool | reaches its table menu | `1` (EGA), `1` (normal sound) |
+| Prince 2: The Duel | its opening runs (credits, story); not taken to a fight | `3`; its notes ask for a 486DX-33 |
+| Grand Prix 2 | menus and the starting grid are right; the lights had not gone out when the run ended | `[video] vga_pages = 3` (its menus are mode 12h, refused without it), 8 MB of XMS |
+| Turbo Out Run | stands still at the first traffic light, keys or no keys | |
+| Digger (1983) | runs, drawn wrong: 160x100 in 16 colours out of CGA text cells two lines high, which is not rendered | |
+| Car and Driver | its title is stripes: unchained 320x400 (Maximum Scan Line 40h, Vertical Display End 18Fh, Offset 28h, chain-4 off), after its mode 61h is refused | |
+| Mille Miglia (MIDI3DRV, then MM1) | stays in text mode 3 with the screen filled in orange, keys or no keys; in DOSBox-X the same two programs go on to a graphics mode | |
+| Pirates! Gold | black; it carries its own DOS extender, and 640x480 needs its VGA art converted at install | |
+
 ## THE "THREE TITLES CONVERGE ON ONE ADDRESS" FINDING IS RETRACTED — MEASURED 2026-08-15
 
 Dark Forces, Mortal Kombat and Epic Pinball were all recorded as dying on
