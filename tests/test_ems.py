@@ -76,7 +76,7 @@ def main(args):
                 return False
 
         time.sleep(0.5)
-        r = run_arm(b, syms, "run_ems_flag", "ems_r", 60)
+        r = run_arm(b, syms, "run_ems_flag", "ems_r", 72)
         if r is None:
             print("FAIL: target never ran the EMS test")
             return False
@@ -163,6 +163,15 @@ def main(args):
             ("  ... to BX=1 page",                     r[51], 1),
             ("4.0: AX=5200h attribute: volatile",      r[52], 0x0000),
             ("4.0: AH=45h freed it",                   r[53] >> 8, 0x00),
+            ("moving: three blocks, filled",           r[60], 0),
+            ("AX=5100h with a neighbour in the way",   r[61], 0x00),
+            ("  ... every byte and both windows",      r[62], 0),
+            ("  ... past the last free page: 88h",     r[63], 0x88),
+            ("AH=43h with the free pages in pieces",   r[64], 0x00),
+            ("  ... every byte and the window",        r[65], 0),
+            ("  ... all three freed",                  r[66], 0),
+            ("  ... six pages free",                   r[67], 6),
+            ("  ... nothing left pinned",              r[68], 0),
             ("IOCTL 4402h EMMXXXX0: 6 bytes read",     r[54], 6),
             ("  ... the EMM's ID word 0023h",          r[55], 0x0023),
         ]

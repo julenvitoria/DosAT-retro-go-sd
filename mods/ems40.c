@@ -42,18 +42,10 @@ X86_MOD_ENTRY int ems40_entry(unsigned vec, unsigned func, unsigned al_in)
         if (bx > x86_ems_pages)
             return x86_ems_err(X86_EMM_TOO_MANY);
         if (bx > h->count) {
-            /* Grow IN PLACE only: the pages after the block must be free.
-               Moving a block would copy its pages through the pagefile. */
-            uint32_t s0 = h->first, e0 = (uint32_t)h->first + bx;
-            if (e0 > x86_ems_pages)
+            if (bx - h->count > x86_ems_free_pages())
                 return x86_ems_err(X86_EMM_NO_PAGES);
-            for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
-                if (!x86_ems_h[i].used || &x86_ems_h[i] == h)
-                    continue;
-                uint32_t s = x86_ems_h[i].first, e = s + x86_ems_h[i].count;
-                if (s < e0 && s0 < e && e > s)
-                    return x86_ems_err(X86_EMM_NO_PAGES);
-            }
+            if (x86_ems_make_room(h, bx) != 0)
+                return x86_ems_err(X86_EMM_SOFT_ERR);
         } else {
             /* A window showing a page that no longer exists lets go of it. */
             for (uint32_t w = 0; w < X86_EMS_WINDOWS; w++)

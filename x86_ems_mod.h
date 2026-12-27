@@ -26,6 +26,7 @@ ems_handle_t *x86_ems_get(uint16_t handle);/* NULL unless allocated        */
 void x86_ems_account(void);                /* refresh the probe counters   */
 uint32_t x86_ems_free_pages(void);
 void x86_ems_unmap_window(uint32_t w);
+int x86_ems_make_room(ems_handle_t *h, uint32_t want);  /* free pages right after h; 0 = done */
 extern ems_handle_t x86_ems_h[X86_EMS_HANDLES];
 extern uint16_t x86_ems_win_handle[X86_EMS_WINDOWS];
 extern uint16_t x86_ems_win_lpage[X86_EMS_WINDOWS];

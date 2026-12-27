@@ -7567,7 +7567,7 @@ static void xms_test_run(void)
  * ===========================================================================
  */
 volatile uint32_t run_ems_flag = 0;
-volatile uint32_t ems_r[60];
+volatile uint32_t ems_r[72];
 
 /* All three regions come out of the arena arm's 160 KB (512-672 KB): the arms
    never run at the same time and test_ram has no spare, which is the same
@@ -7786,6 +7786,89 @@ static void ems_pressure(void)
     x86_livemap_clear();
 }
 
+/* ---- phase F: blocks that have to move to grow (x86_ems_make_room) -------- */
+static uint32_t emsf_call(uint32_t ax, uint32_t bx, uint32_t dx)
+{
+    cpu_state_ptr->regs[0] = ax;
+    cpu_state_ptr->regs[3] = bx;
+    cpu_state_ptr->regs[2] = dx;
+    (void)x86_ems_int67();
+    return (cpu_state_ptr->regs[0] >> 8) & 0xFFu;
+}
+
+/* Write (or count what is wrong in) handle `h`'s page `lp`, through window 3. */
+static uint32_t emsf_page(uint32_t h, uint32_t lp, int put)
+{
+    uint32_t bad = 0, w[64];
+    if (emsf_call(0x4403u, lp, h))
+        return 0xFFFFu;
+    for (uint32_t o = 0; o < X86_EMS_PAGE_SIZE; o += sizeof(w)) {
+        const uint32_t lin = X86_EMS_FRAME_LIN + 3u * X86_EMS_PAGE_SIZE + o;
+        if (!put)
+            x86_guest_copy_out(w, lin, sizeof(w));
+        for (uint32_t k = 0; k < 64u; k++) {
+            const uint32_t v = (h << 28) ^ (lp << 20) ^ ((o + k * 4u) * 0x9E3779B1u);
+            if (put)
+                w[k] = v;
+            else
+                bad += w[k] != v;
+        }
+        if (put)
+            x86_guest_copy_in(lin, w, sizeof(w));
+    }
+    (void)emsf_call(0x4403u, 0xFFFFu, h);
+    return bad;
+}
+
+/* The two windows left mapped must still show their pages: first dword each. */
+static uint32_t emsf_window(uint32_t w, uint32_t h, uint32_t lp)
+{
+    uint32_t v = 0;
+    x86_guest_copy_out(&v, X86_EMS_FRAME_LIN + w * X86_EMS_PAGE_SIZE + 4u, 4);
+    return v != ((h << 28) ^ (lp << 20) ^ (4u * 0x9E3779B1u));
+}
+
+static void emsf_run(void)
+{
+    uint32_t h[4], bad = 0;
+    for (uint32_t i = 0; i < 3u; i++) {             /* A = 2 pages, B = 1, C = 1 */
+        bad += emsf_call(0x4300u, i ? 1u : 2u, 0);
+        h[i] = cpu_state_ptr->regs[2] & 0xFFFFu;
+    }
+    bad += emsf_page(h[0], 0, 1) + emsf_page(h[0], 1, 1)
+           + emsf_page(h[1], 0, 1) + emsf_page(h[2], 0, 1);
+    bad += emsf_call(0x4400u, 1, h[0]) + emsf_call(0x4401u, 0, h[2]);
+    ems_r[60] = bad;
+
+    ems_r[61] = emsf_call(0x5100u, 3, h[1]);        /* C is right after B */
+    bad = emsf_window(0, h[0], 1) + emsf_window(1, h[2], 0);
+    bad += emsf_page(h[1], 1, 1) + emsf_page(h[1], 2, 1);
+    bad += emsf_page(h[0], 0, 0) + emsf_page(h[0], 1, 0) + emsf_page(h[1], 0, 0)
+           + emsf_page(h[1], 1, 0) + emsf_page(h[1], 2, 0) + emsf_page(h[2], 0, 0);
+    ems_r[62] = bad;
+    ems_r[63] = emsf_call(0x5100u, 4, h[1]);        /* none left: 88h */
+
+    /* Free A, shrink B: two free pages below B and one above, C at the top. */
+    bad = emsf_call(0x4500u, 0, h[0]) + emsf_call(0x5100u, 2, h[1]);
+    ems_r[64] = bad ? 0xBADu : emsf_call(0x4300u, 3, 0);
+    h[3] = cpu_state_ptr->regs[2] & 0xFFFFu;
+    bad = emsf_window(1, h[2], 0);
+    for (uint32_t i = 0; i < 3u; i++)
+        bad += emsf_page(h[3], i, 1);
+    for (uint32_t i = 0; i < 3u; i++)
+        bad += emsf_page(h[3], i, 0);
+    bad += emsf_page(h[1], 0, 0) + emsf_page(h[1], 1, 0) + emsf_page(h[2], 0, 0);
+    ems_r[65] = bad;
+
+    bad = 0;
+    for (uint32_t i = 1; i < 4u; i++)
+        bad += emsf_call(0x4500u, 0, h[i]);
+    ems_r[66] = bad;
+    (void)emsf_call(0x4200u, 0, 0);
+    ems_r[67] = cpu_state_ptr->regs[3] & 0xFFFFu;   /* all six free again */
+    ems_r[68] = x86_ems_pinned_pages;
+}
+
 static void ems_test_run(void)
 {
     static const uint8_t hle_vectors[] = {
@@ -7986,6 +8069,8 @@ static void ems_test_run(void)
     for (uint32_t i = 0; i < 15; i++)
         ems_r[41 + i] = (uint32_t)(test_ram[EMS_RES + 0x60 + i * 2]
                                    | (test_ram[EMS_RES + 0x61 + i * 2] << 8));
+
+    emsf_run();
 
     for (uint32_t i = 0; i < 26; i++)
         ems_r[i] = (uint32_t)(test_ram[EMS_RES + i * 2]

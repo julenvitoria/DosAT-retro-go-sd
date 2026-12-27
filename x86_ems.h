@@ -126,7 +126,9 @@
  * i.e. more windows to keep pinned; claiming it and refusing the calls is worse
  * than a version number that tells the truth.
  *
- * AH=4Fh/51h (reallocate pages): 4.0. A 3.2 guest deallocates and reallocates.
+ * AH=51h (reallocate pages) is 4.0 too, but titles call it whatever 46h says:
+ * the EMS40 module, over x86_ems_make_room(), which moves blocks when the pages
+ * after the handle are taken.
  */
 #ifndef X86_EMS_H
 #define X86_EMS_H

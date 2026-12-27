@@ -143,7 +143,7 @@ SECTIONS
     *(.mods_sb.*)
     . = ALIGN(8);
     __MOD_EMS_START__ = .;
-    *x86_ems.o(.text .text.* .rodata*)
+    *x86_ems.o(.text .text.[!_]* .rodata*)
     . = ALIGN(8);
     __MOD_CD_START__ = .;
     *x86_cd.o(.text .text.* .rodata*)

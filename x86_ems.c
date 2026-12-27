@@ -228,6 +228,94 @@ uint32_t x86_ems_frame_back(uint32_t page)
            + i % X86_EMS_SUBPAGES;
 }
 
+/* Move a handle's pages to global page `to`; the ranges may overlap. */
+X86_UC_TEXT(ems_move) static int move_block(ems_handle_t *h, uint32_t to)
+{
+    uint32_t src = X86_EMS_BACK_LIN + (uint32_t)h->first * X86_EMS_PAGE_SIZE;
+    uint32_t dst = X86_EMS_BACK_LIN + to * X86_EMS_PAGE_SIZE;
+    uint32_t len = (uint32_t)h->count * X86_EMS_PAGE_SIZE;
+    uint8_t a[256];
+
+    if (src != dst)
+        for (uint32_t done = 0; done < len; done += sizeof(a)) {
+            uint32_t o = dst > src ? len - done - sizeof(a) : done;
+            if (x86_guest_copy_out(a, src + o, sizeof(a)) != sizeof(a)
+                || x86_guest_copy_in(dst + o, a, sizeof(a)) != sizeof(a))
+                return -1;
+        }
+    h->first = (uint16_t)to;
+    return 0;
+}
+
+/*
+ * Room for `h` to be `want` pages long, the caller having checked that enough
+ * are free. A handle's pages are contiguous here (57h leans on it), which a
+ * guest cannot know: Aces Over Europe grows a 3-page handle with another right
+ * after it and most of the megabyte free, and quit on the refusal.
+ *
+ * Whatever is below `h`, and `h`, go down to the bottom; whatever is above goes
+ * up to the top: all the free pages end up right after `h`. Blocks that are
+ * already out of the way of the growth do not move.
+ */
+X86_UC_TEXT(ems_room) int x86_ems_make_room(ems_handle_t *h, uint32_t want)
+{
+    uint32_t mine = h->first, pos, moved = 0;
+    int rc = 0;
+
+    /* In place, if the pages after it are free. */
+    uint32_t lim = ems_pages;
+    for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
+        ems_handle_t *o = &ems_h[i];
+        if (o->used && o != h && o->count && o->first >= mine && o->first < lim)
+            lim = o->first;
+    }
+    if (lim - mine >= want)
+        return 0;
+
+    /* Down, lowest first, `h` last. */
+    pos = 0;
+    for (;;) {
+        ems_handle_t *n = h;
+        for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
+            ems_handle_t *o = &ems_h[i];
+            if (o->used && o->count && !(moved & (1u << i)) && o->first < n->first)
+                n = o;
+        }
+        moved |= 1u << (n - ems_h);
+        rc |= move_block(n, pos);
+        pos += n->count;
+        if (n == h)
+            break;
+    }
+    /* Up, highest first, and only while the growth still needs it. */
+    pos = ems_pages;
+    for (;;) {
+        ems_handle_t *n = 0, *low = 0;
+        for (unsigned i = 0; i < X86_EMS_HANDLES; i++) {
+            ems_handle_t *o = &ems_h[i];
+            if (!o->used || !o->count || (moved & (1u << i)))
+                continue;
+            if (!n || o->first > n->first)
+                n = o;
+            if (!low || o->first < low->first)
+                low = o;
+        }
+        if (!n || low->first >= h->first + want)
+            break;
+        moved |= 1u << (n - ems_h);
+        pos -= n->count;
+        rc |= move_block(n, pos);
+    }
+    /* The windows show the same logical pages, wherever they are now. */
+    for (uint32_t w = 0; w < X86_EMS_WINDOWS; w++) {
+        uint16_t hnd = win_handle[w], lp = win_lpage[w];
+        ems_handle_t *o = lp == EMS_NO_PAGE ? 0 : ems_get(hnd);
+        if (o)
+            rc |= ems_map_window(w, hnd, lp, (uint16_t)(o->first + lp));
+    }
+    return rc;
+}
+
 /* ---- bring-up ----------------------------------------------------------- */
 
 void x86_ems_reset(void)
@@ -440,16 +528,25 @@ int x86_ems_int67(void)
                 break;
         if (i == X86_EMS_HANDLES)
             return ems_err(X86_EMM_NO_HANDLES);
-        uint32_t off = ems_find_gap(bx);
-        if (off == EMS_NO_OFF)
+        if (bx > ems_free_pages())
             return ems_err(X86_EMM_NO_PAGES);
+        uint32_t off = ems_find_gap(bx);
+        const int split = off == EMS_NO_OFF;    /* free, but in pieces */
         ems_h[i].used = 1;
         ems_h[i].saved = 0;
-        ems_h[i].first = (uint16_t)off;
-        ems_h[i].count = bx;
+        ems_h[i].first = (uint16_t)(split ? ems_pages : off);
+        ems_h[i].count = split ? 0 : bx;
         memset(ems_h[i].name, 0, sizeof ems_h[i].name);
         ems_account();
         x86_set_dx((uint16_t)(i + 1));
+        if (split) {                    /* an empty handle, grown to BX */
+            if (x86_ems_make_room(&ems_h[i], bx) != 0) {
+                ems_h[i].used = 0;
+                return ems_err(X86_EMM_SOFT_ERR);
+            }
+            ems_h[i].count = bx;
+            ems_account();
+        }
         return ems_ok();
     }
 
