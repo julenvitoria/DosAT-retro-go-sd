@@ -107,8 +107,7 @@ static uint8_t inited;
 #if EMU8950_EXT_MEM
 /*
  * THE CHIP'S MEMORY IS HANDED OVER, NOT STATIC (2026-10-26). One block holds
- * emu8950's OPL instance, its two per-call buffers (sized to OPL_CHUNK through
- * EMU8950_SAMPLE_BUF) and this file's chunk. Who provides it:
+ * emu8950's OPL instance and this file's chunk. Who provides it:
  *
  *   X86_OPL_DYNAMIC=1  src/main.c allocates it from the firmware's RAM pool
  *                      BEFORE the guest's frame pool is claimed -- and only if
@@ -412,12 +411,10 @@ void x86_opl_write(uint8_t reg, uint8_t val)
 }
 
 /* One chunk of chip samples at 49,716 Hz. */
-static void opl_refill(unsigned n)
+static void opl_refill(int32_t *buf, unsigned n)
 {
     unsigned live = opl_live_slots();
-    OPL_calc_buffer_linear(opl, chunk, n);
-    chunk_len = n;
-    chunk_pos = 0;
+    OPL_calc_buffer_linear(opl, buf, n);
     /* CHIP steps, not rendered samples: kon_steps (x86_opl_write) compares
        this against guest time at 49,716 Hz whatever the render rate is. */
     x86_opl_chip_steps += n << emu8950_decim_shift;
@@ -427,10 +424,22 @@ static void opl_refill(unsigned n)
     x86_opl_slots_run += live * (n << emu8950_decim_shift);
 }
 
+/*
+ * IN RAM_EMU, WITH ITS WORKING STATE ON THE STACK (2026-12-27). This file's
+ * code and .bss are in dos_core.ld's RAM_UC segment, which has no cache, and
+ * this loop runs 48,000 times a second over a buffer every carrier reads and
+ * writes. The chunk is rendered into the stack (DTCM); what is left of it at
+ * the end goes back to `chunk`, at the same place, for the next call.
+ */
+__attribute__((section(".ramemu_text.x86_opl_render_mix"), noinline))
 unsigned x86_opl_render_mix(int16_t *dst, unsigned frames,
                             unsigned sample_rate, int16_t amplitude)
 {
     uint32_t step;
+    int32_t  buf[OPL_CHUNK];
+    unsigned pos, len;
+    uint32_t fr;
+    int32_t  a0, a1;
     unsigned qn = pcm_n, qi = 0, refill = OPL_CHUNK >> emu8950_decim_shift;
 
     rst_mask = 0;      /* chip time is passing now: nothing left to age */
@@ -467,6 +476,13 @@ unsigned x86_opl_render_mix(int16_t *dst, unsigned frames,
         if (refill > PCM_CHUNK) refill = PCM_CHUNK;
     }
 
+    pos = chunk_pos;
+    len = chunk_len;
+    for (unsigned i = pos; i < len; i++)
+        buf[i] = chunk[i];
+    fr = frac;
+    a0 = s0;
+    a1 = s1;
     for (unsigned i = 0; i < frames; i++) {
         int32_t v, o;
 
@@ -475,20 +491,23 @@ unsigned x86_opl_render_mix(int16_t *dst, unsigned frames,
             while (qi <= due)
                 OPL_writeReg(opl, pcm_reg, pcm_q()[qi++]);
         }
-        frac += step;
-        while (frac >= 0x10000u) {
+        fr += step;
+        while (fr >= 0x10000u) {
             int32_t s;
-            frac -= 0x10000u;
-            s0 = s1;
-            if (chunk_pos >= chunk_len)
-                opl_refill(refill);
-            s = chunk[chunk_pos++];        /* the sum of up to nine voices */
+            fr -= 0x10000u;
+            a0 = a1;
+            if (pos >= len) {
+                opl_refill(buf, refill);
+                len = refill;
+                pos = 0;
+            }
+            s = buf[pos++];                /* the sum of up to nine voices */
             if (s > 32767) s = 32767;
             else if (s < -32768) s = -32768;
-            s1 = (int16_t)s;
+            a1 = s;
         }
         /* LINEAR, not a hold. See the header: the hold buzzes. */
-        v = s0 + (((int32_t)(s1 - s0) * (int32_t)(frac >> 8)) >> 8);
+        v = a0 + (((a1 - a0) * (int32_t)(fr >> 8)) >> 8);
         /* THE MUSIC GAIN IS THE OWNER'S: opl_gnw.c keeps emu8950's raw level
            (no upstream << 3) and "the mixer applies the music*2 balance gain",
            which is this >> 14 against a 1.15 amplitude. Chosen there against a
@@ -504,6 +523,13 @@ unsigned x86_opl_render_mix(int16_t *dst, unsigned frames,
         else if (o < -32768) { o = -32768; x86_opl_clips++; }
         dst[i] = (int16_t)o;
     }
+    for (unsigned i = pos; i < len; i++)
+        chunk[i] = buf[i];
+    chunk_pos = pos;
+    chunk_len = len;
+    frac = fr;
+    s0 = (int16_t)a0;
+    s1 = (int16_t)a1;
     while (qi < qn)                /* more writes than output samples */
         OPL_writeReg(opl, pcm_reg, pcm_q()[qi++]);
     x86_opl_samples += frames;
