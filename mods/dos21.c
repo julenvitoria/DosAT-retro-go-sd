@@ -521,9 +521,14 @@ X86_MOD_ENTRY int dos21_entry(unsigned vec, unsigned func, unsigned al)
         return 1;
     }
     case 0x2B:                                  /* set date */
-    case 0x2D:                                  /* set time */
-        x86_set_al(0);                          /* accepted; the clock is the game's */
+    case 0x2D: {                                /* set time */
+        /* A date or time there is not is refused; the rest is accepted, and the
+           clock stays the game's. */
+        const int bad = func == 0x2B ? (dx >> 8) - 1u > 11u || (dx & 0xFFu) - 1u > 30u
+                                     : (cx >> 8) > 23u || (cx & 0xFFu) > 59u;
+        x86_set_al(bad ? 0xFF : 0);
         return 1;
+    }
     case 0x2E:                                  /* set verify flag */
         dos_verify = (uint8_t)(r[0] & 1u);
         return 1;

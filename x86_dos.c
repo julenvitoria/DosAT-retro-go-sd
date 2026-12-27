@@ -530,10 +530,13 @@ static uint16_t dos_fcb_slots;          /* bit i: slot i was opened by an FCB ca
 #define DOS_SLOT_CD  2u
 
 
+#define DOS_ALIAS_N     64u
+static uint8_t dos_alias[DOS_ALIAS_N];  /* duplicates: see AH=45h below */
+
 static int handle_alloc(void)
 {
     for (int i = 0; i < DOS_MAX_FILES; i++)
-        if (!dos_file_used[i]) {
+        if (!dos_file_used[i] && !dos_alias[i + 5]) {
             dos_file_used[i] = 1;
             dos_fcb_slots &= (uint16_t)~(1u << i);  /* a stale FCB stamp must not reach it */
             return i;
@@ -3048,14 +3051,12 @@ static int dos_fcb_find(uint8_t func)
  * holds the handle it stands for, plus one. The file is closed for real only
  * when the last number for it goes: a close of the original while duplicates
  * live just retires that number (`dos_slot_dups` counts them, `dos_slot_gone`
- * remembers the original was closed). New numbers come from 21 up, past the
- * real slots (5..20) and below the device handles (0xF0+). Master of Orion
+ * remembers the original was closed). The new number is the LOWEST free one, as
+ * in DOS: a C library keeps twenty and refuses a 21. Past the real slots (5..20)
+ * they go on up, below the device handles (0xF0+). Master of Orion
  * duplicates the handles it reads its LBX archives through; without these its
  * reads failed as invalid handles and it reported VORTEX.LBX corrupted.
  */
-#define DOS_ALIAS_FIRST 21u
-#define DOS_ALIAS_N     64u
-static uint8_t dos_alias[DOS_ALIAS_N];
 static uint8_t dos_slot_dups[DOS_MAX_FILES], dos_slot_gone[DOS_MAX_FILES];
 
 static int dos_int21_raw(uint8_t func);
@@ -3153,7 +3154,7 @@ static int dos_int21_dispatch(uint8_t func)
         }
         uint16_t n = (uint16_t)r[1];
         if (func == 0x45) {
-            for (n = DOS_ALIAS_FIRST; n < DOS_ALIAS_N && dos_alias[n]; n++)
+            for (n = 5; n < DOS_ALIAS_N && (dos_alias[n] || handle_is_slot(n)); n++)
                 ;
             if (n >= DOS_ALIAS_N) { fail(0x04); return 1; }   /* too many open */
         } else {
@@ -3166,6 +3167,10 @@ static int dos_int21_dispatch(uint8_t func)
         if (func == 0x45)
             x86_set_ax(n);
         ok_clear_cf();
+        return 1;
+    }
+    if (h == t && handle_is_slot(h) && dos_slot_gone[h - 5u]) {
+        fail(0x06);                     /* closed: only its duplicates are open */
         return 1;
     }
     if (!(h < DOS_ALIAS_N && dos_alias[h]))
@@ -3186,6 +3191,28 @@ static const uint8_t dos_country_us[34] = {
     X86_XMS_ENTRY_OFF + 3u, 0, (uint8_t)X86_DOS_STUB_SEG, 0,
     ',', 0,
 };
+
+/* Why a file could not be opened or made, as DOS says it: 5 when the name is a
+   directory's (or the card refuses), 3 when the directory it names is not there, 2. */
+static uint16_t dos_open_why(const char *path, FRESULT fr)
+{
+    FILINFO fno;
+    char dir[64];
+    if (fr == FR_TOO_MANY_OPEN_FILES)
+        return 0x04;
+    if (f_stat(path, &fno) == FR_OK)
+        return 0x05;
+    unsigned cut = 0;
+    for (unsigned i = 0; path[i] && i < sizeof dir - 1u; i++) {
+        dir[i] = path[i];
+        if (path[i] == '/' || path[i] == '\\')
+            cut = i;
+    }
+    dir[cut] = 0;
+    if (cut && !(cut == 2u && dir[1] == ':') && f_stat(dir, &fno) != FR_OK)
+        return 0x03;
+    return fr == FR_NO_FILE ? 0x02 : 0x05;
+}
 
 static int dos_int21_raw(uint8_t func)
 {
@@ -3278,9 +3305,22 @@ static int dos_int21_raw(uint8_t func)
         x86_set_al((con_pending || x86_kb_peek(&key)) ? 0xFF : 0x00);
         return 1;
     }
-    case 0x0C:                                  /* flush, then input */
+    case 0x0C: {                                /* flush, then input AL */
+        /* "Press a key" is this call with AL=07h or 08h: without the flush and
+           the wait a screen was gone before it was read. AH becomes the input
+           function's, so a wait that is run again does not flush again. */
+        const uint8_t in = (uint8_t)r[0];
+        uint16_t k;
         con_pending = 0;
-        return 1;
+        while (x86_kb_get(&k))
+            ;
+        if (in != 0x01 && in != 0x06 && in != 0x07 && in != 0x08 && in != 0x0A) {
+            x86_set_al(0);
+            return 1;
+        }
+        x86_set_ah(in);
+        return dos_int21_dispatch(in);
+    }
 
     case 0x09: {                                /* $-terminated string */
         uint32_t lin = cpu_state_ptr->segs[3].base + dx;
@@ -3501,10 +3541,11 @@ static int dos_int21_raw(uint8_t func)
         }
         int slot = handle_alloc();
         if (slot < 0) { fail(0x04); return 1; }
-        if (f_open(&dos_files[slot], path,
-                   FA_CREATE_ALWAYS | FA_READ | FA_WRITE) != FR_OK) {
+        FRESULT fr = f_open(&dos_files[slot], path,
+                            FA_CREATE_ALWAYS | FA_READ | FA_WRITE);
+        if (fr != FR_OK) {
             dos_file_used[slot] = 0;
-            fail(0x05);                         /* access denied */
+            fail(dos_open_why(path, fr));
             return 1;
         }
         x86_set_ax((uint16_t)(slot + 5));
@@ -3526,9 +3567,10 @@ static int dos_int21_raw(uint8_t func)
         int slot = handle_alloc();
         if (slot < 0) { fail(0x04); return 1; }
         BYTE mode = ((uint8_t)r[0] & 3) == 0 ? FA_READ : FA_READ | FA_WRITE;
-        if (f_open(&dos_files[slot], path, mode) != FR_OK) {
+        FRESULT fr = f_open(&dos_files[slot], path, mode);
+        if (fr != FR_OK) {
             dos_file_used[slot] = 0;
-            fail(0x02);
+            fail(dos_open_why(path, fr));
             return 1;
         }
         x86_set_ax((uint16_t)(slot + 5));
@@ -3556,7 +3598,7 @@ static int dos_int21_raw(uint8_t func)
             else if (dos_handle_device(bx))
                 x86_set_dx(0x80D3);
             else if (handle_get(bx))
-                x86_set_dx(0x0000);             /* file, drive A, not a device */
+                x86_set_dx(x86_dos_cur_drive);  /* a file, and its drive */
             else { fail(0x06); return 1; }
             x86_set_ax((uint16_t)(cpu_state_ptr->regs[2] & 0xFFFF));
             ok_clear_cf();
@@ -3690,6 +3732,13 @@ static int dos_int21_raw(uint8_t func)
         }
         FIL *f = handle_get(bx);
         if (!f) { fail(0x06); return 1; }
+        if (!(f->flag & FA_WRITE)) { fail(0x05); return 1; }    /* opened to read */
+        if (!cx) {                              /* no bytes: the file ends HERE */
+            if (f_truncate(f) != FR_OK) { fail(0x05); return 1; }
+            x86_set_ax(0);
+            ok_clear_cf();
+            return 1;
+        }
         uint32_t lin = cpu_state_ptr->segs[3].base + dx;
         uint32_t total = 0;
         while (total < cx) {
@@ -3733,7 +3782,7 @@ static int dos_int21_raw(uint8_t func)
         FILINFO fno;
         if (f_stat(path, &fno) != FR_OK) { fail(0x02); return 1; }
         if (((uint8_t)r[0] & 0xFF) == 0x00)
-            x86_set_cx(fno.fattrib);
+            x86_set_ax(fno.fattrib), x86_set_cx(fno.fattrib);
         ok_clear_cf();
         return 1;
     }
@@ -3747,7 +3796,11 @@ static int dos_int21_raw(uint8_t func)
         dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path,
                             sizeof(path));
         dos_log_path(path);
-        if (f_unlink(path) != FR_OK) { fail(0x02); return 1; }
+        FILINFO fno;                            /* a directory is not deleted so */
+        FRESULT fr = f_stat(path, &fno);
+        if (fr == FR_OK)
+            fr = (fno.fattrib & AM_DIR) ? FR_DENIED : f_unlink(path);
+        if (fr != FR_OK) { fail(dos_open_why(path, fr)); return 1; }
         ok_clear_cf();
         return 1;
     }
@@ -3802,6 +3855,7 @@ static int dos_int21_raw(uint8_t func)
         dir[dl] = 0;
 
         if (dos_find_open) { f_closedir(&dos_find_dir); dos_find_open = 0; }
+        if ((cx & 0x3Fu) == 0x08u) { fail(0x12); return 1; }    /* the volume's label: none */
         if (f_opendir(&dos_find_dir, dir) != FR_OK) { fail(0x03); return 1; }
         dos_find_open = 1;
         dos_find_serial++;
@@ -3957,6 +4011,7 @@ static int dos_int21_raw(uint8_t func)
         if (!f) { fail(0x06); return 1; }
         uint32_t off = ((uint32_t)cx << 16) | dx;
         uint8_t whence = (uint8_t)r[0];
+        if (whence > 2u) { fail(0x01); return 1; }
         FSIZE_t base = (whence == 1) ? f_tell(f)
                      : (whence == 2) ? f_size(f) : 0;
         FSIZE_t pos = base + (FSIZE_t)off;
@@ -3976,7 +4031,15 @@ static int dos_int21_raw(uint8_t func)
         x86_hle_unhandled_vector = 0x21;
         x86_hle_unhandled_func = func;
         x86_dos_last_error = func;
+        if (func > 0x6Cu && func != 0x71u) {
+            /* Past DOS 5's last function it answers AL=0 and no error: a program
+               that asks for a network (DCh, E0h...) reads "none". */
+            x86_set_al(0);
+            return 0;
+        }
         fail(0x01);                             /* invalid function */
+        if (func == 0x71u)
+            x86_set_ax(0x7100);                 /* no long names */
         return 0;
     }
 }

@@ -3900,6 +3900,8 @@ static uint32_t port_read_inner(uint32_t port)
     case 0x200:
     case 0x201:
         return 0xFFu;
+    case 0x71:
+        return x86_cmos_read();
     /* The counters. Not the reload value: see the PIT clock block above. */
     case 0x40:
         return pit_read_data(0);
@@ -4238,6 +4240,9 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
     case 0x42:
         pit_write_ch2((uint8_t)value);
         spk_event(port, value);
+        break;
+    case 0x70:
+        x86_cmos_index = (uint8_t)value;
         break;
     case 0x43:
         pit_write_control((uint8_t)value);

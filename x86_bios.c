@@ -385,7 +385,37 @@ int x86_bios_kbd_key(uint8_t sc)
 /* --------------------------------------------------------------------------
  * INT 10h
  */
+static int bios_video(uint8_t func);
 int x86_bios_video(uint8_t func)
+{
+    /* The page a text call names in BH, or the one on the screen; and back to that. */
+    const unsigned bh = (cpu_state_ptr->regs[3] >> 8) & 0xFFu;
+    if (func >= 0x02 && func <= 0x13)
+        x86_video_text_page(func <= 0x03 || (func >= 0x08 && func <= 0x0A) || func == 0x13
+                            ? bh : bda_r8(BDA + 0x62));
+    const int r = bios_video(func);
+    if (func >= 0x02 && func <= 0x13)
+        x86_video_text_page(bda_r8(BDA + 0x62));
+    return r;
+}
+
+/* What a mode set leaves in the BIOS data: the page's size, the letters' height. */
+static void bda_mode_facts(uint8_t m)
+{
+    static const uint8_t size[] = { 0x08, 0x08, 0x10, 0x10, 0x40, 0x40, 0x40, 0x10, 0, 0, 0, 0, 0,
+                                    0x20, 0x40, 0x80, 0x80, 0xA0, 0xA0, 0x20 };
+    bda_w8(BDA + 0x4C, 0);
+    bda_w8(BDA + 0x4D, m < sizeof size ? size[m] : 0x10);
+    bda_w16(BDA + 0x4E, 0);
+    for (unsigned i = 0; i < 16; i++)
+        bda_w8(BDA + 0x50 + i, 0);
+    bda_w16(BDA + 0x60, 0x0607);
+    bda_w8(BDA + 0x62, 0);
+    bda_w8(BDA + 0x85, (m >= 4 && m <= 6) || m == 0x0D || m == 0x0E || m == 0x13 ? 8
+                       : m == 0x0F || m == 0x10 ? 14 : 16);
+}
+
+static int bios_video(uint8_t func)
 {
     switch (func) {
     case 0x00: {                    /* set mode */
@@ -398,18 +428,22 @@ int x86_bios_video(uint8_t func)
            to agree with the screen or the next frame's BDA re-read undoes it. */
         bda_w8(BDA_MODE, x86_video_mode());
         bda_w16(BDA_COLS, x86_video_text_cols());
+        if (x86_video_mode() == mode)
+            bda_mode_facts(mode);
         return 1;
     }
     case 0x0F:                      /* get mode */
         x86_set_al(bda_r8(BDA_MODE));
         x86_set_ah((uint8_t)bda_r16(BDA_COLS));
+        cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFF00FFu)
+                               | ((uint32_t)bda_r8(BDA + 0x62) << 8);
         return 1;
     case 0x02:                      /* set cursor position */
         x86_video_set_cursor((uint8_t)(cpu_state_ptr->regs[2] & 0xFF),
                              (uint8_t)((cpu_state_ptr->regs[2] >> 8) & 0xFF));
         return 1;
     case 0x03:                      /* get cursor position */
-        x86_set_cx(0x0607);
+        x86_set_cx(bda_r16(BDA + 0x60));
         x86_set_dx(x86_video_get_cursor());
         return 1;
     case 0x06:                      /* scroll up */
@@ -458,13 +492,23 @@ int x86_bios_video(uint8_t func)
     case 0x09:                      /* write char + attribute at cursor */
     case 0x0A:
         x86_video_putc_attr((uint8_t)(cpu_state_ptr->regs[0] & 0xFF),
-                            (uint8_t)(cpu_state_ptr->regs[3] & 0xFF),
+                            func == 0x0A && x86_video_is_text()
+                            ? 0x100u : cpu_state_ptr->regs[3] & 0xFFu,
                             (uint16_t)(cpu_state_ptr->regs[1] & 0xFFFF));
         return 1;
     case 0x0E:                      /* teletype output */
-        x86_video_teletype((uint8_t)(cpu_state_ptr->regs[0] & 0xFF));
+        x86_video_teletype_c((uint8_t)(cpu_state_ptr->regs[0] & 0xFF),
+                             (uint8_t)(cpu_state_ptr->regs[3] & 0x7F));
+        return 1;
+    case 0x0D:
+        if (bda_r8(BDA_MODE) >= 0x0D)
+            return x86_hle_rom_jump(0xF880);
+        x86_set_al(x86_video_getpixel((uint16_t)cpu_state_ptr->regs[1],
+                                      (uint16_t)cpu_state_ptr->regs[2]));
         return 1;
     case 0x0C:                      /* write graphics pixel */
+        if (bda_r8(BDA_MODE) >= 0x0D)
+            return x86_hle_rom_jump(0xF880);
         x86_video_putpixel((uint16_t)(cpu_state_ptr->regs[1] & 0xFFFF),
                            (uint16_t)(cpu_state_ptr->regs[2] & 0xFFFF),
                            (uint8_t)(cpu_state_ptr->regs[0] & 0xFF));
@@ -518,27 +562,28 @@ int x86_bios_video(uint8_t func)
             x86_video_set_cursor((uint8_t)(saved & 0xFF), (uint8_t)(saved >> 8));
         return 1;
     }
-    case 0x01:                      /* set cursor shape: nothing to model */
+    case 0x01:                      /* set cursor shape: kept, not drawn */
+        bda_w16(BDA + 0x60, (uint16_t)cpu_state_ptr->regs[1]);
         return 1;
     case 0x05: {                    /* set active page */
-        /* The PLANAR graphics modes only: there the page is nothing but the
-           CRTC display start, which the renderer already follows, and a game
-           that draws into page 1 and flips with this call shows nothing at
-           all when it is ignored -- California Games' EGA option draws at
-           A000:2000 (2026-12-12). Text keeps one page: the cursor, the
-           teletype and the text renderer all model page 0 only. */
+        /* The page is nothing but the CRTC display start, which the renderer
+           follows, and a game that draws into page 1 and flips with this call
+           shows nothing at all when it is ignored -- California Games' EGA
+           option draws at A000:2000 (2026-12-12). In text the start counts
+           cells, two bytes each. */
         unsigned page = cpu_state_ptr->regs[0] & 0xFFu;
         unsigned mode = bda_r8(BDA_MODE) & 0x7Fu;
         unsigned size = mode == 0x0D ? 0x2000u : mode == 0x0E ? 0x4000u
-                      : mode == 0x10 ? 0x8000u : 0u;
-        if (!size || page >= 0x10000u / size)
+                      : mode == 0x10 ? 0x8000u : mode <= 3 ? bda_r16(BDA + 0x4C) : 0u;
+        if (!size || page >= (mode <= 3 ? 0x8000u : 0x10000u) / size)
             return 1;
+        const unsigned at = mode <= 3 ? page * size / 2u : page * size;
         bda_w8(BDA + 0x62, (uint8_t)page);
         bda_w16(BDA + 0x4E, (uint16_t)(page * size));
         x86_port_write(0x3D4, 0x0C, 1);
-        x86_port_write(0x3D5, (page * size) >> 8, 1);
+        x86_port_write(0x3D5, at >> 8, 1);
         x86_port_write(0x3D4, 0x0D, 1);
-        x86_port_write(0x3D5, (page * size) & 0xFFu, 1);
+        x86_port_write(0x3D5, at & 0xFFu, 1);
         return 1;
     }
     /*
@@ -829,9 +874,6 @@ int x86_bios_video(uint8_t func)
     }
 }
 
-/* Kept for the modules: only mods/vbios.c (AH=0Dh) calls it now. */
-__attribute__((used, section(".mod_keep")))
-static const void *const bios_mod_keep[] = { (const void *)x86_video_getpixel };
 
 /* --------------------------------------------------------------------------
  * INT 16h. Reads the same ring our INT 09h handler fills, so a game that
@@ -845,14 +887,34 @@ static const void *const bios_mod_keep[] = { (const void *)x86_video_getpixel };
 int x86_kb_get(uint16_t *key)  { return kb_pop(key); }
 int x86_kb_peek(uint16_t *key) { return kb_peek(key); }
 
+/* AH=00h/01h ARE THE 84-KEY KEYBOARD'S: a grey key reads as the keypad's (E0 in AL
+   goes), and what that keyboard did not have, F11 and F12, is thrown away. */
+static uint16_t kb_old(uint16_t k)
+{
+    const unsigned hi = k >> 8, lo = k & 0xFFu;
+    if (hi == 0xE0u)
+        return (uint16_t)((lo == 0x0Du || lo == 0x0Au ? 0x1C00u : 0x3500u) | lo);
+    return hi && (lo == 0xE0u || lo == 0xF0u) ? (uint16_t)(k & 0xFF00u) : k;
+}
+static void kb_old_only(void)
+{
+    uint16_t k;
+    while (kb_peek(&k) && (k >> 8) > 0x84u && (k >> 8) != 0xE0u)
+        kb_pop(&k);
+}
+
 int x86_bios_keyboard(uint8_t func)
 {
     uint16_t key;
     x86_bios_int16_calls++;
     switch (func) {
     case 0x00:                      /* wait for a key */
+        kb_old_only();
+        /* fall through */
     case 0x10:
         if (kb_pop(&key)) {
+            if (!func)
+                key = kb_old(key);
             x86_set_ax(key);
             return 1;
         }
@@ -871,7 +933,11 @@ int x86_bios_keyboard(uint8_t func)
            stub's own IRET, which then restores the caller's; the wait
            (AH=00h) has always done the same through hle_retry(). */
         cpu_state_ptr->eflags |= 0x200u;
+        if (func == 0x01)
+            kb_old_only();
         if (kb_peek(&key)) {
+            if (func == 0x01)
+                key = kb_old(key);
             x86_set_ax(key);
             x86_hle_set_zf(0);
         } else {
@@ -1005,6 +1071,17 @@ static int bios_pm_switch(void)
 int x86_bios_system(uint8_t func)
 {
     switch (func) {
+    case 0x24: {                    /* A20 gate: off, on, which, how */
+        const unsigned al = cpu_state_ptr->regs[0] & 0xFFu;
+        if (al > 3u) { x86_set_ah(0x86); x86_hle_set_cf(1); return 1; }
+        if (al < 2u)
+            x86_port_write(0x92, (x86_port_read(0x92, 1) & 0xFCu) | al << 1, 1);
+        x86_set_ax(al == 2u ? (x86_port_read(0x92, 1) >> 1) & 1u : 0);
+        if (al == 3u)
+            x86_set_bx(3);
+        x86_hle_set_cf(0);
+        return 1;
+    }
     case 0x88:                      /* extended memory size in KB */
         /* Zero, reported successfully. CF must be CLEARED explicitly -- the
            caller's CF arrives on the IRET frame untouched otherwise, and a
@@ -1047,8 +1124,13 @@ int x86_bios_system(uint8_t func)
         x86_hle_set_cf(1);
         return 1;
     case 0xC0:                      /* get system configuration table */
+        cpu_state_ptr->segs[0].sel = 0xF000;
+        cpu_state_ptr->segs[0].base = 0xF0000u;
+        x86_set_bx(0xFF10);
+        x86_set_ah(0);
+        x86_hle_set_cf(0);
+        return 1;
     case 0x87:                      /* move block to extended memory */
-    case 0x24:                      /* A20 gate control */
     case 0x83:                      /* event wait */
         /* A PC/XT-class BIOS does not have these, and it says so the way the
            interface provides for: CF set, AH=86h. That is an ANSWER. Leaving
@@ -1071,6 +1153,33 @@ int x86_bios_system(uint8_t func)
         x86_hle_set_cf(1);
         return 1;
     }
+}
+
+/* PORTS 70h/71h, THE CLOCK CHIP. Nothing there reads FFh, and "wait until status A
+   bit 7 falls" -- how a program reads the time without tearing -- never ends. The
+   time is the BIOS's own tick count; the rest says an AT with no floppy drives. */
+uint8_t x86_cmos_index;
+uint32_t x86_cmos_read(void)
+{
+    const uint32_t t = bda_r32(BDA_TICKS), s = (uint32_t)((uint64_t)t * 65536u / 1193182u);
+    unsigned v;
+    switch (x86_cmos_index & 0x7Fu) {
+    case 0x00: v = s % 60u; break;
+    case 0x02: v = s / 60u % 60u; break;
+    case 0x04: v = s / 3600u % 24u; break;
+    case 0x06: v = 2; break;
+    case 0x07: case 0x08: v = 1; break;
+    case 0x09: v = 90; break;
+    case 0x32: v = 19; break;
+    case 0x0A: return 0x26;
+    case 0x0B: return 0x02;                     /* 24 hours, BCD */
+    case 0x0D: return 0x80;                     /* its battery is good */
+    case 0x14: return bda_r8(BDA_EQUIP);
+    case 0x15: return 0x80;                     /* 640 KB */
+    case 0x16: return 0x02;
+    default:   return 0;
+    }
+    return v / 10u << 4 | v % 10u;
 }
 
 /* --------------------------------------------------------------------------

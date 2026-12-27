@@ -228,6 +228,13 @@ def text(s):
         s.poke(OWN, BUF, b"A\x1fB\x2fC\x3f")
         s.int(0x10, 0x1302, bx=0, cx=3, dx=0x0C0A, bp=BUF, see="")
         look("AH=13 AL=2")
+        s.int(0x10, 0x0200, dx=0x1700, see="")
+        s.int(0x10, 0x0958, bx=0x17, cx=cols + 9, see="")
+        look("AH=09 over the row's end")
+        s.int(0x10, 0x0200, bx=0x0100, dx=0x0203, see="")
+        s.int(0x10, 0x0951, bx=0x0170, cx=2, see="")
+        s.int(0x10, 0x0800, bx=0x0100, see="ax", text=f"{n}: AH=08 of page 1")
+        s.sum(seg, 0x1000 if cols == 80 else 0x800, size, f"{n}: page 1")
         s.int(0x10, 0x0100, cx=0x0607, see="")
         s.int(0x10, 0x0300, see="cx dx", text=f"{n}: AH=01 0607: cursor")
         s.int(0x10, 0x0100, cx=0x2000, see="")
@@ -559,6 +566,7 @@ def dos(s):
     for h in range(5):
         s.dos(0x4400, bx=h, see="dl", text=f"AX=4400 handle {h}")
     s.dos(0x4500, bx=H, see="ax", text="dup")
+    s.dos(0x3F00, bx=H + 1, cx=1, dx=D, see="ax", text="read by the dup")
     s.dos(0x4600, bx=H, cx=9, see="ax", text="dup2 onto 9")
     s.dos(0x3E00, bx=9, see="", text="close 9")
     s.dos(0x3E00, bx=9, see="ax", text="close 9 again")
@@ -686,7 +694,7 @@ def in_dosbox(exe, tmp, name, steps):
     lay(os.path.join(d, "c"), steps)
     with open(os.path.join(d, "c.conf"), "w") as f:
         f.write("[dosbox]\nmachine=vgaonly\nmemsize=8\nstartbanner=false\nquit warning=false\n"
-                "[cpu]\ncputype=386\ncore=normal\ncycles=fixed 20000\n[sblaster]\nsbtype=sbpro2\n"
+                "[cpu]\ncputype=386\ncore=normal\ncycles=fixed 20000\n[sblaster]\nsbtype=sb16\n"
                 "[dos]\nver=5.0\n[log]\nlogfile=/dev/null\n"
                 f"[autoexec]\nmount c {d}/c\nc:\nCOMPARE.COM\nexit\n")
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
@@ -712,7 +720,7 @@ def in_dosat(args, tmp, name, steps):
     lay(os.path.join(content, "dos", "COMPARE"), steps)
     rom = os.path.join(work, "COMPARE.dos")
     with open(rom, "w") as f:
-        f.write("[autoexec]\nCOMPARE.COM P\n")
+        f.write("[gamepad]\nmouse = on\n[autoexec]\nCOMPARE.COM P\n")
     sd = os.path.join(work, "sd.img")
     subprocess.run([sys.executable, "scripts/sdcard.py", "--image", sd, "--core", args.core, "--rom", rom,
                     "--content", content], check=True, stdout=subprocess.DEVNULL, cwd=ROOT)

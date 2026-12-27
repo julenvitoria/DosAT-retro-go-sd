@@ -148,6 +148,10 @@ uint8_t x86_video_mode_byte = 0x04;
 #define video_mode x86_video_mode_byte
 static const x86_vmode *cur_desc = &vmodes[4];      /* 0x04, power-on */
 
+/* The card's layout: the title's `[video]` settings, or 12h's need of the flat one. */
+static uint8_t flat_for_12h;
+static int modey_layout(void) { return flat_for_12h ? 1 : x86_video_modey_layout_flat(); }
+
 static const x86_vmode *vmode_find(uint8_t mode)
 {
     if (mode == 0x07)                   /* mono text, folded to 3 */
@@ -167,7 +171,8 @@ static const x86_vmode *vmode_find(uint8_t mode)
        menu into mode 13h -- dots on black (owner's photo, 2026-11-24).
        mode_select() checks that the claim really produced the card. */
     if (mode == 0x12 && (!x86_vga13_ok
-                         || !(x86_vga_modey_flat || x86_video_modey_layout_flat())))
+                         || !(x86_vga_modey_flat || modey_layout()
+                              || !x86_video_modey_pages_pinned())))
         return 0;                       /* needs the flat card: see vmodes[] */
     /* EGA 0Dh needs plane storage out of the arena, and a REFUSAL MUST BE LOUD:
        "EGA needs N more bytes than exist" is actionable, "the screen is blank"
@@ -1749,6 +1754,9 @@ void x86_video_log_event(uint32_t tag, uint32_t aux, uint32_t value)
     x86_video_mode_log_idx++;
 }
 static uint8_t  cur_row, cur_col;
+static uint16_t text_page_at;           /* cells: the page the BIOS calls work on */
+static uint8_t  text_page_n;
+static uint8_t *text_cursor(void);
 static uint16_t text_scroll_col;    /* leftmost visible column */
 
 /*
@@ -2211,7 +2219,7 @@ static void planar_storage_follow(uint8_t kind)
     /* The rung is per title now: `[video] vga_pages` in the .cfg (see
        x86_settings.h, X86_SET_VGA_PAGES). This is the compiled default, and
        what the harness gets; src/main.c overrides it. */
-    unsigned extra = x86_video_modey_extra_pages();
+    unsigned extra = flat_for_12h ? 3u : x86_video_modey_extra_pages();
     if (extra > 3u)
         extra = 3u;                     /* 3 = the flat card, three pages */
     /*
@@ -2237,7 +2245,7 @@ static void planar_storage_follow(uint8_t kind)
     if (extra
         && !x86_arena_would_fit(X86_ARENA_ID_MODEYP, extra,
                                 X86_MODEY_PAGE_BYTES)) {
-        x86_pager_set_donate_pinned(x86_video_modey_pages_pinned());
+        x86_pager_set_donate_pinned(flat_for_12h || x86_video_modey_pages_pinned());
         x86_pager_donate_upto(extra * X86_MODEY_PAGE_BYTES,
                               X86_MODEY_PAGE_BYTES);
         x86_pager_set_donate_pinned(0);
@@ -2259,7 +2267,7 @@ static void planar_storage_follow(uint8_t kind)
            wanted and x86_vga_modey_pages stays 1. */
         x86_vga_modey_set_pages(NULL, NULL);
     /* 3 = three pages AND the flat layout (x86_video_planar.c). */
-    x86_vga_modey_set_flat(x86_video_modey_layout_flat());
+    x86_vga_modey_set_flat(modey_layout());
     x86_video_log_event(9, x86_vga_modey_pages, 0);
 }
 
@@ -2404,6 +2412,16 @@ static uint8_t mode_keep;          /* x86_video_set_mode_ex(): AL bit 7 */
 static int mode_select(uint8_t mode)
 {
     const x86_vmode *d = vmode_find(mode);
+    /* 640x480 in 16 colours is only drawn on the flat card. A title whose
+       settings name no `vga_pages` gets that card when it asks for the mode, and
+       keeps it until it leaves the 256-colour family; one that names them has
+       said what it can afford. */
+    const uint8_t want = mode == 0x12 && d && !x86_video_modey_layout_flat();
+    if (want && !x86_vga_modey_flat && cur_desc->kind == d->kind) {
+        planar_storage_follow(VM_TEXT);     /* give back 13h's, claim again flat */
+    }
+    if (d && (want || d->kind != VM_VGA8))
+        flat_for_12h = want;
     if (!d) {
         x86_video_log_event(5, mode, video_mode);   /* refused; old mode stays */
         return 0;
@@ -2577,6 +2595,8 @@ void x86_video_set_mode(uint8_t mode)
     if (mode == 0x12)
         x86_vga_modey_clear();          /* the whole card, not just page 0 */
     cur_row = cur_col = 0;
+    text_page_at = 0;
+    text_page_n = 0;
     text_scroll_col = 0;
     if (!cga_storage_ok()) {
         /* 0Dh has the CGA pages. The 13h aperture is still separate storage
@@ -2597,7 +2617,7 @@ void x86_video_set_mode(uint8_t mode)
            attribute renders black-on-black and hides everything written
            before the guest sets its own colours. */
         uint16_t *cell = (uint16_t *)cga_vram;
-        for (unsigned i = 0; i < TEXT_COLS * TEXT_ROWS; i++)
+        for (unsigned i = 0; i < X86_VRAM_BYTES / 2u; i++)    /* every page */
             cell[i] = 0x0720;
     }
     x86_video_refresh_palette();
@@ -2633,10 +2653,37 @@ uint8_t x86_video_mode(void) { return video_mode; }
 void x86_video_set_cursor(uint8_t col, uint8_t row)
 {
     cur_col = col; cur_row = row;
+    uint8_t *c = text_cursor();
+    if (c) { c[0] = col; c[1] = row; }
     if (cur_col < text_scroll_col)
         text_scroll_col = cur_col;
     else if (cur_col >= text_scroll_col + TEXT_VIS_COLS)
         text_scroll_col = (uint16_t)(cur_col - TEXT_VIS_COLS + 1);
+}
+
+/* EACH TEXT PAGE HAS ITS CURSOR, at 0040:0050, and the BIOS works from those words: a
+   program that writes one moves the cursor. Pages past the 32 KB are page 0. */
+static uint8_t *text_cursor(void) { return (uint8_t *)x86_guest_ptr(0x450u + 2u * text_page_n, 2); }
+void x86_video_text_page(unsigned page)
+{
+    const unsigned size = cur_desc->cols == 40 ? 0x400u : 0x800u;
+    page &= 7u;
+    if (!x86_video_is_text())
+        page = 0;
+    text_page_n = (uint8_t)page;
+    text_page_at = (uint16_t)(page * size);
+    const uint8_t *c = text_cursor();
+    if (c) { cur_col = c[0]; cur_row = c[1] < TEXT_ROWS ? c[1] : (uint8_t)(TEXT_ROWS - 1); }
+}
+
+/* The page on the screen: the card's display start, as INT 10h AH=05h and the ports
+   set it. One that does not fit whole is taken for the first. */
+static const uint16_t *text_shown(void)
+{
+    unsigned a = x86_vga_crtc_start() & 0x3FFFu;
+    if (a + (unsigned)cur_desc->cols * TEXT_ROWS > X86_VRAM_BYTES / 2u)
+        a = 0;
+    return (const uint16_t *)cga_vram + a;
 }
 
 uint16_t x86_video_get_cursor(void)
@@ -2648,7 +2695,7 @@ uint16_t x86_video_get_cursor(void)
    packs 40 cells per row, so indexing it at 80 reads the middle of row 2. */
 static uint16_t *text_cell(unsigned row, unsigned col)
 {
-    return (uint16_t *)cga_vram + row * cur_desc->cols + col;
+    return (uint16_t *)cga_vram + text_page_at + row * cur_desc->cols + col;
 }
 
 /* The cell under the cursor, character in the low byte and attribute in the
@@ -2835,12 +2882,12 @@ void x86_video_scroll(uint8_t lines, uint8_t attr)
         return;
     }
     if (lines == 0 || lines >= TEXT_ROWS) {
-        uint16_t *c = (uint16_t *)cga_vram;
+        uint16_t *c = text_cell(0, 0);
         for (unsigned i = 0; i < cols * TEXT_ROWS; i++)
             c[i] = (uint16_t)(0x20 | (attr << 8));
         return;
     }
-    memmove(cga_vram, cga_vram + lines * cols * 2,
+    memmove(text_cell(0, 0), text_cell(lines, 0),
             (TEXT_ROWS - lines) * cols * 2);
     uint16_t *c = text_cell(TEXT_ROWS - lines, 0);
     for (unsigned i = 0; i < lines * cols; i++)
@@ -2907,20 +2954,28 @@ int x86_video_int10_scroll(uint8_t func)
     return 1;
 }
 
-void x86_video_putc_attr(uint8_t ch, uint8_t attr, uint16_t count)
+void x86_video_putc_attr(uint8_t ch, unsigned attr, uint16_t count)
 {
     if (count == 0) count = 1;
+    if (x86_video_is_text()) {
+        /* On past the end of the row, to the page's: 2,000 spaces is how many a
+           program clears the screen. */
+        uint16_t *c = text_cell(cur_row, cur_col), *e = text_cell(TEXT_ROWS, 0);
+        for (; count && c < e; count--, c++)
+            *c = (uint16_t)(ch | (attr > 0xFFu ? *c & 0xFF00u : attr << 8));
+        return;
+    }
     for (unsigned i = 0; i < count && cur_col + i < cur_desc->cols; i++) {
-        if (x86_video_is_text())
-            *text_cell(cur_row, cur_col + i) = (uint16_t)(ch | (attr << 8));
-        else
-            gfx_putchar(ch, attr, cur_col + i, cur_row);
+        gfx_putchar(ch, (uint8_t)attr, cur_col + i, cur_row);
     }
 }
 
-void x86_video_teletype(uint8_t ch)
+void x86_video_teletype(uint8_t ch) { x86_video_teletype_c(ch, 0); }
+void x86_video_teletype_c(uint8_t ch, uint8_t colour)
 {
     unsigned cols = cur_desc->cols;
+    const uint8_t *at = text_cursor();
+    if (at && at[1] < TEXT_ROWS && at[0] < cols) { cur_col = at[0]; cur_row = at[1]; }
 
     switch (ch) {
     case 0x07: break;                                   /* BEL: no glyph */
@@ -2932,7 +2987,7 @@ void x86_video_teletype(uint8_t ch)
             *text_cell(cur_row, cur_col) =
                 (uint16_t)(ch | ((*text_cell(cur_row, cur_col) >> 8) << 8));
         else
-            gfx_putchar(ch, 0, cur_col, cur_row);
+            gfx_putchar(ch, colour, cur_col, cur_row);
         if (++cur_col >= cols) { cur_col = 0; cur_row++; }
         break;
     }
@@ -2945,11 +3000,26 @@ void x86_video_teletype(uint8_t ch)
 
 void x86_video_putpixel(uint16_t x, uint16_t y, uint8_t colour)
 {
+    if (video_mode == 6) {              /* one bit a pixel, 640 across */
+        if (x >= 640 || y >= CGA_HEIGHT || !cga_storage_ok())
+            return;
+        uint8_t *p = cga_vram + ((y & 1) ? CGA_PLANE_ODD : 0) + (y >> 1) * CGA_ROW_BYTES + (x >> 3);
+        const uint8_t bit = (uint8_t)(0x80u >> (x & 7));
+        if (colour & 0x80u)
+            *p ^= (colour & 1u) ? bit : 0;
+        else
+            *p = (uint8_t)((*p & ~bit) | ((colour & 1u) ? bit : 0));
+        return;
+    }
     if (x >= CGA_WIDTH || y >= CGA_HEIGHT || !cga_storage_ok())
         return;
     uint32_t off = ((y & 1) ? CGA_PLANE_ODD : 0) + (y >> 1) * CGA_ROW_BYTES
                  + (x >> 2);
     unsigned shift = 6 - 2 * (x & 3);
+    if (colour & 0x80u) {               /* XOR */
+        cga_vram[off] ^= (uint8_t)((colour & 3u) << shift);
+        return;
+    }
     cga_vram[off] = (uint8_t)((cga_vram[off] & ~(3u << shift))
                               | ((colour & 3u) << shift));
 }
@@ -2957,6 +3027,10 @@ void x86_video_putpixel(uint16_t x, uint16_t y, uint8_t colour)
 /* INT 10h AH=0Dh in mode 4/5: the 2-bit pixel at x, y. */
 uint8_t x86_video_getpixel(uint16_t x, uint16_t y)
 {
+    if (video_mode == 6)
+        return x < 640 && y < CGA_HEIGHT && cga_storage_ok()
+             ? (uint8_t)((cga_vram[((y & 1) ? CGA_PLANE_ODD : 0) + (y >> 1) * CGA_ROW_BYTES + (x >> 3)]
+                          >> (7 - (x & 7))) & 1u) : 0;
     if (x >= CGA_WIDTH || y >= CGA_HEIGHT || !cga_storage_ok())
         return 0;
     uint32_t off = ((y & 1) ? CGA_PLANE_ODD : 0) + (y >> 1) * CGA_ROW_BYTES
@@ -3012,7 +3086,7 @@ static void text_alloc_palette(void)
     static uint16_t count[128];
     memset(count, 0, sizeof count);
     for (unsigned i = 0; i < TEXT_COLS * TEXT_ROWS; i++) {
-        uint16_t cell = ((uint16_t *)cga_vram)[i];
+        uint16_t cell = text_shown()[i];
         unsigned fg = (cell >> 8) & 0x0F, bg = (cell >> 12) & 0x07;
         if (fg == bg || aa_glyph_flat[cell & 0xFF])
             continue;                   /* one flat colour: no levels needed */
@@ -3088,7 +3162,7 @@ static void text_render_wide(uint8_t *dst, uint32_t stride)
 
     for (unsigned row = 0; row < TEXT_ROWS; row++) {
         for (unsigned col = 0; col < 40; col++) {
-            uint16_t cell = *text_cell(row, col);
+            uint16_t cell = text_shown()[row * 40u + col];
             const unsigned char *g = font[cell & 0xFF];
             uint32_t fw = (uint32_t)((cell >> 8) & 0x0F) * 0x01010101u;
             uint32_t bw = (uint32_t)((cell >> 12) & 0x07) * 0x01010101u;
@@ -3132,7 +3206,7 @@ static void text_render(uint8_t *dst, uint32_t stride)
     for (unsigned row = 0; row < TEXT_ROWS; row++) {
         for (unsigned vc = 0; vc < TEXT_VIS_COLS; vc++) {
             unsigned col = left + vc;
-            uint16_t cell = (col < TEXT_COLS) ? *text_cell(row, col) : 0x0720;
+            uint16_t cell = (col < TEXT_COLS) ? text_shown()[row * TEXT_COLS + col] : 0x0720;
             /* CP437, so the WHOLE byte indexes the font. Masking to 7 bits
                turned every box-drawing rule, shade and block of a full-screen
                DOS UI into an unrelated letter -- correct-looking text next to

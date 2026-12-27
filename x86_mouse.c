@@ -120,9 +120,12 @@ int x86_mouse_int33(void)
         break;
     case 0x01: if (shown < 0) shown++; break;
     case 0x02: shown--; break;
-    case 0x03:
-        x86_set_bx(buttons); x86_set_cx((uint16_t)mx); x86_set_dx((uint16_t)my);
+    case 0x03: {               /* in text the arrow stands on a letter's corner */
+        const uint8_t *m = (const uint8_t *)x86_guest_ptr(0x449, 1);
+        const uint16_t g = m && ((*m & 0x7Fu) <= 3u || (*m & 0x7Fu) == 7u) ? 0xFFF8u : 0xFFFFu;
+        x86_set_bx(buttons); x86_set_cx((uint16_t)mx & g); x86_set_dx((uint16_t)my & g);
         break;
+    }
     case 0x04:
         mx = clampi((int16_t)CX, xmin, xmax); my = clampi((int16_t)DX, ymin, ymax);
         break;

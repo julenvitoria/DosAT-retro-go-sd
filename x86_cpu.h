@@ -530,8 +530,15 @@ void x86_video_scroll(uint8_t lines, uint8_t attr);
 extern uint32_t *x86_cga_expand;
 void x86_mouse_events(void);           /* INT 33h AX=000Ch handlers, per frame */      /* 256 entries; X86_CGA_EXPAND_EXTERN builds */
 int x86_video_int10_scroll(uint8_t func);
-void x86_video_putc_attr(uint8_t ch, uint8_t attr, uint16_t count);
+/* attr 100h and up: the cell keeps the attribute it has (INT 10h AH=0Ah). */
+void x86_video_putc_attr(uint8_t ch, unsigned attr, uint16_t count);
+/* The text page the BIOS calls work on, and that page's cursor (0040:0050). */
+void x86_video_text_page(unsigned page);
+int  x86_hle_rom_jump(uint32_t off);
+extern uint8_t x86_cmos_index;                 /* port 70h */
+uint32_t x86_cmos_read(void);                  /* port 71h */
 void x86_video_teletype(uint8_t ch);
+void x86_video_teletype_c(uint8_t ch, uint8_t colour);
 void x86_video_load_font(void);             /* INT 10h AH=11h, AL other than 30h */
 void x86_video_putpixel(uint16_t x, uint16_t y, uint8_t colour);
 uint8_t x86_video_getpixel(uint16_t x, uint16_t y);
