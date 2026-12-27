@@ -180,7 +180,7 @@ x86_cd.o x86_mouse.o: CFLAGS += -Os
 # And DOS (the next version's branches together, 584 bytes over): 3 KB of room.
 x86_dos.o x86_hostfs.o: CFLAGS += -Os
 # ...and these, with the loops of Jazz Jackrabbit and their two arms
-x86_pad.o x86_cfg.o x86_settings.o x86_pager.o: CFLAGS += -Os
+x86_video.o x86_pager.o x86_pmode.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \

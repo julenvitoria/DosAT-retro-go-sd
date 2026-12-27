@@ -797,15 +797,19 @@ static const uint8_t unr_body[4][24] = {
       0x66,0x03,0xFA, 0x66,0x13,0xF5 },
 };
 
-static inline int unr_same(const uint8_t *a, const uint8_t *b, uint32_t n)
+/* How many of the first `bytes` bytes at `c` equal the ones `len` further on. */
+static __attribute__((noinline)) uint32_t unr_match(const uint8_t *c, uint32_t len, uint32_t bytes)
 {
-    uint32_t i = 0;
-    do {
-        if (*(const unr_u32 *)(a + i) != *(const unr_u32 *)(b + i))
-            return 0;
-        i += 4u;
-    } while (i + 4u <= n);
-    return *(const unr_u32 *)(a + n - 4u) == *(const unr_u32 *)(b + n - 4u);
+    const uint8_t *p = c, *const e = c + (bytes & ~7u);
+    while (p < e) {
+        const unr_u32 *a = (const unr_u32 *)p, *b = (const unr_u32 *)(p + len);
+        if ((a[0] ^ b[0]) | (a[1] ^ b[1]))
+            break;
+        p += 8;
+    }
+    while (p < c + bytes && *p == p[len])
+        p++;
+    return (uint32_t)(p - c);
 }
 
 __attribute__((optimize("Os"))) uint32_t x86_unrolled(uint32_t lin)
@@ -827,19 +831,19 @@ __attribute__((optimize("Os"))) uint32_t x86_unrolled(uint32_t lin)
     }
     len = unr_len[kind];
     if (kind == 4u ? (c[6] != 0x88u || c[7] != 0x05u || *(const unr_u32 *)(c + 8) != 0x02C68347u)
-                   : !unr_same(c, unr_body[kind], len))
+                   : memcmp(c, unr_body[kind], len) != 0)
         return lin;
     {   /* what is left of the run, of the page and of the segment */
         const uint32_t ip = (lin - cpu->segs[X86_CPU_SEG_CS].base) & 0xFFFFu;
-        uint32_t room = 0x1000u - (lin & 0xFFFu), m = 1;
+        uint32_t room = 0x1000u - (lin & 0xFFFu);
         if (room > 0x10000u - ip)
             room = 0x10000u - ip;
         n = cpu->pit_counter ? (cpu->pit_counter - 1u) / unr_insns[kind] : 0u;
         if (n > room / len)
             n = room / len;
-        while (m < n && unr_same(c + m * len, c, len))
-            m++;
-        n = m - 1u;                     /* the last one is the interpreter's */
+        if (n < 2u)
+            return lin;
+        n = unr_match(c, len, (n - 1u) * len) / len;    /* the last one is the interpreter's */
     }
     const uint32_t ds = cpu->segs[X86_CPU_SEG_DS].base, es = cpu->segs[X86_CPU_SEG_ES].base;
     uint32_t ax = r[0], cx = r[1], bx = r[3], si = r[6], di = r[7];

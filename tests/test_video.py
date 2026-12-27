@@ -1877,7 +1877,7 @@ def flatrmw_checks(b, syms):
     b.write_uint32(syms["run_flatrmw_flag"], 1)
     if not wait_flag(b, syms["run_flatrmw_flag"], 0, "flat RMW arm hung"):
         return False
-    r = [b.read_uint32(syms["flatrmw_r"] + 4 * i) for i in range(12)]
+    r = [b.read_uint32(syms["flatrmw_r"] + 4 * i) for i in range(16)]
     checks = [
         ("the flat card is armed",                    r[0], 1),
         ("  ... and reads go through readfix",        r[1], 1),
@@ -1887,7 +1887,11 @@ def flatrmw_checks(b, syms):
         ("the store REACHED the plane (0x0F|0xA0)",   r[5], 0xAF),
         ("the bytes lent to the load are back",       r[6], 1),
         ("a tile's pixels at once: the same as one by one", r[7], 1),
-        (f"  ... and they WERE at once ({r[8]})",     int(146 < r[8] < 438), 1),
+        (f"  ... and they WERE at once ({r[8]})",     int(400 < r[8] < 6 * 146), 1),
+        ("a sprite's rows at once: the same",         r[9], 1),
+        (f"  ... and they WERE at once ({r[10]})",    int(500 < r[10] < 6 * 27 * 8), 1),
+        ("a tile's column at once: the same",         r[11], 1),
+        (f"  ... and they WERE at once ({r[12]})",    int(70 < r[12] < 6 * 27), 1),
     ]
     bad = 0
     for name, got, want in checks:

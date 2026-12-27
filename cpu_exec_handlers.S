@@ -2399,11 +2399,25 @@ OP .op_call_rel32_E8
 
 OP .op_jmp_rel32_E9
     FETCH_SV R5                   @ displacement is SIGNED
+.if PASS_16_BIT == 1
+    CMN.W R5, #139                @ or a sprite's rows: x86_vga_sprite_run()
+    BEQ.N 95f
+.endif
     JUMP_NEAR R5, R3, R12
     EIP_LIN R12
     ADD R10, R10, R5
     EIP_WRAP
     B.W .fetch_decode_loop
+.if PASS_16_BIT == 1
+95: EIP_LIN R12
+    ADD R10, R10, R5
+    EIP_WRAP
+    TST.W R2, #ADDRSIZE_XOR
+    BNE.W .fetch_decode_loop
+    MOV R0, R10
+    BL x86_vga_sprite_run
+    B.W .fetch_decode_loop
+.endif
 
 OP_AGNOSTIC .op_jmp_rel8_EB
     LDRSB R5, [R10], #1
@@ -2627,8 +2641,9 @@ L(JCC_TAKEN):
        only: keep it there. */
     CMN.W R5, #7
 .if PASS_16_BIT == 1
-    IT NE
+    ITT NE
     CMNNE.W R5, #34                @ or a tile's pixels: x86_vga_tile_run()
+    CMNNE.W R5, #45
 .endif
     BEQ.N 92f
     JUMP_NEAR R5, R3, R12
@@ -2644,6 +2659,8 @@ L(JCC_TAKEN):
        and the instruction really is five bytes. */
 .if PASS_16_BIT == 1
     CMN.W R5, #34
+    IT NE
+    CMNNE.W R5, #45
     BEQ.N 94f
 .endif
     CMN.W R5, #7

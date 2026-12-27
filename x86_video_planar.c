@@ -2411,6 +2411,26 @@ PLANAR_HOT __attribute__((noinline)) static void planar_store_flat(uint32_t off,
 }
 #endif
 
+/* The runs below: the one plane a byte's store goes to on the flat card, or -1
+   for any other card or class; and that store (planar_store_flat's, inline). */
+static inline int run_plane(void)
+{
+    return x86_vga_readfix && planar_class == PL_PLANE && x86_vga_planar_aperture
+         ? planar_plane_single : -1;
+}
+static inline void run_put(uint32_t a, uint32_t v, int pl)
+{
+    uint8_t *p = pl >= 0 ? modey_flat_cell(a) : 0;
+    if (!p) {
+        x86_vga_planar_store(a, v, 1);
+        return;
+    }
+    p[pl] = (uint8_t)v;
+    x86_vga_planar_stores++;
+    x86_vga_planar_cls_plane++;
+    x86_vga_planar_cls_plane1++;
+}
+
 /*
  * A RUN OF A TILE'S PIXELS INTO THREE PAGES, ALL BUT THE LAST.
  *
@@ -2418,10 +2438,14 @@ PLANAR_HOT __attribute__((noinline)) static void planar_store_flat(uint32_t off,
  *     W: mov es:[di],al / mov es:[di+3ABC],al / mov es:[di+7578],al
  *     S: add bx,4 / inc di / dec cl / jnz L
  *
+ * or, a column with the backdrop's shade changing under it,
+ *
+ *     S: add bx,20 / add di,54 / rol ah,1 / adc ch,0 / jnz + / mov ch,9c / + dec cl / jnz L
+ *
  * Jazz Jackrabbit's scrolling: 18% of the wall while it runs through a level
  * (console, 2026-12-27). On the flat card each of the three stores is a fold
  * miss, ~400 cycles, because that card's reads go through C. Called for a taken
- * JNZ back by exactly 34 bytes in 16-bit code (L(JCC_TAKEN)); `lin` is where it
+ * JNZ back by exactly 34 or 45 bytes in 16-bit code (L(JCC_TAKEN)); `lin` is where it
  * lands. The guest's own bytes are read every time -- the two colours, the two
  * page offsets, the step and where the backdrop's colour comes from are its --
  * and every instruction is charged to pit_counter. The last pixel, and with it
@@ -2433,7 +2457,7 @@ void x86_vga_tile_run(uint32_t lin)
 {
     X86CPUState *cpu = cpu_state_ptr;
     uint32_t *const r = cpu->regs;
-    uint32_t left = cpu->pit_counter, bx = r[3], di = r[7], al = r[0] & 0xFFu, tag = ~0u, k = 0;
+    uint32_t left = cpu->pit_counter, bx = r[3], di = r[7], al = r[0] & 0xFFu, tag = ~0u, k = 0, down = 1;
     const uint32_t cl = r[1] & 0xFFu, fs = cpu->segs[X86_CPU_SEG_FS].base;
     const uint32_t hc = lin + guest_page_table_ptr[(lin >> 12) & 0xFFFu];
     const uint8_t *c = (const uint8_t *)(uintptr_t)hc;
@@ -2449,18 +2473,30 @@ void x86_vga_tile_run(uint32_t lin)
             0x64,0x8A,0x07, 0x3C,0, 0x74,0x13, 0x3C,0, 0x75,0x02, 0,0,
             0x26,0x88,0x05, 0x26,0x88,0x85,0,0, 0x26,0x88,0x85,0,0,
             0x83,0xC3,0, 0x47, 0xFE,0xC9, 0x75,0xDE };
-        for (uint32_t i = 0; i < 34u; i++)
+        static const uint8_t col[16] = {
+            0x83,0xC7,0, 0xD0,0xC4, 0x80,0xD5,0xFF, 0x75,0x02, 0xB5,0, 0xFE,0xC9, 0x75,0xD3 };
+        for (uint32_t i = 0; i < 29u; i++)
             if (is[i] ? c[i] != is[i] : 0)
                 return;
         if (!(c[11] == 0xB0u || (c[11] == 0x8Au && c[12] == 0xC5u)))
             return;
+        if (c[29] == 0x47u) {
+            if (memcmp(c + 29, is + 29, 5))
+                return;
+        } else {
+            for (uint32_t i = 0; i < 16u; i++)
+                if (col[i] == 0xFFu ? c[29u + i] != 0 : col[i] ? c[29u + i] != col[i] : 0)
+                    return;
+            down = (uint32_t)(int32_t)(int8_t)c[31];
+        }
     }
     const uint32_t clear = c[4], back = c[8], step = (uint32_t)(int32_t)(int8_t)c[28];
-    const uint32_t backdrop = c[11] == 0xB0u ? c[12] : (r[1] >> 8) & 0xFFu;
+    uint32_t ah = (r[0] >> 8) & 0xFFu, ch = (r[1] >> 8) & 0xFFu;
     const uint32_t d1 = c[19] | (uint32_t)c[20] << 8, d2 = c[24] | (uint32_t)c[25] << 8;
 
+    const int pl = run_plane();
     readfix_settle();
-    while (n > 1u && left > 14u) {
+    while (n > 1u && left > 20u) {
         const uint32_t l = fs + (bx & 0xFFFFu);
         if ((l >> 12) != tag) {
             const uint32_t h = l + (k = guest_page_table_ptr[(l >> 12) & 0xFFFu]);
@@ -2474,25 +2510,120 @@ void x86_vga_tile_run(uint32_t lin)
         } else {
             left -= 12u;
             if (al == back) {
-                al = backdrop;
+                al = c[11] == 0xB0u ? c[12] : ch;
                 left--;
             }
-            x86_vga_planar_store(di & 0xFFFFu, al, 1);
-            x86_vga_planar_store((di + d1) & 0xFFFFu, al, 1);
-            x86_vga_planar_store((di + d2) & 0xFFFFu, al, 1);
+            run_put(di & 0xFFFFu, al, pl);
+            run_put((di + d1) & 0xFFFFu, al, pl);
+            run_put((di + d2) & 0xFFFFu, al, pl);
         }
         bx = (bx & 0xFFFF0000u) | ((bx + step) & 0xFFFFu);
-        di = (di & 0xFFFF0000u) | ((di + 1u) & 0xFFFFu);
+        di = (di & 0xFFFF0000u) | ((di + down) & 0xFFFFu);
+        if (c[29] != 0x47u) {
+            left -= 3u;
+            ch = (ch + (ah >> 7)) & 0xFFu;
+            ah = ((ah << 1) | (ah >> 7)) & 0xFFu;
+            if (!ch) {
+                ch = c[40];
+                left--;
+            }
+        }
         n--;
     }
     if (n == cl)
         return;
+    r[0] = (r[0] & 0xFFFF0000u) | ah << 8 | al;
+    r[1] = (r[1] & 0xFFFF0000u) | ch << 8 | n;
+    r[3] = bx;
+    r[7] = di;
+    cpu->pit_counter = left;
+    x86_vga_tile_pixels += cl - n;
+}
+
+/*
+ * A SPRITE'S ROWS BEHIND THE SCENERY, ALL BUT THE LAST.
+ *
+ *     cmp es:[di],ah / jc S / mov al,[bx+n] / cmp al,ah / jz S / mov es:[di],al
+ *     S: inc di                                   -- eight times, n = 0, 4 .. 28
+ *     add bx,20 / add di,4d / dec cl / jz out / jmp back
+ *
+ * Jazz Jackrabbit again, 9.5% of the same wall: a byte of the screen read for
+ * every pixel, each a fold miss. Called for a JMP back by exactly 139 bytes in
+ * 16-bit code. The flat card's reads only; the latch is left where the last
+ * read put it. Flags as above: the last row's are the interpreter's.
+ */
+void x86_vga_sprite_run(uint32_t lin)
+{
+    static const uint8_t px[16] = { 0x26,0x38,0x25, 0x72,0x0A, 0x8A,0x47,0, 0x38,0xE0, 0x74,0x03,
+                                    0x26,0x88,0x05, 0x47 };
+    static const uint8_t end[13] = { 0x83,0xC3,0x20, 0x83,0xC7,0x4D, 0xFE,0xC9, 0x74,0x03, 0xE9,0x75,0xFF };
+    X86CPUState *cpu = cpu_state_ptr;
+    uint32_t *const r = cpu->regs;
+    uint32_t left = cpu->pit_counter, bx = r[3], di = r[7], al = r[0] & 0xFFu, tag = ~0u, k = 0;
+    const uint32_t cl = r[1] & 0xFFu, ah = (r[0] >> 8) & 0xFFu, ds = cpu->segs[X86_CPU_SEG_DS].base;
+    const uint32_t hc = lin + guest_page_table_ptr[(lin >> 12) & 0xFFFu];
+    const uint8_t *c = (const uint8_t *)(uintptr_t)hc;
+    uint32_t n = cl;
+
+    if (x86_vga_tile_off || !cpu->vga_base || !x86_vga_readfix || x86_vga_ega_stale || (gc[5] & 8u)
+        || (lin >> 24) || (lin & 0xFFFu) > 0x1000u - 139u
+        || (hc >= 0x80000000u && (hc < 0x90000000u || hc >= 0xA0000000u))
+        || (cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG)
+        || cpu->segs[X86_CPU_SEG_ES].base != 0xA0000u || n < 2u || left <= 8u * 7u + 5u)
+        return;
+    /* the first pixel has no displacement (mov al,[bx]), the last no inc di */
+    if (memcmp(c, px, 4) || c[4] != 9u || c[5] != 0x8Au || c[6] != 7u || memcmp(c + 7, px + 8, 8)
+        || memcmp(c + 126, end, 13))
+        return;
+    for (uint32_t i = 1; i < 8u; i++) {
+        const uint8_t *q = c + 16u * i - 1u;
+        if (memcmp(q, px, 7) || q[7] != 4u * i || memcmp(q + 8, px + 8, i < 7u ? 8u : 7u))
+            return;
+    }
+    const int pl = run_plane();
+    const uint32_t rm = gc[4] & 3u;
+    readfix_settle();
+    while (n > 1u && left > 8u * 7u + 5u) {
+        const uint32_t l = ds + (bx & 0xFFFFu);
+        uint32_t i;
+        if ((bx & 0xFFFFu) > 0xFFE0u || (l & 0xFFFu) > 0xFE0u)
+            break;                              /* a row across a page: the interpreter's */
+        if ((l >> 12) != tag) {
+            const uint32_t h = l + (k = guest_page_table_ptr[(l >> 12) & 0xFFFu]);
+            if ((l >> 24) || (h >= 0x80000000u && (h < 0x90000000u || h >= 0xA0000000u)))
+                break;
+            tag = l >> 12;
+        }
+        const uint8_t *t = (const uint8_t *)(uintptr_t)(l + k);
+        for (i = 0; i < 8u; i++) {
+            const uint32_t a = (di + i) & 0xFFFFu;
+            const uint8_t *q = modey_flat_cell(a);
+            left -= 3u;
+            if ((q ? q[rm] : 0u) >= ah) {
+                left -= 3u;
+                al = t[4u * i];
+                if (al != ah) {
+                    left--;
+                    run_put(a, al, pl);
+                }
+            }
+        }
+        left -= 4u;                             /* eight pixels, seven inc di; add add dec jz jmp */
+        cpu->vga_latch = (uint32_t)(uintptr_t)(x86_vga_planar_aperture + ((di + 7u) & 0xFFFFu));
+        bx = (bx & 0xFFFF0000u) | ((bx + 0x20u) & 0xFFFFu);
+        di = (di & 0xFFFF0000u) | ((di + 7u + 0x4Du) & 0xFFFFu);
+        n--;
+    }
+    if (n == cl)
+        return;
+    x86_vga_readfix_reads += 8u * (cl - n);
+    readfix_idle = 0;
     r[0] = (r[0] & 0xFFFFFF00u) | al;
     r[1] = (r[1] & 0xFFFFFF00u) | n;
     r[3] = bx;
     r[7] = di;
     cpu->pit_counter = left;
-    x86_vga_tile_pixels += cl - n;
+    x86_vga_tile_pixels += 8u * (cl - n);
 }
 
 PLANAR_HOT void x86_vga_planar_store(uint32_t off, uint32_t val, uint32_t size)

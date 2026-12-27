@@ -1656,7 +1656,7 @@ static void modeypage_test_run(void)
  * back afterwards.
  */
 volatile uint32_t run_flatrmw_flag = 0;
-volatile uint32_t flatrmw_r[12];
+volatile uint32_t flatrmw_r[16];
 extern volatile uint32_t x86_vga_tile_off, x86_vga_tile_pixels;
 
 static void flatrmw_test_run(void)
@@ -1668,7 +1668,7 @@ static void flatrmw_test_run(void)
     uint8_t keep[8];
     unsigned i;
 
-    for (i = 0; i < 12; i++)
+    for (i = 0; i < 16; i++)
         flatrmw_r[i] = 0;
     planar_test_init();
     x86_vga_modey_arm(0);
@@ -1720,36 +1720,61 @@ static void flatrmw_test_run(void)
         flatrmw_r[6] = same;                            /* 1: lent bytes back   */
     }
 
-    /* Jazz Jackrabbit's tile pixels (x86_vga_tile_run): by the interpreter
-       alone and with the hook, the same registers, flags, instructions and
-       card, for run lengths that stop it anywhere. */
-    {
+    /* Jazz Jackrabbit's tile pixels (x86_vga_tile_run) and its sprites' rows
+       (x86_vga_sprite_run): by the interpreter alone and with the hook, the
+       same registers, flags, instructions, latch and card, for run lengths
+       that stop them anywhere, into one plane and into two. */
+    for (unsigned kind = 0; kind < 3; kind++) {
         static const uint8_t tile[] = {
             0x64,0x8A,0x07, 0x3C,0xFF, 0x74,0x13, 0x3C,0x7F, 0x75,0x02, 0x8A,0xC5,
             0x26,0x88,0x05, 0x26,0x88,0x85,0xBC,0x3A, 0x26,0x88,0x85,0x78,0x75,
             0x83,0xC3,0x04, 0x47, 0xFE,0xC9, 0x75,0xDE, 0xF4 };
-        static const uint32_t pits[4] = { 20000u, 61u, 17u, 5u };
+        static const uint8_t column[] = {               /* after its add bx */
+            0x83,0xC7,0x54, 0xD0,0xC4, 0x80,0xD5,0x00, 0x75,0x02, 0xB5,0x9C,
+            0xFE,0xC9, 0x75,0xD3, 0xF4 };
+        static const uint8_t px[] = { 0x26,0x38,0x25, 0x72,0x0A, 0x8A,0x47,0, 0x38,0xE0, 0x74,0x03,
+                                      0x26,0x88,0x05, 0x47 };
+        static const uint8_t end[] = { 0x83,0xC3,0x20, 0x83,0xC7,0x4D, 0xFE,0xC9, 0x74,0x03,
+                                       0xE9,0x75,0xFF, 0xF4 };
+        static const uint32_t pits[6] = { 20000u, 131u, 61u, 17u, 5u, 20000u };
         const uint32_t code = 0x2000u, tex = 0x2F40u;     /* the pixels cross a page */
         uint32_t h[2] = { 0, 0 };
-        memcpy(&test_ram[code], tile, sizeof(tile));
+        if (kind != 1u) {
+            memcpy(&test_ram[code], tile, sizeof(tile));
+            if (kind)
+                memcpy(&test_ram[code + 29u], column, sizeof(column));
+        } else {
+            uint8_t *q = &test_ram[code];
+            memcpy(q, px, 5); q[4] = 9; q[5] = 0x8A; q[6] = 7; memcpy(q + 7, px + 8, 8);
+            for (i = 1; i < 8u; i++) {
+                memcpy(q + 16u * i - 1u, px, 16);
+                q[16u * i + 6u] = (uint8_t)(4u * i);
+            }
+            memcpy(q + 126, end, sizeof(end));
+        }
         for (i = 0; i < 0x400u; i++)
             test_ram[tex + i] = i % 7u == 2u ? 0xFFu : i % 5u == 1u ? 0x7Fu : (uint8_t)(i * 29u);
         x86_vga_tile_pixels = 0;
         for (unsigned on = 0; on < 2; on++) {
             x86_vga_tile_off = !on;
-            for (unsigned p = 0; p < 4; p++) {
+            for (unsigned p = 0; p < 6; p++) {
                 uint32_t x = 2166136261u;
+                x86_vga_planar_seq_write(2u, 0x0Fu);
+                for (i = 0; i < 0x900u; i++)
+                    x86_vga_planar_store(0x1000u + i, i * 37u >> 2, 1);
                 for (i = 0; i < 0x100u; i++) {
-                    x86_vga_planar_store(0x1000u + i, i, 1);
                     x86_vga_planar_store(0x1000u + 0x3ABCu + i, i, 1);
                     x86_vga_planar_store(0x1000u + 0x7578u + i, i, 1);
                 }
+                x86_vga_planar_seq_write(2u, p == 5u ? 0x0Cu : 0x04u);
                 x86_vga_slow_access(0xA0000u + 0x1010u, 0);     /* bytes on loan meanwhile */
                 kbd_test_reset_cpu(code);
                 cpu_state_dtcm.vga_base = (uint32_t)(uintptr_t)x86_vga_planar_aperture;
                 cpu_state_dtcm.segs[0].base = 0xA0000u;
+                cpu_state_dtcm.segs[3].base = tex;
                 cpu_state_dtcm.segs[4].base = tex;
-                cpu_state_dtcm.regs[1] = 0x55660093u + 0x100u * p;
+                cpu_state_dtcm.regs[0] = 0x11227F33u;
+                cpu_state_dtcm.regs[1] = (kind ? 0x5566FB1Cu : 0x55660093u) + 0x100u * p;
                 cpu_state_dtcm.regs[7] = 0x33331008u;
                 x86_vga_planar_fold_refresh();
                 do {
@@ -1759,12 +1784,14 @@ static void flatrmw_test_run(void)
                     for (i = 0; i < 8u; i++)
                         x = (x ^ cpu_state_dtcm.regs[i]) * 16777619u;
                     x = (x ^ cpu_state_dtcm.eip) * 16777619u;
+                    x = (x ^ cpu_state_dtcm.vga_latch) * 16777619u;
                 } while (cpu_state_dtcm.exit_reason == X86_EXIT_TIMER);
                 x = (x ^ (cpu_state_dtcm.eflags & 0x8D5u)) * 16777619u;
                 x = (x ^ cpu_state_dtcm.pit_counter) * 16777619u;
                 x86_vga_slow_access(0xA0000u + 0x0100u, 0);     /* and back */
-                for (i = 0; i < 0x300u; i++) {
-                    const uint32_t at = 0x1000u + (i >> 8) * 0x3ABCu + (i & 0xFFu);
+                for (i = 0; i < 0xB00u; i++) {
+                    const uint32_t at = i < 0x900u ? 0x1000u + i
+                                      : 0x1000u + ((i - 0x800u) >> 8) * 0x3ABCu + (i & 0xFFu);
                     const uint8_t *base;
                     uint32_t off;
                     if (x86_vga_modey_row_at(at, &base, &off))
@@ -1774,8 +1801,8 @@ static void flatrmw_test_run(void)
                 h[on] = (h[on] ^ x) * 16777619u;
             }
         }
-        flatrmw_r[7] = h[0] == h[1] && h[0] != 0;       /* 1 */
-        flatrmw_r[8] = x86_vga_tile_pixels;             /* 146, most of 146, none, none */
+        flatrmw_r[7 + 2 * kind] = h[0] == h[1] && h[0] != 0;    /* 1 */
+        flatrmw_r[8 + 2 * kind] = x86_vga_tile_pixels;  /* all but the last twice, less and less */
         x86_vga_tile_off = 0;
     }
 
