@@ -4793,6 +4793,9 @@ static void settings_load(void)
            as ABSENT and prints nothing -- a title nobody has configured is the
            common case, not an event worth a line in a wrapping log ring. */
         settings_dset_status = (uint32_t)x86_settings_load(dbuf, (unsigned long)n);
+        /* Learnt (pages_learn), and then somebody wrote the line: the .cfg's. */
+        if (x86_settings_base_is_set(X86_SET_VGA_PAGES))
+            x86_settings_set(X86_SET_VGA_PAGES, x86_settings_default(X86_SET_VGA_PAGES));
     }
     sound_cards_apply();
 }
@@ -6105,6 +6108,31 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
 
 /* The title's `[video] vga_pages`, or the build's default when the .cfg does
    not name it. See X86_SET_VGA_PAGES in x86_settings.h. */
+/*
+ * A TITLE THAT DRAWS WHERE THE CARD HAS NO MEMORY GETS THE WHOLE CARD, BY ITSELF.
+ *
+ * Epic Pinball, Jazz Jackrabbit, Pinball Illusions, The Incredible Machine: each
+ * came up doubled, striped or with half its picture until somebody wrote
+ * `vga_pages = 3` in its settings. The stores that found no storage say it as well
+ * (x86_vga_modey_lost_drawn), so the setting is written here, once, as if chosen: the
+ * next 256-colour mode set takes the flat card, and every launch from then on starts
+ * with it. A .cfg that names `vga_pages` has decided, and nothing is learnt.
+ */
+#define PAGES_LEARN 8192u               /* half of one plane-chunk, drawn and lost */
+static int pages_told(void)
+{
+    return x86_settings_base_is_set(X86_SET_VGA_PAGES)
+        || x86_settings_get(X86_SET_VGA_PAGES) != x86_settings_builtin(X86_SET_VGA_PAGES);
+}
+__attribute__((cold, noinline)) static void pages_learn(void)
+{
+    if (x86_vga_modey_lost_drawn < PAGES_LEARN || pages_told())
+        return;
+    x86_settings_set(X86_SET_VGA_PAGES, 3);
+    settings_save();
+    printf("DOS: this title draws in all of video memory: vga_pages = 3 from now on\n");
+}
+
 int x86_video_modey_layout_flat(void)
 {
     /* `vga_pages = 3`, or `vga_stride = 16384`: pages of exactly one 16 K
@@ -6114,7 +6142,7 @@ int x86_video_modey_layout_flat(void)
        model has no storage for (docs/08 §8). */
     /* 1 = the card, read fix-up and all; 2 = its layout only (the stride
        alone): stores keep the trap and the leaf, x86_vga_modey_set_flat(). */
-    if (x86_settings_base_is_set(X86_SET_VGA_PAGES)
+    if (pages_told()
             && x86_settings_get(X86_SET_VGA_PAGES) == 3)
         return 1;
     return x86_settings_get(X86_SET_VGA_STRIDE) == 16384 ? 2 : 0;
@@ -6122,7 +6150,7 @@ int x86_video_modey_layout_flat(void)
 
 int x86_video_modey_pages_pinned(void)
 {
-    return x86_settings_base_is_set(X86_SET_VGA_PAGES);
+    return pages_told();
 }
 
 /* `[video] vga_stride`, when it names a stride the Mode Y model can store
@@ -6135,7 +6163,7 @@ uint32_t x86_video_modey_page0(void)
 
 unsigned x86_video_modey_extra_pages(void)
 {
-    if (x86_settings_base_is_set(X86_SET_VGA_PAGES))
+    if (pages_told())
         return (unsigned)x86_settings_get(X86_SET_VGA_PAGES);
     return X86_MODEY_EXTRA_PAGES;
 }
@@ -9356,6 +9384,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         X86_ZONE_EXIT();                            /* ZONES: end SWAP */
         X86_ZONE_ENTER(X86_ZONE_TAIL);              /* ZONES */
         frames_rendered++;
+        if (x86_vga_modey_lost_drawn >= PAGES_LEARN)
+            pages_learn();
         /* Only if the guest actually ran. This is the slice BUDGET, not a
          * retired-instruction count, and it used to be added every frame
          * unconditionally -- so a guest latched at X86_EXIT_UNIMPLEMENTED went

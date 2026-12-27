@@ -1932,14 +1932,19 @@ static inline uint8_t ega_alu(uint8_t src, uint8_t lat)
     }
 }
 
+/* Of those, the bytes that were not zero: a title that DRAWS there, not one that
+   clears all 256 KB on its way in. src/main.c's pages_learn() goes by it. */
+volatile uint32_t x86_vga_modey_lost_drawn;
+
 /* A store this card has nowhere to put. Counted by SOURCE -- see the block on
    x86_vga_modey_lost_cache -- because one lump sum cannot be reconciled with
    the reference's per-region measurement. */
-static void modey_lost(uint32_t a)
+static void modey_lost(uint32_t a, uint32_t v)
 {
     x86_vga_planar_lost++;
     if (!x86_vga_modey_armed)
         return;                         /* 0Dh: past the fitted card */
+    x86_vga_modey_lost_drawn += v != 0u;
     if (a >= X86_MODEY_CACHE) {
         if (!modey_cache_offs)
             x86_vga_modey_lost_nocache++;
@@ -2019,7 +2024,7 @@ static void planar_byte(uint32_t a, uint8_t v)
             any |= out[i];
     p = vga_cell_w(a, any == 0u);
     if (!p) {
-        modey_lost(a);
+        modey_lost(a, any);
         return;                         /* card has no memory there */
     }
 
@@ -2094,7 +2099,7 @@ __attribute__((noinline)) PLANAR_HOT static void planar_store_body(uint32_t off,
             uint32_t q;
             x86_vga_planar_cls_plane++;
             if (!p) {
-                modey_lost(a);
+                modey_lost(a, val);
                 continue;
             }
             /* One masked 32-bit merge over the four interleaved plane bytes
@@ -2155,7 +2160,7 @@ __attribute__((noinline)) PLANAR_HOT static void planar_store_body(uint32_t off,
             uint8_t *p = vga_cell_w(a, (latch[0] | latch[1] | latch[2] | latch[3]) == 0u);
             x86_vga_planar_cls_copy++;
             if (!p) {
-                modey_lost(a);
+                modey_lost(a, latch[0] | latch[1] | latch[2] | latch[3]);
                 continue;
             }
             p[0] = latch[0]; p[1] = latch[1];

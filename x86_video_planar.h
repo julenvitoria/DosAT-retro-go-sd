@@ -175,6 +175,7 @@ extern volatile uint32_t x86_vga_readfix;
 extern volatile uint32_t x86_vga_ega_stale;
 void x86_vga_ega_fresh(uint32_t granule);
 int x86_video_modey_layout_flat(void);
+extern volatile uint32_t x86_vga_modey_lost_drawn;
 extern volatile uint32_t x86_vga_modey_flat;
 
 /* ---- the presentation policy, and why it is HERE and not in the frame loop -
