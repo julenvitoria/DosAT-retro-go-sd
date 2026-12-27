@@ -2199,9 +2199,12 @@ static uint8_t sb_irq_kind;       /* mixer 0x82: b0 = 8-bit, b1 = 16-bit   */
 static uint8_t sb_irq_pending_line(void) { return sb_irq_line; }
 static uint8_t pic_isr_bits(void)        { return pic_isr; }
 
+static uint32_t sb_irq_at;              /* the guest's clock when the line went up */
 X86_SB_TEXT(sb_irq_assert) static void sb_irq_assert(void)
 {
     sb_irq_kind |= (uint8_t)(sbp.bits16 ? 0x02u : 0x01u);
+    if (!sb_irq_line)
+        sb_irq_at = x86_pit_ticks();
     sb_irq_line = 1;
     x86_sb_irqs++;
 }
@@ -2728,8 +2731,10 @@ static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp
  *
  * And NEVER THE END OF A SECOND BLOCK WHILE THE FIRST ONE'S INTERRUPT WAITS: a
  * card would go on, but its guest is never held for a page of the card or for the
- * panel. The transfer stands still instead, SB_WAIT_HALVES at most -- a driver
- * that has stopped answering for good gets the card it expects. Only for a guest
+ * panel. The transfer stands still instead, until the guest has RUN for a tenth of a
+ * second without answering (SB_WAIT_TICKS of its clock, and SB_WAIT_HALVES of ours) --
+ * a driver that has stopped answering for good gets the card it expects. By our clock
+ * alone, a tenth of a second of loading lost Ms. Pac PC one or two. Only for a guest
  * that has answered before and has IRQ 5 open: without a handler there is nobody
  * to wait for.
  *
@@ -2743,6 +2748,7 @@ static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp
 #define SB_FIRST       (SB_RING - 48u)
 #define SB_LEAD        200u             /* samples made ahead of the clock: 4 ms, a late pump */
 #define SB_WAIT_HALVES 6u               /* 0.1 s */
+#define SB_WAIT_TICKS  119318u          /* 0.1 s of the PIT */
 #define SB_MUTE_HALVES 15u              /* 0.25 s with no answer: see the mix */
 static uint8_t sb_acked;                /* the guest has read 22Eh / 22Fh */
 static uint8_t sb_held;                 /* halves without an answer: the interrupt's, or a look at the ring */
@@ -2753,7 +2759,8 @@ static int sb_answers(void) { return sb_acked && sbp.autoinit && !(pic_imr & 0x2
 X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate)
 {
     unsigned n = 0;
-    const int wait = sb_answers() && sb_held < SB_WAIT_HALVES;
+    const int wait = sb_answers() && (!sb_irq_line || sb_held < SB_WAIT_HALVES
+                                      || x86_pit_ticks() - sb_irq_at < SB_WAIT_TICKS);
     const uint32_t step = (uint32_t)(((uint64_t)sbp.rate << 16) / sample_rate);
     const int whole = (uint64_t)sbp.blk * sample_rate < (uint64_t)sbp.rate * (SB_FIRST - 800u);
 
