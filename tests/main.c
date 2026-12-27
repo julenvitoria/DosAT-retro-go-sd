@@ -739,6 +739,7 @@ static void kbd_bda_w16(uint32_t off, uint16_t v)
 
 volatile uint32_t run_modeswitch_flag = 0;
 volatile uint32_t msw_mode_arg = 3;         /* AL for the mode set   */
+volatile uint32_t msw_bx_arg = 0;           /* BX for the same call */
 volatile uint32_t msw_char_arg = 'A';       /* AL for the teletype   */
 volatile uint32_t msw_r[6];
 
@@ -757,7 +758,8 @@ static void modeswitch_test_init(void)
 {
     static const uint8_t hle_vectors[] = { 0x08, 0x09, 0x10, 0x16, 0x1A, 0x20, 0x21 };
     static const uint8_t set_mode_code[] = {
-        0xB8, 0x03, 0x00,             /* MOV AX,0003 (AL patched by the host) */
+        0xB8, 0x03, 0x00,             /* MOV AX,0003 (patched by the host)    */
+        0xBB, 0x00, 0x00,             /* MOV BX,0    (patched by the host)    */
         0xCD, 0x10,                   /* INT 10h                              */
         0xF4,                         /* HLT                                  */
     };
@@ -779,9 +781,14 @@ static void modeswitch_test_init(void)
     msw_snapshot();
 }
 
+/* AH comes from the host too: msw_mode_arg is the whole AX, msw_bx_arg the BX.
+   Every older caller passes a bare mode number, which is AH=00. */
 static void modeswitch_test_set(void)
 {
     test_ram[MSW_CODE_BASE + 1] = (uint8_t)msw_mode_arg;
+    test_ram[MSW_CODE_BASE + 2] = (uint8_t)(msw_mode_arg >> 8);
+    test_ram[MSW_CODE_BASE + 4] = (uint8_t)msw_bx_arg;
+    test_ram[MSW_CODE_BASE + 5] = (uint8_t)(msw_bx_arg >> 8);
     kbd_test_reset_cpu(MSW_CODE_BASE);
     msw_r[5] = kbd_test_run_to_halt();
     msw_snapshot();
