@@ -3323,6 +3323,7 @@ static uint32_t mem_rd(uint32_t lin, uint32_t n, uint32_t *bad)
     }
     return n == 1u ? *(uint8_t *)(uintptr_t)p : n == 2u ? *(u16u *)(uintptr_t)p : *(u32u *)(uintptr_t)p;
 }
+volatile uint32_t x86_jit_flash_w, x86_jit_silent_w;
 static void mem_wr(uint32_t lin, uint32_t v, uint32_t n, uint32_t *bad)
 {
     lin &= 0xFFFFFFu;
@@ -3339,8 +3340,26 @@ static void mem_wr(uint32_t lin, uint32_t v, uint32_t n, uint32_t *bad)
         else if ((w = (uint32_t)x86_jit_watched(lin >> 12)) != 0 && (f = frame_in(lin >> 12)) != 0)
             p = (uint32_t)(uintptr_t)f + (lin & 0xFFFu);
         else {
-            x86_nor_slow_w(p);
-            p = CPU->nor_ptr;
+            /* A store of what is there already, on a page the flash holds, is no
+               store: the page stays there and takes no frame. Never a read of
+               the card in front of a store on it: that loads its latches. */
+            if ((p >> 28) == 8u && !X86_FOLD_IS_ROM(p) && (lin < 0xA0000u || lin >= 0x100000u)) {
+                x86_nor_slow_r(p);
+                p = lin + guest_page_table_ptr[(lin >> 12) & 0xFFFu];
+            }
+            if ((p >> 28) == 9u && !X86_FOLD_IS_VGA(p)) {
+                const uint32_t was = n == 1u ? *(const uint8_t *)(uintptr_t)p
+                                     : n == 2u ? *(const u16u *)(uintptr_t)p : *(const u32u *)(uintptr_t)p;
+                x86_jit_flash_w++;
+                if (!((was ^ v) << (32u - 8u * n))) {
+                    x86_jit_silent_w++;
+                    return;
+                }
+            }
+            if (p >> 31) {
+                x86_nor_slow_w(p);
+                p = CPU->nor_ptr;
+            }
             if (!p) {
                 *bad = 1;
                 return;

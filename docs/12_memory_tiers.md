@@ -1165,6 +1165,48 @@ the 140 it needs -> 133. Wolf3D does not use that path and did not move.
 stops early and counts the times they differ: `pager_sweep_arm()` in
 `tests/test_paging.py`.
 
+### 9m. Code runs out of the flash, and a store that changes nothing takes no frame (2026-12-27)
+
+What brings a flash page (§9h) into a frame, on the console, a second of each `demo1`
+with the translator:
+
+| | code fetch | store | the host | reads |
+|---|---:|---:|---:|---:|
+| Hexen | 732 | 231 | 25 | 0 |
+| Heretic | 211 | 271 | 27 | 0 |
+
+- **Code** came into a frame at its FIRST fetch (`x86_pg_code_promote = 1`). With the
+  translator most of a page's code is fetched once, to be translated, and what runs
+  afterwards is the copy in its cache: the frame was paid for nothing. Now it comes in
+  after 64 folds. On 12-23, without the translator, the same switch gave Dark Forces
+  4 % and was left out: that verdict was about the interpreter.
+- **Stores**: of the stores on a page the flash holds, 99.7 % (Doom, Heretic) write what
+  is there already. `mem_wr()` in x86_jit.c compares first, and such a store ends there;
+  `x86_jit_flash_w` and `x86_jit_silent_w` count them. The interpreter's trap does not
+  have the value at hand and does not do it. **Never on the card's window** (0xA0000 to
+  0xFFFFF): the first draft read there too, which loads the latches, and Doom fell to
+  4.9 frames/s.
+- Tried and left out: 512 slots in `direct_rev` instead of 256. Doom maps far more pages
+  than that at a time, the bumps went from 6,800 a second to 6,200, and the speed did
+  not move (18.1 and 17.8 frames/s).
+
+Console, frames/s of each `demo1`, volume 0, translator on, 96 KB, warm arms:
+
+| | before | now |
+|---|---:|---:|
+| Doom | 13.4 | 17.8, 18.1 |
+| Hexen | 10.6, 10.7 | 11.5, 12.3, 12.6, 13.1, 13.6 |
+| Heretic | 5.8, 6.5, 8.4 | 7.4, 9.9, 10.1 |
+
+Wolf3D and Pinball Fantasies have no page in the flash: equal. **Heretic wants
+`jit_kb = 96`**: at 48 its cache is emptied a thousand times in one demo and it stays
+at 4.6-5.1 with any core; how often it is emptied at 96 (4 to 9 times) is also why its
+figures spread so much.
+
+**Compare a warm arm with a warm arm.** The first arm of a `demo_ab.py` run finds the
+flash as another title left it, and the same core gives 9.0 frames/s in Doom there and
+13.4 in the second one.
+
 ## 10. NOT BUILT: unchanged pages served from flash (design, 2026-12-02)
 
 After §9g a page read is ~1.6 ms and there are 100-200 of them a second in
