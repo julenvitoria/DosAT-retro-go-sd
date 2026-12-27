@@ -80,7 +80,7 @@ The core has two fixed sound cards, and these two keys only **remove** them:
 | `oplmode` | `none` removes it; anything else keeps it | The FM chip (OPL): AdLib music and the Sound Blaster's FM half. |
 | `sbtype` | `none` removes it; anything else keeps it | The Sound Blaster (digitised speech and effects). Without it the `BLASTER` variable is not set either. |
 | `oplrate` | Hz; unset or below 37287 (e.g. `22050`) = **half rate**; `44100`, `48000` or `49716` = full | The rate FM music is synthesised at. **Half rate is the default since 2026-12-06**: nothing to add, and a title that wants the full sound says `oplrate = 49716`. At half rate the game runs faster (Wolf3D: +8–11 % frames on the console) and the music sounds slightly duller: same pitch and tempo, without the top octave. |
-| `lowcut` | `true` / `false` | Takes the bass the console's speaker cannot play (below about 140 Hz) out of the digitised sound too; FM music always goes without it. `false` if absent, because speech was better liked whole. For titles with digitised, bass-heavy music that crackle at high volume, such as Pinball Illusions. |
+| `lowcut` | `true` / `false` | Takes the bass the console's speaker cannot play (below about 140 Hz) out of the digitised sound too; FM music always goes without it. `false` if absent, because speech was better liked whole. For titles with digitised, bass-heavy music that crackle at high volume, such as Pinball Illusions. It can be changed while playing too, to hear the difference: PAUSE/SET, Options, "Speaker bass" (`Off` = without that bass); it is kept for that title. |
 
 The names are DOSBox's so a `.cfg` copied from there works, but no model is
 chosen here: `sb16`, `sbpro2`, `opl3`… mean the same as leaving the key out.

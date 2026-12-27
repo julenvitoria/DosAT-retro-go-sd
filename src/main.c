@@ -4134,6 +4134,7 @@ static const uint8_t pad_scancode[10] = {
 #define CPU_PROFILE_KEY   "Palette"
 #define CPU_OPTION_ID     100
 #define NOR_OPTION_ID     101
+#define BASS_OPTION_ID    102
 
 /*
  * The label carries the rung's OWN kips number, because the name alone cannot
@@ -4889,6 +4890,23 @@ static bool cpu_profile_cb(odroid_dialog_choice_t *option,
             (uint32_t)abi->odroid_settings_app_int32_get(CPU_PROFILE_KEY, 0xFF);
     }
     strcpy(option->value, cpu_profile_name[cpu_profile_idx]);
+    return event == ODROID_DIALOG_ENTER;
+}
+
+/* `[sblaster] lowcut` as a row of PAUSE/SET, under the speed: it is a matter of
+   ear, so it is changed while the title is heard. Kept per title, like the speed. */
+static char speaker_bass_value[4];
+
+X86_UC_TEXT(speaker_bass_cb) static bool speaker_bass_cb(odroid_dialog_choice_t *option,
+                                                        odroid_dialog_event_t event, uint32_t repeat)
+{
+    (void)repeat;
+    int cut = x86_settings_get(X86_SET_LOWCUT);
+    if (event == ODROID_DIALOG_PREV || event == ODROID_DIALOG_NEXT) {
+        x86_settings_set(X86_SET_LOWCUT, cut = !cut);
+        settings_save();
+    }
+    strcpy(option->value, cut ? "Off" : "On");
     return event == ODROID_DIALOG_ENTER;
 }
 
@@ -6504,6 +6522,7 @@ static void poll_input(const gw_firmware_abi_t *abi)
        has to outlive the call, and it is static. */
     odroid_dialog_choice_t options[] = {
         {CPU_OPTION_ID, "CPU Speed", cpu_profile_value, 1, &cpu_profile_cb},
+        {BASS_OPTION_ID, "Speaker bass", speaker_bass_value, x86_mod_sb, &speaker_bass_cb},
 #if X86_NOR_SNAP
         {NOR_OPTION_ID, "Cold RAM->NOR", nor_snap_value, 1, &nor_snap_cb},
 #endif
