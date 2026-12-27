@@ -109,6 +109,10 @@ SECTIONS
     *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o *x86_jit.o) .bss.__u[!c]*)
     *(EXCLUDE_FILE(*emu8950.o *x86_opl.o *x86_mouse.o *x86_nor.o *x86_pgfile.o) COMMON)
     *x86_jit.o(.bss.x86_jit_*)
+    /* The FM chip's state, read and written all through a render: RAM_UC has no
+       cache, and these 3.7 KB are the page the video arena was short of
+       (__CORE_RAM_UC_BSS_END__ below). */
+    *x86_opl.o(.bss.opl_static_mem)
     . = ALIGN(8);
 
     /* `.dtcm_bss` is a TEST.ld section name: in the bare-metal harness it
@@ -245,6 +249,12 @@ SECTIONS
     . += (ALIGN(ABSOLUTE(.) + 2048, 4096) - 2048) - ABSOLUTE(.);
     __CORE_RAM_UC_BSS_END__ = .;
   } >RAM_UC :ramucbss
+
+  /* ELEVEN PAGES, NOT TWELVE. The arena's own extent is what is left: 24 pages, the
+     13h aperture's 16 and the 8 that 0Dh asks for before it is adopted. With 23,
+     Pinball Illusions was refused 0Dh and drew its credits into mode 13h. */
+  ASSERT(__CORE_RAM_UC_BSS_END__ <= __RAM_UC_CORE_START__ + 0xB000,
+         "Error: RAM_UC takes a page from the video arena: 0Dh would not fit")
 
   ASSERT(__CORE_RAM_UC_BSS_END__ <= __RAM_UC_CORE_END__,
          "Error: the RAM_UC segment overflows the LUT8 bonus area")
