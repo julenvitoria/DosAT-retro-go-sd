@@ -4857,8 +4857,8 @@ static char cpu_profile_value[CPU_PROFILE_VALUE_MAX];
    answerable straight after a change instead of a minute later. */
 /* The .cfg's own rate, when the title runs at it EXACTLY (vsync_lock), and the
    rung the menu shows for it: that rung means "as the .cfg says". 0 = none. */
-X86_UC_BSS(cpu_exact_kips) static uint16_t cpu_exact_kips;
-X86_UC_BSS(cpu_exact_rung) static uint8_t cpu_exact_rung;
+static uint16_t cpu_exact_kips;
+static uint8_t cpu_exact_rung;
 /* What the .dosset holds for a Max chosen against a .cfg with `cycles`: 0 is
    the default, which is not written. An older core reads it as Max too. */
 #define CPU_PROFILE_MAX_CHOSEN 15
@@ -4973,7 +4973,7 @@ X86_UC_TEXT(ear_cb) static bool ear_cb(odroid_dialog_choice_t *option,
  * direction. `cycles = max` does not come through here at all -- x86_cfg.c
  * writes it to the PROFILE as rung 0, because "as fast as it goes" is a rung.
  */
-X86_UC_TEXT(cpu_profile_from_kips) static int cpu_profile_from_kips(int kips)
+static int cpu_profile_from_kips(int kips)
 {
     if (kips >= (int)KIPS_CEILING)
         return 0;                   /* unservable: Max is what it would get */
