@@ -38,7 +38,7 @@ was heard or played on the console, Alone in the Dark apart.
 | Ms. Pac PC, IBM Centipede, Carmen Sandiego | play | `1`; `1` and a skill letter; a name on the on-screen keyboard |
 | 3D Pool | reaches its table menu | `1` (EGA), `1` (normal sound) |
 | Prince 2: The Duel | its opening runs (credits, story); not taken to a fight | `3`; its notes ask for a 486DX-33 |
-| Grand Prix 2 | menus and the starting grid are right; the lights had not gone out when the run ended | `[video] vga_pages = 3` (its menus are mode 12h, refused without it), 8 MB of XMS |
+| Grand Prix 2 | menus, grid and start are right, and the field drives off; about 25 s of race later the run stopped advancing, cause not known (the copy's own notes say a check is left at the race start). A still picture held for more than 1.3 M guest instructions, and once for 2.9 M | `[video] vga_pages = 3` (its menus are mode 12h, refused without it), 8 MB of XMS |
 | Turbo Out Run | stands still at the first traffic light, keys or no keys | |
 | Digger (1983) | runs, drawn wrong: 160x100 in 16 colours out of CGA text cells two lines high, which is not rendered | |
 | Car and Driver | its title is stripes: unchained 320x400 (Maximum Scan Line 40h, Vertical Display End 18Fh, Offset 28h, chain-4 off), after its mode 61h is refused | |
