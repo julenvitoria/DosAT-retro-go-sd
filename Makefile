@@ -167,8 +167,9 @@ mods/%.o: CFLAGS += -I. -Os
 # The harness itself is built for size: at -O2 the tests it carries passed the
 # 256 KB of the flash bank (2026-12-17). The code under test keeps its -O2.
 tests/main.o: CFLAGS += -Os
-# And the on-screen keyboard, which draws one panel at a time (2026-12-24).
-x86_osk.o: CFLAGS += -Os
+# And the on-screen keyboard, which draws one panel at a time (2026-12-24); the arena,
+# the NOR tier and the two probes (a 0Dh paint that waits for its picture, 340 bytes over).
+x86_osk.o x86_arena.o x86_nor.o x86_probe.o x86_profile.o: CFLAGS += -Os
 # And the BIOS's cold services (the test of a full card, 28 bytes over).
 x86_bios.o: CFLAGS += -Os
 # And EMS, XMS and the HLE's traps, a call each (the test of a run cut short, 800 bytes over; then 24).

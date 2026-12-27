@@ -4706,6 +4706,8 @@ X86_UC_TEXT(vsync_lock_apply) static void vsync_lock_apply(void)
            middle of the game is a 0.3 s freeze (Pinball Dreams, console,
            2026-12-08: 18 pages written back, a 299 ms frame). */
         fb_single_never = (uint8_t)(v == 4u);
+        extern uint8_t x86_vga_hold_0d;
+        x86_vga_hold_0d = (uint8_t)(v == 1u || v == 3u);
         if (v == 4u)
             v = 3u;
         x86_vsync_lock = v & 1u;

@@ -625,17 +625,21 @@ X86_UC_BSS(x86_vga_lock_early) uint8_t x86_vga_lock_early;
  * video, 2026-12-27). The start pair opens a picture and the wait for the
  * retrace closes it: a paint waits for the close, and the slice aims at the
  * retrace itself (LOCK_EARLY_0D). At most three paints running are held, so a
- * title that never waits this way is still shown.
+ * title that never waits this way is still shown, and none with two buffers
+ * (frame_owes_paint()): the older picture would come back. Not under
+ * `vsync_lock = 4` (x86_vga_hold_0d, set by src/main.c): Pinball Dreams' ball
+ * is timed on its own phase.
  */
 #define LOCK_EARLY_0D 2u
 extern uint8_t x86_video_mode_byte;
+X86_UC_BSS(x86_vga_hold_0d) uint8_t x86_vga_hold_0d;
 X86_UC_BSS(x86_vga_drawing) static uint8_t x86_vga_drawing;
 X86_UC_BSS(ega_held) static uint8_t ega_held;
 X86_UC_BSS(x86_vga_ega_holds) volatile uint32_t x86_vga_ega_holds;
 
 int x86_vga_ega_unfinished(void)
 {
-    if (x86_video_mode_byte == 0x0Du && x86_vga_lock_early && x86_retrace_skip
+    if (x86_vga_hold_0d && x86_video_mode_byte == 0x0Du && x86_retrace_skip
         && x86_vga_drawing && ega_held < 3u) {
         ega_held++;
         x86_vga_ega_holds++;
@@ -649,7 +653,7 @@ uint32_t x86_vga_ticks_to_frame_end(uint32_t *frame)
 {
     uint32_t early = x86_vga_lock_early;
 
-    if (early && x86_video_mode_byte == 0x0Du)
+    if (x86_vga_hold_0d && x86_video_mode_byte == 0x0Du && x86_retrace_skip)
         early = LOCK_EARLY_0D;
     x86_pit_sync();
     *frame = VGA_FRAME_TICKS;
