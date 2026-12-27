@@ -4815,8 +4815,9 @@ static void settings_save(void)
     unsigned long n;
     FILE *f;
 
-    if (!x86_settings_dirty())
-        return;
+    /* Always: every caller is a row that has just changed. x86_settings_dirty()
+       compares with what was LOADED, so a row put back in the same session was
+       not written, and the file kept the value in between. */
     n = x86_settings_save(buf, sizeof(buf));
     if (!n || settings_path(path, sizeof(path), ".dosset", NULL) != 0)
         return;
@@ -4854,12 +4855,20 @@ static char cpu_profile_value[CPU_PROFILE_VALUE_MAX];
 /* Changing the emulated CPU's speed invalidates every number measured against
    the old one. Clearing them is what keeps "am I getting what I asked for?"
    answerable straight after a change instead of a minute later. */
+/* The .cfg's own rate, when the title runs at it EXACTLY (vsync_lock), and the
+   rung the menu shows for it: that rung means "as the .cfg says". 0 = none. */
+X86_UC_BSS(cpu_exact_kips) static uint16_t cpu_exact_kips;
+X86_UC_BSS(cpu_exact_rung) static uint8_t cpu_exact_rung;
+/* What the .dosset holds for a Max chosen against a .cfg with `cycles`: 0 is
+   the default, which is not written. An older core reads it as Max too. */
+#define CPU_PROFILE_MAX_CHOSEN 15
+
 static void cpu_profile_apply(int idx)
 {
     if (idx < 0 || idx >= CPU_PROFILE_COUNT)
         idx = 0;
     cpu_profile_idx = idx;
-    guest_kips = cpu_profile_kips[idx];
+    guest_kips = cpu_exact_kips && idx == cpu_exact_rung ? cpu_exact_kips : cpu_profile_kips[idx];
     guest_insn_debt = 0;
     guest_insn_deficit = 0;
     /* Bounded: the buffer is sized and asserted above, but a truncating copy
@@ -4902,7 +4911,11 @@ static bool cpu_profile_cb(odroid_dialog_choice_t *option,
          * survives none, because it is intermittent. One fopen/fwrite/fclose
          * per keypress on a menu row is affordable on a cold path.
          */
-        x86_settings_set(X86_SET_CPU_PROFILE, idx);
+        x86_settings_set(X86_SET_CPU_PROFILE,
+                         cpu_exact_kips && idx == cpu_exact_rung
+                             ? x86_settings_default(X86_SET_CPU_PROFILE)
+                         : !idx && x86_settings_base_is_set(X86_SET_CPU_CYCLES)
+                             ? CPU_PROFILE_MAX_CHOSEN : idx);
         settings_save();
 
         /* The app-scoped store is still written, and NOT because it is needed:
@@ -4960,7 +4973,7 @@ X86_UC_TEXT(ear_cb) static bool ear_cb(odroid_dialog_choice_t *option,
  * direction. `cycles = max` does not come through here at all -- x86_cfg.c
  * writes it to the PROFILE as rung 0, because "as fast as it goes" is a rung.
  */
-static int cpu_profile_from_kips(int kips)
+X86_UC_TEXT(cpu_profile_from_kips) static int cpu_profile_from_kips(int kips)
 {
     if (kips >= (int)KIPS_CEILING)
         return 0;                   /* unservable: Max is what it would get */
@@ -5079,45 +5092,43 @@ static void cpu_profile_init(const gw_firmware_abi_t *abi)
      * and it is why there is no precedence code here for 3 over 4.
      */
     int idx = abi->odroid_settings_app_int32_get(CPU_PROFILE_KEY, 0);
+    const int v = x86_settings_get(X86_SET_CPU_PROFILE);
 
+    cpu_exact_kips = 0;
     if (x86_settings_base_is_set(X86_SET_CPU_CYCLES)
-        && !x86_settings_base_is_set(X86_SET_CPU_PROFILE))
-        idx = cpu_profile_from_kips(x86_settings_get(X86_SET_CPU_CYCLES));
+        && !x86_settings_base_is_set(X86_SET_CPU_PROFILE)) {
+        const int k = x86_settings_get(X86_SET_CPU_CYCLES);
+        idx = cpu_profile_from_kips(k);
+        /* vsync_lock titles get the .cfg's `cycles` EXACTLY, not the nearest
+           rung: the lock sizes every slice from this number, and the rate that
+           fits a title in one panel frame is rarely a rung (Pinball Dreams 2:
+           1200 leaves it short, 2500 drops 30% of frames, 1800 fits; silicon,
+           2026-11-10). `vsync_lock = 2` is the exact rate alone, no lock: Pinball
+           Fantasies is short of host time at 2500 with a ball in play (43-53 fps)
+           and holds 60 at 1800 (console, 2026-11-25). The menu shows the nearest
+           rung. Only with the lock, so no existing .cfg changes speed. */
+        if (x86_settings_get(X86_SET_VSYNC_LOCK) && idx != 0 && k >= 100) {
+            cpu_exact_kips = (uint16_t)k;       /* < KIPS_CEILING: idx != 0 */
+            cpu_exact_rung = (uint8_t)idx;
+        }
+    }
     if (x86_settings_base_is_set(X86_SET_CPU_PROFILE)
-        || x86_settings_get(X86_SET_CPU_PROFILE)
-           != x86_settings_builtin(X86_SET_CPU_PROFILE))
-        idx = x86_settings_get(X86_SET_CPU_PROFILE);
+        || v != x86_settings_builtin(X86_SET_CPU_PROFILE))
+        idx = v == CPU_PROFILE_MAX_CHOSEN ? 0 : v;
+    /* THE RUNG THAT STANDS FOR THE .cfg's OWN RATE IS NOT A CHOICE. v0.5.0 put
+       it in the settings table here, and it went into the .dosset with the next
+       row that was changed: `cycles = 2000` became 2500 for good the moment
+       "Speaker bass" was toggled (Pinball Illusions, 2026-12-27). So such a
+       file means the .cfg's rate, and the next save leaves the rung out. Never
+       write the table from here: the menu row reads cpu_profile_idx. */
+    if (cpu_exact_kips && idx == cpu_exact_rung)
+        x86_settings_set(X86_SET_CPU_PROFILE, x86_settings_default(X86_SET_CPU_PROFILE));
 
     /* VALIDATED AGAINST THIS TABLE, not against the settings range -- which is
        deliberately looser (0..15) so that x86_settings.c need not know how many
        rungs there are. cpu_profile_apply() clamps a bad index to 0 rather than
        indexing off the end of two arrays. */
     cpu_profile_apply(idx);
-
-    /* vsync_lock titles get the .cfg's `cycles` EXACTLY, not the nearest
-       rung: the lock sizes every slice from this number, and the rate that
-       fits a title in one panel frame is rarely a rung (Pinball Dreams 2:
-       1200 leaves it short, 2500 drops 30% of frames, 1800 fits; silicon,
-       2026-11-10). `vsync_lock = 2` is the exact rate alone, no lock: Pinball
-       Fantasies is short of host time at 2500 with a ball in play (43-53 fps)
-       and holds 60 at 1800 (console, 2026-11-25). The menu still shows the nearest rung, and choosing a
-       rung there replaces this. Only with the lock, so no existing .cfg
-       changes speed. */
-    if (x86_settings_get(X86_SET_VSYNC_LOCK)
-        && x86_settings_base_is_set(X86_SET_CPU_CYCLES)
-        && !x86_settings_base_is_set(X86_SET_CPU_PROFILE)
-        && x86_settings_get(X86_SET_CPU_PROFILE)
-           == x86_settings_builtin(X86_SET_CPU_PROFILE)   /* no .dosset rung */
-        && idx != 0) {
-        int k = x86_settings_get(X86_SET_CPU_CYCLES);
-        if (k >= 100 && k < (int)KIPS_CEILING)
-            guest_kips = (uint32_t)k;
-    }
-
-    /* Seed the live table with what actually took, so the menu row starts where
-       the machine is and `dirty` does not fire on a value nobody chose. */
-    if (idx >= 0 && idx <= 15)
-        x86_settings_set(X86_SET_CPU_PROFILE, idx);
 
     cycles_for_init();
 }

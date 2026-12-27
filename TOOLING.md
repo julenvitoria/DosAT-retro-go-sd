@@ -2767,12 +2767,18 @@ python3 tests/test_settings.py           # PER-TITLE SETTINGS, NATIVE -- no
                                          # an unknown pair id CARRIED across a
                                          # downgrade, the DOSBox .cfg syntax
                                          # ([cpu]/[dos]/[autoexec]) and the
-                                         # three layers. 266 checks, ~1 s.
+                                         # three layers. 653 checks, ~1 s.
                                          # Those two modules do NO I/O by
                                          # design, which is the whole reason
                                          # this is gradeable without a machine;
                                          # the path/open/read/close half lives
                                          # in src/main.c and is tier 2
+                                         # Then the menu's CPU speed row
+                                         # (tests/host_profile.c): its functions
+                                         # are cut out of src/main.c, so another
+                                         # row can never save a speed nobody
+                                         # chose. X86_MAIN_C=<file> grades
+                                         # another main.c (v0.5.0's: 91 FAIL)
 python3 tests/test_settings.py --negative
                                          # SIX negative controls, each a build
                                          # with one guard compiled out
