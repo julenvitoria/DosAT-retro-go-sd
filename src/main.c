@@ -4122,16 +4122,6 @@ static const uint8_t pad_scancode[10] = {
  *   - the value is re-rendered on EVERY event, including the plain repaint,
  *     because the dialog draws from the buffer rather than from our state.
  */
-/*
- * The settings key is NOT free-form. odroid_settings_app_int32_get/set match
- * the key against a fixed whitelist ("Palette", "SpriteLimit", "Region",
- * "DispScaling", "DispFilter", "DispOverscan", "DistRotation") and SILENTLY
- * ignore anything else -- a set with our own name would store nothing and the
- * get would hand back the default forever, which reads exactly like "the
- * setting does not persist". The slot is per-app (core_cfg_slot()), so
- * "Palette" is ours alone; nothing in this core has a palette setting.
- */
-#define CPU_PROFILE_KEY   "Palette"
 #define CPU_OPTION_ID     100
 #define NOR_OPTION_ID     101
 #define BASS_OPTION_ID    102
@@ -4816,7 +4806,7 @@ static void settings_save(void)
     abi->fclose(f);                 /* one handle, and it goes back here */
 }
 
-volatile uint32_t cpu_profile_persisted = 0xFF;  /* what the settings store kept */
+volatile uint32_t cpu_profile_persisted = 0xFF;  /* the rung last chosen in the menu */
 volatile uint32_t cpu_profile_events = 0;        /* dialog callbacks seen      */
 volatile uint32_t cpu_profile_last_event = 0xFF; /* last odroid_dialog_event_t */
 static int  cpu_profile_idx;
@@ -4868,7 +4858,6 @@ static bool cpu_profile_cb(odroid_dialog_choice_t *option,
     if (event == ODROID_DIALOG_NEXT) idx = idx < max ? idx + 1 : 0;
 
     if (event == ODROID_DIALOG_PREV || event == ODROID_DIALOG_NEXT) {
-        const gw_firmware_abi_t *abi = gw_firmware_abi();
         cpu_profile_apply(idx);
 
         /*
@@ -4892,15 +4881,11 @@ static bool cpu_profile_cb(odroid_dialog_choice_t *option,
                              ? CPU_PROFILE_MAX_CHOSEN : idx);
         settings_save();
 
-        /* The app-scoped store is still written, and NOT because it is needed:
-           cpu_profile_persisted is the existing witness that a menu press
-           reached a store at all (TOOLING.md's counter table names it), and a
-           settings key the firmware does not know is ignored in SILENCE, so
-           dropping the round trip would remove the only evidence that the menu
-           path runs. It is now a fallback, one layer under the .dosset. */
-        abi->odroid_settings_app_int32_set(CPU_PROFILE_KEY, idx);
-        cpu_profile_persisted =
-            (uint32_t)abi->odroid_settings_app_int32_get(CPU_PROFILE_KEY, 0xFF);
+        /* NOT the firmware's store any more (until v0.5.0 it was written here and
+           read below the .dosset): it is one value for the core, so a speed chosen
+           in one title became the speed of every title without `cycles` -- 91 of
+           the 116 on the owner's card. */
+        cpu_profile_persisted = (uint32_t)idx;
     }
     strcpy(option->value, cpu_profile_name[cpu_profile_idx]);
     return event == ODROID_DIALOG_ENTER;
@@ -5044,15 +5029,13 @@ static void cycles_for_init(void)
     x86_dos_set_exec_hook(cycles_for_hook);
 }
 
-static void cpu_profile_init(const gw_firmware_abi_t *abi)
+static void cpu_profile_init(void)
 {
     /*
      * THE FOUR LAYERS, lowest first, and each only speaks when the one above it
      * did not:
      *
-     *   1. the app-scoped store -- what this core did before per-title existed,
-     *      kept as the fallback so an existing user's choice is not silently
-     *      dropped by the upgrade;
+     *   1. Max;
      *   2. `[cpu] cycles` in the .cfg, resolved to a rung here;
      *   3. `[cpu] cpu_profile` in the .cfg, which names a rung outright and so
      *      beats a rate that had to be approximated;
@@ -5062,7 +5045,7 @@ static void cpu_profile_init(const gw_firmware_abi_t *abi)
      * expressed as a DEFAULT rather than as a value; that is the whole design
      * and it is why there is no precedence code here for 3 over 4.
      */
-    int idx = abi->odroid_settings_app_int32_get(CPU_PROFILE_KEY, 0);
+    int idx = 0;
     const int v = x86_settings_get(X86_SET_CPU_PROFILE);
 
     cpu_exact_kips = 0;
@@ -8043,7 +8026,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
     x86_io_time_ms = x86_pit_ticks;
     x86_io_alloc = io_alloc_ahb;
 
-    cpu_profile_init(abi);
+    cpu_profile_init();
 
     guest_reset();
     guest_halted = 0;

@@ -17,21 +17,9 @@
 
 #define X86_UC_TEXT(n)
 #define X86_UC_BSS(n)
-#define CPU_PROFILE_KEY "Palette"
 
 typedef struct { char *value; } odroid_dialog_choice_t;
 typedef enum { ODROID_DIALOG_INIT, ODROID_DIALOG_PREV, ODROID_DIALOG_NEXT, ODROID_DIALOG_ENTER } odroid_dialog_event_t;
-typedef struct {
-    int32_t (*odroid_settings_app_int32_get)(const char *, int32_t);
-    void (*odroid_settings_app_int32_set)(const char *, int32_t);
-} gw_firmware_abi_t;
-
-static int32_t app_store;
-static int32_t app_get(const char *k, int32_t d) { (void)k; (void)d; return app_store; }
-static void app_set(const char *k, int32_t v) { (void)k; app_store = v; }
-static const gw_firmware_abi_t abi_stub = { app_get, app_set };
-static const gw_firmware_abi_t *gw_firmware_abi(void) { return &abi_stub; }
-
 static uint32_t guest_kips, guest_insn_debt, guest_insn_deficit;
 static unsigned char file[X86_SETTINGS_MAX_BYTES];
 static unsigned long file_len;
@@ -61,7 +49,7 @@ static void launch(int cycles, int lock, int profile)
     if (lock) x86_settings_base_set(X86_SET_VSYNC_LOCK, lock);
     if (profile >= 0) x86_settings_base_set(X86_SET_CPU_PROFILE, profile);
     x86_settings_load(file_len ? file : NULL, file_len);
-    cpu_profile_init(&abi_stub);
+    cpu_profile_init();
 }
 static void press(bool (*row)(odroid_dialog_choice_t *, odroid_dialog_event_t, uint32_t), odroid_dialog_event_t e)
 {
@@ -77,7 +65,7 @@ static int file_has_speed(void)
         if (file[16 + 8 * i] == X86_SET_CPU_PROFILE) return 1;
     return 0;
 }
-static void fresh(void) { file_len = 0; app_store = 0; x86_settings_reset(); }
+static void fresh(void) { file_len = 0; x86_settings_reset(); }
 
 int main(void)
 {
@@ -101,7 +89,7 @@ int main(void)
             ck((long)guest_kips, (long)was, "same speed at the next launch", rates[r]);
         }
     /* ... nor in a title with no speed of its own, or one that names a rung. */
-    fresh(); app_store = 3; launch(0, 0, -1);
+    fresh(); launch(0, 0, -1);
     press(speaker_bass_cb, ODROID_DIALOG_NEXT);
     ck(file_has_speed(), 0, "no speed in the .cfg", 0);
     fresh(); launch(0, 3, 2);
@@ -109,6 +97,14 @@ int main(void)
     ck(file_has_speed(), 0, "cpu_profile in the .cfg", 2);
     launch(0, 3, 2);
     ck((long)guest_kips, cpu_profile_kips[2], "cpu_profile in the .cfg, next launch", 2);
+
+    /* A speed chosen in one title is not another's (until v0.5.0 the firmware's
+       store, one for the core, gave it to every title without `cycles`). */
+    fresh(); launch(0, 0, -1);
+    press(cpu_profile_cb, ODROID_DIALOG_PREV); press(cpu_profile_cb, ODROID_DIALOG_PREV);
+    ck(cpu_profile_idx != 0, 1, "a rung is chosen", 0);
+    file_len = 0; launch(0, 0, -1);                 /* another title: its own, empty, file */
+    ck(cpu_profile_idx, 0, "the next title runs at Max", 0);
 
     /* 2. A speed chosen by hand is kept, every rung, Max too. */
     for (unsigned l = 0; l < 5; l++)
