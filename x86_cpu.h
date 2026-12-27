@@ -599,16 +599,22 @@ extern volatile uint32_t x86_map_failures;
 int  x86_nor_attach(void *nor, uint32_t nor_bytes, void *ram, uint32_t ram_bytes,
                     uint32_t first_page);
 uint32_t x86_nor_cow(uint32_t bad);   /* host-side pull-back; 0 = not NOR */
+/* What x86_nor_slow_w, _rb and _rmwb (x86_video_planar.c, ITCM) go on to when
+   the access is not the flat card's. */
+void x86_nor_trap_w(uint32_t bad);
+void x86_nor_trap_rb(uint32_t bad);
+void x86_nor_trap_rmwb(uint32_t bad);
 void x86_nor_slow_r(uint32_t bad);
 /* The dispatch's own trap (an INSTRUCTION fetch): as _r, except that a
    flash-tier page read in place is brought into a frame at once. Code runs
    through a pointer for a whole granule now, so it would never collect the
    hits that used to promote it, and would execute out of the flash. */
 void x86_nor_slow_x(uint32_t bad);
-void x86_nor_slow_w(uint32_t bad);
+/* In ITCM: long_call, so a caller in RAM needs no veneer. */
+void x86_nor_slow_w(uint32_t bad) __attribute__((long_call));
 void x86_nor_slow_rmw(uint32_t bad);
-void x86_nor_slow_rb(uint32_t bad);
-void x86_nor_slow_rmwb(uint32_t bad);
+void x86_nor_slow_rb(uint32_t bad) __attribute__((long_call));
+void x86_nor_slow_rmwb(uint32_t bad) __attribute__((long_call));
 extern volatile uint32_t x86_nor_attached, x86_nor_base_addr, x86_nor_bytes;
 extern volatile uint32_t x86_nor_pages_total, x86_nor_pages_nor, x86_nor_pages_axi;
 extern volatile uint32_t x86_nor_axi_free, x86_nor_reads, x86_nor_writes;

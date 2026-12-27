@@ -1154,6 +1154,13 @@ flash bus sets. Around it the profile had another 8 % that did not need to be th
 translator made four of those functions hot. Count the calls with `jit = on` before
 putting one there.
 
+**The same again, 2026-12-27**: x86_nor.c is in RAM_UC by the linker script, whole,
+and with the flat card (`vga_pages = 3`) its byte traps are every screen store and
+load the title makes. They answer the flat card in ITCM now, beside the store leaf,
+and the rest of the traps run from RAM_EMU (`NOR_HOT`). Console, Pinball Fantasies
+entering the table-select screen: 114 timer ticks a second in the worst second, for
+the 140 it needs -> 133. Wolf3D does not use that path and did not move.
+
 `X86_PG_SWEEP_CHECK=1` (the harness has it) makes a whole sweep beside each one that
 stops early and counts the times they differ: `pager_sweep_arm()` in
 `tests/test_paging.py`.

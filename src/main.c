@@ -3301,7 +3301,7 @@ static void path_join(char *dst, unsigned max, const char *dir, const char *name
     dst[i] = 0;
 }
 
-static int parse_batch(const char *batpath, char *out, unsigned max,
+X86_UC_TEXT(parse_batch) static int parse_batch(const char *batpath, char *out, unsigned max,
                        char *tail, unsigned tail_max, int depth)
 {
     FIL f;
@@ -3723,7 +3723,9 @@ static int mod_read_card(const char *name, void *dst, uint32_t off, uint32_t n)
 
 static void ahb_lend(void);
 
-static void guest_reset(void)
+/* Once a launch: in RAM_UC, whose room the hot pieces of x86_nor.c left when
+   they moved to RAM_EMU (dos_core.ld). */
+X86_UC_TEXT(guest_reset) static void guest_reset(void)
 {
     memset(cpu_state_ptr, 0, sizeof(X86CPUState));
     if (x86_mod_jit)

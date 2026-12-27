@@ -825,7 +825,7 @@ int x86_vga_slow_access(uint32_t lin, int write)
    X86_MODEY_CACHE_MAX grew to the whole chunk. Epic Pinball parks the
    backgrounds of its dot-matrix messages exactly there (56 K lost stores, and
    the messages left their dots on the table), and Doom its disk icon's. */
-static inline uint8_t *modey_flat_cell(uint32_t a)
+__attribute__((always_inline)) static inline uint8_t *modey_flat_cell(uint32_t a)
 {
     uint32_t c = (a >> 14) & 3u, o = a & 0x3FFFu;
 
@@ -835,6 +835,88 @@ static inline uint8_t *modey_flat_cell(uint32_t a)
         return o < modey_cache_offs ? modey_cache + 4u * o : 0;
     }
     return (c ? modey_pgstore[c - 1u] : x86_vga_planar_aperture) + 4u * o;
+}
+
+/*
+ * THE TRAPS OF A BYTE ON THE FLAT CARD, IN ITCM (2026-12-27).
+ *
+ * With the read fix armed the aperture is a fold miss, so every byte the title
+ * stores on its screen comes through x86_nor_slow_w, every byte it loads
+ * through _rb and every `or [di],al` through _rmwb. They used to reach
+ * x86_vga_slow_access() past a test for watched pages (the aperture has none)
+ * and three calls, the first of them into memory with no cache. Pinball
+ * Fantasies puts up its letters and its table-select screen that way, and
+ * those are the bursts where its music slowed down.
+ *
+ * What they do is x86_vga_slow_access()'s modes 1, 3 and 4, line for line.
+ * Anything else goes on to x86_nor.c.
+ */
+#define FLAT_HOT __attribute__((section(".itcram_hot.flat"), noinline))
+
+__attribute__((always_inline)) static inline uint32_t flat_trap(uint32_t bad)
+{
+    const uint32_t a = bad - 0x800A0000u;       /* 0x80000000 + lin - A0000 */
+
+    if (a >= 0x10000u || !x86_vga_readfix || x86_vga_ega_stale
+        || !x86_vga_planar_aperture)
+        return ~0u;
+    if (readfix_keep_n == 1u) {
+        x86_vga_planar_aperture[readfix_keep_a] = readfix_keep[0];
+        readfix_keep_n = 0;
+    } else if (readfix_keep_n) {
+        readfix_settle();
+    }
+    return a;
+}
+
+FLAT_HOT void x86_nor_slow_w(uint32_t bad)
+{
+    const uint32_t a = flat_trap(bad);
+
+    if (a == ~0u || modey_flat_auto) {
+        x86_nor_trap_w(bad);
+        return;
+    }
+    cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)(x86_vga_planar_aperture + a);
+}
+
+FLAT_HOT void x86_nor_slow_rb(uint32_t bad)
+{
+    const uint32_t a = flat_trap(bad);
+    const uint8_t *c;
+
+    if (a == ~0u || !(c = modey_flat_cell(a))) {
+        x86_nor_trap_rb(bad);
+        return;
+    }
+    readfix_idle = 0;
+    x86_vga_readfix_reads++;
+    cpu_state_ptr->vga_latch = (uint32_t)(uintptr_t)(x86_vga_planar_aperture + a);
+    cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)(c + (gc[4] & 3u));
+}
+
+FLAT_HOT void x86_nor_slow_rmwb(uint32_t bad)
+{
+    const uint32_t a = flat_trap(bad);
+    const uint8_t *c;
+    uint8_t *p;
+
+    if (a == ~0u || a < 8u || !(c = modey_flat_cell(a))) {
+        x86_nor_trap_rmwb(bad);
+        return;
+    }
+    p = x86_vga_planar_aperture + a;
+    readfix_idle = 0;
+    x86_vga_readfix_reads++;
+    {
+        const uint8_t v = c[gc[4] & 3u];
+        readfix_keep[0] = *p;
+        *p = v;
+    }
+    readfix_keep_a = a;
+    readfix_keep_n = 1;
+    cpu_state_ptr->vga_latch = (uint32_t)(uintptr_t)p;
+    cpu_state_ptr->nor_ptr = (uint32_t)(uintptr_t)p;
 }
 
 /* ---------------------------------------------------------------------------
@@ -2300,11 +2382,41 @@ __attribute__((always_inline)) static inline int planar_store_leaf(uint32_t off,
 }
 #endif
 
+#if !X86_VPROF && !X86_MODEY_PAGE_NEGCTL
+/*
+ * ONE BYTE INTO THE ENABLED PLANES OF THE FLAT CARD WITH THE READ FIX ARMED
+ * (2026-12-27): the store the leaf refuses. Apart from the leaf on purpose --
+ * a flat-card arm inside it cost Wolf3D 6% -- so a title without the card runs
+ * exactly the code it had, and this is reached only after the leaf said no.
+ */
+PLANAR_HOT __attribute__((noinline)) static void planar_store_flat(uint32_t off, uint32_t val, uint32_t size)
+{
+    if (x86_vga_readfix && size == 1u && planar_class == PL_PLANE
+        && x86_vga_planar_aperture) {
+        uint8_t *p = modey_flat_cell(off & 0xFFFFu);
+        if (p) {
+            const uint32_t mm = map_mask;
+            if (mm & 1u) p[0] = (uint8_t)val;
+            if (mm & 2u) p[1] = (uint8_t)val;
+            if (mm & 4u) p[2] = (uint8_t)val;
+            if (mm & 8u) p[3] = (uint8_t)val;
+            x86_vga_planar_stores++;
+            x86_vga_planar_cls_plane++;
+            if (planar_plane_mask32 == 0xFFFFFFFFu || planar_plane_single >= 0)
+                x86_vga_planar_cls_plane1++;
+            return;
+        }
+    }
+    planar_store_body(off, val, size);
+}
+#endif
+
 PLANAR_HOT void x86_vga_planar_store(uint32_t off, uint32_t val, uint32_t size)
 {
 #if !X86_VPROF && !X86_MODEY_PAGE_NEGCTL
-    if (planar_store_leaf(off, val, size))
-        return;
+    if (!planar_store_leaf(off, val, size))
+        planar_store_flat(off, val, size);
+    return;
 #endif
     X86_VPROF_BEGIN(st);
     planar_store_body(off, val, size);
