@@ -2774,7 +2774,7 @@ static void sbadpcm_test_run(void)
  *   10    ... and goes on at its own pace meanwhile (samples in twenty refills).
  */
 volatile uint32_t run_sbserve_flag __attribute__((section(".test_bss")));
-volatile uint32_t sbs_r[13] __attribute__((section(".test_bss")));
+volatile uint32_t sbs_r[16] __attribute__((section(".test_bss")));
 
 static void sbs_out(const uint16_t *pv, unsigned n)
 {
@@ -2860,6 +2860,19 @@ static void sbserve_test_run(void)
     x86_port_read(0x22E, 1);
     x86_sb_tick(0, SBD_FRAMES, SBD_RATE);
     sbs_r[12] = x86_sb_blocks - blocks;
+
+    for (unsigned i = 0; i < 40; i++)   /* nobody answers, and the guest's clock stands still */
+        sbs_half();
+    sbs_r[13] = x86_sb_blocks - blocks;
+    x86_port_read(0x22E, 1);
+    sbs_half();
+    for (unsigned i = 0; i < 8; i++)
+        sbs_half();
+    sbs_r[14] = x86_sb_blocks - blocks;
+    x86_pit_advance_us(150000u);        /* ...and the guest runs, and does not answer */
+    for (unsigned i = 0; i < 40; i++)
+        sbs_half();
+    sbs_r[15] = x86_sb_blocks - blocks;
 
     sbs_out(open_dsp, 5);
     sbs_dma(0x59, 255);
