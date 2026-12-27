@@ -5758,10 +5758,13 @@ volatile uint32_t x86_modey_presents;   /* host-visible: flips actually painted 
  */
 static uint8_t swap_waited;
 static uint32_t swap_period_ms;         /* vblank to vblank, 0 = not known */
+static uint32_t audio_dma_last;
+static void audio_pump(const gw_firmware_abi_t *abi, int frame_end);
 static void swap_wait(const gw_firmware_abi_t *abi)
 {
     static uint32_t end_ms;
     uint32_t wait_start = abi->HAL_GetTick(), now = wait_start;
+    uint32_t half = audio_dma_last;
     swap_waited = (uint8_t)(swap_waited << 1);
     while (abi->lcd_is_swap_pending()) {
         if ((uint32_t)(now - wait_start) > 100u)
@@ -5769,7 +5772,14 @@ static void swap_wait(const gw_firmware_abi_t *abi)
         swap_waited |= 1u;
         abi->cpumon_sleep();
         now = abi->HAL_GetTick();
+        /* A wait is up to a whole refresh, and with the paint after it the
+           sound went without its next half: Jazz Jackrabbit lost one a second
+           while it scrolled (console, 2026-12-27). */
+        half = audio_dma_last;
+        audio_pump(abi, 0);
     }
+    if (half != audio_dma_last)         /* it ended with a half being made: */
+        swap_waited = 0;                /* not on the vblank */
     /* Two waits running end on two vblanks: that is the period. */
     swap_period_ms = (swap_waited & 3u) == 3u ? now - end_ms : 0u;
     end_ms = now;
@@ -6999,7 +7009,6 @@ X86_UC_TEXT(tick_frame_cold) static void tick_frame_cold(uint32_t slice, uint32_
  * A firmware without dma_counter_ptr gets the old once-per-frame refill.
  */
 static uint32_t audio_frames;       /* samples per half, set at audio start */
-static uint32_t audio_dma_last;
 static uint32_t audio_half_cyc;     /* DWT when it was seen to move */
 static int      audio_dma_seen;
 
