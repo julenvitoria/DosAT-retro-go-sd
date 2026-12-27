@@ -443,9 +443,10 @@ NOR_HOT void x86_nor_slow_r(uint32_t bad)
     x86_nor_slow_cycles += DWT_CYCCNT - t0;
 }
 
-/* 1: code on a flash-tier page is brought into a frame at its first fetch.
-   0: it runs in place and counts hits like a data read. From the probe. */
-volatile uint32_t x86_pg_code_promote = 1;
+/* Code on a flash-tier page runs in place, out of the flash, and is brought into
+   a frame after this many folds of it (docs/12 9m). 1: at its first fetch.
+   0: it counts like a data read (x86_pg_direct_promote). From the probe. */
+volatile uint32_t x86_pg_code_promote = 64;
 #if X86_PG_PROF         /* who brings direct pages into frames: fetch, store (host = the rest) */
 volatile uint32_t x86_pgd_xhit, x86_pgd_x, x86_pgd_w;
 #endif
