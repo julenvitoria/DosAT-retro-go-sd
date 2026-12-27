@@ -15,9 +15,16 @@ a      = shift          ; one button = one PC key
 b      = ctrl+alt       ; or up to 3 with "+": pressed in order, released in reverse
 start  = f5
 select = none           ; none / nada = the button does nothing
+time   = up up          ; with SPACES: one after another, and the last one stays down
 repeat = on             ; repeat while held (default on)
 mouse  = on             ; mouse: the d-pad moves the pointer, A/B are the buttons
 ```
+
+**Taps**: keys with spaces between them (up to 3, not mixed with `+`) are
+pressed one after another, and the last one stays down while you hold the
+button. Alone in the Dark runs on two taps of Up with the second one held:
+`select = up up` runs with one button, and when you let go you walk on if the
+d-pad still points up.
 
 **Buttons**: `up` `down` `left` `right` (or `arriba` `abajo` `izquierda`
 `derecha`), `a`, `b`, `time`, `start` (or `x`), `select` (or `y`). `start` and

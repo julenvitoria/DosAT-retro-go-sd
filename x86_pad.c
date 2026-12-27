@@ -25,6 +25,17 @@ static uint32_t last_rep[X86_PAD_BUTTONS];      /* ms of the last repeat   */
 static uint8_t  rep_button = 0xFF;               /* the one that repeats    */
 static uint32_t held_prev;
 
+/* TAPS ("up up", x86_pad.h): seq_bits marks the buttons bound that way. One
+   plays at a time: seq_step 2k = key k is down, 2k+1 = the gap after it. Once
+   its last key is down the sequence is over (seq_btn = none) and the key stays
+   down with the button. */
+static uint16_t seq_bits;
+static uint8_t  seq_btn = 0xFF, seq_step, seq_new;
+static uint32_t seq_t;
+/* the buttons down NOW, by x86_pad_button()'s own calls: held_prev is a frame
+   old when a press comes from the poll in the middle of one */
+static uint16_t down_now;
+
 /*
  * KEY NAMES. Letters, digits and F1..F12 are computed from the keyboard rows
  * rather than listed (they are most of the names and all of the RAM_EMU this
@@ -135,34 +146,43 @@ void x86_pad_defaults(const uint8_t single[X86_PAD_BUTTONS])
     x86_pad_repeat_on = 1;
     x86_pad_mouse_on = 0;
     held_prev = 0;
+    seq_bits = down_now = 0;
+    seq_btn = 0xFF;
 }
 
-/* "ctrl+c" -> {0x1D, 0x2E, 0}; "none" -> {0}. 0 on a bad name. */
-static int parse_keys(const unsigned char *v, const unsigned char *ve, uint8_t out[X86_PAD_KEYS])
+/* "ctrl+c" -> {0x1D, 0x2E, 0}; "up up" -> the same table and *seq = 1; "none"
+   -> {0}. 0 on a bad name, or on '+' and a space between keys in one value. */
+static int parse_keys(const unsigned char *v, const unsigned char *ve, uint8_t out[X86_PAD_KEYS], int *seq)
 {
-    unsigned n = 0;
+    unsigned n = 0, plus = 0, taps = 0;
     uint8_t tmp[X86_PAD_KEYS] = {0, 0, 0};
+    *seq = 0;
     if (eq(v, ve, "none") || eq(v, ve, "nada")) {
         memset(out, 0, X86_PAD_KEYS);
         return 1;
     }
     while (v < ve) {
-        const unsigned char *p = v + 1, *te;      /* v+1: a key named "+" is not supported */
-        while (p < ve && *p != '+')
+        const unsigned char *p = v + 1;           /* v+1: a key named "+" is not supported */
+        int sc;
+        while (p < ve && *p != '+' && !is_space(*p))
             p++;
-        te = p;
-        while (v < te && is_space(*v)) v++;
-        while (te > v && is_space(te[-1])) te--;
-        {
-            int sc = key_lookup(v, te);
-            if (sc <= 0 || n >= X86_PAD_KEYS)
-                return 0;
-            tmp[n++] = (uint8_t)sc;
+        sc = key_lookup(v, p);
+        if (sc <= 0 || n >= X86_PAD_KEYS)
+            return 0;
+        tmp[n++] = (uint8_t)sc;
+        while (p < ve && is_space(*p)) p++;
+        if (p < ve && *p == '+') {
+            plus = 1;
+            for (p++; p < ve && is_space(*p); p++)
+                ;
+        } else if (p < ve) {
+            taps = 1;
         }
-        v = p < ve ? p + 1 : ve;
+        v = p;
     }
-    if (!n)
+    if (!n || (plus && taps))
         return 0;
+    *seq = (int)taps;
     memcpy(out, tmp, X86_PAD_KEYS);
     return 1;
 }
@@ -231,8 +251,14 @@ void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t
             for (b = 0; button_names[b].name; b++)
                 if (eq(k, ke, button_names[b].name)) { found = button_names[b].bit; break; }
             if (found < 0 || (found == X86_PAD_GAME && !X86_PAD_CTL_ALLOWGAME)) { r.bad++; continue; }
-            if (parse_keys(v, ve, x86_pad_keys[found])) { r.applied++; explicit_bits |= 1u << found; }
-            else r.bad++;
+            int seq;
+            if (parse_keys(v, ve, x86_pad_keys[found], &seq)) {
+                r.applied++;
+                explicit_bits |= 1u << found;
+                seq_bits = (uint16_t)((seq_bits & ~(1u << found)) | ((unsigned)seq << found));
+            } else {
+                r.bad++;
+            }
         }
     }
     /* mouse = on WITH THE D-PAD BOUND (any of up/down/left/right): the
@@ -261,24 +287,117 @@ static void emit_key(uint8_t k, uint8_t brk, void (*emit)(uint8_t sc))
     emit((uint8_t)((k & 0x7Fu) | brk));
 }
 
-void x86_pad_button(unsigned i, int down, void (*emit)(uint8_t sc))
+/* RAM_UC: a button changes a few times a second, and RAM_EMU is the guest's
+   memory (the taps cost it a 4 KB frame before this). */
+#if defined(__arm__)     /* the host test (tests/host_pad.c) builds it too */
+#define PAD_COLD __attribute__((section(".text.__uc.x86_pad"), noinline))
+#else
+#define PAD_COLD
+#endif
+
+PAD_COLD static int key_count(unsigned i)
 {
-    int n = 0, j;
+    int n = 0;
+    while (n < X86_PAD_KEYS && x86_pad_keys[i][n])
+        n++;
+    return n;
+}
+
+/* Is `k` down because of a button other than i? For a tap button that is its
+   last key only; `taps` asks about the tap buttons alone. */
+PAD_COLD static int held_elsewhere(unsigned i, uint8_t k, int taps)
+{
+    unsigned b;
+    int j;
+    for (b = 0; b < X86_PAD_BUTTONS; b++) {
+        const int n = key_count(b), tap = (seq_bits >> b) & 1;
+        if (b == i || !((down_now >> b) & 1u) || (taps && !tap) || (x86_pad_mouse_on && b < 4))
+            continue;
+        for (j = tap ? n - 1 : 0; j >= 0 && j < n; j++)
+            if (!((x86_pad_keys[b][j] ^ k) & 0x7Fu))    /* grey or not: one key to most games */
+                return 1;
+    }
+    return 0;
+}
+
+PAD_COLD static void tap_button(unsigned i, int down, void (*emit)(uint8_t sc))
+{
+    const uint8_t *k = x86_pad_keys[i];
+    const int n = key_count(i);
+    if (down) {
+        /* another one still playing: do not leave a key of its middle down */
+        if (seq_btn != 0xFF && !(seq_step & 1))
+            emit_key(x86_pad_keys[seq_btn][seq_step >> 1], 0x80, emit);
+        /* the d-pad may be holding this very key, and a tap is an EDGE */
+        if (held_elsewhere(i, k[0], 0))
+            emit_key(k[0], 0x80, emit);
+        emit_key(k[0], 0, emit);
+        seq_btn = (uint8_t)i;
+        seq_step = 0;
+        seq_new = 1;                                /* timed from the next frame */
+    } else {
+        const int gap = seq_btn == i && (seq_step & 1);
+        const uint8_t cur = seq_btn == i ? k[seq_step >> 1] : k[n - 1];
+        if (seq_btn == i)
+            seq_btn = 0xFF;
+        if (!gap)
+            emit_key(cur, 0x80, emit);
+        /* still held on the d-pad: running stops, walking goes on */
+        if (held_elsewhere(i, cur, 0))
+            emit_key(cur, 0, emit);
+    }
+}
+
+PAD_COLD void x86_pad_button(unsigned i, int down, void (*emit)(uint8_t sc))
+{
+    int n, j;
     if (i >= X86_PAD_BUTTONS)
         return;
     if (x86_pad_mouse_on && i < 4)
         return;                                     /* the d-pad is the pointer */
-    while (n < X86_PAD_KEYS && x86_pad_keys[i][n])
-        n++;
+    down_now = (uint16_t)(down ? down_now | (1u << i) : down_now & ~(1u << i));
+    if ((seq_bits >> i) & 1u) {
+        tap_button(i, down, emit);
+        return;
+    }
+    n = key_count(i);
     if (down)
         for (j = 0; j < n; j++) emit_key(x86_pad_keys[i][j], 0, emit);
     else
-        for (j = n - 1; j >= 0; j--) emit_key(x86_pad_keys[i][j], 0x80, emit);
+        for (j = n - 1; j >= 0; j--)
+            if (!seq_bits || !held_elsewhere(i, x86_pad_keys[i][j], 1))
+                emit_key(x86_pad_keys[i][j], 0x80, emit);
+}
+
+/* The next step of the sequence being played, when its time has come. */
+PAD_COLD static unsigned tap_step(uint32_t held, uint32_t now_ms, void (*emit)(uint8_t sc))
+{
+    const uint8_t *k;
+    if (!((held >> seq_btn) & 1u))
+        return 0;
+    if (seq_new) {
+        seq_new = 0;
+        seq_t = now_ms;
+        return 0;
+    }
+    if (now_ms - seq_t < ((seq_step & 1) ? X86_PAD_TAP_GAP_MS : X86_PAD_TAP_MS))
+        return 0;
+    k = x86_pad_keys[seq_btn];
+    seq_t = now_ms;
+    seq_step++;
+    if (seq_step & 1) {
+        emit_key(k[seq_step >> 1], 0x80, emit);
+    } else {
+        emit_key(k[seq_step >> 1], 0, emit);
+        if ((seq_step >> 1) + 1 == key_count(seq_btn))
+            seq_btn = 0xFF;                         /* the last one: it stays down */
+    }
+    return 1;
 }
 
 unsigned x86_pad_repeat(uint32_t held, uint32_t now_ms, void (*emit)(uint8_t sc))
 {
-    unsigned i, sent = 0;
+    unsigned i, sent = seq_btn != 0xFF ? tap_step(held, now_ms, emit) : 0;
     for (i = 0; i < X86_PAD_BUTTONS; i++) {
         uint32_t m = 1u << i;
         if (!(held & m))
@@ -293,15 +412,13 @@ unsigned x86_pad_repeat(uint32_t held, uint32_t now_ms, void (*emit)(uint8_t sc)
         }
         /* A keyboard repeats only the LAST key pressed: holding RIGHT and
            tapping jump must not leave both streaming codes into the guest. */
-        if (!x86_pad_repeat_on || i != rep_button)
+        if (!x86_pad_repeat_on || i != rep_button || i == seq_btn)
             continue;
         if (now_ms - hold_since[i] < X86_PAD_REPEAT_DELAY_MS
             || now_ms - last_rep[i] < X86_PAD_REPEAT_RATE_MS)
             continue;
         {
-            int n = 0;
-            while (n < X86_PAD_KEYS && x86_pad_keys[i][n])
-                n++;
+            const int n = key_count(i);
             if (n && !is_modifier(x86_pad_keys[i][n - 1])) {
                 emit_key(x86_pad_keys[i][n - 1], 0, emit);
                 sent++;

@@ -15,9 +15,16 @@ a      = shift          ; un botón = una tecla del PC
 b      = ctrl+alt       ; o hasta 3 con "+": se pulsan en orden y se sueltan al revés
 start  = f5
 select = none           ; none / nada = el botón no hace nada
+time   = up up          ; con ESPACIOS: una detrás de otra, y la última queda pulsada
 repeat = on             ; repetición al mantener pulsado (por defecto on)
 mouse  = on             ; ratón: la cruceta mueve el puntero, A/B son los botones
 ```
+
+**Toques seguidos**: con espacios entre las teclas (hasta 3, sin mezclar con
+`+`) se pulsan una detrás de otra y la última se queda pulsada mientras tengas
+el botón. Alone in the Dark corre con dos toques de «arriba» dejando el segundo:
+`select = up up` corre con un solo botón, y al soltarlo sigues andando si la
+cruceta sigue hacia arriba.
 
 **Botones**: `up` `down` `left` `right` (o `arriba` `abajo` `izquierda`
 `derecha`), `a`, `b`, `time`, `start` (o `x`), `select` (o `y`). `start` y

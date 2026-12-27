@@ -38,6 +38,13 @@
  * the left / right MOUSE buttons, meaningful with `mouse = on`. Anything else is a bad value: counted,
  * the button keeps its default, the rest of the section still applies.
  *
+ * TAPS. Keys with SPACES between them (`select = up up`) are pressed one after
+ * another, and the last one stays down while the button is held: Alone in the
+ * Dark runs on two taps of Up with the second one held, which no combo can give
+ * it. Up to three, not mixed with '+'. A press starts with a break when the
+ * d-pad holds the same key (a tap is an edge), and letting go of the button
+ * gives the key back to the d-pad: run while SELECT is held, then walk on.
+ *
  * TYPEMATIC REPEAT. A real keyboard re-sends the make code of a held key after
  * ~0.5 s, ~20 times a second. Without it, games that move a cursor one step per
  * make code (SCUMM's keyboard cursor in Loom and Monkey Island, menus, text
@@ -72,6 +79,10 @@ extern "C" {
 
 #define X86_PAD_REPEAT_DELAY_MS 500
 #define X86_PAD_REPEAT_RATE_MS  50
+/* A tap must last longer than a slow title's frame to be seen at all; both
+   together are how soon the second one comes. */
+#define X86_PAD_TAP_MS          120
+#define X86_PAD_TAP_GAP_MS      100
 
 typedef struct {
     unsigned applied;           /* bindings taken from [gamepad]            */
