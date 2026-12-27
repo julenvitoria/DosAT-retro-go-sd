@@ -2672,6 +2672,9 @@ static void pgf_close_file(void)
 #define FT_CARD_MIN_MS 800u    /* ... and how much of it makes a write worth it   */
 #define FT_GAP_MS  15000u      /* and no two writes closer than this              */
 #define FT_CARD_HEAVY_MS 3200u /* a fifth of the window on the card: no doubling  */
+#define FT_NOW_WIN 4u          /* the last seconds of that window ...             */
+#define FT_NOW_MS  1200u       /* ... 30% of them on the card: the title crawls   */
+#define FT_GAP_NOW_MS 5000u    /* and that write does not wait FT_GAP_MS          */
 /* Each blob: uint16 map[2048] (block index, 0 = not here; the map is block 0),
    then its pages. A capture writes ONLY the pages no blob serves yet, so a new
    level costs its own pages and never a rewrite of the earlier ones. */
@@ -3080,6 +3083,7 @@ static void ft_poll(uint32_t dt)
        them, 40 card reads a second between them and ~10% of the wall, for good
        -- under FT_NEW_MIN, so never written (console, 2026-12-04). */
     uint32_t heat, n;
+    int now_heavy;
     /* FEWER AND BIGGER AS THE LAUNCH GOES ON: the wait doubles with every
        write (15 s, 30, 60, ... 8 min). A launch of Doom made five of them, two
        inside the level for 20 and 10 pages, and made them again on the next
@@ -3111,8 +3115,18 @@ static void ft_poll(uint32_t dt)
         uint32_t sum = 0;
         for (uint32_t i = 0; i < FT_CARD_WIN; i++) sum += win[i];
         x86_ft_card_ms = sum / 1000u;
+        sum = 0;
+        for (uint32_t i = 1; i <= FT_NOW_WIN; i++)
+            sum += win[(wi + FT_CARD_WIN - i) % FT_CARD_WIN];
+        now_heavy = sum >= FT_NOW_MS * 1000u;
     }
-    if (ft_gap_ms < FT_GAP_MS)
+    /* ...AND SOONER WHEN THE TITLE CRAWLS NOW. Dark Forces reaches the first
+       room of a mission two or three seconds after a write its load made, and
+       plays it off the card until the next one: 18 s at 2 frames/s with 40-50%
+       of the wall on the card, then 4-5 frames/s (console, 2026-12-24 to 26,
+       three first loads of mission 1). The owner: "va bastante mas lento que
+       segun sales de la celda". The wait was FT_GAP_MS, no more. */
+    if (ft_gap_ms < (now_heavy ? FT_GAP_NOW_MS : FT_GAP_MS))
         return;
     n = ft_new_pages(&heat);
 #if X86_ZONES
