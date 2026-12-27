@@ -182,6 +182,8 @@ x86_cd.o x86_mouse.o: CFLAGS += -Os
 x86_dos.o x86_hostfs.o: CFLAGS += -Os
 # ...and these, with the loops of Jazz Jackrabbit and their two arms
 x86_video.o x86_pager.o x86_pmode.o: CFLAGS += -Os
+# 2026-12-27, the Sound Blaster made a run at a time was 180 bytes over the test image.
+x86_opl.o emu8950.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \
