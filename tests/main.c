@@ -9343,6 +9343,7 @@ static void cdtest_run(void)
     x86_video_set_aperture(vga_test_aperture, vga_test_pal);
     x86_bios_init();
     x86_hle_install(hle_vectors, sizeof(hle_vectors));
+    x86_map_fixed(0xFF000u, test_ram + 0x90000, 4096u);    /* AH=0Dh runs in it */
     x86_bios_rom_install();
     if (cdtest_writable) {
         x86_disk_set_reader(dosfcb_rd, dosfile_img, DOSFILE_IMG_BYTES);

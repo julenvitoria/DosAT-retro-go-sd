@@ -6,7 +6,7 @@ into the slot at the top of RAM_EMU that the firmware's allocator handed over
 -- everything tests/test_mod.py stubs out.
 
 The guest is tests/guest/modcall.asm: INT 21h AH=67h and AH=37h (module
-DOS21), an FCB open (FCB), an INT 10h pixel read (VBIOS), then AH=37h again.
+DOS21), an FCB open (FCB), the size of INT 10h's saved state (VBIOS), then AH=37h again.
 It parks with AX=C0DEh and BX='/', or AX=BADxh naming the failed call.
 
 Two cards, both built in build/run/ (deleted unless --keep-temp):

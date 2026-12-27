@@ -216,6 +216,7 @@ void x86_bios_init(void)
      * both routes a program has to it.
      */
     bda_w16(BDA_EQUIP, EQUIP_WORD);
+    bda_w8(BDA + 0x96, 0x10);       /* a 101-key keyboard: AH=10h is there */
     bda_w16(BDA_MEMSIZE, (uint16_t)x86_bios_conv_kb);
     /* Where the display adapter lives. 3D4h is the colour pair, which is the
        one we decode -- vga_mono_decoded() deliberately keeps 3B4h silent, and

@@ -25,13 +25,12 @@
         cmp al, 0xFF                    ; "not found" (no module: AL=01h)
         jne fail
         push dx
-        mov ax, 0x0DFF                  ; read pixel 0,0 in text mode: VBIOS
-        xor cx, cx
-        xor dx, dx
+        mov ax, 0x1C00                  ; how big is a saved video state: VBIOS
+        mov cx, 1
         int 0x10
         pop dx
         mov si, 0xBAD4
-        cmp al, 0                       ; answered (unanswered: AL stays FFh)
+        cmp al, 0x1C                    ; answered (unanswered: AL stays 0)
         jne fail
         mov ax, 0x3700                  ; DOS21 again: still resident
         int 0x21

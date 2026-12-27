@@ -488,6 +488,7 @@ void    x86_vga_dac_set_mask(uint8_t m);
 uint8_t x86_vga_dac_get_mask(void);
 void    x86_vga_dac_write(uint8_t v);
 uint8_t x86_vga_dac_read(void);
+uint8_t x86_vga_dac_state(unsigned reg);        /* 3C7h, 3C8h read back */
 void    x86_vga_dac_set_block(unsigned first, unsigned count, const uint8_t *rgb);
 
 void x86_video_init(void *vram, void *lut8_palette);

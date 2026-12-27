@@ -715,6 +715,24 @@ static void readfix_settle(void)
 
 static inline uint8_t *modey_flat_cell(uint32_t a);
 static void ega_stale_access(uint32_t a);
+
+/* What a read of offset `a` of the flat card returns: the plane Read Map Select
+   names, or in read mode 1 the pixels whose colour is Color Compare's in the planes
+   Color Don't Care leaves in. */
+static uint8_t flat_read(uint32_t a)
+{
+    const uint8_t *c = vga_cell(a & 0xFFFFu);
+    uint32_t i, d = 0;
+
+    if (!c)
+        return 0;
+    if (!(gc[5] & 8u))
+        return c[gc[4] & 3u];
+    for (i = 0; i < 4u; i++)
+        if (gc[7] >> i & 1u)
+            d |= c[i] ^ (0u - (gc[2] >> i & 1u));
+    return (uint8_t)~d;
+}
 int x86_vga_slow_access(uint32_t lin, int write)
 {
     uint32_t a = lin - 0xA0000u;
@@ -753,9 +771,11 @@ int x86_vga_slow_access(uint32_t lin, int write)
        a mode 4 there takes the eight-byte path, as before. */
     if (write >= 3u) {
         const uint8_t *c = modey_flat_cell(a);
-        const uint8_t v = c ? c[gc[4] & 3u] : 0u;
+        const uint8_t v = flat_read(a);
 
         x86_vga_readfix_reads++;
+        if (gc[5] & 8u)
+            c = 0;                      /* no cell holds it: from the stage */
         cpu_state_ptr->vga_latch = (uint32_t)(uintptr_t)(ap + a);
         if (write == 3u) {
             readfix_stage[0] = v;
@@ -779,7 +799,7 @@ int x86_vga_slow_access(uint32_t lin, int write)
            that does not cross one is ONE lookup and eight strided loads.
            Pinball Dreams reads VRAM twice as often as it writes it on a
            table, so eight vga_cell() calls per read were most of the cost. */
-        const uint8_t *c0 = ((a & 0x3FFFu) <= 0x3FF8u) ? modey_flat_cell(a) : 0;
+        const uint8_t *c0 = ((a & 0x3FFFu) <= 0x3FF8u && !(gc[5] & 8u)) ? modey_flat_cell(a) : 0;
         if (c0) {
             c0 += rm;
             readfix_stage[0] = c0[0];  readfix_stage[1] = c0[4];
@@ -787,10 +807,8 @@ int x86_vga_slow_access(uint32_t lin, int write)
             readfix_stage[4] = c0[16]; readfix_stage[5] = c0[20];
             readfix_stage[6] = c0[24]; readfix_stage[7] = c0[28];
         } else {
-            for (uint32_t i = 0; i < sizeof readfix_stage; i++) {
-                const uint8_t *c = vga_cell((a + i) & 0xFFFFu);
-                readfix_stage[i] = c ? c[rm] : 0u;
-            }
+            for (uint32_t i = 0; i < sizeof readfix_stage; i++)
+                readfix_stage[i] = flat_read(a + i);
         }
     }
     x86_vga_readfix_reads++;
@@ -858,7 +876,7 @@ __attribute__((always_inline)) static inline uint32_t flat_trap(uint32_t bad)
     const uint32_t a = bad - 0x800A0000u;       /* 0x80000000 + lin - A0000 */
 
     if (a >= 0x10000u || !x86_vga_readfix || x86_vga_ega_stale
-        || !x86_vga_planar_aperture)
+        || !x86_vga_planar_aperture || (gc[5] & 8u))
         return ~0u;
     if (readfix_keep_n == 1u) {
         x86_vga_planar_aperture[readfix_keep_a] = readfix_keep[0];
@@ -1972,6 +1990,7 @@ static void planar_byte(uint32_t a, uint8_t v)
         bitmask = (uint8_t)(GC_BIT_MASK & v);
         for (i = 0; i < 4; i++) {
             uint8_t src = (GC_SET_RESET & (1u << i)) ? 0xFFu : 0x00u;
+            src = ega_alu(src, latch[i]);
             out[i] = (uint8_t)((src & bitmask) | (latch[i] & (uint8_t)~bitmask));
         }
         break;
@@ -2798,7 +2817,7 @@ void x86_vga_planar_movsb(uint32_t off, uint32_t val, uint32_t src_lin, uint32_t
     x86_vga_planar_store(off, val, 1);
 #if !X86_VPROF
     if (!cpu || !cpu->rep_active || (flags & 0x400u) || !ap
-        || !x86_vga_modey_armed || x86_vga_ega_stale || sa >= 0x10000u
+        || !x86_vga_modey_armed || x86_vga_ega_stale || sa >= 0x10000u || (gc[5] & 8u)
         || cpu->vga_latch != (uint32_t)(uintptr_t)(ap + sa))
         return;
     {

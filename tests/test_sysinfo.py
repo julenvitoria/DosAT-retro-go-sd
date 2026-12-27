@@ -31,8 +31,7 @@ Covered:
     backed above 1 MB (x86_mem_wrap_1mb() gives the sixteen pages at 0x100000
     real frames whenever A20 is open), so 64 KB is the honest figure. It read 0
     while that memory did not exist; the number moved because the memory did.
-  * INT 15h AH=C0h returns CF SET with AH=86h -- the honest "this BIOS does not
-    have that call", which is a real answer and not silence.
+  * INT 15h AH=C0h answers with its table (F000:FF10, an AT): CF clear, AH=0.
   * 0040:0010 equipment, 0040:0013 memory size, 0040:0063 CRTC base port
     (0x3D4, the colour adapter -- the mono alias is deliberately NOT decoded),
     and the keyboard ring bounds at 0040:0080 / 0040:0082.
@@ -105,8 +104,8 @@ def main(args):
         check("INT 12h conventional KB", conv, EXPECT_CONV_KB, "{}")
         check("INT 15h AH=88h extended KB", ext_ax, EXPECT_EXT_KB, "{}")
         check("INT 15h AH=88h CF (IRET frame)", ext_fl & CF, 0, "{}")
-        check("INT 15h AH=C0h CF (IRET frame)", cfg_fl & CF, CF, "{}")
-        check("INT 15h AH=C0h AH", (cfg_ax >> 8) & 0xFF, 0x86)
+        check("INT 15h AH=C0h CF (IRET frame)", cfg_fl & CF, 0, "{}")
+        check("INT 15h AH=C0h AH", (cfg_ax >> 8) & 0xFF, 0)
         # AH=86h, used as an AdLib detection's delay (Monkey Island VGA):
         # answered with CF clear, and the 976 us must pass in guest time so
         # timer 1 (80 us) has expired by the status read.

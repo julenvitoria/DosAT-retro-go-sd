@@ -4174,6 +4174,8 @@ static uint32_t port_read_inner(uint32_t port)
        constant. */
     case 0x3C6:
         return x86_vga_dac_get_mask();
+    case 0x3C7: case 0x3C8:
+        return x86_vga_dac_state(port & 0xFu);
     case 0x3C9:
         return x86_vga_dac_read();
     }

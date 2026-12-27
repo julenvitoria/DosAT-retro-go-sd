@@ -662,8 +662,9 @@ int x86_hle_rom_jump(uint32_t off)
     /* The rest of the call is x86 code of our ROM, IRET included. Not from
        protected mode, where F000 is no segment. */
     X86CPUState *c = cpu_state_ptr;
-    if ((c->cr0 & 1u) && !(c->eflags & 0x20000u))
-        return 0;
+    const uint8_t *rom = (const uint8_t *)x86_guest_ptr(0xF0000u + off, 1);
+    if (((c->cr0 & 1u) && !(c->eflags & 0x20000u)) || !rom || *rom != 0x1Eu)
+        return 0;                       /* (it begins with PUSH DS) */
     c->segs[X86_CPU_SEG_CS].sel = 0xF000;
     c->segs[X86_CPU_SEG_CS].base = 0xF0000u;
     c->segs[X86_CPU_SEG_CS].limit = 0xFFFF;

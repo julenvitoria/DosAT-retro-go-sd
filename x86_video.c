@@ -1011,14 +1011,27 @@ const uint32_t *x86_video_clut256(void)
 
 /* --- DAC ports, called from x86_io.c ------------------------------------- */
 
+static uint8_t vga_dac_reading;
 static void ega_split_note(void);
-X86_UC_TEXT(x86_vga_dac_set_write_index) void x86_vga_dac_set_write_index(uint8_t idx)
+void x86_vga_dac_set_write_index(uint8_t idx)
 {
     vga_dac_wr = (uint16_t)idx * 3u;
+    vga_dac_reading = 0;
     if (video_mode == 0x10)
         ega_split_note();
 }
-void x86_vga_dac_set_read_index(uint8_t idx)  { vga_dac_rd = (uint16_t)idx * 3u; }
+/* THE DAC HAS ONE INDEX, and after the third read or write it stands one on; ports
+   3C8h (the index) and 3C7h (0 = writing, 3 = reading) say so. Kept as two here. */
+void x86_vga_dac_set_read_index(uint8_t idx)
+{
+    vga_dac_rd = (uint16_t)idx * 3u;
+    vga_dac_reading = 1;
+}
+uint8_t x86_vga_dac_state(unsigned reg)
+{
+    return reg == 7u ? (vga_dac_reading ? 3u : 0u)
+         : vga_dac_reading ? (uint8_t)(vga_dac_rd / 3u + 1u) : (uint8_t)(vga_dac_wr / 3u);
+}
 void x86_vga_dac_set_mask(uint8_t m)          { vga_dac_mask = m; }
 uint8_t x86_vga_dac_get_mask(void)            { return vga_dac_mask; }
 

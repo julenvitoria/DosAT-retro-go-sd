@@ -15,8 +15,8 @@ The guest calls AH=EEh twice. Expected:
     there, x86_mod.h), loaded and run;
   * five bad files, each refused for its own reason and never run -- another
     build's id, an address below the slot, an image larger than the slot, one
-    that runs past its end, a wrong magic. A refused call is answered as before modules existed: CF set,
-    AX=0001h (invalid function).
+    that runs past its end, a wrong magic. A refused call is answered as if there were no module:
+    EEh is past DOS 5's last function, so AL=0 and no error.
 The refusals are the negative controls: if the loader skipped a check, the
 corresponding run would come back with AX=1234h.
 """
@@ -133,8 +133,8 @@ def main(args):
                 if r[1] != 0 or r[2] != 0:
                     print(f"FAIL [{label}]: a refused module was loaded or run")
                     ok = False
-                if w[0] != 0x0001 or not w[1] & CF:
-                    print(f"FAIL [{label}]: a refused call must answer CF=1 AX=1")
+                if w[0] & 0xFF or w[1] & CF:    # EEh: past DOS 5's last function
+                    print(f"FAIL [{label}]: a refused call must answer AL=0, CF=0")
                     ok = False
         print("\nPASS" if ok else "\nFAIL")
         return ok
