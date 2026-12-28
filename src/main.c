@@ -3732,6 +3732,7 @@ static void ahb_lend(void);
 /* Once a launch: in RAM_UC, whose room the hot pieces of x86_nor.c left when
    they moved to RAM_EMU (dos_core.ld). */
 volatile uint32_t guest_restarts;
+static void arena_loan_reclaim(void);
 static uint8_t guest_again;             /* 1: reset the machine before the next frame */
 extern volatile uint32_t x86_ss_loads;
 X86_UC_TEXT(guest_reset) static void guest_reset(void)
@@ -4093,6 +4094,12 @@ __attribute__((cold, noinline, optimize("Os"))) static void guest_restart(void)
     guest_again = 0;
     guest_restarts++;
     x86_dos_disk_changed();
+    /* The card gives back the frames it borrowed BEFORE the pager counts its pool again:
+       kept, they were guest RAM and video memory at once (UGH's logo came out cut). */
+    arena_loan_reclaim();
+    x86_video_set_mode(3);
+    if (x86_pg_donated)
+        gw_firmware_abi()->odroid_system_switch_app(0);     /* never seen: the list, then */
     for (unsigned i = 0; i < sizeof(post) / sizeof(post[0]); i++)
         x86_port_write(post[i][0], post[i][1], 1);
     if (x86_opl_present())
@@ -6170,7 +6177,8 @@ __attribute__((cold, noinline, optimize("Os"))) static void pages_learn(void)
     } else if (at != ~0u && frames_rendered - at >= PAGES_WAIT) {
         const gw_firmware_abi_t *abi = gw_firmware_abi();
         const char *lang = abi->i18n_lang_code();
-        const int late = at > PAGES_EARLY || x86_ss_loads;   /* or a saved game resumed */
+        /* ...or a saved game was resumed, or memory is lent that a reset would lose. */
+        const int late = at > PAGES_EARLY || x86_ss_loads || fb_single || x86_mod_jit;
 
         at = ~0u;
         if (x86_vga_modey_flat || !x86_vga_is_unchained())
