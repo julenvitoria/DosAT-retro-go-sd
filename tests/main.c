@@ -1806,6 +1806,20 @@ static void flatrmw_test_run(void)
         x86_vga_tile_off = 0;
     }
 
+    /* The pages go back to the pager under a running title, and nobody says a
+       word about the layout: a store to chunk 2 must not land at address 4a'. */
+    {
+        volatile uint32_t *const low = (volatile uint32_t *)(uintptr_t)(4u * (d & 0x3FFFu));
+        const uint32_t was = *low;
+
+        x86_vga_planar_fold_refresh();
+        flatrmw_r[13] = x86_vga_readfix;                /* 1: it was on         */
+        x86_vga_modey_set_pages(NULL, NULL);
+        flatrmw_r[14] = x86_vga_readfix;                /* 0: gone with them    */
+        x86_vga_planar_store(d, (was >> 16 & 0xFFu) ^ 0xFFu, 1);     /* plane 2 */
+        flatrmw_r[15] = *low == was;                    /* 1: the code is whole */
+        *low = was;
+    }
     x86_vga_modey_set_flat(0);
     x86_vga_planar_fold_refresh();
     x86_vga_modey_set_pages(NULL, NULL);

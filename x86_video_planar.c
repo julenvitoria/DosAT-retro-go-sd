@@ -560,6 +560,8 @@ void x86_vga_modey_set_cache(void *p, uint32_t offsets)
  * x86_vga_modey_alias_hits, because "the guest silently got the alias again" is
  * indistinguishable from this defect returning.
  */
+static void fold_trap_set(int on);
+extern volatile uint32_t x86_vga_readfix;
 void x86_vga_modey_set_pages(void *p1, void *p2)
 {
     /* Page 2 without page 1 would give a layout whose middle page is the alias
@@ -576,6 +578,14 @@ void x86_vga_modey_set_pages(void *p1, void *p2)
     x86_vga_modey_alias_hits = 0;
     x86_vga_modey_flat = 0;            /* a new set of pages is a new layout */
     modey_page3 = NULL;                /* set after this, by its own call */
+    /* THE READ FIX GOES WITH THE FLAT CARD. planar_store_flat() and the byte
+       traps ask x86_vga_readfix alone and take modey_flat_cell()'s word for the
+       cell: left on over pages that are gone, a store to offset a landed at
+       address 4a' -- the interpreter itself, in ITCM. Hexen's loading screen
+       drew its text there whenever the pager took the pages back (HardFault,
+       PC 0x3E58, console 2026-12-28). */
+    if (x86_vga_readfix)
+        fold_trap_set(1);
     modey_fast_update();
 }
 

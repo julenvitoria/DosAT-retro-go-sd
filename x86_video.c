@@ -2428,10 +2428,14 @@ void x86_video_policy_tick(void)
            never gave them back, so the table scrolled through one aliased
            page and every frame came out doubled. The .cfg line is the user
            choosing the picture over the frames for that title. */
-        if (x86_video_modey_pages_pinned())
+        /* NOR THE CARD 640x480 IN 16 COLOURS WAS GIVEN: its rows run on through
+           all of it, so without the pages three quarters of the picture have
+           nowhere to be. It goes back when the title leaves the mode. */
+        if (flat_for_12h || x86_video_modey_pages_pinned())
             return;
         x86_arena_release(X86_ARENA_ID_MODEYP);
         x86_vga_modey_set_pages(NULL, NULL);
+        x86_vga_modey_set_flat(0);
         x86_pager_reclaim_from_arena();
         x86_video_log_event(9, x86_vga_modey_pages, 2);
         return;

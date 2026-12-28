@@ -1901,6 +1901,9 @@ def flatrmw_checks(b, syms):
         (f"  ... and they WERE at once ({r[10]})",    int(500 < r[10] < 6 * 27 * 8), 1),
         ("a tile's column at once: the same",         r[11], 1),
         (f"  ... and they WERE at once ({r[12]})",    int(70 < r[12] < 6 * 27), 1),
+        ("the read fix is on over the pages",         r[13], 1),
+        ("  ... and goes when the pages do",          r[14], 0),
+        ("a store to a page that is gone hits no code", r[15], 1),
     ]
     bad = 0
     for name, got, want in checks:
