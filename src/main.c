@@ -6237,6 +6237,9 @@ volatile uint32_t x86_slow_paint_skips;
 #endif
 X86_UC_BSS(paint_defer_ms) static uint8_t paint_defer_ms;   /* frame_vsync(): the next slice ends at the vblank */
 X86_UC_BSS(paint_vb_line) static uint16_t paint_vb_line;    /* LTDC line at which lcd_wait_for_vblank() returns */
+X86_UC_BSS(paint_defer_n) static uint8_t paint_defer_n;     /* slices this paint has waited */
+#define PAINT_DEFER_MAX  4u
+#define PAINT_LATE_LINES 10u    /* of the ~254 of a refresh: the vertical blank */
 X86_UC_BSS(x86_paint_defers) volatile uint32_t x86_paint_defers;
 X86_UC_BSS(paint_slice_cut) static uint8_t paint_slice_cut; /* the last slice was cut short on purpose */
 /* 1 = the waits for the panel as they were until 2026-12-24, in mode 13h with one
@@ -6604,18 +6607,29 @@ X86_UC_TEXT(frame_vsync) static void frame_vsync(const gw_firmware_abi_t *abi)
                read where the slice is set), and only the last millisecond or
                so is slept here. Console, Doom E1M1 walking, 400 PC samples
                (2026-12-04): 13% of them in lcd_wait_for_vblank's WFI. */
-            if (!was_deferred && slow_paint_can_defer() && paint_vb_line) {
+            int on_time = 0;
+            if (paint_vb_line && slow_paint_can_defer()) {
                 const uint32_t total = (lt[0x14 / 4] & 0x7FFu) + 1u;
                 const uint32_t y = lt[0x44 / 4] & 0xFFFFu;
                 const uint32_t lines = (paint_vb_line + total - y) % total;
                 const uint32_t ms = lines * 17u / total;
-                if (ms >= 4u) {
+                /* A slice that ends just past the vblank paints at once: the
+                   beam is still above the picture. One that missed it, or
+                   ended early, runs on instead of sleeping a refresh away
+                   (Heretic and Hexen: 14 and 18% of the wall in that WFI,
+                   console, 2026-12-28), three times at most. */
+                if (was_deferred && (total - lines) % total <= PAINT_LATE_LINES)
+                    on_time = 1;
+                else if (ms >= 4u && paint_defer_n < PAINT_DEFER_MAX) {
+                    paint_defer_n++;
                     paint_defer_ms = (uint8_t)(ms - 1u);
                     slow_paint_skipping = 1;
                     x86_paint_defers++;
                 }
             }
             if (!paint_defer_ms)
+                paint_defer_n = 0;
+            if (!paint_defer_ms && !on_time)
 #endif
             {
                 abi->lcd_wait_for_vblank();
@@ -8566,8 +8580,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 slice = max_slice;
             if (paint_defer_ms) {
                 /* A paint is waiting for the vblank (frame_vsync): run that
-                   long and no longer, at the rate the last slice made. */
-                uint32_t s = max_slice / (guest_exec_ms ? guest_exec_ms : 1u) * paint_defer_ms;
+                   long and no longer, at the rate the last slice made (the
+                   slice that was given: max_slice, after a cut one, asked for
+                   twice the time and overshot the vblank). */
+                uint32_t s = guest_slice_now / (guest_exec_ms ? guest_exec_ms : 1u) * paint_defer_ms;
                 if (s < MAX_SLICE_FLOOR) s = MAX_SLICE_FLOOR;
                 if (slice > s) { slice = s; paint_slice_cut = 1; }
             }
