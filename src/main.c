@@ -3731,6 +3731,9 @@ static void ahb_lend(void);
 
 /* Once a launch: in RAM_UC, whose room the hot pieces of x86_nor.c left when
    they moved to RAM_EMU (dos_core.ld). */
+volatile uint32_t guest_restarts;
+static uint8_t guest_again;             /* 1: reset the machine before the next frame */
+extern volatile uint32_t x86_ss_loads;
 X86_UC_TEXT(guest_reset) static void guest_reset(void)
 {
     memset(cpu_state_ptr, 0, sizeof(X86CPUState));
@@ -4074,6 +4077,32 @@ X86_UC_TEXT(guest_reset) static void guest_reset(void)
     x86_osk_reset();
     cpu_state_ptr->pit_reload = guest_slice_now ? guest_slice_now : 20000u;
     x86_pit_counter_forced(cpu_state_ptr->pit_reload);
+}
+
+/* The reset button: the devices as the BIOS leaves them, by their own ports, and the
+   launch again. The title's files are closed first, or the card keeps them open. */
+__attribute__((cold, noinline, optimize("Os"))) static void guest_restart(void)
+{
+    static const uint16_t post[][2] = {
+        { 0x20, 0x20 }, { 0x20, 0x20 }, { 0x20, 0x20 },     /* end whatever was in service */
+        { 0x21, 0xB8 }, { 0xA1, 0xFF }, { 0x20, 0x0A },
+        { 0x61, 0 }, { 0x92, 0 },
+        { 0x226, 1 }, { 0x226, 0 }, { 0x0D, 0 }, { 0xDA, 0 }, { 0x0F, 0x0F }, { 0xDE, 0x0F },
+    };
+
+    guest_again = 0;
+    guest_restarts++;
+    x86_dos_disk_changed();
+    for (unsigned i = 0; i < sizeof(post) / sizeof(post[0]); i++)
+        x86_port_write(post[i][0], post[i][1], 1);
+    if (x86_opl_present())
+        x86_opl_reset();
+    x86_mouse_reset_state();
+    x86_seam_reset();
+    x86_io.kbd_head = x86_io.kbd_tail = 0;
+    guest_halted = 0;
+    hlt_wait = 0;
+    guest_reset();
 }
 
 /*
@@ -6108,18 +6137,49 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
  * with it. A .cfg that names `vga_pages` has decided, and nothing is learnt.
  */
 #define PAGES_LEARN 1024u               /* UGH loses 1,400 in its title and is unreadable */
+#define PAGES_WAIT  360u                /* six seconds of frames for a mode set to put it right */
+#define PAGES_EARLY 5400u               /* a minute and a half: nothing played yet */
 static int pages_told(void)
 {
     return x86_settings_base_is_set(X86_SET_VGA_PAGES)
         || x86_settings_get(X86_SET_VGA_PAGES) != x86_settings_builtin(X86_SET_VGA_PAGES);
 }
-__attribute__((cold, noinline)) static void pages_learn(void)
+
+/* What was not stored is gone, and only the title can draw it again. If its next mode
+   set has not done so by itself, the user is told; early on the machine is reset
+   too, and the title starts again with the whole card. */
+volatile uint32_t x86_pages_said;
+static void say_box(const char (*say)[25], unsigned tenths);
+__attribute__((cold, noinline, optimize("Os"))) static void pages_learn(void)
 {
-    if (x86_vga_modey_lost_drawn < PAGES_LEARN || pages_told())
-        return;
-    x86_settings_set(X86_SET_VGA_PAGES, 3);
-    settings_save();
-    printf("DOS: this title draws in all of video memory: vga_pages = 3 from now on\n");
+    static const char said[2][2][2][25] = {
+        {{ "MEMORIA DE VIDEO LISTA", "El juego se reinicia" },
+         { "VIDEO MEMORY IS SET", "Starting the game again" }},
+        {{ "MEMORIA DE VIDEO LISTA", "Al salir y volver, bien" },
+         { "VIDEO MEMORY IS SET", "Right from the next start" }},
+    };
+    static uint32_t at;                 /* frame of the lesson + 1; ~0: nothing left to say */
+
+    if (!at) {
+        at = pages_told() ? ~0u : frames_rendered + 1u;
+        if (at == ~0u)
+            return;
+        x86_settings_set(X86_SET_VGA_PAGES, 3);
+        settings_save();
+        printf("DOS: this title draws in all of video memory: vga_pages = 3 from now on\n");
+    } else if (at != ~0u && frames_rendered - at >= PAGES_WAIT) {
+        const gw_firmware_abi_t *abi = gw_firmware_abi();
+        const char *lang = abi->i18n_lang_code();
+        const int late = at > PAGES_EARLY || x86_ss_loads;   /* or a saved game resumed */
+
+        at = ~0u;
+        if (x86_vga_modey_flat || !x86_vga_is_unchained())
+            return;
+        x86_pages_said++;
+        say_box(said[late][lang[0] != 'e' || lang[1] != 's'], late ? 30u : 50u);
+        if (!late)
+            guest_again = 1;
+    }
 }
 
 int x86_video_modey_layout_flat(void)
@@ -7634,20 +7694,24 @@ X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
 
 /* RETRO-GO says nothing of a save or a load that did not go, and after "Save & Quit"
    there is no title left to tell: a box for two seconds, over whatever is up. */
-X86_UC_TEXT(ss_say) static void ss_say(void)
+X86_UC_TEXT(say_box) static void say_box(const char (*say)[25], unsigned tenths)
 {
     const gw_firmware_abi_t *abi = gw_firmware_abi();
-    const char *lang = abi->i18n_lang_code();
-    const char (*say)[25] = ss_said[ss_why][lang[0] != 'e' || lang[1] != 's'];
 
     abi->audio_clear_buffers();          /* or the DMA replays its last half all along */
     x86_osk_message(abi->lcd_get_active_buffer(), FRAME_W, say[0], say[1]);
     if (!fb_single)                      /* the other one is guest memory then */
         x86_osk_message(abi->lcd_get_inactive_buffer(), FRAME_W, say[0], say[1]);
-    for (unsigned i = 0; i < 20u; i++) {
+    while (tenths--) {
         abi->wdog_refresh();
         abi->HAL_Delay(100);
     }
+}
+X86_UC_TEXT(ss_say) static void ss_say(void)
+{
+    const char *lang = gw_firmware_abi()->i18n_lang_code();
+
+    say_box(ss_said[ss_why][lang[0] != 'e' || lang[1] != 's'], 20u);
     x86_ss_said++;
 }
 
@@ -8317,6 +8381,14 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             guest_reset();
             /* The benchmark is seconds of wall clock the guest did not live
                through. Re-base rather than let it read as owed ticks. */
+            tick_last_ms = abi->HAL_GetTick();
+            tick_acc = 0;
+            bda_acc = 0;
+            tick_irqs_owed = 0;
+        }
+
+        if (guest_again) {
+            guest_restart();
             tick_last_ms = abi->HAL_GetTick();
             tick_acc = 0;
             bda_acc = 0;
