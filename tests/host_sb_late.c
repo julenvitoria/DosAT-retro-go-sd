@@ -3,9 +3,9 @@
  *
  * The REAL queue of x86_io.c (sb_cut.h), served as audio_pump() serves it: at every
  * half, and every 3.5 ms in between. The guest plays an auto-init transfer of two
- * blocks or more and refills in its timer task; for
- * `hole` ms of every `round` it does not run. Counted: output samples with nothing
- * to play, and blocks played before their refill.
+ * blocks or more and refills in its timer task; for `hole` ms of every `round` it
+ * does not run. Counted: output samples with nothing to play, and blocks played
+ * before their refill.
  */
 #include <stdint.h>
 #include <stdio.h>

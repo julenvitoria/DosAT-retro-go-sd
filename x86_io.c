@@ -625,8 +625,9 @@ X86_UC_BSS(x86_vga_lock_early) uint8_t x86_vga_lock_early;
  * retrace. A paint at .78 found the text missing or in two places (the owner's
  * video, 2026-12-27). The end of the wait for the retrace opens a picture (it
  * draws before it writes the start: one capture in four on the console), the start
- * pair too, and the next wait closes it: a paint waits for the close, and the slice aims at the
- * retrace itself (LOCK_EARLY_0D). At most three paints running are held, so a
+ * pair too, and the next wait closes it: a paint waits for the close, and the
+ * slice aims at the retrace itself (LOCK_EARLY_0D). At most three paints running
+ * are held, so a
  * title that never waits this way is still shown, and none with two buffers
  * (frame_owes_paint()): the older picture would come back. Not under
  * `vsync_lock = 4` (x86_vga_hold_0d, set by src/main.c): Pinball Dreams' ball
@@ -670,6 +671,8 @@ uint32_t x86_vga_ticks_to_frame_end(uint32_t *frame)
 
     if (x86_vga_hold_0d && x86_video_mode_byte == 0x0Du && x86_retrace_skip)
         early = LOCK_EARLY_0D;
+    else if (!early && x86_vga_is_unchained())
+        early = 14u;        /* `vsync_lock = 1`: Illusions' table, the ball gone at the end */
     x86_pit_sync();
     *frame = VGA_FRAME_TICKS;
     return VGA_FRAME_TICKS - (pit_rt + early * (VGA_FRAME_TICKS / 64u)) % VGA_FRAME_TICKS;

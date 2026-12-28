@@ -6237,7 +6237,7 @@ void x86_video_page_flip(void)
        paint for the frames after it. frame_owes_paint() paints every frame. */
     {
         extern uint8_t x86_vga_lock_early;
-        if (x86_vga_lock_early)
+        if (x86_vga_lock_early || x86_vsync_lock)
             return;
     }
     /* VPROF: this call is reached from INSIDE x86_cpu_interp_asm(), so every
@@ -6367,7 +6367,11 @@ static int frame_owes_paint(const gw_firmware_abi_t *abi)
                        FRAME_W * FRAME_H);
             return 0;
         }
-        return x86_vga_lock_early ? 1 : due;           /* see x86_video_page_flip() */
+        /* A lock owes a picture every refresh. Until 2026-12-28 `vsync_lock = 1` left
+           Mode Y to the flips, and paint_due() then owes nothing for the eight
+           frames after the last one: Pinball Illusions' table stops scrolling with
+           the ball still moving, and the ball stood still for 114 ms. */
+        return (x86_vga_lock_early || x86_vsync_lock) ? 1 : due;
     }
 #else
     return 1;
@@ -9333,7 +9337,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                        only the guest's own flips, so this is the half of the
                        paint budget no counter has ever shown. */
                     X86_VPROF_COUNT(x86_vprof_paint_loop);
-                    if (fb_single || x86_video_mode_byte == 0x12 || x86_vga_planar16())
+                    if (fb_single || x86_vsync_lock || x86_video_mode_byte == 0x12
+                        || x86_vga_planar16())
                         modey_paint_bufs = 1;
                     modey_paint_both(abi);
                     modey_paint_bufs = 2;

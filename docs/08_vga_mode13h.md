@@ -908,7 +908,18 @@ which the credits make grey: that was the bright strip at the right.
   shows it, consecutive frames do). A VGA takes the display start at the retrace; this title
   writes it just AFTER, so it is the next picture's, and the text it has drawn is in the one
   on the glass. The paint read the register. It takes the start before that one now
-  (`x86_vga_crtc_start`, `ega_before`), until four paints pass without a new one.
+  (`x86_vga_crtc_start`, `ega_before`), until four paints pass without a new one. And
+  the picture counts as open from the moment the wait for the retrace ends, not from
+  the write of the start: the title draws before that write (console, 2026-12-28: 4
+  captures in 24 wrong before, none after).
+- **A lock owes a picture every refresh in Mode Y too (2026-12-28).** With
+  `vsync_lock = 1` the paints were left to the page flips, and after the last flip
+  `x86_video_modey_paint_due()` owes nothing for eight frames: Pinball Illusions'
+  table stops scrolling with the ball still moving, and the ball stood still for
+  114 ms. `frame_owes_paint()` and `x86_video_page_flip()` treat every lock alike,
+  into the buffer about to be shown only. And the slice ends 14/64 of a frame before
+  the end of the retrace, as with `vsync_lock = 3`: at the end itself the table has
+  erased its ball and not drawn it yet (one picture in four without a ball, gwemu).
 
 ## Mode 0Dh: the window, and the same mode set twice (2026-12-17)
 
