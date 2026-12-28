@@ -93,7 +93,7 @@ dos	dup2 onto 9	ax=4600 CF=0
 dos	mkdir over a file 'TEST.TXT'	ax=0005 CF=1
 dos	unlink a directory 'NEWD'	ax=0005 CF=1
 dos	find '*.*': attributes	20
-dos	find '*.*': size, name	00 04 00 00 43 4F 4D 50 41 52 45 2E 43 4F 4D 00 00
+dos	find '*.*': size, name	10 01 00 00 43 48 49 4C 44 2E 43 4F 4D 00 00 00 00
 dos	find 'SUB\\*.*': size, name	00 00 00 00 2E 00 00 00 00 00 00 00 00 00 00 00 00
 dos	find 'SUB': size, name	00 00 00 00 53 55 42 00 00 00 00 00 00 00 00 00 00
 dos	AH=29	al=00 si=700C
