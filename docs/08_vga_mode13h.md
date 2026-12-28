@@ -875,6 +875,15 @@ height; at 240 or more the panel gives it all 240 rows (`x86_vga_modex_rows`)
 and `vga13_blit` drops rows to fit. When the split leaves a short strip below
 it, the strip keeps every row -- dots with rows missing are not digits -- and
 the part above takes the squash alone (317 -> 207).
+**Which rows go, while the table scrolls** (2026-12-28, `squash_plan()`): dropped
+at fixed places of the PANEL, a scroll takes a different row from each part of the
+drawing in every picture and the table shivers; dropped at fixed places of the
+TABLE it moves in one piece. Simulated on a DOSBox recording of Pinball Illusions
+(change left between two pictures after undoing the best whole-row shift): 8.4 ->
+0.1 scrolling slowly, 6.5 -> 0.3 fast; averaging rows instead only reaches 6.6 and
+5.1. The price: a scroll of one row a picture shows as 1, 1, 0. Only for pictures
+wider than the panel, with the start whole rows down; Pinball Fantasies keeps the
+panel's rows.
 
 ### A picture wider than the panel, and one of 304 by 224 (2026-12-27)
 

@@ -1284,6 +1284,41 @@ X86_UC_TEXT(vga13_wide_row) static void vga13_wide_row(uint8_t *dst, uint32_t of
     }
 }
 
+/*
+ * A PICTURE TALLER THAN THE PANEL is squashed by dropping rows. Pinball
+ * Fantasies' tables are 350 rows -- shown one for one, the flippers and the
+ * score board were simply off the bottom. When the split leaves a short strip
+ * below it (the dot-matrix board, 33 rows), that strip keeps every row, because
+ * dots with rows missing are not digits, and the part above takes the squash
+ * alone; otherwise the whole picture shares it.
+ *
+ * WHICH ROWS GO, while it scrolls: dropped at fixed places of the panel, a
+ * scroll takes a different row from each part of the drawing in every picture
+ * and the whole table shivers. Dropped at fixed places of the TABLE they are
+ * gone from every picture, and it moves in one piece. Only for the tables wider
+ * than the panel (Pinball Illusions), and with the start whole rows down.
+ *
+ * Panel row y shows picture row (y * tsrc + phase) / top:
+ * returns top | tsrc << 8 | phase << 18.
+ */
+X86_UC_TEXT(squash_plan) static uint32_t squash_plan(unsigned rows, unsigned grows,
+                                                     unsigned split, unsigned pitch)
+{
+    const unsigned start = x86_vga_crtc_start();
+    unsigned top = rows, tsrc = grows, phase = 0;
+
+    if (split < grows && grows - split < rows / 2u) {
+        top  = rows - (grows - split);
+        tsrc = split;
+    }
+    if (x86_vga_modex_cols() > X86_VGA13_WIDTH && pitch && start % pitch == 0u) {
+        const unsigned down = start / pitch;
+
+        phase = (down * top + tsrc - 1u) / tsrc * tsrc - down * top;
+    }
+    return top | tsrc << 8 | phase << 18;
+}
+
 static void vga13_blit(uint8_t *dst, uint32_t stride)
 {
     const uint8_t *src = vga_aperture;
@@ -1336,22 +1371,14 @@ static void vga13_blit(uint8_t *dst, uint32_t stride)
     const unsigned rows  = x86_vga_modex_rows();
     const unsigned cols  = x86_vga_modex_cols();
     const unsigned split = x86_vga_split_row();
-    /* A PICTURE TALLER THAN THE PANEL is squashed by dropping rows. Pinball
-       Fantasies' tables are 350 rows -- shown one for one, the flippers and
-       the score board were simply off the bottom. When the split leaves a
-       short strip below it (the dot-matrix board, 33 rows), that strip keeps
-       every row, because dots with rows missing are not digits, and the part
-       above takes the squash alone; otherwise the whole picture shares it. */
+    /* A picture taller than the panel: squash_plan() above. */
     const unsigned grows = x86_vga_guest_rows();
-    unsigned top = rows, tsrc = grows;
-    if (grows > rows && split < grows && grows - split < rows / 2u) {
-        top  = rows - (grows - split);
-        tsrc = split;
-    }
+    const uint32_t plan = grows > rows ? squash_plan(rows, grows, split, pitch) : 0u;
+    const unsigned top = plan & 0xFFu, tsrc = plan >> 8 & 0x3FFu, phase = plan >> 18;
 
     for (unsigned y = 0; y < rows; y++, dst += stride) {
-        const unsigned gy = grows <= rows ? y
-                          : y < top ? y * tsrc / top : split + (y - top);
+        const unsigned gy = !plan ? y
+                          : y < top ? (y * tsrc + phase) / top : split + (y - top);
         const uint32_t row_a = (gy < split) ? start + gy * pitch
                                             : (gy - split) * pitch;
         /* The CORE owns the page fold, and it is NOT a mask -- the page stride

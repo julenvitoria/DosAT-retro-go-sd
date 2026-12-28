@@ -1141,7 +1141,16 @@ def modex_wide_checks(b, syms, say):
             ("336 by 350, split at row 317", 0, tall,
              {**{y: squash(row(y * 317 // 207)) for y in range(207)
                  if y * 317 // 207 < 194},
-              **{y: row(y - 207)[8:328] for y in range(207, 240)}})):
+              **{y: row(y - 207)[8:328] for y in range(207, 240)}}),
+            # Scrolled 5 and 40 rows down: the rows dropped stay the TABLE's (a
+            # row of it is shown in every picture or in none), and the strip
+            # under the split does not move.
+            *((f"336 by 350, {d} rows down", 0,
+               {**tall, 0x0C: 84 * d >> 8, 0x0D: 84 * d & 0xFF},
+               {**{y: squash(row(g)) for y in range(207)
+                   for g in [(-(-d * 207 // 317) + y) * 317 // 207] if g < 194},
+                **{y: row(y - 207)[8:328] for y in range(207, 240)}})
+              for d in (5, 40))):
         crtc = bytearray(saved)
         for k, v in {0x01: 0x53, 0x0C: 0, 0x0D: 0, 0x13: 0x2A, **over}.items():
             crtc[k] = v
