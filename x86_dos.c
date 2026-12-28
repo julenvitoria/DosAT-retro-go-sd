@@ -1061,9 +1061,10 @@ typedef struct {
  *
  * A file without the MZ signature is refused here with error 0x0B, and
  * dos_load_mz() then hands it to dos_load_com(): that is how real DOS tells
- * the two apart -- by the signature, never by the extension.
+ * the two apart -- by the signature, never by the extension. `raw` (AL=03h)
+ * takes such a file as it is, an image with no header and no relocations.
  */
-static int mz_open(const char *path, mz_open_t *m)
+static int mz_open(const char *path, mz_open_t *m, int raw)
 {
     if (f_open(&m->f, path, FA_READ) != FR_OK) {
         x86_dos_last_error = 0x02;          /* file not found */
@@ -1071,13 +1072,20 @@ static int mz_open(const char *path, mz_open_t *m)
     }
 
     UINT got = 0;
+    m->h.sig = 0;
     if (f_read(&m->f, &m->h, sizeof(m->h), &got) != FR_OK
-        || got != sizeof(m->h)) {
+        || (got != sizeof(m->h) && !raw)) {
         f_close(&m->f);
         x86_dos_last_error = 0x1E;
         return -1;
     }
     if (m->h.sig != 0x5A4D && m->h.sig != 0x4D5A) {
+        if (raw) {
+            m->h.relocs = 0;
+            m->hdr_bytes = 0;
+            m->image = (uint32_t)f_size(&m->f);
+            return 0;
+        }
         f_close(&m->f);
         x86_dos_last_error = 0x0B;          /* invalid format */
         return -1;
@@ -1314,7 +1322,7 @@ X86_UC_TEXT(dos_load_mz) static int dos_load_mz(const char *path, const char *ta
                        dos_prog_t *out)
 {
     mz_open_t m;
-    if (mz_open(path, &m) != 0) {
+    if (mz_open(path, &m, 0) != 0) {
         if (x86_dos_last_error == 0x0B)     /* no MZ signature: a .COM image */
             return dos_load_com(path, tail, tail_len, parent, env_seg, fcbs, out);
         return -1;
@@ -2098,7 +2106,9 @@ static int dos_exec_overlay(const char *path)
     uint16_t reloc_factor = (uint16_t)(pb[2] | (pb[3] << 8));
 
     mz_open_t m;
-    if (mz_open(path, &m) != 0) {
+    /* A driver with no MZ header is an image all the same: Silpheed's ADL.DRV was
+       refused, and the game played with no music (DOSBox-X trace, 2026-12-28). */
+    if (mz_open(path, &m, 1) != 0) {
         x86_dos_exec_fails++;
         x86_dos_exec_last_err = x86_dos_last_error;
         fail((uint16_t)x86_dos_last_error);

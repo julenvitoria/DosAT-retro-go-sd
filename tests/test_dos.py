@@ -1302,7 +1302,7 @@ def build_ovl_host_exe():
     return _mz(bytes(img))
 
 
-def build_ovl_exe():
+def build_ovl_exe(raw=False):
     """The overlay. Entered by a FAR CALL at offset 0 of wherever it was put;
     reports what it is and what its relocation became, then RETFs."""
     code = bytes([
@@ -1324,11 +1324,13 @@ def build_ovl_exe():
     img[:len(code)] = code
     # Starts at ZERO. The loader must add the RELOCATION FACTOR to it.
     img[OVL_RELOC:OVL_RELOC + 2] = b"\0\0"
+    if raw:                     # no MZ header: DOS loads the bytes as they are
+        return bytes(img)
     return _mz(bytes(img), relocs=(OVL_RELOC,),
                reloc_seg=OVL_FACTOR_BACK)
 
 
-def overlay_test(b, syms):
+def overlay_test(b, syms, raw=False):
     from scripts.common.fat12 import build_image
 
     for n in ("run_dosovl_flag", "dosovl_r", "dosfile_img", "test_ram"):
@@ -1338,7 +1340,7 @@ def overlay_test(b, syms):
     ram = syms["test_ram"]
     b.write_memory(syms["dosfile_img"],
                    build_image([("HOST.EXE", build_ovl_host_exe()),
-                                ("OVL.EXE", build_ovl_exe())]))
+                                ("OVL.EXE", build_ovl_exe(raw))]))
 
     b.write_uint32(syms["run_dosovl_flag"], 1)
     for _ in range(400):
@@ -1363,7 +1365,7 @@ def overlay_test(b, syms):
     want_seg = (host_cs + OVL_LOAD_DELTA) & 0xFFFF
     want_factor = (want_seg - OVL_FACTOR_BACK) & 0xFFFF
 
-    print("\nOVERLAY (AH=4Bh AL=03h):")
+    print(f"\nOVERLAY (AH=4Bh AL=03h{', a file with no MZ header' if raw else ''}):")
     print(f"  mount {mount}   x86_dos_exec(HOST.EXE) {rc}   "
           f"host PSP 0x{hpsp:04x} (CS 0x{host_cs:04x})")
     print(f"  exit_reason {exit_reason} (1 = HOST.EXE terminated)")
@@ -1427,6 +1429,8 @@ def overlay_test(b, syms):
     # THE FACTOR. The word shipped as zero. It must now be the FACTOR, which is
     # deliberately NOT the load segment: a core that relocated by the load
     # segment lands on want_seg and is caught right here.
+    if raw:
+        want_factor = 0         # nothing to relocate
     if ovl_reloc != want_factor:
         extra = ""
         if ovl_reloc == want_seg:
@@ -1598,6 +1602,8 @@ def main(args):
             ok = False
 
         if not overlay_test(b, syms):
+            ok = False
+        if not overlay_test(b, syms, raw=True):
             ok = False
 
         print("\nPASS" if ok else "\nFAIL")
