@@ -137,8 +137,8 @@ when the port floats: it runs to its bound every time.
   a promise the rest of the file keeps: `0x40`/`0x41` rate, `0x14`/`0x15`
   single-cycle, `0x1C`/`0x90` auto-init, `0x48` block size, `0xD0`/`0xD4`/
   `0xD5`/`0xD6` pause-continue, `0xD9`/`0xDA` exit-auto-init, and the whole
-  `0xB0`-`0xCF` block (16-/8-bit, auto-init, signed, stereo, length in SAMPLE
-  FRAMES minus one, THREE argument bytes). Claiming 4.05 with a 2.x command
+  `0xB0`-`0xCF` block (16-/8-bit, auto-init, signed, stereo, length in SAMPLES
+  minus one, left and right counted apart, THREE argument bytes). Claiming 4.05 with a 2.x command
   table is the specific way this device desynchronises a driver.
 * **The CT1745 mixer** at 0x224/0x225. A register file, plus three that are not:
   0x80 IRQ select, 0x81 DMA select (**honoured** -- a driver may move the

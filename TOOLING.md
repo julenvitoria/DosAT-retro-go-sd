@@ -2762,6 +2762,8 @@ python3 tests/test_keyboard.py           # BDA ring -> INT 16h, consumed by
 python3 tests/test_audio.py              # Sound Blaster samples a run at a time
                                          # against one by one, bit for bit
                                          # (tests/host_sb.c, cut out of x86_io.c)
+                                         # , a guest that is late with its blocks
+                                         # (tests/host_sb_late.c: Doom's mixer)
                                          # and the
                                          # PC-speaker wave generator, NATIVE --
                                          # no target at all. Compiles

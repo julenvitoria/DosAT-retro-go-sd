@@ -548,15 +548,18 @@ def serving(args, runner):
     else:
         print("FAIL: the serving arm never completed")
         return False
-    r = [b.read_uint32(syms["sbs_r"] + 4 * i) for i in range(20)]
+    r = [b.read_uint32(syms["sbs_r"] + 4 * i) for i in range(22)]
     print("\n=== HOW A TRANSFER IS SERVED ===")
     print(f"masked mid-block  blocks {r[0]} bytes {r[1]} pauses {r[2]}")
     print(f"short auto-init   blocks {r[3]} answered {r[4]} samples {r[5]}")
     print(f"64 KB over a ring moved {r[6]} and {r[7]} bytes, samples heard unread {r[8]}, read again {r[9]}, made meanwhile {r[10]}")
     print(f"first block       ended at once {r[11]}, second {r[12]}, unanswered {r[13]}, answered {r[14]}, given up {r[15]}")
     print(f"hiss_filter       6 kHz {r[16]} -> {r[17]}, 750 Hz {r[18]} -> {r[19]}")
+    print(f"stereo block      {r[20]} blocks of 512, {r[21]} bytes")
     ok = True
     for good, msg in (
+        (r[20] > 4 and 0 <= r[21] - 512 * r[20] < 512, "a stereo block of 512 samples is 512 bytes, not 512 "
+         "pairs: Doom's effects were mixed every other 256 bytes, the rest a lap old"),
         (r[16] > 4000 and r[17] * 4 < r[16], "`hiss_filter` must take 6 kHz down by 12 dB or more"),
         (abs(r[19] - r[18]) * 10 < r[18], "...and leave 750 Hz as it was"),
         (r[0] == 1 and r[1] == 256, "a channel masked in the middle of a block ended the transfer: the guest "

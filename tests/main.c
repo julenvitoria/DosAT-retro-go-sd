@@ -2972,7 +2972,7 @@ static void sbadpcm_test_run(void)
  *   10    ... and goes on at its own pace meanwhile (samples in twenty refills).
  */
 volatile uint32_t run_sbserve_flag __attribute__((section(".test_bss")));
-volatile uint32_t sbs_r[20] __attribute__((section(".test_bss")));
+volatile uint32_t sbs_r[22] __attribute__((section(".test_bss")));
 
 static void sbs_out(const uint16_t *pv, unsigned n)
 {
@@ -3018,10 +3018,10 @@ static uint32_t sbs_level(unsigned half, int soft)
     sbs_out(open_dsp, 5);
     sbs_dma(0x59, 511);
     sbs_out(halves, 4);
-    for (unsigned n = 0; n < 24u; n++) {
+    for (unsigned n = 0; n < 48u; n++) {    /* the first ones: its slack */
         x86_port_read(0x22E, 1);
         sbs_half();
-        for (unsigned i = 0; n >= 8u && i < SBD_FRAMES; i++)
+        for (unsigned i = 0; n >= 32u && i < SBD_FRAMES; i++)
             sum += (uint32_t)(sbd_audio[i] < 0 ? -sbd_audio[i] : sbd_audio[i]);
     }
     x86_sb_soft = 0;
@@ -3117,6 +3117,20 @@ static void sbserve_test_run(void)
     sbs_r[17] = sbs_level(2, 1);
     sbs_r[18] = sbs_level(16, 0);       /*   750 Hz */
     sbs_r[19] = sbs_level(16, 1);
+
+    /* 8-bit stereo, 512 a block: left and right counted apart, 512 bytes */
+    static const uint16_t pairs[] = { 0x2CC6, 0x2C20, 0x2CFF, 0x2C01 };
+    sbs_out(open_dsp, 5);
+    sbs_dma(0x59, 1023);
+    blocks = x86_sb_blocks;
+    bytes = x86_sb_dma_bytes;
+    sbs_out(pairs, 4);
+    for (unsigned i = 0; i < 80; i++) {
+        sbs_half();
+        x86_port_read(0x22E, 1);
+    }
+    sbs_r[20] = x86_sb_blocks - blocks;
+    sbs_r[21] = x86_sb_dma_bytes - bytes;
     sbs_out(open_dsp, 2);
 }
 

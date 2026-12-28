@@ -11,7 +11,9 @@ Everything the C file asserts is in ``tests/host_audio.c``; this is the runner.
 
 ``tests/host_sb.c`` does the same for the Sound Blaster's samples made a run at a
 time (sb_make_run() in x86_io.c) against one by one: 3,000 random transfers, bit
-for bit. cut_sb() takes that part out of the real x86_io.c.
+for bit. cut_sb() takes that part out of the real x86_io.c. ``tests/host_sb_late.c``
+serves a guest that is not run while the picture is painted (Doom's DMX), and counts
+the blocks played before they were filled again and the samples with nothing to play.
 
 Build scratch goes under ``build/run/`` like every other test, never /tmp.
 """
@@ -27,8 +29,8 @@ SRC = os.path.join(ROOT, "tests", "host_audio.c")
 OUTDIR = os.path.join(ROOT, "build", "run", "host_audio")
 
 
-def cut_sb():
-    """x86_io.c's DMA channel, DSP state and sample maker -> sb_cut.h."""
+def cut_sb(last="/* A single-cycle block LONGER"):
+    """x86_io.c's DMA channel, DSP state and sample maker -> sb_cut.h, up to `last`."""
     with open(os.path.join(ROOT, "x86_io.c")) as f:
         s = f.read()
 
@@ -41,7 +43,7 @@ def cut_sb():
             "} dma_chan_t;\nstatic dma_chan_t dma_ch[8];"),
         cut("static struct {\n    uint8_t  active, autoinit", "} sbp =", "} sbp;"),
         cut("static const uint8_t *sb_win_p;", "/* " + "-" * 75 + "\n * DIRECT DAC"),
-        cut("#define SB_RING 2048u", "/* A single-cycle block LONGER")))
+        cut("#define SB_RING 2048u", last)))
     call = "const unsigned run = sb_make_run("
     assert out.count(call) == 1
     with open(os.path.join(OUTDIR, "sb_cut.h"), "w") as f:
@@ -71,6 +73,11 @@ def main() -> int:
         exe = os.path.join(OUTDIR, "host_sb")
         subprocess.run([args.cc, "-O2", "-Wall", "-Wno-unused-function", "-std=gnu11",
                         "-I", OUTDIR, "-o", exe, os.path.join(ROOT, "tests", "host_sb.c")], check=True)
+        rc = subprocess.run([exe]).returncode or rc
+        cut_sb("X86_SB_TEXT(x86_sb_playing)")
+        exe = os.path.join(OUTDIR, "host_sb_late")
+        subprocess.run([args.cc, "-O2", "-Wall", "-Wno-unused-function", "-std=gnu11",
+                        "-I", OUTDIR, "-o", exe, os.path.join(ROOT, "tests", "host_sb_late.c")], check=True)
         rc = subprocess.run([exe]).returncode or rc
     except subprocess.CalledProcessError as e:
         print(f"build failed: {e}")

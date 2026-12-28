@@ -2730,11 +2730,13 @@ X86_SB_TEXT(sb_decode) static int32_t sb_decode(uint32_t u)
    sample frame, for ADPCM it is a DMA BYTE -- the 2.x ADPCM commands carry
    their length in bytes, not in decoded samples, so a decoder that ticked per
    OUTPUT sample would interrupt two to four times too early. */
+static uint32_t sb_ended;               /* the guest's clock when the last block did */
 static uint8_t sb_first;                /* no block of this transfer has ended yet */
 X86_SB_TEXT(sb_block_tick) static void sb_block_tick(void)
 {
     if (sbp.blk_left && --sbp.blk_left == 0u) {
         sb_first = 0;
+        sb_ended = x86_pit_ticks();
         x86_sb_blocks++;
         sb_irq_assert();
         if (sbp.autoinit)
@@ -3014,6 +3016,18 @@ static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp
  */
 #define SB_FIRST       (SB_RING - 48u)
 #define SB_LEAD        200u             /* samples made ahead of the clock: 4 ms, a late pump */
+/*
+ * AND A QUEUE BEHIND THE CARD, FOR A GUEST THAT IS LATE (2026-12-28). Doom, Heretic and
+ * Hexen are not run while the picture is painted, and the card waits for them (`gap`,
+ * sb_make()): those 4 ms do not last that long. So a transfer begins this many samples
+ * of silence later than the clock, the card where it always was, and what the guest
+ * owes is made up at one and a half times the card's pace: at once, a guest that
+ * refills outside its handler would be read before it has.
+ */
+#define SB_SLACK       1000u            /* 21 ms; with SB_LEAD and a half, under SB_RING */
+volatile uint32_t x86_sb_slack = SB_SLACK;
+volatile uint32_t x86_sb_dry;           /* output samples with a transfer on and nothing to play */
+#define SB_KEEP        320u             /* 7 ms: less than this and the queue comes first */
 #define SB_WAIT_HALVES 6u               /* 0.1 s */
 #define SB_WAIT_TICKS  119318u          /* 0.1 s of the PIT */
 #define SB_MUTE_HALVES 15u              /* 0.25 s with no answer: see the mix */
@@ -3176,6 +3190,14 @@ X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate
     const int wait = sb_answers() && (!sb_irq_line || sb_held < SB_WAIT_HALVES
                                       || x86_pit_ticks() - sb_irq_at < SB_WAIT_TICKS);
     const uint32_t step = (uint32_t)(((uint64_t)sbp.rate << 16) / sample_rate);
+    /* THE CARD GOES BY THE GUEST'S CLOCK. DMX mixes in its 140 Hz task, once however many
+       interrupts came since: a paint is 8 to 12 ms in which the guest does not run and
+       the card did, two blocks ended about one task, and one was played a lap old (Doom,
+       one in nine). So a block of 8 ms or more ends when the guest has run for five
+       eighths of it since the last one -- a turn of that task -- as long as the queue
+       has something left. tests/host_sb_late.c. */
+    const uint32_t gap = sbp.autoinit && !sb_first && sbp.blk * 125u >= sbp.rate
+                       ? (uint32_t)((uint64_t)sbp.blk * 745739u / sbp.rate) : 0u;
     const int whole = (uint64_t)sbp.blk * sample_rate < (uint64_t)sbp.rate * (SB_FIRST - 800u);
 
     for (;;) {
@@ -3188,7 +3210,8 @@ X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate
             continue;
         }
         while (sbp.frac >= 0x10000u) {
-            if (wait && sb_irq_line && sbp.blk_left <= 1u) {
+            if (sbp.blk_left <= 1u && ((wait && sb_irq_line)
+                                       || (gap && have > SB_KEEP && x86_pit_ticks() - sb_ended < gap))) {
                 x86_sb_waits++;
                 goto done;
             }
@@ -3229,15 +3252,36 @@ X86_SB_TEXT(sb_is_ring) static int sb_is_ring(void)
    whole half ahead, for the gap at the end of its block. */
 X86_SB_TEXT(sb_lead) static uint32_t sb_lead(unsigned frames)
 {
-    return sbp.autoinit ? SB_LEAD : sb_is_ring() ? frames : 0u;
+    return sbp.autoinit ? SB_LEAD + x86_sb_slack : sb_is_ring() ? frames : 0u;
 }
 
-/* A transfer served by the clock begins where the clock is: silence up to there. */
-X86_SB_TEXT(sb_begin) static void sb_begin(uint32_t due)
+static uint32_t sb_paced;               /* output samples of time since the last serving */
+/* What an auto-init transfer may be served up to now: all that is due, or less if it
+   is making up for a guest that was late. `t`: samples played since the half began. */
+X86_SB_TEXT(sb_pace) static uint32_t sb_pace(uint32_t goal, uint32_t t, int half)
 {
-    if (sb_prime && sb_ring_r == sb_ring_w)
-        while (due--)
-            sb_ring[sb_ring_w++ & (SB_RING - 1u)] = 0;
+    const uint32_t have = sb_ring_w - sb_ring_r;
+    uint32_t gone = t > sb_paced ? t - sb_paced : 0u;
+    sb_paced = half ? 0u : t;
+    gone += gone / 2u + 16u;
+    return sbp.autoinit && goal > have + gone ? have + gone : goal;
+}
+
+/* A transfer served by the clock begins where the clock is: silence up to there, and
+   its slack -- as much of it as leaves room for a first block served at once. */
+X86_SB_TEXT(sb_begin) static void sb_begin(uint32_t due, unsigned sample_rate)
+{
+    if (!sb_prime || sb_ring_r != sb_ring_w)
+        return;
+    if (sbp.autoinit) {
+        const uint64_t first = (uint64_t)sbp.blk * sample_rate / sbp.rate + 16u;
+        const uint32_t room = SB_FIRST - due;
+        due += x86_sb_slack;
+        if (sb_first && first < room && due + first > SB_FIRST)
+            due = SB_FIRST - (uint32_t)first;
+    }
+    while (due--)
+        sb_ring[sb_ring_w++ & (SB_RING - 1u)] = 0;
 }
 
 /* Between two refills. `due`: output samples played since the last one. */
@@ -3249,8 +3293,8 @@ X86_SB_TEXT(x86_sb_tick) void x86_sb_tick(uint32_t due, unsigned frames, unsigne
         return;
     if (due > frames)
         due = frames;
-    sb_begin(due);
-    (void)sb_make(due + lead, sample_rate);
+    sb_begin(due, sample_rate);
+    (void)sb_make(sb_pace(due + lead, due, 0), sample_rate);
 }
 
 /* `hiss_filter`: fourth-order Butterworth at 4 kHz for the console's 48 kHz, two
@@ -3297,8 +3341,8 @@ X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned
            read. 2,000 of the ring's 2,048 samples; ~25 ms more latency. */
         const uint32_t lead = sb_lead(frames);
         if (lead)
-            sb_begin(frames);
-        n = sb_make(lead ? frames + lead : 2u * frames + (frames >> 1), sample_rate);
+            sb_begin(frames, sample_rate);
+        n = sb_make(lead ? sb_pace(frames + lead, frames, 1) : 2u * frames + (frames >> 1), sample_rate);
     }
     /* THE SAME BLOCKS OVER AND OVER. A guest that stops answering in the middle of
        its music -- a load, seconds of it on a slow card -- leaves the card playing
@@ -3314,8 +3358,10 @@ X86_SB_TEXT(x86_sb_render_mix) unsigned x86_sb_render_mix(int16_t *dst, unsigned
     int32_t v = 0;
     const int soft = x86_sb_soft;
     for (unsigned i = 0; i < frames && (sb_ring_r != sb_ring_w || v || soft); i++) {
-        if (sb_ring_r == sb_ring_w)
+        if (sb_ring_r == sb_ring_w) {
             v -= v / 16 + (v > 0) - (v < 0);    /* cut short: down to nothing, not a step */
+            x86_sb_dry += sbp.active;
+        }
         else v = ((int32_t)sb_ring[sb_ring_r++ & (SB_RING - 1u)]
                      * amplitude) >> 15;
         int32_t o = (int32_t)dst[i] + (soft ? sb_soften(v) : v);
@@ -3554,8 +3600,12 @@ X86_SB_TEXT(dsp_exec) static void dsp_exec(uint8_t c)
      *   bit 2  auto-init
      *   bit 1  FIFO (a bus detail; nothing here depends on it)
      * and the MODE byte that follows carries bit 4 = signed, bit 5 = stereo.
-     * The length is in SAMPLE FRAMES minus one, not bytes -- so a stereo 16-bit
-     * block of 512 frames is 2,048 bytes of DMA and the driver writes 511.
+     * The length is in SAMPLES minus one, left and right counted apart: 512 bytes of
+     * 8-bit stereo are 256 frames, and the driver writes 511. Read as frames, every
+     * stereo block was twice as long as asked for. Doom, Heretic and Hexen (DMX, 8-bit
+     * stereo) got half their interrupts, mixed every other 256 bytes, and the other
+     * half of the ring was the last lap's: their effects came out chopped (owner,
+     * 2026-12-28; the ring watched on the console).
      */
     if (c >= 0xB0u && c <= 0xCFu) {
         if (c & 0x08u) {              /* A/D: there is no input source      */
@@ -3566,9 +3616,9 @@ X86_SB_TEXT(dsp_exec) static void dsp_exec(uint8_t c)
         uint8_t mode   = dsp.args[0];
         uint32_t len   = ((uint32_t)dsp.args[1] |
                           ((uint32_t)dsp.args[2] << 8)) + 1u;
-        sb_start(bits16, (uint8_t)((c & 0x04u) != 0u),
-                 (uint8_t)((mode & 0x20u) != 0u),
-                 (uint8_t)((mode & 0x10u) != 0u), 0, len);
+        const uint8_t stereo = (uint8_t)((mode & 0x20u) != 0u);
+        sb_start(bits16, (uint8_t)((c & 0x04u) != 0u), stereo,
+                 (uint8_t)((mode & 0x10u) != 0u), 0, stereo ? (len + 1u) >> 1 : len);
         return;
     }
 
