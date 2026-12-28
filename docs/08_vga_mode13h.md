@@ -904,6 +904,11 @@ which the credits make grey: that was the bright strip at the right.
   retrace and then draws into the page it has just shown, until .57 to .93 of the frame. With
   `vsync_lock = 3` and `retrace_skip` a 0Dh paint now waits until the title waits for the
   retrace (`x86_vga_ega_unfinished`), three paints at most.
+- *The text 32 pixels out, one frame in two* (2026-12-28, the owner again: a still never
+  shows it, consecutive frames do). A VGA takes the display start at the retrace; this title
+  writes it just AFTER, so it is the next picture's, and the text it has drawn is in the one
+  on the glass. The paint read the register. It takes the start before that one now
+  (`x86_vga_crtc_start`, `ega_before`), until four paints pass without a new one.
 
 ## Mode 0Dh: the window, and the same mode set twice (2026-12-17)
 

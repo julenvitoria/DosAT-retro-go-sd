@@ -6353,7 +6353,7 @@ X86_UC_TEXT(swap_free) static int swap_free(void)
         && !(hud_hold | x86_hud_state | x86_hud_drawn);
 }
 
-static int frame_owes_paint(void)
+static int frame_owes_paint(const gw_firmware_abi_t *abi)
 {
 #if X86_MODEY_PRESENT_ON_FLIP
     {
@@ -6361,8 +6361,12 @@ static int frame_owes_paint(void)
         const int due = x86_video_modey_paint_due();   /* keeps the policy's state */
         if (slow_paint_skipping)
             return 0;
-        if (fb_single && x86_vga_ega_unfinished())   /* the panel keeps the last one */
+        if (x86_vga_ega_unfinished()) {     /* the panel keeps the last one */
+            if (!fb_single)                 /* ...which the swap is about to put away */
+                memcpy(abi->lcd_get_active_buffer(), abi->lcd_get_inactive_buffer(),
+                       FRAME_W * FRAME_H);
             return 0;
+        }
         return x86_vga_lock_early ? 1 : due;           /* see x86_video_page_flip() */
     }
 #else
@@ -9323,7 +9327,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                one and lets the swap carry it, which is correct because it
                repaints unconditionally every frame. */
             const int hud_paint = hud_slots_step();
-            if (frame_owes_paint() || hud_paint) {
+            if (frame_owes_paint(abi) || hud_paint) {
                 if (x86_vga_is_unchained()) {
                     /* VPROF: the FALLBACK paint. x86_modey_presents counts
                        only the guest's own flips, so this is the half of the

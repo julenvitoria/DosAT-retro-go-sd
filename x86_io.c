@@ -629,12 +629,23 @@ X86_UC_BSS(x86_vga_lock_early) uint8_t x86_vga_lock_early;
  * (frame_owes_paint()): the older picture would come back. Not under
  * `vsync_lock = 4` (x86_vga_hold_0d, set by src/main.c): Pinball Dreams' ball
  * is timed on its own phase.
+ *
+ * AND THE START IT SHOWS IS THE ONE BEFORE (2026-12-28). A VGA takes the start at
+ * the retrace, and these are written just after it: they are the NEXT picture's, and
+ * what the title has just drawn is in the one on the glass. Read from the register,
+ * the text came 32 pixels to the left and without the frame's top line in two
+ * pictures of three (memory dumped at every wait, gwemu). A picture it has not ready
+ * writes the same start again and leaves the text where it was: still the one before.
+ * Four paints without a new start and the register is right again (x86_vga_crtc_start()).
  */
-#define LOCK_EARLY_0D 2u
+#define LOCK_EARLY_0D 6u
 extern uint8_t x86_video_mode_byte;
 X86_UC_BSS(x86_vga_hold_0d) uint8_t x86_vga_hold_0d;
 X86_UC_BSS(x86_vga_drawing) static uint8_t x86_vga_drawing;
 X86_UC_BSS(ega_held) static uint8_t ega_held;
+X86_UC_BSS(ega_same) static uint8_t ega_same;                /* paints since the start moved */
+X86_UC_BSS(ega_before) static uint16_t ega_before;           /* the start before this one */
+X86_UC_BSS(ega_now) static uint16_t ega_now;
 X86_UC_BSS(x86_vga_ega_holds) volatile uint32_t x86_vga_ega_holds;
 
 int x86_vga_ega_unfinished(void)
@@ -646,6 +657,8 @@ int x86_vga_ega_unfinished(void)
         return 1;
     }
     ega_held = 0;
+    if (ega_same < 5u)
+        ega_same++;
     return 0;
 }
 
@@ -1011,6 +1024,8 @@ void x86_vga_attr_reset_flipflop(void) { vga_regs.attr_flipflop = 0; }
 /* Display start, CRTC 0x0C (high) / 0x0D (low), in PLANE OFFSETS. */
 unsigned x86_vga_crtc_start(void)
 {
+    if (x86_vga_hold_0d && x86_video_mode_byte == 0x0Du && x86_retrace_skip && ega_same < 5u)
+        return ega_before;                      /* LOCK_EARLY_0D */
     return ((unsigned)vga_regs.crtc[0x0C] << 8) | vga_regs.crtc[0x0D];
 }
 
@@ -4415,8 +4430,15 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         if (idx > VGA_CRTC_LAST)
             break;
         vga_regs.crtc[idx] = (uint8_t)value;
-        if (idx == 0x0Du)
+        if (idx == 0x0Du) {
+            const uint16_t st = (uint16_t)(vga_regs.crtc[0x0C] << 8 | value);
             x86_vga_drawing = 1;                    /* x86_vga_ega_unfinished() */
+            if (st != ega_now) {
+                ega_before = ega_now;
+                ega_now = st;
+                ega_same = 0;
+            }
+        }
         /* The display start pair is the only CRTC write with a side effect: it
            feeds the Mode Y page-stride learning and it is the present edge. */
         /* The HIGH byte alone is half a display start: presenting on it
