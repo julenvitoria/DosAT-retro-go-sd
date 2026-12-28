@@ -3879,7 +3879,7 @@ Importable support only — no CLIs.
 | `textmode.py` | Host-side model of the CGA text renderer: CP437 font load (4x8 by default, the table the renderer uses), the 80x25 -> palette-index render at 4x8 cells, AH=06 scrolling, and a readable CP437 dump. Shared by `test_text.py` (seeded pattern) and `test_screen.py` (the live guest) |
 | `golden.py` | The golden gate's comparator and its attestation object: an 8-bit-truecolour PNG reader (deliberately strict -- a decoder that coped with other shapes would let a differently-quantised golden in), a masked pixel comparison that reports WHERE it differs, and `Golden`, which refuses to be a golden at all without a record of who verified it and what they saw. Kept separate from `golden_screens.py` because it is the part that has to be right and the only part testable without a target |
 | `verify.py` | Symbol-region checks and ELF-vs-target section comparison |
-| `builder.py`, `runner.py` | Tier-1 build convenience |
+| `builder.py`, `runner.py` | Tier-1 build convenience. The target `runner.py` hands out compares ITCM with the ELF when it stops (`elf.code_damage()`): a test during which the interpreter's own code changed FAILS, whatever else it found |
 
 ## Non-negotiables
 

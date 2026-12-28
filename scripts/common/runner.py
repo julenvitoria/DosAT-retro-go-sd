@@ -12,7 +12,7 @@ see target.py for why one module now covers all of it.
 import argparse
 
 from .builder import Builder
-from .elf import get_symbols            # noqa: F401  (re-exported for harnesses)
+from .elf import code_damage, get_symbols   # noqa: F401  (re-exported)
 from .target import Image, add_target_args, open_target
 
 
@@ -39,4 +39,27 @@ def build_and_create_runner(args):
     # Hardware flashes the raw intflash image, not the padded bank file.
     if getattr(args, "target", "gwemu") == "hardware":
         image.bank1 = "test_core_intflash.bin"
-    return open_target(args, image)
+    return _guard_code(open_target(args, image), image.elf)
+
+
+def _guard_code(runner, elf):
+    """Every bare-metal test also fails if the interpreter's own code changed."""
+    stop = runner.stop
+
+    def checked_stop():
+        bad = []
+        try:
+            if runner.backend:
+                runner.backend.halt()
+                bad = code_damage(runner.backend, elf)
+        except Exception as e:                          # a dead target: the
+            print(f"code check skipped: {e}")           # test has said why
+        finally:
+            stop()
+        if bad:
+            print(f"FAIL: {len(bad)} bytes of the code in ITCM changed while "
+                  f"the test ran: {[hex(a) for a in bad[:16]]}")
+            raise SystemExit(1)
+
+    runner.stop = checked_stop
+    return runner
