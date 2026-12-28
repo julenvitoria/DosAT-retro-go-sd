@@ -1159,6 +1159,11 @@ not a fault by itself. New steps go in the function of their group.
 against the answers in `tests/compare/` and fails on any difference that is not in its
 `known.txt`. How to renew them is in its docstring.
 
+`planar` is 0Dh and 640x480; `modex` is an unchained 13h with `[video] vga_pages = 3` (a
+group's settings are in `CFG`): without the line a read there is the wrong plane by design.
+`leave12` goes from 640x480 to 13h, cleared and not, and fails if 13h then holds more of the
+guest's frames than it did before.
+
 ### `dosbox_trace.py` — one title in DosAT and in DOSBox-X, call by call
 
 ```bash

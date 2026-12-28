@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GROUPS = "planar,text,pixels,palette,keyboard,mouse,chips,sound,dos,memory,program"
+GROUPS = "planar,modex,leave12,text,pixels,palette,keyboard,mouse,chips,sound,dos,memory,program"
 
 if __name__ == "__main__":
     only = [] if "--only" in sys.argv else ["--only", GROUPS]

@@ -1,10 +1,13 @@
 # dosbox_compare.py: group, step, DosAT's answer where it is not DOSBox-X's
 planar	mode 12h case 28: write 0 map E 0=0F 1=06 2=0C 3=0B 4=00 5=08 7=0A 8=7D plane 1	dd1e6a00
-planar	mode 13h case 0: write 3 map D 0=02 1=0C 2=09 3=1D 4=03 5=43 7=01 8=FF plane 0	c21c4da6
-planar	mode 13h case 0: write 3 map D 0=02 1=0C 2=09 3=1D 4=03 5=43 7=01 8=FF plane 2	f51d42a3
-planar	mode 13h case 0: write 3 map D 0=02 1=0C 2=09 3=1D 4=03 5=43 7=01 8=FF plane 3	781b48ba
-planar	mode 13h case 39: write 2 map 9 0=08 1=0C 2=00 3=18 4=03 5=42 7=09 8=FF plane 0	90217e35
-planar	mode 13h case 39: write 2 map 9 0=08 1=0C 2=00 3=18 4=03 5=42 7=09 8=FF plane 3	511ceaea
+planar	mode 13h case 1: write 2 map 9 0=0E 1=0E 2=0B 3=18 4=01 5=42 7=05 8=FF plane 3	bc1c959c
+planar	mode 13h case 31: write 0 map B 0=04 1=01 2=01 3=08 4=00 5=40 7=0A 8=FF plane 1	421f9455
+planar	mode 13h case 31: write 0 map B 0=04 1=01 2=01 3=08 4=00 5=40 7=0A 8=FF plane 3	ff190c6d
+leave12	93h after 12h: mode	al=13
+leave12	93h after 12h: 0000	01 09 11 19 02 0A 12 1A 03 0B 13 1B 04 0C 14 1C
+leave12	93h after 12h: 0040	11 19 21 29 12 1A 22 2A 13 1B 23 2B 14 1C 24 2C
+leave12	93h after 12h: 4000	00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+leave12	93h after 12h: 8000	00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 text	mode 7: clear: page	60900000
 text	mode 7: AH=09: page	60900000
 text	mode 7: AH=0A: page	60900000

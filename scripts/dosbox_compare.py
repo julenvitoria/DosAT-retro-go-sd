@@ -173,10 +173,10 @@ def video(s):
                 s.inb(0x3C9, f"{n}: colour {i} {c}")
 
 
-def planar(s, seed=1, cases=40):
+def planar(s, seed=1, cases=40, modes=(0x0D, 0x12)):
     """The write modes, latches, masks and rotates of EGA/VGA memory, at random."""
     r = random.Random(seed)
-    for m in (0x0D, 0x12, 0x13):
+    for m in modes:
         s.begin("planar")
         s.int(0x10, m, see="", text=f"mode {m:02X}h")
         if m == 0x13:
@@ -216,6 +216,35 @@ def planar(s, seed=1, cases=40):
                 s.sum(0xA000, 0, 64, t + f" plane {p}")
             if k % 10 == 9:
                 s.begin("planar")
+
+
+def modex(s):
+    """The same in Mode X, by a title that asks for the card (CFG): without `vga_pages` a
+    read of an unchained 13h is the wrong plane by design (x86_video_planar.c)."""
+    planar(s, seed=2, modes=(0x13,))
+
+
+def leave12(s):
+    """Out of 640x480 into 13h, cleared and not (AL bit 7): what the title finds there.
+    in_dosat fails the run if 13h then has more of the guest's frames than it had before."""
+    s.begin("leave12")
+    s.int(0x10, 0x13, see="", text="mode 13h")
+    for _ in range(200):                        # time for in_dosat to look
+        s.retrace()
+    for m in (0x13, 0x93):
+        s.begin("leave12")
+        s.int(0x10, 0x12, see="", text="mode 12h")
+        s.poke(OWN, BUF, bytes(range(1, 65)))
+        for p in range(4):
+            s.outw(0x3C4, 0x0002 | 0x100 << p)
+            for at in (0, 0x4000, 0x8000):
+                s.copy(OWN, BUF + 8 * p, 0xA000, at, 32)
+        s.int(0x10, m, see="", text=f"mode {m:02X}h")
+        s.int(0x10, 0x0F00, see="al", text=f"{m:02X}h after 12h: mode")
+        for at in (0, 64, 0x4000, 0x8000):
+            s.peek(0xA000, at, 16, f"{m:02X}h after 12h: {at:04X}")
+    for _ in range(200):
+        s.retrace()
 
 
 def text(s):
@@ -959,8 +988,11 @@ def program(s):
             s.run("push es\n mov ax,cs\n mov es,ax\n mov dx,7040h\n mov bx,7100h\n mov ax,4B00h\n int 21h\n pop es\n stosw\n sbb ax,ax\n stosw", (f"EXEC: {t}", 4))
 
 
-GROUPS = {"video": video, "planar": planar, "text": text, "pixels": pixels, "palette": palette,
+GROUPS = {"video": video, "planar": planar, "modex": modex, "leave12": leave12, "text": text, "pixels": pixels, "palette": palette,
           "keyboard": keyboard, "mouse": mouse, "chips": chips, "sound": sound, "dos": dos, "memory": memory, "program": program}
+
+
+CFG = {"modex": "[video]\nvga_pages = 3\n"}      # a group's settings in its .dos
 
 
 # --- the two machines -------------------------------------------------------------
@@ -1008,7 +1040,7 @@ def in_dosat(args, tmp, name, steps):
     lay(os.path.join(content, "dos", "COMPARE"), steps)
     rom = os.path.join(work, "COMPARE.dos")
     with open(rom, "w") as f:
-        f.write("[gamepad]\nmouse = on\n[autoexec]\nCOMPARE.COM P\n")
+        f.write("[gamepad]\nmouse = on\n" + CFG.get(name, "") + "[autoexec]\nCOMPARE.COM P\n")
     sd = os.path.join(work, "sd.img")
     subprocess.run([sys.executable, "scripts/sdcard.py", "--image", sd, "--core", args.core, "--rom", rom,
                     "--content", content], check=True, stdout=subprocess.DEVNULL, cwd=ROOT)
@@ -1017,17 +1049,23 @@ def in_dosat(args, tmp, name, steps):
                                      extflash=os.path.join(fw, "extflash.bin"), sdcard=sd, elf=args.elf, intflash_bank=1))
     try:
         runner.start()
-        b, ax, end = runner.backend, 0, time.time() + 55
+        b, ax, end, lent = runner.backend, 0, time.time() + 55, []
         while time.time() < end and ax != 0xC0DE:
             time.sleep(0.5)
             try:
                 if b.read_uint32(syms["core_magic"]) == 0x54494E59 and b.read_uint32(syms["core_ready"]):
                     st = b.read_uint32(syms["cpu_state_ptr"])
                     ax = b.read_uint32(st) & 0xFFFF if st else 0
+                    if name == "leave12" and b.read_memory(syms["x86_video_mode_byte"], 1)[0] == 0x13:
+                        lent.append(b.read_uint32(syms["x86_pg_donated"]))
             except Exception:           # the timeline's end stops the emulator
                 break
         if ax != 0xC0DE:
             print(f"  {name}: DosAT did not reach the end (AX {ax:04X})")
+        elif name == "leave12":
+            print(f"  {name}: of the guest's frames, still lent in 13h: {lent}")
+            if not lent or lent[-1] > lent[0]:
+                return b""
         time.sleep(1)
         out = os.path.join(work, "OUT.BIN")     # the emulator runs on its own copy of the card
         subprocess.run(["mcopy", "-o", "-i", runner.sdcard.spec, "::/dos/COMPARE/OUT.BIN", out], check=False)
