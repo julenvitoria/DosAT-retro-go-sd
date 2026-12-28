@@ -1178,6 +1178,10 @@ uint32_t x86_cmos_read(void)
     case 0x14: return bda_r8(BDA_EQUIP);
     case 0x15: return 0x80;                     /* 640 KB */
     case 0x16: return 0x02;
+    /* The setup's checksum. A copy protection keeps it as the name of the machine
+       its word was typed on (Pinball Fantasies, in INTRO.MOD), and every one typed
+       on this machine was typed while these ports read FFh. */
+    case 0x2E: case 0x2F: return 0xFF;
     default:   return 0;
     }
     return v / 10u << 4 | v % 10u;
