@@ -2494,13 +2494,15 @@ static int mode_select(uint8_t mode)
     const x86_vmode *d = vmode_find(mode);
     /* 640x480 in 16 colours is only drawn on the flat card. A title whose
        settings name no `vga_pages` gets that card when it asks for the mode, and
-       keeps it until it leaves the 256-colour family; one that names them has
-       said what it can afford. */
+       FOR THE MODE ONLY: it is 50 of the guest's frames, and Hexen, which loads
+       in 12h and plays in 13h, went from 3.5 pictures a second to 1.8 while it
+       kept it (console, 2026-12-28). One that names them has said what it can
+       afford. */
     const uint8_t want = mode == 0x12 && d && !x86_video_modey_layout_flat();
     if (want && !x86_vga_modey_flat && cur_desc->kind == d->kind) {
         planar_storage_follow(VM_TEXT);     /* give back 13h's, claim again flat */
     }
-    if (d && (want || d->kind != VM_VGA8))
+    if (d)
         flat_for_12h = want;
     if (!d) {
         x86_video_log_event(5, mode, video_mode);   /* refused; old mode stays */
@@ -2562,6 +2564,7 @@ static int mode_select(uint8_t mode)
     if (mode == 0x12 && !x86_vga_modey_flat) {
         /* The claim did not fund the flat card after all: refuse, with the
            storage back where the mode we are staying in wants it. */
+        flat_for_12h = 0;
         planar_storage_follow(cur_desc->kind);
         x86_video_log_event(5, mode, video_mode);
         return 0;
