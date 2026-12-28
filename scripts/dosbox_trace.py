@@ -63,7 +63,9 @@ class Call:
         if self.vec != 0x21:
             return self.vec, a, ""
         if self.fn in (0x3D, 0x42, 0x44, 0x58, 0x4B, 0x43, 0x25, 0x35):
-            return self.vec, a, self.text.upper()
+            return self.vec, a, self.text.upper() or (self.r["cx"], self.r["dx"]) * (self.fn == 0x42)
+        if self.fn in (0x3F, 0x40):
+            return self.vec, a >> 8, self.r["cx"]
         return self.vec, a >> 8, self.text.upper()
 
     def show(self):
@@ -124,7 +126,7 @@ def read_log(raw):
 
 
 def same(x, y, bx, by):
-    """A segment is the same if it is as far from our own program on both sides."""
+    """A segment is the same if it is as far from our own program, or the caller, on both sides."""
     return x == y or (x - bx) & 0xFFFF == (y - by) & 0xFFFF
 
 
@@ -136,7 +138,7 @@ def report(d, a, most):
     for i, j, k in sm.get_matching_blocks():
         for x, y in zip(d[i:i + k], a[j:j + k]):
             p, q = x.answer(), y.answer()
-            bad = [(m, v, w) for (m, v), (_, w) in zip(p, q) if not same(v, w, x.base, y.base)]
+            bad = [(m, v, w) for (m, v), (_, w) in zip(p, q) if not same(v, w, x.base, y.base) and not same(v, w, x.r["cs"], y.r["cs"])]
             if x.vec != 0x21:                   # a byte left alone on both sides is no answer
                 bad = [(m, v, w) for m, v, w in bad if m not in x.r or any(
                     ((v ^ w) >> b & 255) and not ((v ^ x.r[m]) >> b & 255 == 0 == (w ^ y.r[m]) >> b & 255) for b in (0, 8))]
@@ -277,7 +279,7 @@ def main():
     p.add_argument("title", help="the title's .dos on a card (its folder is ../../dos/TITLE)")
     p.add_argument("--dosbox", help="the dosbox-x program")
     p.add_argument("--save", help="run DOSBox-X alone and keep its log in this file")
-    p.add_argument("--ref", help="a log kept by --save, in place of DOSBox-X")
+    p.add_argument("--ref", help="a log kept by --save, in place of DOSBox-X; DosAT's goes beside it (.at)")
     p.add_argument("--keys", default="", help="SECONDS:button,...")
     p.add_argument("--cmd", help="what to run, in place of the title's autoexec")
     p.add_argument("--secs", type=int, default=30, help="seconds of the title, up to 50")
@@ -317,7 +319,10 @@ def main():
         open(args.save, "wb").write(raw)
         return
     d = read_log(raw)
-    a = read_log(in_dosat(args, tmp, src, name, rest, auto, keys))
+    at = in_dosat(args, tmp, src, name, rest, auto, keys)
+    if args.ref:
+        open(os.path.splitext(args.ref)[0] + ".at", "wb").write(at)
+    a = read_log(at)
     report(d, a, args.most)
 
 
