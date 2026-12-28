@@ -2994,6 +2994,13 @@ X86_UC_TEXT(ft_capture) static void ft_capture(void)
     ft_key(key, sizeof(key), id);
     x86_ahb_free = (uint32_t)abi->mem_ctl(GW_MEM_OP_FREE_SIZE, GW_MEM_AHB, 0, 0);
     if (!ft_index_give(abi)) { x86_ft_result = 6; return; }
+    /* AN ID THE CACHE ALREADY HAS IS NOT NEW. A list put back from a copy of the card
+       names ids that later blobs took: the store left two entries under one key, the
+       next launch was answered with the older, and the pages just written were read off
+       the card again, launch after launch -- Hexen's first level, on the console
+       (2026-12-28, after a tool of ours had put the list back). */
+    for (i = 0; i < 64u && abi->lookup_data_in_flash(key, NULL); i++)
+        ft_key(key, sizeof(key), ++id);
     abi->audio_clear_buffers();     /* or the DMA replays its last half all along */
     ft_bar(0);
     if (!abi->store_data_begin(&st, key, (n + 1u) << 12)) { x86_ft_result = 3; goto out; }

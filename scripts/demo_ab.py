@@ -497,6 +497,16 @@ def keep(title, leave_copies=False):
     return got
 
 
+def ids_kept(want, now):
+    """The list of flash copies as found, with the next id the runs reached. An id is never to be given
+    twice: the firmware's index then holds two copies under one key and answers with the older (Hexen
+    started cold launch after launch on the console, 2026-12-28, because this put the old id back)."""
+    if not now or len(now) < 8 or len(want) < 8 or now[:4] != want[:4]:
+        return want
+    return want[:4] + struct.pack("<I", max(struct.unpack_from("<I", want, 4)[0],
+                                            struct.unpack_from("<I", now, 4)[0])) + want[8:]
+
+
 def restore():
     from console_play import release, sd
     idx = json.load(open(f"{FOUND}/index.json"))
@@ -508,7 +518,10 @@ def restore():
                 if i is None:           # it was not there: the .ftd a run made may stay, an empty list
                     continue
                 want = open(f"{FOUND}/{i}", "rb").read()
-                if card_read(g, p) != want:
+                now = card_read(g, p)
+                if p.endswith(".ftd"):
+                    want = ids_kept(want, now)
+                if now != want:
                     say(f"  back: {p} ({len(want)} B)")
                     g.sd_write_file(p, want)
                     if card_read(g, p) != want:
