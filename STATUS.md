@@ -15,6 +15,8 @@ Last truth-pass 2026-12-25, on `23c813f` (v0.4.0). Running: [`TOOLING.md`](TOOLI
   - RETRO-GO's bars and menu leave a 256-colour picture alone ([`docs/08`](docs/08_vga_mode13h.md) §1);
   - a run that meets the card ends at its next instruction, so that the sound is refilled in time ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §12).
 
+- **Next version** (branch `aviso-memoria`, not published): Doom's engine draws its loops written out and no longer sleeps a refresh away with one buffer; DOS answers more like DOSBox-X (`tests/compare/`, `scripts/dosbox_trace.py`); a title that needs all of video memory is found out, told and started again by itself (`vga_pages`, [`docs/cfg.en.md`](docs/cfg.en.md)).
+
 ## Verification state
 
 | Tier | State |
@@ -34,6 +36,8 @@ gwemu does not model timing: a speed without the console is not a measurement. I
 | Dark Forces, mission 1: first load, walking (translator off) | 111 s, 2.37 frames/s in v0.3.10 | 84 s, 2.77 |
 | Wolfenstein 3D | 19.43 frames/s in v0.3.10 | 19.40, 2.72 M insns/s |
 | Pinball Fantasies, at its own set speed | 1.99 M insns/s in v0.3.10 | 1.99 |
+| Next version against v0.5.0, same scene, 2026-12-28: Doom / Heretic / Hexen / Dark Forces | 11.0 / 5.5 / 11.0 / 3.8 frames/s | 16.9 to 22 / 10.4 to 11.6 / 13.5 to 14.7 / 5.0 |
+| ...and what must not move: Wolfenstein 3D / Pinball Fantasies | 22.8 frames/s / 1.97 M insns/s | 23.0 / 1.99 |
 | Audio halves played twice, Doom with `jit`, copies made | 21 in 79 s, without the cut of `docs/09` §12 | 0 in 72 s |
 
 `jit` is for Doom's engine with room for its code: Heretic loses with it, Hexen's sound gets worse, Dark Forces gains nothing, because it draws with loops written out in full ([`docs/16`](docs/16_translator.md) §7).

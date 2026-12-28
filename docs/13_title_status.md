@@ -42,7 +42,9 @@ was heard or played on the console, Alone in the Dark apart.
 | Turbo Out Run | plays: it read E0 from the keyboard for ever inside its own interrupt (3b7ab11), and a byte divide by zero returned to the wrong place (c6c5f68) | `vga_pages = 3` |
 | Digger (1983) | plays, drawn right | `cycles = 300` |
 | Car and Driver | plays: title, menus and road; registers a plain VGA has not were read back, and it took us for another card (13971d6) | `vga_pages = 3` |
-| Mille Miglia (MIDI3DRV, then MM1) | plays: it waited for a mouse | `[gamepad] mouse = on` |
+| Mille Miglia (MIDI3DRV, then MM1) | plays: it waited for a mouse | `[gamepad] mouse = on`; its menu shows once the pointer moves (GAME twice, then the pad) |
+| Silpheed | plays; its AdLib driver has no MZ header and AX=4B03h refused it, so there was no music (2026-12-28, found by `scripts/dosbox_trace.py`; not heard yet) | none |
+| Red Baron | the title screen was cut: it draws in all of video memory. Found out and restarted by itself (gwemu, 2026-12-28) | none: learnt |
 | Pirates! Gold | NEVER: its DOS extender turns 386 paging on | |
 | Aces Over Europe | flies its missions: a block of expanded memory could not grow with another one behind it ("DAMAGE 430"), and it asks for more than 16 at once ("BSTREAM 134") (ca1be05, f2b3091). **Console: 3.2 pictures a second, not playable yet.** 55% of the time is card reads: it uses ~165 pages in flight and gets 135 (the flat card takes the second panel buffer, so `vsync_lock = 2` lends nothing), 530 faults per million instructions, 80% of them conventional memory, most of them reads. The flash tier serves XMS only: serving the pagefile's slots too is the lead | `vga_pages = 3` |
 
