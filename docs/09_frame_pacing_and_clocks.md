@@ -439,6 +439,16 @@ draft did). Mode 13h, EGA and text with two buffers wait as before.
 "core=X" --arm "x86_wait_old=1"`. The tool counts the waits given to the guest
 (`x86_paint_defers`, `x86_swap_frees`) and prints where in the firmware the PC was.
 
+**The last slice missed its mark, 2026-12-28.** With the translator, PC samples on the
+console still put 14 % of Heretic's wall, 18 % of Hexen's and 8 % of Doom's in the
+firmware's wait. The cut was worked out from `max_slice`, not from the slice that had
+really been given, so it overshot the vblank and slept nearly a whole period after all.
+Now it is worked out from the slice given; a paint that arrives up to 10 lines past the
+vblank is on time; and one still 4 ms early is put off again, up to four times. Console,
+same scene, volume 0, new / old / new: Heretic 11.6 / 9.1 / 10.4 frames/s, Hexen
+13.5 / 13.0 / 14.7, Doom 17.2 / 19.2 / 22.1 (no difference to be read there). The wait
+is down to 7 %. Not judged on the panel for tearing.
+
 ### The slow-paint skip is NOT for a locked title (2026-12-04)
 
 `slow_paint_skip()` (paint only on a flip, else every 4th iteration) keyed on
