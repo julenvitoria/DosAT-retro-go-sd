@@ -1252,11 +1252,47 @@ X86_UC_TEXT(vga13_panned) static void vga13_panned(uint8_t *dst, uint32_t stride
  * strip under the split keeps its columns too, and loses the edges instead:
  * `board`, a dot-matrix display with columns missing is not digits.
  */
+/* 336 columns to 320 with the 21st of each run left out: 16 runs of 20 bytes, a
+   byte skipped after each. dst is a word, src any byte. In ITCM because it is
+   run 207 times a picture: through a line on the stack and one memcpy() a run
+   it was a sixth of all the time in Pinball Illusions' tables. */
+#ifdef X86_CORE_BUILD
+#define WIDE_TEXT section(".itcram_hot.wide_336")
+#else                                      /* the bare-metal test's ITCM is full */
+#define WIDE_TEXT section(".text.wide_336")
+#endif
+__attribute__((naked, noinline, long_call, WIDE_TEXT))
+static void wide_336(uint8_t *dst, const uint8_t *src)
+{
+    __asm volatile(
+        "push  {r4-r7}          \n"
+        "movs  r2, #16          \n"
+        "1:                     \n"
+        "ldr   r3, [r1], #4     \n"
+        "ldr   r4, [r1], #4     \n"
+        "ldr   r5, [r1], #4     \n"
+        "ldr   r6, [r1], #4     \n"
+        "ldr   r7, [r1], #5     \n"
+        "subs  r2, #1           \n"
+        "stmia r0!, {r3-r7}     \n"
+        "bne   1b               \n"
+        "pop   {r4-r7}          \n"
+        "bx    lr               \n");
+}
+
 X86_UC_TEXT(vga13_wide_row) static void vga13_wide_row(uint8_t *dst, uint32_t off,
                                                        unsigned cols, bool board)
 {
     uint32_t line[400u / 4u];
     const unsigned over = cols - X86_VGA13_WIDTH;
+    const uint8_t *whole;
+    uint32_t at;
+
+    if (over == 16u && !board && !hud_row && x86_vga_modey_row_at(off, &whole, &at)
+        && at + cols / 4u <= X86_MODEY_PLANE_OFFSETS) {
+        wide_336(dst, whole + 4u * at);
+        return;
+    }
 
     for (unsigned x = 0; x < cols; ) {
         const uint8_t *pb;
