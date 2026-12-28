@@ -8,7 +8,7 @@ it and reads the two logs together.
 
     python3 scripts/dosbox_trace.py CARD/roms/dos/TITLE.dos --dosbox DIR/usr/bin/dosbox-x \\
         [--core dosat.bin --elf dos_core.elf] [--keys 12:start,18:a] [--cmd "game /x"] \\
-        [--secs 40] [--machine svga_s3] [--keep-temp]
+        [--secs 40] [--machine svga_s3] [--save FILE | --ref FILE]
 
 The title's folder is CARD/dos/TITLE; nothing there is written, both sides run on a
 copy. --keys are the console's buttons, in seconds from the title's start; for DOSBox-X
@@ -137,6 +137,14 @@ def report(d, a, most):
         for x, y in zip(d[i:i + k], a[j:j + k]):
             p, q = x.answer(), y.answer()
             bad = [(m, v, w) for (m, v), (_, w) in zip(p, q) if not same(v, w, x.base, y.base)]
+            if x.vec != 0x21:                   # a byte left alone on both sides is no answer
+                bad = [(m, v, w) for m, v, w in bad if m not in x.r or any(
+                    ((v ^ w) >> b & 255) and not ((v ^ x.r[m]) >> b & 255 == 0 == (w ^ y.r[m]) >> b & 255) for b in (0, 8))]
+            if bad and x.vec == 0x21:
+                if x.fn == 0x35 and all(0 < c.ans["es"] < 0x100 or c.ans["es"] >= 0xC000 for c in (x, y)):
+                    bad = []                    # each machine's own BIOS or DOS
+                elif x.fn == 0x48 and len(bad) == 1 and bad[0][2] >= bad[0][1]:
+                    bad = []                    # we have more memory left
             if len(p) != len(q) and p and q and not bad:
                 bad = [("answers in", len(p), len(q))]
             if not bad:
@@ -202,7 +210,7 @@ def in_dosbox(args, tmp, src, auto, keys, pad):
         f.write(f"[dosbox]\nmachine={args.machine}\nmemsize=8\nstartbanner=false\nquit warning=false\n"
                 f"[cpu]\ncputype=386\ncore=normal\ncycles=fixed {args.cycles}\n[sblaster]\nsbtype=sb16\n"
                 "[dos]\nver=5.0\n[log]\nlogfile=/dev/null\n[autoexec]\n"
-                + "\n".join(lines + ["CALLTRC.COM"] + auto + ["exit"]) + "\n")
+                + "\n".join(lines + ["\\CALLTRC.COM"] + auto + ["exit"]) + "\n")
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     top = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(args.dosbox))))
     for r, _, _ in os.walk(top):
@@ -228,7 +236,7 @@ def in_dosat(args, tmp, src, name, rest, auto, keys):
     shutil.copy(os.path.join(tmp, "CALLTRC.COM"), d)
     rom = os.path.join(tmp, name + ".dos")
     with open(rom, "w") as f:
-        f.write(rest.rstrip() + "\n[autoexec]\nCALLTRC.COM\n" + "\n".join(auto) + "\n")
+        f.write(rest.rstrip() + "\n[autoexec]\n\\CALLTRC.COM\n" + "\n".join(auto) + "\n")
     start = 6.0                                 # the launcher's two presses, and the core
     args.timeline = os.path.join(tmp, "keys.tl")
     with open(args.timeline, "w") as f:
@@ -267,7 +275,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_target_args(p)
     p.add_argument("title", help="the title's .dos on a card (its folder is ../../dos/TITLE)")
-    p.add_argument("--dosbox", required=True, help="the dosbox-x program")
+    p.add_argument("--dosbox", help="the dosbox-x program")
+    p.add_argument("--save", help="run DOSBox-X alone and keep its log in this file")
+    p.add_argument("--ref", help="a log kept by --save, in place of DOSBox-X")
     p.add_argument("--keys", default="", help="SECONDS:button,...")
     p.add_argument("--cmd", help="what to run, in place of the title's autoexec")
     p.add_argument("--secs", type=int, default=30, help="seconds of the title, up to 50")
@@ -278,6 +288,8 @@ def main():
     p.add_argument("--elf", default="build/core/dos_core.elf")
     p.add_argument("--firmware-dir", default="references/game-and-watch-retro-go-sd/build")
     args = p.parse_args()
+    if not args.dosbox and not args.ref:
+        p.error("--dosbox PROGRAM or --ref FILE")
     args.secs = min(args.secs, 50)
     name = os.path.splitext(os.path.basename(args.title))[0]
     src = os.path.join(os.path.dirname(os.path.abspath(args.title)), "..", "..", "dos", name)
@@ -300,7 +312,11 @@ def main():
     subprocess.run(["nasm", "-f", "bin", "-o", os.path.join(tmp, "CALLTRC.COM"),
                     os.path.join(ROOT, "tests", "guest", "calltrace.asm")], check=True)
     pad = {"start": "enter", "select": "space", "time": "esc", **pad}
-    d = read_log(in_dosbox(args, tmp, src, auto, keys, pad))
+    raw = open(args.ref, "rb").read() if args.ref else in_dosbox(args, tmp, src, auto, keys, pad)
+    if args.save:
+        open(args.save, "wb").write(raw)
+        return
+    d = read_log(raw)
     a = read_log(in_dosat(args, tmp, src, name, rest, auto, keys))
     report(d, a, args.most)
 
