@@ -3,7 +3,7 @@
  *
  * The REAL queue of x86_io.c (sb_cut.h), served as audio_pump() serves it: at every
  * half, and every 3.5 ms in between. The guest plays an auto-init transfer of two
- * blocks and refills the one that ended, in its handler or `after` ms later; for
+ * blocks or more and refills in its timer task; for
  * `hole` ms of every `round` it does not run. Counted: output samples with nothing
  * to play, and blocks played before their refill.
  */
@@ -23,6 +23,10 @@ static uint8_t mem[1u << 17];
 static void *x86_guest_ptr(uint32_t lin, uint32_t run) { return lin + run <= sizeof mem ? mem + lin : NULL; }
 static uint8_t sb_irq_line, pic_imr, sb_polled;
 static uint32_t sb_irq_at, guest_ticks, stale, played, blk, nring;
+static uint32_t sb_tick_n, handled;
+static uint32_t x86_pit0_divisor(void) { return 8523u; }            /* DMX: 140 Hz */
+static int x86_pic_in_service(unsigned l) { (void)l; return sb_tick_n != handled; }
+volatile uint32_t x86_tick_ctx_active;
 static uint8_t filled[64];
 static uint32_t x86_pit_ticks(void) { return guest_ticks; }
 static void sb_irq_assert(void)
@@ -38,8 +42,8 @@ volatile uint32_t x86_sb_dma_maps, x86_sb_dma_bytes, x86_sb_blocks, x86_sb_under
 #define host_norun 0
 #include "sb_cut.h"
 
-/* `ring` blocks in the ring. DMX: the handler only answers and leaves word; a 140 Hz task fills the
-   block after the one the 8237 is in, once, however many interrupts came since the last time. */
+/* `ring` blocks in the ring. DMX: the handler only answers; a 140 Hz task fills the block after
+   the one the 8237 is in, however many blocks have ended since the last time. */
 static void run(uint32_t b, uint32_t ring, uint32_t rate, double round, double hole, uint32_t slack)
 {
     static int16_t ring_mem[SB_RING], out[800];
@@ -51,18 +55,22 @@ static void run(uint32_t b, uint32_t ring, uint32_t rate, double round, double h
     sbp.frac = 0x10000u; sb_prime = 1; sb_first = 1;
     dma_ch[1].mode = 0x10; dma_ch[1].base_count = dma_ch[1].cur_count = (uint16_t)(ring * b - 1u);
     memset(filled, 1, sizeof filled);
-    double half = 0, pump = 0, gt = 0, task = 0;
-    int word = 0;
+    double half = 0, pump = 0, busy = 0;
+    uint32_t handed = 0;
+    sb_tick_n = handled = 0;
     for (double t = 0; t < 20000; t += .1) {
         const double at = t - round * (double)(uint32_t)(t / round);
+        guest_ticks = (uint32_t)(t * 1193.182);         /* the hour does not wait for the guest... */
         if (at >= hole) {
-            gt += 119.3182 * round / (round - hole);        /* the clock keeps the hour, in what is left */
-            guest_ticks = (uint32_t)gt;
-            if (sb_irq_line) { sb_irq_line = 0; word = 1; }
-            if (gt >= task) {
-                task += 1193182. / 140.;
-                if (word) filled[(dma_ch[1].cur_addr / b + 1u) % ring] = 1;
-                word = 0;
+            if (sb_irq_line) sb_irq_line = 0;
+            if (handled != sb_tick_n && t >= busy) {    /* ...the ticks do: the ones owed come in a row */
+                handled = sb_tick_n;
+                filled[(dma_ch[1].cur_addr / b + 1u) % ring] = 1;
+            }
+            else if (handled == sb_tick_n && handed < guest_ticks / 8523u) {
+                handed++;
+                sb_tick_n++;
+                busy = t + .3;
             }
         }
         if (t < pump) continue;

@@ -28,6 +28,10 @@ static void *x86_guest_ptr(uint32_t lin, uint32_t run) { return lin + run <= siz
 static uint8_t sb_irq_line, pic_imr;
 static uint32_t sb_irq_at, ticks, irqs;
 static uint32_t x86_pit_ticks(void) { return ticks; }
+static uint32_t sb_tick_n;
+static uint32_t x86_pit0_divisor(void) { return 65536u; }
+static int x86_pic_in_service(unsigned l) { (void)l; return 0; }
+volatile uint32_t x86_tick_ctx_active;
 static void sb_irq_assert(void) { sb_irq_line = 1; irqs++; sb_irq_at = ticks; }
 volatile uint32_t x86_sb_dma_maps, x86_sb_dma_bytes, x86_sb_blocks, x86_sb_underruns, x86_sb_samples;
 static int host_norun;

@@ -428,7 +428,8 @@ void x86_pic_set_bases(uint8_t master, uint8_t slave)
    BIOS HLE stubs clear their own level, because a real BIOS handler EOIs. */
 static uint8_t pic_isr;
 
-void x86_pic_mark_in_service(unsigned level) { pic_isr |= (uint8_t)(1u << level); }
+static uint32_t sb_tick_n;              /* timer ticks handed over: sb_ticked() */
+void x86_pic_mark_in_service(unsigned level) { pic_isr |= (uint8_t)(1u << level); sb_tick_n += !level; }
 void x86_pic_eoi_level(unsigned level)       { pic_isr &= (uint8_t)~(1u << level); }
 int  x86_pic_in_service(unsigned level)       { return (pic_isr >> level) & 1u; }
 
@@ -622,8 +623,9 @@ X86_UC_BSS(x86_vga_lock_early) uint8_t x86_vga_lock_early;
  * draw into the page they have just shown -- a row of cubes, the text, the
  * frame round it -- until .57 to .93 of the frame, and wait for the next
  * retrace. A paint at .78 found the text missing or in two places (the owner's
- * video, 2026-12-27). The start pair opens a picture and the wait for the
- * retrace closes it: a paint waits for the close, and the slice aims at the
+ * video, 2026-12-27). The end of the wait for the retrace opens a picture (it
+ * draws before it writes the start: one capture in four on the console), the start
+ * pair too, and the next wait closes it: a paint waits for the close, and the slice aims at the
  * retrace itself (LOCK_EARLY_0D). At most three paints running are held, so a
  * title that never waits this way is still shown, and none with two buffers
  * (frame_owes_paint()): the older picture would come back. Not under
@@ -2730,13 +2732,20 @@ X86_SB_TEXT(sb_decode) static int32_t sb_decode(uint32_t u)
    sample frame, for ADPCM it is a DMA BYTE -- the 2.x ADPCM commands carry
    their length in bytes, not in decoded samples, so a decoder that ticked per
    OUTPUT sample would interrupt two to four times too early. */
-static uint32_t sb_ended;               /* the guest's clock when the last block did */
+static uint32_t sb_ended;               /* sb_tick_n when the last block did */
 static uint8_t sb_first;                /* no block of this transfer has ended yet */
+/* A timer tick has come and gone since the last block ended (sb_make()). */
+X86_SB_TEXT(sb_ticked) static int sb_ticked(void)
+{
+    extern volatile uint32_t x86_tick_ctx_active;
+    return sb_tick_n != sb_ended && !x86_pic_in_service(0) && !x86_tick_ctx_active;
+}
+
 X86_SB_TEXT(sb_block_tick) static void sb_block_tick(void)
 {
     if (sbp.blk_left && --sbp.blk_left == 0u) {
         sb_first = 0;
-        sb_ended = x86_pit_ticks();
+        sb_ended = sb_tick_n;
         x86_sb_blocks++;
         sb_irq_assert();
         if (sbp.autoinit)
@@ -3018,8 +3027,8 @@ static uint8_t  sb_prime;               /* next fetch starts a transfer: no ramp
 #define SB_LEAD        200u             /* samples made ahead of the clock: 4 ms, a late pump */
 /*
  * AND A QUEUE BEHIND THE CARD, FOR A GUEST THAT IS LATE (2026-12-28). Doom, Heretic and
- * Hexen are not run while the picture is painted, and the card waits for them (`gap`,
- * sb_make()): those 4 ms do not last that long. So a transfer begins this many samples
+ * Hexen are not run while the picture is painted, and the card waits for them (`tick`,
+ * sb_make()). So a transfer begins this many samples
  * of silence later than the clock, the card where it always was, and what the guest
  * owes is made up at one and a half times the card's pace: at once, a guest that
  * refills outside its handler would be read before it has.
@@ -3190,14 +3199,16 @@ X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate
     const int wait = sb_answers() && (!sb_irq_line || sb_held < SB_WAIT_HALVES
                                       || x86_pit_ticks() - sb_irq_at < SB_WAIT_TICKS);
     const uint32_t step = (uint32_t)(((uint64_t)sbp.rate << 16) / sample_rate);
-    /* THE CARD GOES BY THE GUEST'S CLOCK. DMX mixes in its 140 Hz task, once however many
-       interrupts came since: a paint is 8 to 12 ms in which the guest does not run and
-       the card did, two blocks ended about one task, and one was played a lap old (Doom,
-       one in nine). So a block of 8 ms or more ends when the guest has run for five
-       eighths of it since the last one -- a turn of that task -- as long as the queue
-       has something left. tests/host_sb_late.c. */
-    const uint32_t gap = sbp.autoinit && !sb_first && sbp.blk * 125u >= sbp.rate
-                       ? (uint32_t)((uint64_t)sbp.blk * 745739u / sbp.rate) : 0u;
+    /* A BLOCK FOR EVERY TIMER TICK THE GUEST HAS HANDLED. DMX mixes in its 140 Hz task,
+       the block after the one the 8237 is in, however many interrupts came since. A
+       paint is 8 to 12 ms in which the guest does not run and the card did: two blocks
+       ended, the ticks owed came one behind the other and found the same position, and
+       a block was played a lap old (Doom, one in five on the console). So the next one
+       does not end before a tick has come and gone since the last, as long as the queue
+       has something left; a timer too slow for that is no mixer's.
+       tests/host_sb_late.c. */
+    const int tick = sbp.autoinit && !sb_first
+                     && (uint64_t)x86_pit0_divisor() * sbp.rate * 4u <= (uint64_t)sbp.blk * 3579546u;
     const int whole = (uint64_t)sbp.blk * sample_rate < (uint64_t)sbp.rate * (SB_FIRST - 800u);
 
     for (;;) {
@@ -3211,7 +3222,7 @@ X86_SB_TEXT(sb_make) static unsigned sb_make(uint32_t want, unsigned sample_rate
         }
         while (sbp.frac >= 0x10000u) {
             if (sbp.blk_left <= 1u && ((wait && sb_irq_line)
-                                       || (gap && have > SB_KEEP && x86_pit_ticks() - sb_ended < gap))) {
+                                       || (tick && have > SB_KEEP && !sb_ticked()))) {
                 x86_sb_waits++;
                 goto done;
             }
@@ -4187,6 +4198,7 @@ static uint32_t port_read_inner(uint32_t port)
             uint32_t t = x86_pit_ticks();       /* also syncs pit_rt */
             if (pit_rt % VGA_FRAME_TICKS >= VGA_FRAME_TICKS - VGA_VRETRACE_TICKS) {
                 vga_retrace_seen = t;
+                x86_vga_drawing = 1;            /* its wait is over: x86_vga_ega_unfinished() */
                 return 0x08u | 0x01u;           /* vertical retrace */
             }
             if (t % VGA_LINE_TICKS >= VGA_LINE_TICKS - VGA_HBLANK_TICKS)
