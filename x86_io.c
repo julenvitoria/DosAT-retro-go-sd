@@ -665,6 +665,18 @@ int x86_vga_ega_unfinished(void)
     return 0;
 }
 
+/*
+ * `vsync_lock = 1` in Mode Y: HALF A FRAME before the end. Pinball Illusions' table
+ * redraws its ball in place at both ends of the frame and at no fixed point: at
+ * 14/64 (2026-12-28, morning) one picture in fifteen had it gone or in vertical
+ * stripes, a plane or two of the four written (the owner's video). Every paint
+ * hashed, ball in the launcher, console: 28 % wrong with the slice aimed 6/64
+ * before the end, 20 % at 10, 9 % at 14, 6 to 7 % at 18 and 22, 0 of 507 at 26..38,
+ * 1 % at 42, 13 % at 46, 10 % at 50. Waiting for the title's own wait for the
+ * retrace is no better (34 %): it has already erased the ball by then.
+ */
+#define LOCK_EARLY_MODEY 32u
+
 uint32_t x86_vga_ticks_to_frame_end(uint32_t *frame)
 {
     uint32_t early = x86_vga_lock_early;
@@ -672,7 +684,7 @@ uint32_t x86_vga_ticks_to_frame_end(uint32_t *frame)
     if (x86_vga_hold_0d && x86_video_mode_byte == 0x0Du && x86_retrace_skip)
         early = LOCK_EARLY_0D;
     else if (!early && x86_vga_is_unchained())
-        early = 14u;        /* `vsync_lock = 1`: Illusions' table, the ball gone at the end */
+        early = LOCK_EARLY_MODEY;
     x86_pit_sync();
     *frame = VGA_FRAME_TICKS;
     return VGA_FRAME_TICKS - (pit_rt + early * (VGA_FRAME_TICKS / 64u)) % VGA_FRAME_TICKS;

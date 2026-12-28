@@ -920,6 +920,12 @@ which the credits make grey: that was the bright strip at the right.
   into the buffer about to be shown only. And the slice ends 14/64 of a frame before
   the end of the retrace, as with `vsync_lock = 3`: at the end itself the table has
   erased its ball and not drawn it yet (one picture in four without a ball, gwemu).
+  **Now 32/64 (`LOCK_EARLY_MODEY`), the same afternoon**: the owner still saw the ball
+  flicker at rest. Every paint's 14 x 13 pixels round the ball hashed on the console,
+  1.8 s a step: wrong (no ball, or vertical stripes: some of the four planes) in 28 %
+  at 6/64, 20 % at 10, 9 % at 14, 6 to 7 % at 18 and 22, **0 of 507 at 26 to 38**,
+  1 % at 42, 13 % at 46, 10 % at 50. Painting when the title starts to wait for
+  the retrace gave 34 % wrong: the ball is erased before that wait.
 
 ## Mode 0Dh: the window, and the same mode set twice (2026-12-17)
 
