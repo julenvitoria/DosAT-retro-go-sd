@@ -38,7 +38,7 @@ was heard or played on the console, Alone in the Dark apart.
 | Ms. Pac PC, IBM Centipede, Carmen Sandiego | play | `1`; `1` and a skill letter; a name on the on-screen keyboard |
 | 3D Pool | reaches its table menu; it has sound for the PC speaker only | `1` (EGA), `1` (normal sound) |
 | Prince 2: The Duel | its opening runs (credits, story); not taken to a fight | `3`; its notes ask for a 486DX-33 |
-| Grand Prix 2 | menus, grid and start are right, and the field drives off; about 25 s of race later the run stopped advancing (the copy's own notes say a check is left at the race). At 1.3 M instructions a picture and more it would give two or three a second at best: NOT FOLLOWED UP | `vga_pages = 3`, `jit = on` |
+| Grand Prix 2 | menus, grid and start are right, and the field drives off; about 25 s of race later the run stopped advancing (the copy's own notes say a check is left at the race). At 1.3 M instructions a picture and more it would give two or three a second at best, and that IS its lowest detail: the copy starts at 320x200 with every texture, the sky and the trackside objects off (its Graphics Detail Level page, 2026-12-28): NOT FOLLOWED UP | `vga_pages = 3`, `jit = on` |
 | Turbo Out Run | plays: it read E0 from the keyboard for ever inside its own interrupt (3b7ab11), and a byte divide by zero returned to the wrong place (c6c5f68) | `vga_pages = 3` |
 | Digger (1983) | plays, drawn right | `cycles = 300` |
 | Car and Driver | plays: title, menus and road; registers a plain VGA has not were read back, and it took us for another card (13971d6) | `vga_pages = 3` |
