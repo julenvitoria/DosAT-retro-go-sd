@@ -1159,6 +1159,19 @@ not a fault by itself. New steps go in the function of their group.
 against the answers in `tests/compare/` and fails on any difference that is not in its
 `known.txt`. How to renew them is in its docstring.
 
+### `dosbox_trace.py` — one title in DosAT and in DOSBox-X, call by call
+
+```bash
+python3 scripts/dosbox_trace.py CARD/roms/dos/TITLE.dos --dosbox DIR/usr/bin/dosbox-x \
+    --core dosat.bin --elf dos_core.elf [--keys 12:start,18:a] [--cmd "game /x"] [--secs 40]
+```
+
+Puts `tests/guest/calltrace.asm` in front of the title on both sides: it stays resident and
+writes every DOS/BIOS call, with its answer and a sum of the data read or written. Prints
+the calls answered differently, the first places where the two runs part, and how each
+ended. For a title that does not start, or does something it should not, run this before
+anything else. What comes from the clock or the keyboard parts without a fault.
+
 ### `dosbox_coverage.py` — which DOS/BIOS functions DOSBox-X has and we do not
 
 ```bash
