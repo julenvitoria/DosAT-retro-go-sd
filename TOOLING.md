@@ -2551,6 +2551,12 @@ python3 tests/test_keyboard_retrogo.py   # Tier 2: the host TYPES into the
                                          # INT 16h in tests/guest/kbdt.asm as
                                          # seven exact AX values (C0DEh, or
                                          # BADn + BX = what key n came back as)
+python3 tests/test_oneshot_retrogo.py    # Tier 2: 24 keys typed into a guest
+                                         # (tests/guest/oneshot.asm) whose
+                                         # INT 08h loads the next mode 0 count:
+                                         # an IRQ 0 that meets a key in the slot
+                                         # must come after it, or the chain stops
+                                         # (AX=BAD1h). Fails if none ever met
 python3 tests/test_cd_retrogo.py [--cue] # Tier 2: the real core under retro-go,
                                          # a card with CDCOPY.dsk + CDCOPY.cfg
                                          # (`[cd] image`) + the image as a

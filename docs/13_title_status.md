@@ -1154,6 +1154,37 @@ tick arms, under 300 ms CPU halts every 2 s to stand in for slow SD writes.
   the events arrive as hardware ticks (~9,400 a run, the driver's 140/s)
   instead of half of them through the driver's hand-made `int 8`.
 
+## Pinball Fantasies — START while it loads ended in "Table1.Prg not loaded!" (2026-12-29)
+
+One START a second while the intro loads: about one launch in three ended at the
+DOS prompt with that message, or stayed on the first logo, in v0.6.0 too. DOSBox-X
+takes 110 ENTERs and goes on. The message is only the last link: the intro had
+ended through `INT 20h` in the vector table without unloading its sound driver,
+and the table does not fit beside it. A ring of every channel 0 load, EOI, key and
+IRQ 0, frozen when the driver's event pointer left its table, gave the chain:
+
+1. A key was in the one-deep interrupt slot when the driver's mode 0 count ran
+   out. `arm_tick_irq()` refused the IRQ 0, and the frame plan forgot it.
+2. The next count is loaded by the INT 08h that never came, so nothing loaded
+   one again. (The driver's hand-made `int 8` needs its main loop polling; the
+   intro was reading files.)
+3. After 120 frames with no load phase mode lapsed, and the mode 0 count was
+   taken for a periodic one: up to six IRQ 0s a frame. The driver's first event
+   waits for the retrace with interrupts on, so they nested there, and when the
+   retrace came each one advanced the pointer: past the two-entry table, and a
+   far call to 0000:0000.
+
+Fix (`src/main.c`, `ONESHOT_RETRY`): a one-shot is never dropped and never
+repeated. Refused, it stays owed and is offered again 64 instructions later, then
+128, up to 1,024; undelivered at the end of the frame, it goes to the next one;
+and phase mode does not lapse in mode 0. A first draft that only offered it again,
+every 64 instructions, still failed: 400 offers with the key held in the slot (IF
+off) reached the bound on a keyboard interrupt "in service", which cleared the bit
+under the waiting key; its EOI then found nothing in service and passed for an
+INT 08h called by hand, which withdraws the one-shot. So a key still in the slot
+no longer counts towards that bound (`x86_kbd_raise_irq()`).
+`tests/test_oneshot_retrogo.py` is the chain with keys typed into it.
+
 ## The folder core's title sweep, and the 12-12 batch on it (2026-12-14)
 
 Console, folder core at c752134, every `.dos` on the card launched and

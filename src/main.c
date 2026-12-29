@@ -738,6 +738,20 @@ extern uint8_t x86_oneshot_block;
 /* The fewest guest instructions between a mode 0 load and its interrupt: see
    the re-plan in the frame loop. */
 #define ONESHOT_MIN_INSNS 64u
+/* A ONE-SHOT IS NEVER DROPPED, AND NEVER REPEATED. The next interrupt of a mode 0
+   chain is loaded by the handler of this one, so one that finds the one-deep slot
+   taken by a key (or the frame cut short before its time) is not a tick lost out of
+   many: it is the end of the chain. arm_tick_irq() leaves it OWED, the frame loop
+   offers it again ONESHOT_RETRY instructions later (doubling: a key waits in the
+   slot for as long as the guest holds interrupts off), and at the frame's end it
+   goes to the next one. And phase mode does not lapse in mode 0: after 120 frames
+   with no load the count was taken for a periodic one, and a burst of IRQ 0s landed
+   in Pinball Fantasies' raster handler while it waited for the retrace. Each moved
+   its event pointer, which left the table, and the next far call went to 0000:0000:
+   START pressed while it loaded ended in "Table1.Prg not loaded!" (gwemu, every
+   load, key and IRQ 0 in a ring, 2026-12-29). */
+#define ONESHOT_RETRY     64u
+#define ONESHOT_RETRY_MAX 1024u
 static uint8_t  oneshot_block_frames;
 volatile uint32_t x86_oneshot_forced;  /* blocks released by the bound */
 extern uint32_t x86_pit_cut_left;
@@ -6974,7 +6988,8 @@ static void arm_tick_irq(void)
     if (!tick_irqs_owed)
         return;
     if (x86_oneshot_block) {    /* x86_io.c, x86_pic_eoi_nonspecific() */
-        tick_irqs_owed = 0;
+        if (x86_pit_ch_mode[0] != 0u)
+            tick_irqs_owed = 0;
         return;
     }
     if (cpu_state_ptr->hard_int_pending) {
@@ -6998,6 +7013,8 @@ static void arm_tick_irq(void)
             tick_isr_mark = guest_ticks_dropped + 1u;
             return;
         }
+        if (x86_pit_ch_mode[0] == 0u)
+            guest_ticks_dropped++;      /* a one-shot offered again: it counts here */
         if (guest_ticks_dropped + 1u - tick_isr_mark < 8u)
             return;
 #ifdef X86_DIAG_EVR
@@ -8767,8 +8784,11 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             if (tick_phase_on) {          /* the phase plans this frame's ticks */
                 owed = 0;
                 tick_irqs_owed = 0;
-                if (++tick_phase_quiet > 120u)
-                    tick_phase_on = 0;
+                if (++tick_phase_quiet > 120u) {
+                    tick_phase_quiet = 120u;
+                    if (x86_pit_ch_mode[0] != 0u)       /* ONESHOT_RETRY */
+                        tick_phase_on = 0;
+                }
             }
             /* Time lost to a stall is still time: count it as dropped rather
                than pretending the target was never away. */
@@ -8894,6 +8914,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             chunk = MAX_SLICE_FLOOR;
         uint32_t run = sub_left < chunk ? sub_left : chunk;
         uint32_t kbd_retries = 0;           /* see KBD_RETRY_RUN */
+        uint32_t oneshot_retry = ONESHOT_RETRY;
         cpu_state_ptr->pit_reload = run;
         if (!tick_phase_on)
             arm_tick_irq();
@@ -9212,6 +9233,16 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 run = sub_left < chunk ? sub_left : chunk;
                 cpu_state_ptr->pit_reload = run;
                 arm_tick_irq();
+                if (tick_irqs_owed && x86_pit_ch_mode[0] == 0u
+                    && cpu_state_ptr->hard_int_pending && sub_left > oneshot_retry) {
+                    phase_tail = sub_left - oneshot_retry;      /* ONESHOT_RETRY */
+                    sub_left = oneshot_retry;
+                    subs = 2u;
+                    if (run > sub_left)
+                        cpu_state_ptr->pit_reload = run = sub_left;
+                    if (oneshot_retry < ONESHOT_RETRY_MAX)
+                        oneshot_retry *= 2u;
+                }
                 if (cpu_state_ptr->pit_counter != 1u)
                     x86_pit_counter_forced(run);
                 continue;
@@ -9308,6 +9339,11 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             need_say();
             break;
         }
+
+        /* A one-shot this frame did not deliver goes to the next (ONESHOT_RETRY): at
+           its own time if the frame was cut before it, at once if it was refused. */
+        if (tick_phase_on && tick_irqs_owed && x86_pit_ch_mode[0] == 0u)
+            tick_phase_left = subs > 1u && sub_left ? sub_left : 1u;
 
         X86_ZONE_EXIT();                            /* ZONES: end SLICE */
         guest_exec_ms = abi->HAL_GetTick() - exec_start_ms;

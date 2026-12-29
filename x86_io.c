@@ -1955,6 +1955,12 @@ int x86_kbd_raise_irq(X86CPUState *cpu)
        read of 0x60 and the BIOS's. Bounded, so a guest that never EOIs costs
        a short stall and not a dead keyboard. */
     if (pic_isr & 0x02u) {
+        /* Still in the slot: requested, not in service (the guest holds IF off).
+           Counting it cleared the bit under it, its handler's EOI then found
+           nothing in service, and that is the mark of an INT 08h called by hand
+           (x86_oneshot_block): a one-shot IRQ 0 was withdrawn for it. */
+        if (cpu->hard_int_pending == 0x09u)
+            return 0;
         if (++kbd_isr_stuck < 400u)
             return 0;
         pic_isr &= (uint8_t)~0x02u;
