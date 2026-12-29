@@ -102,4 +102,24 @@ and that is the figure to watch at the budget gate.
 4. `#PF` with restart; then the translator's two rules.
 5. SVGA as guest pages. Stop if a 640x480 title turns to the card on every frame.
 
+### Step 1, done 2026-12-29 (tier: DOSBox-X on the PC)
+
+`scripts/dosbox_paging.py` reads DOSBox-X's memory from outside and walks the guest's own page
+tables. Control: `tests/guest/pageon.asm`, which maps 20 MB onto 2 MB, is seen whole.
+Each title 30 s, START three times, once with EMS + VCPI offered and once with XMS alone:
+
+**No title we have turns paging on.** Doom, Heretic, Hexen, Dark Forces (folder copy), Pinball Illusions,
+Pinball Fantasies, Jazz Jackrabbit, Simon the Sorcerer 2, Gabriel Knight, DOS Rally, Grand Prix 2, X-Wing,
+Aces of the Pacific, Aces over Europe. So:
+
+- the black screen of the two Aces is **not** paging;
+- VCPI offered to a machine in real mode is not taken: these extenders look for it only
+  when they find themselves in V86, which our DOS never is;
+- the block opens titles nobody here has: DJGPP programs (CWSDPMI) and extenders with virtual memory.
+  Which linear range CWSDPMI uses decides §1's first problem and is **still open**: it is not on
+  this PC and DOSBox-X's package does not carry it.
+
+Limits: 30 s is the start of each title, not its whole; X-Wing (both ways) and the two Aces with XMS
+alone had ended by themselves before that, so for X-Wing this says little.
+
 After every step, the sweep of the titles that start today: none may stop or go slower.

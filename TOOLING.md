@@ -1191,6 +1191,18 @@ the calls answered differently, the first places where the two runs part, and ho
 ended. For a title that does not start, or does something it should not, run this before
 anything else. What comes from the clock or the keyboard parts without a fault.
 
+### `dosbox_paging.py` — which linear memory a title uses with 386 paging on
+
+```
+python3 scripts/dosbox_paging.py CARD/roms/dos/TITLE.dos [MORE.dos ...] --dosbox DIR/usr/bin/dosbox-x \
+    [--mode vcpi|xms|raw] [--keys 12:start] [--cmd "game /x"] [--secs 30] [--show FILE]
+```
+
+Runs each title in DOSBox-X (this PC only, no DosAT) and reads its page tables from outside, five
+times a second: whether paging is on, the ranges used, the highest address and the page faults.
+`--show` prints a file the title left in its folder. Control: `tests/guest/pageon.asm` (assemble
+it with `nasm -f bin` into a folder of its own) must show `ABOVE 16 MB`. Results: `docs/17` §5.
+
 ### `dosbox_coverage.py` — which DOS/BIOS functions DOSBox-X has and we do not
 
 ```bash
