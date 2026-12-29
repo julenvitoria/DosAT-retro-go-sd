@@ -1,6 +1,6 @@
 # Preparar los juegos
 
-*[Read in English](discos.en.md) · Vuelve al [README](../README.md)*
+*[Read in English](discos.en.md) · Vuelve al [README](../README.es.md)*
 
 Cada juego va en la tarjeta como **una carpeta con sus archivos**, tal cual,
 en `/dos/`, y **un `.dos`** con su nombre en `/roms/dos/`, que es lo que sale en
@@ -21,7 +21,7 @@ la lista de retro-go. La carpeta es el disco `C:` del juego: lo que guarda
    ```
 
    El resto de opciones (botones, velocidad, sonido) están en
-   [Configurar un juego](../README.md#configurar-un-juego-cfg) y en
+   [Configurar un juego](../README.es.md#configurar-un-juego-cfg) y en
    [cfg.md](cfg.md). Si la carpeta ya trae un `AUTOEXEC.BAT` que arranca el
    juego, el `.dos` puede estar vacío.
 

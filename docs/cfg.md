@@ -3,7 +3,7 @@
 *[Read in English](cfg.en.md)*
 
 *Todo lo que se puede poner en el `.cfg` de un juego para el núcleo TinyEMU
-(`dosat.bin`). Vuelve al [README](../README.md).*
+(`dosat.bin`). Vuelve al [README](../README.es.md).*
 
 ## Dónde va
 
@@ -34,7 +34,7 @@ igual.
 | `cpu_profile` | `0` … `5` | El perfil por su número, directamente. |
 | `cycles_for` | `PROGRAMA número` | Una segunda velocidad solo para un programa que arranca el propio juego, y para lo que ese programa arranque; al salir de él vuelve la velocidad de antes. El nombre va sin carpeta: `PINBALL.EXE` solo vale para ese, y `PINBALL` vale para cualquier extensión. Para los lanzadores que llevan dos juegos que piden velocidades distintas: en **Pinball Fantasies Deluxe**, `cycles = 3000` y `cycles_for = PINBALL.EXE 2000` dejan Pinball Fantasies (F1, `PINBALL.EXE`) a 2000, como siempre, y Pinball Mania (F2, `PINBALL.COM`) a 3000. |
 | `fpu` | `true` / `false` | El coprocesador matemático (x87). Con `false` el juego no lo tiene, como un 386 sin 387, y su código se devuelve al juego como memoria (ver «Memoria que se puede ganar» más abajo). Solo para juegos que no hacen cuentas con decimales: los que solo comprueban si hay coprocesador lo verán ausente y seguirán. Sin la clave vale `true`. |
-| `jit` | `true` / `false` | El **traductor**: pasa el código del juego a código de la consola en vez de interpretarlo instrucción a instrucción. Solo sirve para los juegos de 32 bits (los de DOS/4GW). Pensado para **Doom** y **Doom II**, con `jit = true` y `jit_kb = 96`: Doom pasa de 6,7 imágenes por segundo a entre 13 y 15 al empezar un nivel, y de 5,9 a 8,8 en una partida grabada entera; Doom II, de 4,2 a 5,9 (consola, 2026-12-24). En **Heretic y Dark Forces no compensa**: funciona, pero la memoria que ocupa le hace más falta al juego. En los de 16 bits (Wolfenstein 3D, los pinball, los antiguos) no hace nada y quita memoria: no lo pongas. Sin la clave vale `false`. |
+| `jit` | `true` / `false` | El **traductor**: pasa el código del juego a código de la consola en vez de interpretarlo instrucción a instrucción. Solo sirve para los juegos de 32 bits (los de DOS/4GW): **Doom**, **Doom II**, **Heretic**, **Hexen** y **Dark Forces**, todos con `jit = true` y `jit_kb = 96`; sin él van mucho más lentos. En los de 16 bits (Wolfenstein 3D, los pinball, los antiguos) no hace nada y ocupa memoria: no lo pongas. Sin la clave vale `false`. |
 | `jit_kb` | `0`, o de `24` a `128` | Con `jit = true`, los KB de la memoria del juego que se usan para guardar el código traducido. Con `0` (lo que vale sin la clave) usa 48 KB que si no serían también del juego; con `96` Doom va más deprisa. |
 | `overclock` | `0`, `1` o `2` | La velocidad del procesador de la consola mientras el juego está abierto, con los niveles de «Overclock CPU» de los ajustes de RETRO-GO: `1` es Medio (312 MHz en vez de 280) y `2`, Máximo (340 MHz). Al salir del juego vuelve sola a la de esos ajustes. Con `0`, lo que vale sin la clave, mandan ellos; y si piden más que el juego, también. Gasta más batería y calienta más: déjalo para los juegos que no llegan a su velocidad. Si tu consola lleva la tarjeta SD por los pines de la memoria flash, RETRO-GO no lo permite y no hace nada. |
 | `flash_fast` | `0`, `1` o `2` | La velocidad a la que la consola lee su memoria flash mientras el juego está abierto, sin tocar la del procesador. RETRO-GO la lee a 64 MHz; con `1` va a 80 y con `2`, a 93. Solo se nota en los juegos que no caben en la memoria y tiran de la copia que se guarda en la flash, como **Doom**. `1` está dentro de lo que garantizan los fabricantes en todos los chips que hemos podido mirar; `2` no en todos (el Macronix de 64 MB normal promete 84), aunque RETRO-GO ya la pone a 97 y 104 con su «Overclock CPU». Antes de empezar comprueba que se lee igual, y si no, la deja como estaba. No hace nada si la consola ya va con «Overclock CPU» o si la tarjeta SD va por los pines de la flash. Con `0`, lo que vale sin la clave, no se toca. |
@@ -209,6 +209,32 @@ INSTALL
 | `mouse` | `on` / `off` | Ratón: la cruceta mueve el puntero y A/B son los botones izquierdo y derecho (salvo que los cambies). Si además asignas la cruceta (`up`, `down`, `left`, `right`), la cruceta sigue siendo esas teclas y el ratón se maneja desde el teclado en pantalla (GAME dos veces): para juegos que se juegan con teclado y usan el ratón en los menús, como **Dark Forces**. |
 
 **Flechas y teclas grises.** `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `ins` y `del` (y sus nombres en español) se envían como las teclas grises de un teclado de 101 teclas, con su prefijo `E0`, que es lo que algunos juegos exigen (Pinball Fantasies solo tira del muelle así). `kp0`…`kp9` son las mismas teclas del teclado numérico, sin prefijo, por si un juego antiguo las quiere así.
+
+## Juegos pesados, listos para copiar
+
+Para los de DOS/4GW: Doom, Doom II, Heretic, Hexen y Dark Forces.
+
+```ini
+[cpu]
+cycles = max
+jit    = true         ; el traductor
+jit_kb = 96
+
+[video]
+vga_pages  = 2        ; solo Doom y Doom II
+vsync_lock = 2
+vga_stride = 16384    ; solo Doom y Doom II
+```
+
+- `vsync_lock = 2` le presta al juego el segundo búfer de pantalla como memoria
+  (18 páginas más).
+- **Doom y Doom II** necesitan `vga_stride = 16384`: sin ella la barra de estado sale con
+  rayas o sin fondo al empezar cada nivel. Cuesta en torno a un 10 % de
+  velocidad.
+- **El traductor** (`jit`) es lo que los hace jugables: sin él van mucho más
+  lentos. Deja `jit_kb = 96`; con menos se vacía sin parar.
+- La primera vez van más lentos, hasta que hacen sus copias en la memoria flash
+  de la consola. Vuelve a pasar si otro emulador la ha usado entre medias.
 
 ## Memoria que se puede ganar
 

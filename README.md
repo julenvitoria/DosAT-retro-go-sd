@@ -1,150 +1,168 @@
-# DosAT: MS-DOS para la Game & Watch (retro-go SD)
+# DosAT: MS-DOS for the Game & Watch (retro-go SD)
 
-*[Read in English](README.en.md)*
+*[Leer en español](README.es.md)*
 
-Un PC con MS-DOS como núcleo externo del firmware **retro-go SD**. Es el
-[TinyEMU de Fabrice Bellard](docs/tinyemu-original.md) con la CPU x86 reescrita
-en ensamblador para la consola.
+An MS-DOS PC as an external core for the **retro-go SD** firmware. It is
+[Fabrice Bellard's TinyEMU](docs/tinyemu-original.md) with the x86 CPU
+rewritten in assembly for the console.
 
-- **No hace falta instalar MS-DOS**: el núcleo trae su propio DOS y cada juego
-  arranca directamente.
-- CPU 386, gráficos CGA, EGA y VGA, sonido AdLib y Sound Blaster, ratón, y
-  memoria EMS y XMS.
-- Para juegos de PC XT (8088, CGA) está el otro núcleo,
+- **No need to install MS-DOS**: the core carries its own DOS and every game
+  boots straight away.
+- A 386 CPU, CGA, EGA and VGA graphics, AdLib and Sound Blaster sound, mouse,
+  and EMS and XMS memory.
+- For PC XT games (8088, CGA) there is the other core,
   [DosXT-retro-go-sd](https://github.com/julenvitoria/DosXT-retro-go-sd)
-  (`dosxt.bin`). Los dos conviven en la misma tarjeta.
+  (`dosxt.bin`). Both live on the same card.
 
-## En la tarjeta SD
+**Contents:** [On the SD card](#on-the-sd-card) ·
+[Configuring a game](#configuring-a-game-cfg) ·
+[If a game does not start](#if-a-game-does-not-start) · [Controls](#controls) ·
+[Save states](#save-states) · [Guides](#guides) ·
+[What is missing](#what-is-missing) · [Credits](#credits) · [License](#license)
 
-Cada juego es una carpeta con sus archivos, tal cual, sin imagen de disco.
+## On the SD card
+
+Download `dosat-sd.zip` from the
+[latest release](https://github.com/julenvitoria/DosAT-retro-go-sd/releases/latest)
+and copy what is inside to the card. No game is included: use your own.
+
+Each game is a folder holding its files as they are, with no disk image.
 
 ```
-/cores/dosat.bin       <- el núcleo
-/cores/dosat/          <- sus módulos (*.BIN): van siempre con ese dosat.bin
-/roms/dos/MONKEY.dos   <- lo que sale en la lista: ES la configuración del juego
-/dos/MONKEY/           <- los archivos del juego: es su disco C:
-/data/dos/dosat/       <- lo que escribe el núcleo (no hace falta tocarlo)
+/cores/dosat.bin       <- the core
+/cores/dosat/          <- its modules (*.BIN): they always go with that dosat.bin
+/roms/dos/MONKEY.dos   <- what shows in the list: it IS the game's configuration
+/dos/MONKEY/           <- the game's files: its C: drive
+/data/dos/dosat/       <- what the core writes (no need to touch it)
 ```
 
-- **Poner un juego**: copia su carpeta a `/dos/MONKEY/` y crea
-  `/roms/dos/MONKEY.dos`. Los dos nombres han de coincidir: el del `.dos` es
-  el que sale en la lista y el de la carpeta que el juego ve como `C:`.
-- **Cada juego solo ve su carpeta**: no puede tocar la de otro juego ni el
-  resto de la tarjeta.
-- **El `.dos` es el `.cfg`**: el texto de
-  [Configurar un juego](#configurar-un-juego-cfg), con extensión `.dos`. Un
-  `.dos` vacío también vale: botones por defecto y el `AUTOEXEC.BAT` de la
-  carpeta. Si `/dos/MONKEY/` no existe, el núcleo la crea vacía.
-- **Nombres de DOS**: dentro de la carpeta, los archivos han de tener nombres
-  8.3 (`MONKEY.EXE`, `000.LFL`), como en un PC de la época.
-- **Lo que escribe el juego** (sus partidas, su configuración) queda en
-  `/dos/MONKEY/`, y se puede copiar al PC o editar.
-- **Lo que escribe el núcleo** va a `/data/dos/dosat/`: `MONKEY.ftd`,
-  `MONKEY.dosset` (ajustes del menú), y `x86page.swp` y `x86xms.swp`
-  (memoria que no cabe en la consola).
+- **Adding a game**: copy its folder to `/dos/MONKEY/` and create
+  `/roms/dos/MONKEY.dos`. The two names must match: the `.dos`'s is what shows
+  in the list and the name of the folder the game sees as `C:`.
+- **Each game sees only its own folder**: it cannot touch another game's
+  folder or the rest of the card.
+- **The `.dos` is the `.cfg`**: the text of
+  [Configuring a game](#configuring-a-game-cfg), with a `.dos` extension. An
+  empty `.dos` is fine too: default buttons and the folder's `AUTOEXEC.BAT`.
+  If `/dos/MONKEY/` does not exist, the core creates it empty.
+- **DOS names**: inside the folder, files need 8.3 names (`MONKEY.EXE`,
+  `000.LFL`), as on a PC of the time.
+- **What the game writes** (its saves, its settings) stays in `/dos/MONKEY/`,
+  where it can be copied to the PC or edited.
+- **What the core writes** goes to `/data/dos/dosat/`: `MONKEY.ftd`,
+  `MONKEY.dosset` (menu settings), and `x86page.swp` and `x86xms.swp`
+  (memory that does not fit in the console).
 
-Cómo preparar un juego paso a paso, y los grandes, de CD, de varios disquetes
-o con instalador: [**docs/discos.md**](docs/discos.md).
+Preparing a game step by step, and big games, CD games, several floppies or an
+installer: [**docs/discos.en.md**](docs/discos.en.md).
 
-## Configurar un juego (`.cfg`)
+## Configuring a game (`.cfg`)
 
-> **Un `.cfg` de otro sitio (DOS G&W Imager, otro jugador) es un punto de
-> partida.** Cada juego es distinto: pruébalo en la consola y haz tú el ajuste
-> final (sobre todo `cycles` y los botones) editando el `.dos` con cualquier
-> editor de texto.
+> **A `.cfg` from elsewhere (DOS G&W Imager, another player) is a starting
+> point.** Every game is different: try it on the console and make the final
+> adjustments yourself (above all `cycles` and the buttons) by editing the
+> `.dos` with any text editor.
 
-El `.cfg` es opcional y usa el formato de DOSBox. Un ejemplo completo, con lo
-que más se usa:
+The `.cfg` is optional and uses the DOSBox format. A complete example with the
+most used options:
 
 ```ini
 ; /roms/dos/MONKEY.dos
 
 [cpu]
-cycles = max          ; velocidad: max, o 330 (PC XT) … 4500 (386DX a 25 MHz)
+cycles = max          ; speed: max, or 330 (PC XT) … 4500 (386DX at 25 MHz)
 
 [dos]
-xms = true            ; memoria extendida, para juegos que la piden
-ems = false           ; memoria expandida
+xms = true            ; extended memory, for games that ask for it
+ems = false           ; expanded memory
 
 [autoexec]
-monkey a              ; el programa, con sus opciones (a = música AdLib)
+monkey a              ; the program, with its options (a = AdLib music)
 
 [gamepad]
-mouse  = on           ; la cruceta mueve el puntero del ratón
-b      = click        ; B: botón izquierdo del ratón
-a      = click2       ; A: botón derecho
-start  = enter        ; START: tecla Intro
-select = esc          ; SELECT: tecla Esc
-time   = f5           ; TIME: F5 (en Monkey Island, guardar partida)
+mouse  = on           ; the D-pad moves the mouse pointer
+b      = click        ; B: left mouse button
+a      = click2       ; A: right mouse button
+start  = enter        ; START: Enter key
+select = esc          ; SELECT: Esc key
+time   = f5           ; TIME: F5 (in Monkey Island, save game)
 ```
 
-- Si el juego está en una subcarpeta, pon antes `cd \CARPETA` en
-  `[autoexec]`. Sin `[autoexec]` se usa el `AUTOEXEC.BAT` de la carpeta del
-  juego.
-- Sin `[gamepad]` quedan los botones por defecto: cruceta = flechas,
-  A = Espacio, B = Intro, TIME = Esc.
-- Un botón puede mandar hasta 3 teclas a la vez: `a = ctrl+x`.
-- **Juegos pesados con DOS/4GW** (Doom, Dark Forces): añade en `[video]`
-  `vsync_lock = 2`, que les presta el segundo búfer de pantalla como memoria
-  (18 páginas más). En **Doom** pon también `vga_stride = 16384`: sin ella la
-  barra de estado sale con rayas o sin fondo al empezar cada nivel.
-  **Doom y Doom II** llevan además el traductor (`jit`): Doom va entre una vez
-  y media y el doble de rápido, y Doom II, una vez y media escasa. En Heretic y
-  Dark Forces no compensa, déjalo sin poner.
+- If the game is in a subfolder, put `cd \FOLDER` first in `[autoexec]`.
+  Without `[autoexec]` the game folder's `AUTOEXEC.BAT` is used.
+- Without `[gamepad]` the default buttons apply: D-pad = arrows, A = Space,
+  B = Enter, TIME = Esc.
+- A button can send up to 3 keys at once: `a = ctrl+x`.
+- **Heavy DOS/4GW games** (Doom, Doom II, Heretic, Hexen, Dark Forces) need a few more
+  lines: [ready to copy](docs/cfg.en.md#heavy-games-ready-to-copy).
+- **Every option**, CPU profiles, sound and the games' own options:
+  [**docs/cfg.en.md**](docs/cfg.en.md).
+- **Key names**, and how to find out which keys a game uses:
+  [docs/input/06-gamepad-keys.en.md](docs/input/06-gamepad-keys.en.md).
 
-  ```ini
-  [cpu]
-  cycles = max
-  jit    = true         ; solo Doom y Doom II
-  jit_kb = 96
+## If a game does not start
 
-  [video]
-  vga_pages  = 2
-  vsync_lock = 2
-  vga_stride = 16384    ; solo Doom
-  ```
-- **Todas las opciones**, perfiles de CPU, sonido y opciones de los propios
-  juegos: [**docs/cfg.md**](docs/cfg.md).
-- **Nombres de las teclas**, y cómo saber cuáles usa un juego:
-  [docs/input/06-gamepad-keys.md](docs/input/06-gamepad-keys.md).
+- **It stops and the screen names what is missing**: some later games need
+  something the core does not have yet: SVGA (VESA) video, VCPI or 386
+  paging. If a game stops soon after asking for one of them, the screen says
+  which. No setting fixes that.
+- **It starts, then comes back by itself after a message**: the game turned
+  out to need all of the video memory. The core remembers it and starts the
+  game again with it; there is nothing to do.
+- **Anything else** (a black screen, wrong speed, no sound): try another
+  `cycles`, and `xms` or `ems`, and look at the game's own set-up program.
+  All the options are in [docs/cfg.en.md](docs/cfg.en.md).
 
-## Controles
+## Controls
 
-| Botón | Qué hace |
+| Button | What it does |
 |---|---|
-| **GAME** | Abre el teclado en pantalla; otra vez, el ratón; otra vez, lo cierra |
-| **PAUSE/SET** | Menú de retro-go: velocidad de la CPU, salir… |
-| **PAUSE/SET + cruceta** | Volumen (izquierda/derecha) y brillo (arriba/abajo) |
+| **GAME** | Opens the on-screen keyboard; again, the mouse; again, closes it |
+| **PAUSE/SET** | retro-go menu: CPU speed, quit… |
+| **PAUSE/SET + D-pad** | Volume (left/right) and brightness (up/down) |
 
-Teclado en pantalla, ratón y cambio de disco:
-[docs/controles.md](docs/controles.md).
+On-screen keyboard, mouse and disk swapping:
+[docs/controles.en.md](docs/controles.en.md).
 
-## Partidas guardadas
+## Save states
 
-Desde el menú de retro-go (**PAUSE/SET**) puedes guardar la partida en
-cualquiera de sus huecos y volver a ella cuando quieras. Al lanzar un juego que
-tiene partidas guardadas, retro-go te deja elegir entre **Continuar** y empezar
-de nuevo.
+**PAUSE/SET** opens the retro-go menu, where the whole PC is saved into a slot
+and loaded back. Two things to know:
 
-- **Qué se guarda:** el PC emulado entero: CPU, memoria (también la parte que
-  el núcleo tenía en la tarjeta SD), vídeo, sonido y el estado del DOS. Cada
-  guardado ocupa algo más de 1 MB; los juegos con DOS/4GW (Doom, Dark Forces)
-  bastante más, porque usan mucha memoria extendida.
-- **Tarda unos segundos** en guardar y en cargar: todo eso va y viene de la SD.
-- **Solo vale con el mismo `dosat.bin` y el mismo `.dos`.** Si actualizas el
-  núcleo o cambias algo que reserva memoria (`vga_pages`, las tarjetas de
-  sonido…), los guardados de antes se rechazan: no se carga nada, el juego
-  sigue como estaba y un aviso en la pantalla lo dice.
-- **Si un guardado no se termina** (la tarjeta se llena, se acaba la batería),
-  la partida que había en ese hueco sigue ahí. Hace falta sitio para las dos.
-- **El disco del juego no vuelve atrás.** Lo que el juego haya escrito en su
-  carpeta (sus propias partidas, récords, configuración) se queda como esté.
-  Lo más seguro es usar o los guardados de retro-go o las partidas del propio
-  juego, no mezclarlos.
-- **No funciona con «Cold RAM->NOR»** activado en el menú (viene apagado).
+- **A save only works with the same `dosat.bin` and the same `.dos`.** After
+  updating the core the older ones are refused, without being damaged.
+- **The game's own saves always work**: they are files in its folder.
 
-## Más
+What is saved, how long it takes and what to avoid:
+[docs/guardados.en.md](docs/guardados.en.md).
 
-- [docs/desarrollo.md](docs/desarrollo.md): compilar el núcleo, ramas del
-  repositorio y documentación técnica.
-- Licencia GPL v2 ([COPYING](COPYING)), la misma que retro-go, para poder usar código de DOSBox. Las partes heredadas del TinyEMU original conservan su licencia MIT ([MIT-LICENSE.txt](MIT-LICENSE.txt)), compatible con la GPL.
+## Guides
+
+| Page | What is in it |
+|---|---|
+| [Preparing the games](docs/discos.en.md) | Step by step; big games, CD games, several floppies, installers |
+| [Every option](docs/cfg.en.md) | All the keys of the `.dos`, speeds, sound, memory |
+| [Controls](docs/controles.en.md) | Buttons, on-screen keyboard, mouse, disk swapping |
+| [Key names](docs/input/06-gamepad-keys.en.md) | What to write in `[gamepad]`, and how to find out a game's keys |
+| [Save states](docs/guardados.en.md) | What is saved, how long it takes, what to avoid |
+| [Development](docs/desarrollo.en.md) | Building the core, the branches, the technical documentation |
+
+## What is missing
+
+- SVGA (VESA) video, VCPI and 386 paging: the games that need them do not run.
+- The biggest games are slower than on a PC: Hexen gives 3 to 4 and a half
+  frames per second.
+- Only a part of the games of the period has been tried.
+
+## Credits
+
+It starts from [Fabrice Bellard's TinyEMU](docs/tinyemu-original.md). The AdLib
+sound is emu8950, by Mitsutaka Okazaki, and the cards are read with FatFs, by
+ChaN. [DOSBox-X](https://dosbox-x.com) is the reference its answers are
+compared with.
+
+## License
+
+GPL v2 ([COPYING](COPYING)), the same as retro-go, so that DOSBox code can be
+used. The parts inherited from the original TinyEMU keep their MIT licence
+([MIT-LICENSE.txt](MIT-LICENSE.txt)), which is GPL-compatible.

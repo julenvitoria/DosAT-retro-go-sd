@@ -1,6 +1,6 @@
 # Preparing the games
 
-*[Leer en español](discos.md) · Back to the [README](../README.en.md)*
+*[Leer en español](discos.md) · Back to the [README](../README.md)*
 
 Each game goes on the card as **a folder holding its files**, as they are, in
 `/dos/`, and **a `.dos`** with its name in `/roms/dos/`, which is what shows in
@@ -21,7 +21,7 @@ retro-go's list. The folder is the game's `C:` drive: whatever it saves
    ```
 
    The other options (buttons, speed, sound) are in
-   [Configuring a game](../README.en.md#configuring-a-game-cfg) and in
+   [Configuring a game](../README.md#configuring-a-game-cfg) and in
    [cfg.md](cfg.md). If the folder already has an `AUTOEXEC.BAT` that starts
    the game, the `.dos` can be empty.
 

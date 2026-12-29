@@ -1,6 +1,6 @@
 # Status
 
-Last truth-pass 2026-12-25, on `23c813f` (v0.4.0). Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
+Last truth-pass 2026-12-29 (v0.6.1). Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
 
 **This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale. How each number was taken lives in `docs/`; what was tried and rejected, in [`CLAUDE.md`](CLAUDE.md).
 
@@ -15,20 +15,20 @@ Last truth-pass 2026-12-25, on `23c813f` (v0.4.0). Running: [`TOOLING.md`](TOOLI
   - RETRO-GO's bars and menu leave a 256-colour picture alone ([`docs/08`](docs/08_vga_mode13h.md) §1);
   - a run that meets the card ends at its next instruction, so that the sound is refilled in time ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §12).
 - **New in v0.6.0**: Doom's engine draws its loops written out and no longer sleeps a refresh away with one buffer; DOS answers more like DOSBox-X (`tests/compare/`, `scripts/dosbox_trace.py`); a title that needs all of video memory is found out, told and started again by itself (`vga_pages`, [`docs/cfg.en.md`](docs/cfg.en.md)).
-- **New in v0.6.1** (built and tested, NOT published: Dark Forces walking read 4.4 against 5.3 frames/s over nine walks on 2026-12-29, but the timed walk ends somewhere else every time, so it proves nothing: to be measured turning on the spot; standing still it is level, and so are the recorded demos of Heretic and Hexen): the 386's instructions, the x87 and protected mode answer as DOSBox-X does in 2,544 cases of `dosbox_compare.py`, or the difference is written down ([`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md)); a fault in protected mode goes to the program's handler; a title that stops because it needs SVGA, VCPI or paging says so on the screen.
+- **New in v0.6.1**: the 386's instructions, the x87 and protected mode answer as DOSBox-X does in 2,544 cases of `dosbox_compare.py`, or the difference is written down ([`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md)); a fault in protected mode goes to the program's handler; a title that stops because it needs SVGA, VCPI or paging says so on the screen; a one-shot timer interrupt is never lost, which is what START did to Pinball Fantasies while it loaded ([`docs/13`](docs/13_title_status.md)). Dark Forces against v0.6.0 on the console, 2026-12-29: walking the start corridor 4.28 frames/s against 4.08 (8 stretches each), turning 6.20 against 6.09, load 27 s in both.
 
 ## Verification state
 
 | Tier | State |
 |---|---|
-| 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **43 of 43** on 2026-12-29, in about 17 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
+| 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **44 of 44** on 2026-12-29, in about 20 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
 | 3: the console | the numbers below, stock clock, volume 0, firmware of 2026-12-22. The official RETRO-GO 2.0.0: under gwemu only so far (Doom's bars, menu, save, reload: right) |
 
 gwemu does not model timing: a speed without the console is not a measurement. It has to read TIME on PC5 (`GwemuTarget` refuses one that holds it low; never change either project's pin mapping).
 
 ## Speed, on the console (2026-12-24 and 25)
 
-Playing, first level, v0.5.0 -> v0.6.0, frames/s (2026-12-29; still, walking, turning; a first run is slower: compare at `x86_ft_captures` 0). Doom 17.5 -> 22, 26.3 -> 31, 22.5 -> 26; Heretic 6.6 -> 9.8, 4.5 -> 6.8, 4.1 -> 5.4; Hexen 3.2 -> 4.5, 2.9 -> 4.3, 2.9 -> 3.2. Jazz (its cfg; still, running): 51 -> 63, 29 -> 35. The published core, 785324d8d396.
+Playing, first level, v0.5.0 -> v0.6.0, frames/s (2026-12-29; still, walking, turning; a first run is slower: compare at `x86_ft_captures` 0). Doom 17.5 -> 22, 26.3 -> 31, 22.5 -> 26; Heretic 6.6 -> 9.8, 4.5 -> 6.8, 4.1 -> 5.4; Hexen 3.2 -> 4.5, 2.9 -> 4.3, 2.9 -> 3.2. Jazz (its cfg; still, running): 51 -> 63, 29 -> 35. The published core, 00de474b2444.
 
 | | before | v0.4.0 |
 |---|---|---|
