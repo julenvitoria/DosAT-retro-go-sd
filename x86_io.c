@@ -1355,24 +1355,23 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
        mode 13h. */
     for (unsigned i = 0; i < 16; i++)
         vga_regs.attr[i] = (uint8_t)i;
-    if (mode == 0x0D || mode == 0x0E) {
-        /* ...and the 200-line 16-colour modes get IBM's too: 00-07, 10h-17h.
-           Against dac_load_ega200() that is the SAME sixteen colours the
-           identity gave (bit 3 and bit 4 both count as intensity there), so
-           an EGA title sees no change; but a VGA title that leaves the
+    if (mode >= 0x04 && mode <= 0x0E) {
+        /* ...and the 200-line graphics modes get IBM's too: 00-07, 10h-17h
+           (DAC_EGA200 in x86_video.c). A VGA title that leaves the
            palette alone and programs the DAC writes entries 10h-17h for its
            bright colours, and with the identity those went unread: Lemmings'
            levels came out green and purple (console, 2026-11-24). */
         for (unsigned i = 8; i < 16; i++)
             vga_regs.attr[i] = (uint8_t)(0x08u + i);
     }
-    if (mode == 0x10) {
-        /* ...EXCEPT mode 10h, which gets IBM's numbers and the 64-colour EGA
-           DAC to go with them (x86_video.c, dac_load_ega64): 00-05, 14h, 07,
+    if (mode == 0x10 || mode == 0x12 || mode <= 0x03) {
+        /* ...EXCEPT modes 10h, 12h and text, which get IBM's numbers and the 64-colour EGA
+           DAC to go with them (x86_video.c, DAC_EGA64): 00-05, 14h, 07,
            38h-3Fh. A VGA title in this mode leaves the palette registers
            alone and programs THOSE DAC entries -- Lemmings does -- so with an
            identity palette colours 6 and 8-15 read entries nobody wrote and
-           its wooden signs came out blue, yellow and magenta. */
+           its wooden signs came out blue, yellow and magenta. In 12h Borland's
+           SetRGBPalette writes them too. */
         vga_regs.attr[6] = 0x14;
         for (unsigned i = 8; i < 16; i++)
             vga_regs.attr[i] = (uint8_t)(0x30u + i);

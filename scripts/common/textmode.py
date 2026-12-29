@@ -131,7 +131,7 @@ def render(cells, font, left, stride=320, height=240, font_aa=None):
     top = ((height - CGA_HEIGHT) // 2) * stride
     if font_aa is None:
         base = flat = None
-        clear = 0
+        clear = 16                      # the fixed black: 0-15 are the program's
     else:
         base, flat, _clut, clear, _k = alloc_palette(cells, font_aa)
     img = bytearray([clear]) * (stride * height)

@@ -178,7 +178,7 @@ def main(args):
             # colour from retro-go's menu. Under the anti-aliased renderer the
             # 32 entries are eight per-frame (fg,bg) blocks instead, and the
             # expectation is computed from the guest's own buffer below.
-            if clut != textmode.CGA_ARGB * 2:
+            if [v & 0xFFFFFF for v in clut] != [v & 0xFFFFFF for v in textmode.CGA_ARGB * 2]:
                 print("FAIL: text mode but the CLUT is not the 16 CGA colours")
                 for i, (g, w) in enumerate(zip(clut, textmode.CGA_ARGB * 2)):
                     if g != w:
@@ -194,8 +194,8 @@ def main(args):
             # 0x3D9 itself (palette 1, intensity off; read back at tier 2,
             # 2026-12-01), replacing the BIOS's bright 0x30. A real CGA shows
             # dark cyan / magenta / grey there too.
-            want_clut = [0xFF000000, 0xFF00AAAA, 0xFFAA00AA, 0xFFAAAAAA]
-            if clut[16:20] != want_clut:
+            want_clut = [0x000000, 0x00AAAA, 0xAA00AA, 0xAAAAAA]      # no alpha: from the DAC
+            if [v & 0xFFFFFF for v in clut[16:20]] != want_clut:
                 print("FAIL: CLUT is not the CGA palette the guest selected; "
                       "expected " + " ".join(f"0x{c:08x}" for c in want_clut)
                       + " at 16-19, got " + " ".join(f"0x{c:08x}" for c in clut[16:20])

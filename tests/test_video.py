@@ -883,6 +883,7 @@ def expected_text40(cells, font):
                 base = FB_TOP + (row * CELL_H + gy) * FB_STRIDE + col * 8
                 for p in range(8):
                     img[base + p] = fg if (g[gy] >> p) & 1 else bg
+    img[:FB_TOP] = img[-FB_TOP:] = bytes([16]) * FB_TOP     # the fixed black, not the program's 0
     return bytes(img)
 
 

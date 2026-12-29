@@ -260,7 +260,9 @@ def main(args):
         b.write_memory(ram + F0, bytes(text8))
         for label, loads, extra, rows, want in (
                 ("AX=1104h: our letters, its colours", TWO, colours + ROM,
-                 slice(6400, 70400), mine),
+                 # It leaves the attribute palette alone: 6 and 8-15 are entries
+                 # 14h and 38h-3Fh, which it did not write.
+                 slice(6400, 70400), mine[:6] + ours[6:7] + mine[7:8] + ours[8:]),
                 ("a mode set: our letters and colours", TWO, colours + SET3,
                  slice(0, 76800), ours),
                 ("an alphabet is drawn with ours", ALL, b"", slice(0, 76800), ours),

@@ -340,11 +340,15 @@ La autoprueba del controlador contesta 55h, como el 8042; DOSBox-X dice AAh.
 **Tanda 2, ver lo que se ve.** Una comparación de la IMAGEN: el mismo programa pinta en los dos y
 se comparan los píxeles, por modos y con los registros retocados. Es herramienta, no núcleo. Es lo
 que falta para cazar fallos de vídeo sin esperar a un juego. Después, arreglar lo que salga.
-Hecho el 2026-12-29 (`scripts/dosbox_picture.py`, 38 escenas): de 17 iguales a 31. Arreglado:
+Hecho el 2026-12-29 (`scripts/dosbox_picture.py`, 46 escenas): de 17 iguales a 39. Arreglado:
 
 - Los 256 colores que deja la BIOS. En 13h, un programa que no cargara su paleta salía en grises.
-  Se ponen al arrancar, no en cada cambio de modo: uno que pase por 16 colores y vuelva a 13h sin
-  cargar la suya ve cambiados los primeros 64.
+  Se ponen en cada cambio a 13h, salvo que el programa pida conservar la suya (AX=1201h, BL=31h).
+- La paleta de texto y de 12h. Los colores 6 y 8 a 15 salen de las entradas 14h y 38h-3Fh, como en
+  una VGA: son las que escribe el `SetRGBPalette` de Borland. Antes se leían las 0 a 15.
+- El texto normal no miraba la paleta: un fundido o unos colores propios no se veían.
+- Los modos de CGA tampoco: ahora sus cuatro colores pasan por los registros de atributos y la
+  paleta, y siguen atendiendo a los puertos 3D8h y 3D9h, que una VGA no tiene.
 - El bit de brillo de INT 10h AH=0Bh, BH=0, en los modos de CGA.
 - Los fondos brillantes del texto (AX=1003h, BL=0).
 - La máscara de la paleta (puerto 3C6h) en 256 colores, y los planos apagados (atributo 12h).

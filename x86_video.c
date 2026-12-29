@@ -197,6 +197,10 @@ static const x86_vmode *vmode_find(uint8_t mode)
 unsigned x86_video_text_cols(void) { return cur_desc->cols; }
 
 static void mode_sync_from_bda(void);
+static void ega_sync_palette(void);
+static int ega_resolve(unsigned base);
+static void dac_load16(uint8_t *dac, int ega64);
+static void dac_load_mode(void);
 
 /* Mode 4 planes: even scanlines at +0x0000, odd at +0x2000, 80 bytes a row. */
 #define CGA_PLANE_ODD   0x2000u
@@ -453,6 +457,16 @@ void x86_video_refresh_palette(void)
     cga_clut[X86_GFX_CLUT_BASE + 1] = cga_argb[c1 & 15];
     cga_clut[X86_GFX_CLUT_BASE + 2] = cga_argb[c2 & 15];
     cga_clut[X86_GFX_CLUT_BASE + 3] = cga_argb[c3 & 15];
+    if (cur_desc->kind == VM_CGA2 || cur_desc->kind == VM_CGA1) {
+        /* A VGA has no 3D9h: its BIOS puts the four colours in the attribute
+           palette, and a program can go on from there, there or in the DAC. */
+        uint8_t *attr = (uint8_t *)x86_vga_attr_palette();
+        const unsigned c = c0 | c1 << 8 | c2 << 16 | c3 << 24;
+        for (unsigned i = 0; i < 4; i++) {
+            const unsigned v = c >> (8u * i) & 15u;
+            attr[i] = (uint8_t)(v + (v & 8u));      /* 8-15 at 10h-17h */
+        }
+    }
 #if X86_TEXT_AA
     if (cur_desc->kind == VM_TEXT)
         aa_nblocks = 0;                 /* force a rebuild if AA is on */
@@ -630,7 +644,7 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
        light blue (Ironman) got two light bands that read as white on the
        panel. EGA: entry 16 is the fixed CGA black (ega_sync_palette()).
        Mode 13h: every entry is the game's, so take the darkest one it has. */
-    if (!aa && cur_desc && (cur_desc->kind == VM_EGA4 || own)) {
+    if (!aa && cur_desc && (cur_desc->kind == VM_EGA4 || x86_video_is_text())) {
         clear = 16u;
     } else if (!aa && cur_desc && cur_desc->kind == VM_VGA8 && vga_dac) {
         unsigned best = 0xFFFFu;
@@ -657,8 +671,13 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
             x86_video_log_event(3, (uint32_t)now, x86_video_mode_byte);
         }
     }
+    if ((cur_desc->kind == VM_CGA2 || cur_desc->kind == VM_CGA1)
+        && vga_dac && ega_resolve(X86_GFX_CLUT_BASE))
+        cga_clut_dirty = 1;
     switch (cur_desc->kind) {
     case VM_TEXT:
+        if (!aa)
+            ega_sync_palette();         /* a program fades text too */
         if (own)
             text_card_render(top, stride);
         else
@@ -750,33 +769,52 @@ static uint8_t *hud_map;            /* 256 B: the entry each colour is drawn in 
 volatile uint32_t x86_vga13_ok;
 volatile uint32_t x86_vga_dac_writes;   /* DAC bytes the guest has streamed  */
 
+#define DAC_EGA200 0
+#define DAC_EGA64  1
+/* The first 64 entries, as a VGA BIOS loads them on a mode set.
+ * DAC_EGA64 (10h, 12h, text): the 64 colours of an EGA on its own monitor --
+ * bits 0-2 are blue, green, red at two thirds, bits 3-5 the same at one third.
+ * DAC_EGA200 (the 200-line modes): an EGA driving a CGA monitor, where bit 4 is
+ * INTENSITY and bit 3 nothing; each colour is one of those 64, brown (14h) too.
+ * Titles written for the EGA rely on it: Loom's F5 screen programs 00-07,10-17
+ * and draws its text in colours 8-15, so with the 256-colour table the
+ * save/load screen was a bare blue box -- no slot names, no buttons. */
+static void dac_load16(uint8_t *dac, int ega64)
+{
+    for (unsigned i = 0; i < 64; i++) {
+        unsigned v = i;
+        if (!ega64)
+            v = (i & 0x10u) ? (i & 7u) | 0x38u : (i & 7u) == 6u ? 0x14u : i & 7u;
+        for (unsigned c = 0; c < 3; c++, v <<= 1)
+            *dac++ = (uint8_t)((v >> 2 & 1u) * 0x2Au + (v >> 5 & 1u) * 0x15u);
+    }
+}
+
 /* The DAC as the VGA BIOS leaves it (DOSBox-X's vga_palette, int10_modes.cpp):
  * the 16 CGA colours, 16 greys, 24 hues in three brightnesses by three
  * saturations, and 8 blacks. A program may set 13h and draw with these: they
- * were a grey ramp here until 2026-12-29. Not written again by a later mode
- * set, as a BIOS does: this code is gone by then (x86_modules.h). `dac` is
- * the palette block of the next function. */
-X86_ONCE_TEXT void x86_video_dac_default(uint8_t *dac)
+ * were a grey ramp here until 2026-12-29. At the start, and at every set of 13h.
+ * `dac` is the palette block of the next function. */
+void x86_video_dac_default(uint8_t *dac)
 {
-    static const uint8_t X86_ONCE_DATA grey[16] = {
+    static const uint8_t grey[16] = {
         0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63 };
-    static const uint8_t X86_ONCE_DATA step[9][5] = {
+    static const uint8_t step[9][5] = {
         { 0, 16, 31, 47, 63 }, { 31, 39, 47, 55, 63 }, { 45, 49, 54, 58, 63 },
         { 0, 7, 14, 21, 28 },  { 14, 17, 21, 24, 28 }, { 20, 22, 24, 26, 28 },
         { 0, 4, 8, 12, 16 },   { 8, 10, 12, 14, 16 },  { 11, 12, 13, 15, 16 } };
-    for (unsigned i = 0; i < 256; i++)
+    dac_load16(dac, DAC_EGA200);
+    memcpy(dac + 8 * 3, dac + 16 * 3, 8 * 3);
+    for (unsigned i = 16; i < 256; i++)
         for (unsigned c = 0; c < 3; c++) {
             unsigned v = 0;
-            if (i < 16) {
-                v = ((cga_argb[i] >> (16u - 8u * c)) & 0xFF) >> 2;
-            } else if (i < 32) {
+            if (i < 32) {
                 v = grey[i - 16];
             } else if (i < 248) {
                 /* Each gun up in 4 steps, 8 at the top, down in 4, 8 at the
                    bottom; blue first, red 8 hues later, green 8 after it. */
-                static const uint8_t X86_ONCE_DATA on[3] = { 0, 16, 8 };
-                unsigned t = (i - 32u + on[c]) % 24u;
-                v = step[(i - 32u) / 72u * 3u + (i - 32u) % 72u / 24u]
+                unsigned t = (i - 32u + 16u * c) % 24u;
+                v = step[(i - 32u) / 24u]
                         [t < 4 ? t : t <= 12 ? 4 : t < 16 ? 16 - t : 0];
             }
             dac[i * 3 + c] = (uint8_t)v;
@@ -984,8 +1022,8 @@ X86_UC_TEXT(vga_row) static void vga_row(uint8_t *dst, const uint8_t *src, uint3
  */
 /*
  * Where CGA colour n sits in the CLUT currently pushed, for host UI painted over
- * the picture (x86_osk.c). Text and CGA keep the fixed palette at 0-15 (the CGA
- * graphics colours live at 16-19); EGA keeps it at 16-31 (ega_sync_palette).
+ * the picture (x86_osk.c). CGA keeps the fixed palette at 0-15 (its graphics
+ * colours live at 16-19); EGA and text keep it at 16-31 (ega_sync_palette).
  * -1 in a 256-colour mode, where the guest owns every entry and the caller has
  * to search x86_video_clut256() for the nearest one.
  */
@@ -999,7 +1037,7 @@ int x86_video_ui_colour(unsigned n)
        brown (Lemmings' level briefing). Search, as in a 256-colour mode. */
     if (cur_desc->kind == VM_EGA4)
         return ega_split_row() ? -1 : (int)(16u + (n & 15u));
-    return (int)(n & 15u) + (text_sets == 2u && cur_desc->kind == VM_TEXT ? 16 : 0);
+    return (int)(n & 15u) + (cur_desc->kind == VM_TEXT ? 16 : 0);
 }
 
 /* The table that search runs over: the guest's 256 colours, or the 32 the
@@ -2619,45 +2657,18 @@ static int mode_select(uint8_t mode)
     return 1;
 }
 
-/*
- * Mode 0Dh's DAC, as a VGA BIOS loads it on the mode set: the first 64 entries
- * get the CGA-COMPATIBLE table a 200-line mode uses, where attribute bit 4 is
- * INTENSITY (an EGA driving a CGA monitor). Titles written for the EGA rely on
- * it: Loom's F5 screen programs the attribute palette as 00-07,10-17 and draws
- * its text in colours 8-15, so with the power-on table (16+ = a near-black grey
- * ramp) the save/load screen was a bare blue box -- no slot names, no buttons.
- * Bit 3 counts as intensity too because our mode set leaves an IDENTITY
- * attribute palette (x86_vga_crtc_preset), so 08-0F must stay the bright
- * colours; entries 0-15 come out exactly the CGA colours they were before.
- */
-static void dac_load_ega200(unsigned n)
+/* The DAC as the BIOS leaves it for the mode now up. */
+static void dac_load_mode(void)
 {
-    if (!vga_dac)
-        return;
-    for (unsigned i = 0; i < n; i++) {
-        const unsigned hi = (i & 0x18u) ? 0x15u : 0u;
-        uint8_t *e = vga_dac + i * 3u;
-        e[0] = (uint8_t)(((i & 4u) ? 0x2Au : 0u) + hi);
-        e[1] = (uint8_t)(((i & 2u) ? 0x2Au : 0u) + hi);
-        e[2] = (uint8_t)(((i & 1u) ? 0x2Au : 0u) + hi);
-        if ((i & 0x1Fu) == 6u)
-            e[1] = 0x15u;               /* brown, as on a CGA monitor */
-    }
-    vga_dac_dirty = DAC_MOVED;
-}
+    const uint8_t *said = x86_guest_ptr(0x489u, 1);
 
-/* Mode 10h's DAC: the 64 colours of an EGA on its own monitor -- bits 0-2 are
-   blue, green, red at two thirds, bits 3-5 the same at one third. */
-static void dac_load_ega64(void)
-{
-    if (!vga_dac)
-        return;
-    for (unsigned i = 0; i < 64; i++) {
-        uint8_t *e = vga_dac + i * 3u;
-        e[0] = (uint8_t)(((i >> 2) & 1u) * 0x2Au + ((i >> 5) & 1u) * 0x15u);
-        e[1] = (uint8_t)(((i >> 1) & 1u) * 0x2Au + ((i >> 4) & 1u) * 0x15u);
-        e[2] = (uint8_t)((i & 1u) * 0x2Au + ((i >> 3) & 1u) * 0x15u);
-    }
+    if (!vga_dac || (said && *said & 8u))
+        return;                         /* INT 10h AX=1201h, BL=31h: keep it */
+    if (video_mode == 0x13)
+        x86_video_dac_default(vga_dac);
+    else
+        dac_load16(vga_dac, video_mode == 0x10 || video_mode == 0x12
+                            || cur_desc->kind == VM_TEXT ? DAC_EGA64 : DAC_EGA200);
     vga_dac_dirty = DAC_MOVED;
 }
 
@@ -2686,13 +2697,7 @@ void x86_video_set_mode(uint8_t mode)
         x86_io.cga_color_select = mode == 6 ? 0x3F : 0x30;
         x86_io.cga_mode = mode == 6 ? 0x1E : mode == 5 ? 0x2E : 0x2A;
     }
-    if (mode == 0x10)
-        dac_load_ega64();
-    else if (cur_desc->kind == VM_EGA4 || mode == 0x12)
-        dac_load_ega200(64);            /* the BIOS reloads it; see above */
-    else if (cur_desc->kind == VM_TEXT)
-        dac_load_ega200(16);            /* the sixteen it reads; a 13h title
-                                           may count on the rest */
+    dac_load_mode();
     if (mode_keep) {
         /* The palette and the registers are set as usual; the memory is not
            touched. Only the planar-to-planar case above really keeps it. */
@@ -2752,7 +2757,8 @@ static void mode_sync_from_bda(void)
         return;                         /* not a BDA anyone is maintaining */
     if (bmode == video_mode)
         return;
-    mode_select(bmode);
+    if (mode_select(bmode))
+        dac_load_mode();                /* set without the BIOS (Digger) */
 }
 
 uint8_t x86_video_mode(void) { return video_mode; }
@@ -3544,12 +3550,6 @@ X86_UC_TEXT(text_card_render) static void text_card_render(uint8_t *dst, uint32_
     unsigned a = (unsigned)crtc[0x0C] << 8 | crtc[0x0D], g = crtc[8] & 31u;
     unsigned pan = x86_vga_pel_panning() / 2u, below = 0;
 
-    if (ega_resolve(0) || !ega_clut_valid) {
-        for (unsigned i = 16; i < X86_TEXT_CLUT_ENTRIES; i++)
-            cga_clut[i] = cga_argb[i - 16];     /* the keyboard's, the bands' */
-        ega_clut_valid = 1;
-        cga_clut_dirty = 1;
-    }
     for (unsigned y = 0; y < CGA_HEIGHT; y++, dst += stride) {
         uint32_t line[81];
 

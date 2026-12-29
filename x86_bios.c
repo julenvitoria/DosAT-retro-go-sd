@@ -761,8 +761,11 @@ static int bios_video(uint8_t func)
         }
         /* The VGA switches (scan lines 30h, palette loading 31h, grey
            summing 33h, cursor emulation 34h, display switch 35h, screen
-           on/off 36h): AL=12h is "function supported". None changes what we
-           draw. */
+           on/off 36h): AL=12h is "function supported". Only 31h changes what we
+           draw: with AL=1 a mode set leaves the DAC as it is. */
+        if (bl == 0x31)                 /* x86_video_set_mode() reads it */
+            bda_w8(BDA + 0x89, (uint8_t)((bda_r8(BDA + 0x89) & ~8u)
+                                         | (cpu_state_ptr->regs[0] & 1u) << 3));
         if (bl >= 0x30 && bl <= 0x36)
             x86_set_al(0x12);
         return 1;

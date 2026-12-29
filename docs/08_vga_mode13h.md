@@ -1013,7 +1013,7 @@ both with AL bit 7 (`90h`, `8Dh`).
   the tall Mode X picture is squashed. No band: the picture fills the panel.
   CRTC preset as a VGA BIOS leaves it (09=40 12=5D 13=28).
 - The default ATTRIBUTE palette is the BIOS's, not the identity: 00-05,14h,07,
-  38h-3Fh in 10h, with the 64-colour EGA DAC behind it (`dac_load_ega64()`),
+  38h-3Fh in 10h, with the 64-colour EGA DAC behind it (`dac_load16()`),
   and 00-07,10h-17h in 0Dh/0Eh. A VGA title leaves that palette alone and
   programs the DAC entries it points at -- Lemmings writes entries 10h-17h, and
   with the identity palette half its colours never reached the screen.

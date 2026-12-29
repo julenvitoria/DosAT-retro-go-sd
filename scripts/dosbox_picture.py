@@ -95,6 +95,18 @@ cpu 386
  cmp dx,%3
  jb %%y
 %endmacro
+%macro dac 4
+ mov dx,3C8h
+ mov al,%1
+ out dx,al
+ inc dx
+ mov al,%2
+ out dx,al
+ mov al,%3
+ out dx,al
+ mov al,%4
+ out dx,al
+%endmacro
 %define C256 call c256
 %define C16 call c16
 ; 256 colours, every plane at once, then a thin line that only plane 1 has
@@ -261,6 +273,8 @@ c256: and al,7Fh
  ret
 c16: and al,15
  ret
+c64: and al,63
+ ret
 ground: shl al,4
  and al,70h
  ret
@@ -278,6 +292,10 @@ SCENES = [
     ("13h palette by DAC mask", M13 + "mov dx,3C6h\n mov al,0F7h\n out dx,al"),
     ("13h screen off", M13 + "seqr 1,21h"),
     ("13h unchained", "mode 13h\n seqr 4,6\n crtc 14h,0\n crtc 17h,0E3h\n unchained 80,400"),
+    ("13h after 0Dh", "mode 0Dh\n" + M13),
+    ("13h after 0Dh, its palette kept", "mov ax,1201h\n mov bl,31h\n int 10h\n mode 0Dh\n mov ax,1200h\n"
+     " mov bl,31h\n int 10h\n mode 0Dh\n mov ax,1201h\n mov bl,31h\n int 10h\n" + M13.replace("C256", "{call c64}")
+     + "mov ax,1200h\n mov bl,31h\n int 10h"),
     ("320x400", "mode 13h\n seqr 4,6\n crtc 14h,0\n crtc 17h,0E3h\n crtc 9,40h\n unchained 80,400"),
     ("320x240", "modex\n unchained 80,480"),
     ("320x240 pitch 384, moved", "modex\n crtc 13h,30h\n unchained 96,480\n crtc 0Ch,7\n crtc 0Dh,8Ch"),
@@ -296,6 +314,13 @@ SCENES = [
     ("0Eh start 60 rows down", "mode 0Eh\n planar 80,400\n crtc 0Ch,12h\n crtc 0Dh,0C0h"),
     ("10h", "mode 10h\n planar 80,350"),
     ("12h", "mode 12h\n planar 80,480"),
+    # The DAC entries a VGA BIOS puts behind colours 6 and 8-15 (Borland's SetRGBPalette writes them).
+    ("0Dh DAC entries", "mode 0Dh\n planar 40,200\n dac 16,10,40,63\n dac 20,63,40,0\n dac 23,0,63,30\n "),
+    ("10h DAC entries", "mode 10h\n planar 80,350\n dac 20,63,0,20\n dac 56,10,40,63\n dac 60,63,40,0\n dac 63,0,63,30\n "),
+    ("12h DAC entries", "mode 12h\n planar 80,480\n dac 20,63,0,20\n dac 56,10,40,63\n dac 60,63,40,0\n dac 63,0,63,30\n "),
+    ("03h DAC entries", "mode 3\n text 80,0DBh,{and al,15}\n dac 20,63,0,20\n dac 56,10,40,63\n dac 60,63,40,0\n dac 63,0,63,30\n "),
+    ("04h DAC entries", "mode 4\n cga\n dac 19,63,0,20\n dac 21,10,40,63\n dac 23,63,40,0"),
+    ("04h attribute palette", "mode 4\n cga\n attr 1,2\n attr 2,14h"),
     ("04h", "mode 4\n cga"),
     ("04h palette 0, blue ground", "mode 4\n cga\n mov ah,0Bh\n mov bx,1\n int 10h\n mov ah,0Bh\n mov bx,100h\n int 10h"),
     ("05h", "mode 5\n cga"),
