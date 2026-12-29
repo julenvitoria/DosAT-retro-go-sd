@@ -2924,6 +2924,35 @@ void x86_dos_con_key(uint16_t key, uint8_t func)
         x86_video_teletype(ch);
 }
 
+/* A character to the console, as DOS's CON device (with ANSI.SYS) takes it: a tab
+   goes to the next column of eight, and ESC [ ... letter is an order, gathered
+   here and carried out by the module ANSI. In the colour of the last one. */
+x86_con_t x86_con;
+void x86_con_put(uint8_t ch)
+{
+    if (x86_con.n || ch == 0x1Bu) {
+        if (x86_con.n < sizeof x86_con.s)
+            x86_con.s[x86_con.n++] = ch;
+        else
+            x86_con.s[sizeof x86_con.s - 1u] = ch;
+        if (x86_con.n == 1u || (x86_con.n == 2u ? ch == '[' : ch < '@'))
+            return;
+        if (x86_con.n > 2u) {
+            if (!x86_con.attr)
+                x86_con.attr = 0x07;
+            x86_mod_call(0x29, 0x1B, 0);
+        }
+        x86_con.n = 0;
+        return;
+    }
+    const unsigned tab = ch == '\t';
+    if (tab)
+        ch = ' ';
+    do {
+        x86_video_teletype_c(ch, x86_con.attr ? 0x100u | x86_con.attr : 0);
+    } while (tab && x86_video_get_cursor() & 7u);
+}
+
 int x86_dos_int21(uint8_t func)
 {
     int is_mem = dos_func_is_mem(func);
@@ -3310,7 +3339,7 @@ static int dos_int21_raw(uint8_t func)
 #endif
 
     case 0x02:                                  /* character output */
-        x86_video_teletype((uint8_t)dx);
+        x86_con_put((uint8_t)dx);
         return 1;
 
     /*
@@ -3328,7 +3357,7 @@ static int dos_int21_raw(uint8_t func)
     case 0x06: {                                /* direct console I/O */
         uint8_t ch;
         if ((dx & 0xFFu) != 0xFFu) {
-            x86_video_teletype((uint8_t)dx);
+            x86_con_put((uint8_t)dx);
             return 1;
         }
         if (con_getc(&ch)) {
@@ -3350,7 +3379,7 @@ static int dos_int21_raw(uint8_t func)
             return 2;                           /* nothing yet: retry */
         x86_set_al(ch);
         if (func == 0x01 && ch)
-            x86_video_teletype(ch);
+            x86_con_put(ch);
         return 1;
     }
     case 0x0B: {                                /* input status */
@@ -3383,7 +3412,7 @@ static int dos_int21_raw(uint8_t func)
             uint8_t *p = x86_guest_ptr(lin + i, 1);
             if (!p || *p == '$')
                 break;
-            x86_video_teletype(*p);
+            x86_con_put(*p);
         }
         return 1;
     }
@@ -3779,7 +3808,7 @@ static int dos_int21_raw(uint8_t func)
                     uint8_t *p = x86_guest_ptr(lin + i, 1);
                     if (!p)
                         break;
-                    x86_video_teletype(*p);
+                    x86_con_put(*p);
                 }
             }
             x86_set_ax(cx);                     /* a sink accepts everything */

@@ -266,6 +266,28 @@ def leave12(s):
         s.retrace()
 
 
+def console(s):
+    """What DOS's console makes of tabs and of ESC [ sequences (ANSI.SYS)."""
+    s.begin("console")
+    s.int(0x10, 3, see="")
+    s.int(0x2F, 0x1A00, see="al", text="ANSI.SYS")
+    for n, t in (("a tab", "ab\tc\td\r\n"), ("colours", "\x1b[1;33;44mYellow\x1b[0m plain\x1b[5;31mred"),
+                 ("place", "\x1b[10;20Hhere\x1b[3Aup\x1b[2Bdown\x1b[10Cright\x1b[30Dleft"), ("place f", "\x1b[;5fF\x1b[99;99Hend"),
+                 ("save and restore", "\x1b[5;5H\x1b[ssaved\x1b[20;1Haway\x1b[uback"), ("clear to the end", "\x1b[10;22H\x1b[42m\x1b[K"),
+                 ("reverse", "\x1b[7mR\x1b[0;36mC"), ("unknown", "\x1b[7hx\x1b[1qy\x1bZz"), ("a colour past the edge", "\x1b[12;78H\x1b[35mabcdef"),
+                 ("clear", "\x1b[2Jtop"), ("a long one", "\x1b[0;1;5;33;44;31;42mlong")):
+        s.text(t + "$")
+        s.int(0x21, 0x0900, dx=BUF, see="", text=f"{n}")
+        s.int(0x10, 0x0300, see="dx", text=f"{n}: cursor")
+        s.sum(0xB800, 0, 4000, f"{n}: page")
+    s.int(0x21, 0x0200, dx=9, see="")
+    s.int(0x10, 0x0300, see="dx", text="AH=02 tab: cursor")
+    s.text("\x1b[4;7H\x1b[6n$")
+    s.int(0x21, 0x0900, dx=BUF, see="")
+    for i in range(6):
+        s.int(0x21, 0x0800, see="al", text=f"report of the cursor, {i}")
+
+
 def text(s):
     """The BIOS text calls in the text modes, and what is on the page after them."""
     for m in (1, 3, 7):
@@ -293,6 +315,10 @@ def text(s):
         for c in b"abcd":
             s.int(0x10, 0x0E00 | c, bx=7, see="")
         look("AH=0E past the end")
+        s.int(0x10, 0x0200, dx=0x1803, see="")
+        s.int(0x10, 0x0920, bx=0x5E, cx=4, see="")
+        s.int(0x10, 0x0E0A, bx=7, see="")
+        look("AH=0E new line in colour")
         s.int(0x10, 0x0602, bx=0x2E00, cx=0x0202, dx=0x0A14, see="")
         look("AH=06 window")
         s.int(0x10, 0x0701, bx=0x3000, cx=0, dx=0x1800 | cols - 1, see="")
@@ -1613,7 +1639,7 @@ FUZZ = {"cpu": cpu_list, "fpu": fpu_list, "cpu32": cpu32_list, "seg16": lambda: 
 
 GROUPS = {"cpu": cpu, "fpu": fpu, "cpu32": fuzz_group(cpu32_list), "seg16": fuzz_group(FUZZ["seg16"]), "seg32": fuzz_group(FUZZ["seg32"]),
           "video": video, "planar": planar, "modex": modex, "leave12": leave12, "text": text, "pixels": pixels, "palette": palette,
-          "keyboard": keyboard, "mouse": mouse, "chips": chips, "hard": hard, "sound": sound, "dos": dos, "memory": memory, "program": program}
+          "keyboard": keyboard, "mouse": mouse, "chips": chips, "hard": hard, "sound": sound, "dos": dos, "memory": memory, "program": program, "console": console}
 
 
 CFG = {"modex": "[video]\nvga_pages = 3\n"}      # a group's settings in its .dos

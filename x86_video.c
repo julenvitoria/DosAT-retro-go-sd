@@ -3084,11 +3084,16 @@ void x86_video_putc_attr(uint8_t ch, unsigned attr, uint16_t count)
 }
 
 void x86_video_teletype(uint8_t ch) { x86_video_teletype_c(ch, 0); }
-void x86_video_teletype_c(uint8_t ch, uint8_t colour)
+/* `colour`: a graphics mode's; in text the cell keeps its own, unless bit 8 is
+   set (DOS's console after an ANSI colour). */
+void x86_video_teletype_c(uint8_t ch, unsigned colour)
 {
-    unsigned cols = cur_desc->cols;
+    unsigned cols = cur_desc->cols, fill = 0x07;
     const uint8_t *at = text_cursor();
     if (at && at[1] < TEXT_ROWS && at[0] < cols) { cur_col = at[0]; cur_row = at[1]; }
+
+    if (x86_video_is_text())            /* a new line has the colour under the cursor */
+        fill = colour & 0x100u ? colour & 0xFFu : *text_cell(cur_row, cur_col) >> 8;
 
     switch (ch) {
     case 0x07: break;                                   /* BEL: no glyph */
@@ -3097,15 +3102,14 @@ void x86_video_teletype_c(uint8_t ch, uint8_t colour)
     case 0x08: if (cur_col) cur_col--; break;
     default:
         if (x86_video_is_text())
-            *text_cell(cur_row, cur_col) =
-                (uint16_t)(ch | ((*text_cell(cur_row, cur_col) >> 8) << 8));
+            *text_cell(cur_row, cur_col) = (uint16_t)(ch | fill << 8);
         else
-            gfx_putchar(ch, colour, cur_col, cur_row);
+            gfx_putchar(ch, (uint8_t)colour, cur_col, cur_row);
         if (++cur_col >= cols) { cur_col = 0; cur_row++; }
         break;
     }
     if (cur_row >= TEXT_ROWS) {
-        x86_video_scroll(1, 0x07);
+        x86_video_scroll(1, (uint8_t)fill);
         cur_row = TEXT_ROWS - 1;
     }
     x86_video_set_cursor(cur_col, cur_row);

@@ -105,7 +105,7 @@ X86_UC_TEXT(mod_load) static int mod_load(unsigned m)
     memset(at + h.image_bytes, 0, h.bss_bytes);
     x86_mod_sync_caches(at, h.image_bytes + h.bss_bytes);
     mod_entry[m] = (x86_mod_entry_fn)(uintptr_t)h.entry;
-    x86_mod_resident |= 1u << m;
+    x86_mod_resident = (x86_mod_resident & ~h.over) | 1u << m;
     x86_mod_loads++;
     return 0;
 }

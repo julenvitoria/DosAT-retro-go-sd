@@ -59,7 +59,7 @@ typedef struct {
     uint32_t image_bytes;   /* code + data, read from the file            */
     uint32_t bss_bytes;     /* zeroed after the image                     */
     uint32_t entry;         /* x86_mod_entry_fn, Thumb bit set            */
-    uint32_t reserved;
+    uint32_t over;          /* the modules whose place this one takes: a mask */
 } x86_mod_header_t;
 
 /* A module's single entry: -1 = not mine (the core answers "invalid

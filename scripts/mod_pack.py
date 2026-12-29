@@ -43,6 +43,10 @@ ABI = 1
 ANY_AL = 0x100
 SLOT_BYTES = 8208          # x86_mod.h X86_MOD_SLOT_BYTES
 NUM = r"(0x[0-9A-Fa-f]+|\d+)"
+# A module laid in another's place in the slot, which is full: rare ones both, and
+# neither keeps anything between calls. The core forgets one when it loads the other.
+OVER = {"ansi": "vbios"}
+
 KEY_RE = re.compile(r"^X86_MOD_KEY(_RANGE)?\(\s*" + NUM + r"\s*,\s*" + NUM
                     + r"\s*,\s*(ANY|0x[0-9A-Fa-f]+|\d+)\s*\)", re.M)
 
@@ -200,17 +204,30 @@ def cmd_link(a):
     os.makedirs(a.elf_dir, exist_ok=True)
     off = 0
     placed = []
-    for obj in sorted(a.objs, key=mod_name):
-        size = mod_extent(link(obj, slot))
-        placed.append((obj, off))
-        off = (off + size + 7) & ~7
+    objs = sorted(a.objs, key=mod_name)
+    size = {mod_name(o): mod_extent(link(o, slot)) for o in objs}
+    at = {}
+    for obj in objs:
+        name = mod_name(obj)
+        if name in OVER:
+            continue
+        mates = [m for m, host in OVER.items() if host == name]
+        for m in [name, *mates]:
+            at[m] = off
+        off = (off + max(size[m] for m in [name, *mates]) + 7) & ~7
+    names = [mod_name(o) for o in objs]     # the order of the table: sorted
+    for obj in objs:
+        n = mod_name(obj)
+        over = sum(1 << i for i, m in enumerate(names)
+                   if m != n and at[m] == at[n])
+        placed.append((obj, at[n], over))
     if off > SLOT_BYTES:
         sys.exit(f"mod_pack: the modules need {off} B together, the slot holds "
                  f"{SLOT_BYTES}: grow X86_MOD_SLOT_BYTES (and the slot in "
                  f"dos_core.ld) by whole pager frames")
-    for obj, o in placed:
+    for obj, o, over in placed:
         pa = argparse.Namespace(elf=link(obj, slot + o), core_elf=a.core_elf,
-                                id_file=a.id_file, out_dir=a.out_dir, slot=slot)
+                                id_file=a.id_file, out_dir=a.out_dir, slot=slot, over=over)
         cmd_pack(pa)
     print(f"[ MOD ] {len(placed)} module(s), {off} of {SLOT_BYTES} B of the slot")
 
@@ -245,7 +262,7 @@ def cmd_pack(a):
                  f"slot+{addr - slot}, past the end of the slot ({SLOT_BYTES} B)")
     with open(a.id_file) as f:
         bid = int(f.read().strip(), 0)
-    hdr = struct.pack("<8I", MAGIC, ABI, bid, addr, size, bss_bytes, entry, 0)
+    hdr = struct.pack("<8I", MAGIC, ABI, bid, addr, size, bss_bytes, entry, getattr(a, "over", 0))
     os.makedirs(a.out_dir, exist_ok=True)
     out = os.path.join(a.out_dir, mod_name(a.elf).upper() + ".BIN")
     with open(out, "wb") as f:

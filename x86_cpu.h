@@ -546,7 +546,15 @@ int  x86_hle_rom_jump(uint32_t off);
 extern uint8_t x86_cmos_index;                 /* port 70h */
 uint32_t x86_cmos_read(void);                  /* port 71h */
 void x86_video_teletype(uint8_t ch);
-void x86_video_teletype_c(uint8_t ch, uint8_t colour);
+/* DOS's console output (x86_dos.c): the above, with tabs and ESC [ sequences. */
+typedef struct {
+    uint8_t  n, attr;           /* characters gathered; colour set by one, or 0 */
+    uint16_t saved;             /* ESC [ s */
+    uint8_t  s[28];
+} x86_con_t;
+extern x86_con_t x86_con;
+void x86_con_put(uint8_t ch);
+void x86_video_teletype_c(uint8_t ch, unsigned colour);
 void x86_video_load_font(void);             /* INT 10h AH=11h, AL other than 30h */
 void x86_video_putpixel(uint16_t x, uint16_t y, uint8_t colour);
 uint8_t x86_video_getpixel(uint16_t x, uint16_t y);

@@ -306,7 +306,7 @@ leído del código. **Ayuda** (a cuántos juegos) es una estimación; los tamañ
 | **EMS y XMS** | 23 de 25 y 22 de 22 | VCPI (DEh) | ver paginación | -- |
 | **Memoria superior (UMB)** | «no hay» | 5803h: DOSBox-X la ofrece | algunos: más memoria libre para quien pide 600 KB | sale de la del juego, solo si la pide |
 | **MSCDEX** | entrar, leer, tamaños, datos | música del CD (órdenes de tocar y dónde va), contada como disco de una sola pista | algunos juegos de CD con música en pistas; las carpetas no la traen | sin archivos de música no hay qué tocar |
-| **SHARE y ANSI.SYS** | -- | DOSBox-X dice que están | casi ninguno; SHARE la piden algunos programas de Windows y de red | 20 B |
+| **SHARE** (ANSI.SYS, hecho) | -- | DOSBox-X dice que está | casi ninguno; SHARE la piden algunos programas de Windows y de red | 20 B |
 | **DPMI** | «no hay» | todo; DOSBox-X tampoco lo trae: lo pone el extensor del juego | casi ninguno | CWSDPMI de prueba |
 | **Paginación, V86, cambio de tarea** | V86 parcial | paginación, puertas a otro anillo, tareas | pocos: ninguno de los que tenemos la enciende | grande, ver `docs/17` |
 
@@ -377,6 +377,14 @@ y el arranque y los contadores de la caché de sectores.
 
 Se quedan fuera: la memoria del reloj no guarda lo escrito y no hay alarma (INT 1Ah AH=06h y 07h),
 porque son de utilidades y costarían unos 170 B; y la IRQ 9, que ninguna de nuestras tarjetas usa.
+
+**La consola de DOS** (2026-12-29, junto a la tanda 3). Lo que un programa escribe por DOS con
+órdenes `ESC [` (colores, cursor, borrar, dónde está el cursor) se cumple, como en DOSBox-X, que lo
+hace siempre; antes salían las órdenes escritas en la pantalla. INT 2Fh AX=1A00h dice que ANSI.SYS
+está. Un tabulador avanza hasta la siguiente columna múltiplo de ocho; antes pintaba un símbolo.
+Las órdenes las cumple el módulo `ANSI`; el núcleo solo las junta (`x86_con_put`). Se comprueba con
+`dosbox_compare.py --only console`. No se hacen: cambiar teclas (`p`), meter y quitar líneas
+(`L`, `M`) y cambiar de modo (`h`, `l`).
 
 **Tanda 4, memoria.** UMB si el juego la pide; ampliar el hueco de los módulos (hoy lleno: 8.200 de
 8.208 B) solo para quien los use. Mover a módulo lo raro de las tandas 1 y 3.

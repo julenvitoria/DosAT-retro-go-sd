@@ -944,7 +944,7 @@ int x86_hle_dispatch(uint8_t vector)
     case 0x27:
         return x86_dos_int27();
     case 0x29:                      /* fast console output: AL, like AH=02h */
-        x86_video_teletype(AL);
+        x86_con_put(AL);
         return 1;
     default:
         /* Loud, not silent. A service we never implemented that returns as
