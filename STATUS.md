@@ -15,6 +15,7 @@ Last truth-pass 2026-12-25, on `23c813f` (v0.4.0). Running: [`TOOLING.md`](TOOLI
   - RETRO-GO's bars and menu leave a 256-colour picture alone ([`docs/08`](docs/08_vga_mode13h.md) §1);
   - a run that meets the card ends at its next instruction, so that the sound is refilled in time ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §12).
 - **New in v0.6.0**: Doom's engine draws its loops written out and no longer sleeps a refresh away with one buffer; DOS answers more like DOSBox-X (`tests/compare/`, `scripts/dosbox_trace.py`); a title that needs all of video memory is found out, told and started again by itself (`vga_pages`, [`docs/cfg.en.md`](docs/cfg.en.md)).
+- **For the version after it** (branch `video-sin-borrar`, on `dosbox-procesador`): the 386's instructions, the x87 and protected mode answer as DOSBox-X does in 2,544 cases of `dosbox_compare.py`, or the difference is written down ([`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md)); a fault in protected mode goes to the program's handler. The x87 half alone is checked on the console; the rest is not.
 
 ## Verification state
 

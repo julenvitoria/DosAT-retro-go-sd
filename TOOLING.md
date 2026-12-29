@@ -1155,7 +1155,7 @@ chips, sound, DOS, EMS, and what a program is given, starts and asks of the proc
 kept by `--save`; `--known FILE` leaves out the differences already looked at. A difference is a question to settle against the hardware's documents,
 not a fault by itself. New steps go in the function of their group.
 
-`tests/test_compare.py` (tier 2, ~2 min, no DOSBox-X needed) runs all groups but `video`
+`tests/test_compare.py` (tier 2, ~2.5 min, no DOSBox-X needed) runs all groups but `video`
 against the answers in `tests/compare/` and fails on any difference that is not in its
 `known.txt`. How to renew them is in its docstring.
 
@@ -1171,6 +1171,12 @@ processor defines, and with all six («all flags»: shown by `--all` only). `--c
 0-90`, by number) and prints every case whole. If DosAT stops, it says at which step, and the
 bytes there. After a change in `compare.asm` the answers of `--ref` must be made again: the
 addresses move.
+
+`cpu32` is `cpu` in a 32-bit protected-mode segment; `seg32` and `seg16` are descriptors,
+limits, gates and far transfers from a segment of each width. Faults come in through the
+program's own IDT; the selectors are `pdef` in `compare.asm`. If DOSBox-X itself stops,
+`FLUSH=1 DOSBOX_SECS=10` writes every answer to disk at once and ends it soon, so the last
+line printed is the step it stopped at.
 
 ### `dosbox_trace.py` — one title in DosAT and in DOSBox-X, call by call
 
