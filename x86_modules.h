@@ -25,6 +25,7 @@
 /* Start-up code that runs once before the pool is claimed and is never called
    again: last in the image and always given to the guest. */
 #define X86_ONCE_TEXT __attribute__((section(".mods_once"), noinline))
+#define X86_ONCE_DATA __attribute__((section(".mods_once_ro")))   /* its tables */
 extern uint8_t x86_mod_xms, x86_mod_fpu, x86_mod_sb, x86_mod_ems, x86_mod_cd, x86_mod_jit; /* 1 = its code is there */
 /* Code of the CD module outside x86_cd.o (src/main.c's image reader). */
 #define X86_CD_TEXT(name) __attribute__((section(".mods_cd." #name), noinline))

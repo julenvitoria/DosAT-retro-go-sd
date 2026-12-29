@@ -773,6 +773,7 @@ static void modeswitch_test_init(void)
     };
 
     x86_video_init(cga_test_vram, cga_test_palette);
+    x86_video_dac_default((uint8_t *)vga_test_pal);
     x86_video_set_aperture(vga_test_aperture, vga_test_pal);
     x86_bios_init();
     x86_hle_install(hle_vectors, sizeof(hle_vectors));

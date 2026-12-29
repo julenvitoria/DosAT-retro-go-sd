@@ -17,6 +17,7 @@
 
 #include "cutils.h"
 #include "x86_cpu.h"
+#include "x86_modules.h"
 #include "x86_arena.h"
 #include "x86_pager.h"
 #include "x86_video_planar.h"
@@ -749,6 +750,39 @@ static uint8_t *hud_map;            /* 256 B: the entry each colour is drawn in 
 volatile uint32_t x86_vga13_ok;
 volatile uint32_t x86_vga_dac_writes;   /* DAC bytes the guest has streamed  */
 
+/* The DAC as the VGA BIOS leaves it (DOSBox-X's vga_palette, int10_modes.cpp):
+ * the 16 CGA colours, 16 greys, 24 hues in three brightnesses by three
+ * saturations, and 8 blacks. A program may set 13h and draw with these: they
+ * were a grey ramp here until 2026-12-29. Not written again by a later mode
+ * set, as a BIOS does: this code is gone by then (x86_modules.h). `dac` is
+ * the palette block of the next function. */
+X86_ONCE_TEXT void x86_video_dac_default(uint8_t *dac)
+{
+    static const uint8_t X86_ONCE_DATA grey[16] = {
+        0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63 };
+    static const uint8_t X86_ONCE_DATA step[9][5] = {
+        { 0, 16, 31, 47, 63 }, { 31, 39, 47, 55, 63 }, { 45, 49, 54, 58, 63 },
+        { 0, 7, 14, 21, 28 },  { 14, 17, 21, 24, 28 }, { 20, 22, 24, 26, 28 },
+        { 0, 4, 8, 12, 16 },   { 8, 10, 12, 14, 16 },  { 11, 12, 13, 15, 16 } };
+    for (unsigned i = 0; i < 256; i++)
+        for (unsigned c = 0; c < 3; c++) {
+            unsigned v = 0;
+            if (i < 16) {
+                v = ((cga_argb[i] >> (16u - 8u * c)) & 0xFF) >> 2;
+            } else if (i < 32) {
+                v = grey[i - 16];
+            } else if (i < 248) {
+                /* Each gun up in 4 steps, 8 at the top, down in 4, 8 at the
+                   bottom; blue first, red 8 hues later, green 8 after it. */
+                static const uint8_t X86_ONCE_DATA on[3] = { 0, 16, 8 };
+                unsigned t = (i - 32u + on[c]) % 24u;
+                v = step[(i - 32u) / 72u * 3u + (i - 32u) % 72u / 24u]
+                        [t < 4 ? t : t <= 12 ? 4 : t < 16 ? 16 - t : 0];
+            }
+            dac[i * 3 + c] = (uint8_t)v;
+        }
+}
+
 void x86_video_set_aperture(void *aperture, void *palette_block)
 {
     vga_aperture = (uint8_t *)aperture;
@@ -764,26 +798,6 @@ void x86_video_set_aperture(void *aperture, void *palette_block)
     if (!x86_vga13_ok)
         return;
     memset(vga_aperture, 0, X86_VGA_APERTURE_BYTES);
-    /* Power-on DAC: the standard VGA 256-colour default is 16 CGA colours,
-       16 greys and a 6x6x6-ish cube. We plant the 16 CGA colours (so a guest
-       that sets 13h and draws without touching the DAC gets recognisable
-       colours rather than black) and a linear grey ramp over the rest. That
-       is a DEFAULT, not a claim to match IBM's table -- every mode-13h title
-       loads its own palette, and a guest that does not is out of spec. */
-    for (unsigned i = 0; i < 256; i++) {
-        unsigned r, g, b;
-        if (i < 16) {
-            uint32_t c = cga_argb[i];
-            r = ((c >> 16) & 0xFF) >> 2;
-            g = ((c >>  8) & 0xFF) >> 2;
-            b = ( c        & 0xFF) >> 2;
-        } else {
-            r = g = b = ((i - 16) * 63u) / 239u;
-        }
-        vga_dac[i * 3 + 0] = (uint8_t)r;
-        vga_dac[i * 3 + 1] = (uint8_t)g;
-        vga_dac[i * 3 + 2] = (uint8_t)b;
-    }
     vga_dac_wr = vga_dac_rd = 0;
     vga_dac_dirty = DAC_MOVED;
 }
@@ -3128,8 +3142,8 @@ uint8_t x86_video_getpixel(uint16_t x, uint16_t y)
 void x86_video_set_palette_bios(uint8_t which, uint8_t value)
 {
     if (which == 0)
-        x86_io.cga_color_select = (uint8_t)((x86_io.cga_color_select & 0xF0)
-                                            | (value & 0x0F));
+        x86_io.cga_color_select = (uint8_t)((x86_io.cga_color_select & 0xE0)
+                                            | (value & 0x1F));  /* bit 4: bright */
     else
         x86_io.cga_color_select = (uint8_t)((x86_io.cga_color_select & ~0x20)
                                             | ((value & 1) ? 0x20 : 0));
@@ -3244,13 +3258,14 @@ static void text_alloc_palette(void)
 static void text_render_wide(uint8_t *dst, uint32_t stride)
 {
     const unsigned char (*font)[8] = x86_font8x8();
+    const unsigned bgs = x86_vga_attr_palette()[0x10] & 8u ? 7u : 15u;
 
     for (unsigned row = 0; row < TEXT_ROWS; row++) {
         for (unsigned col = 0; col < 40; col++) {
             uint16_t cell = text_shown()[row * 40u + col];
             const unsigned char *g = font[cell & 0xFF];
             uint32_t fw = (uint32_t)((cell >> 8) & 0x0F) * 0x01010101u;
-            uint32_t bw = (uint32_t)((cell >> 12) & 0x07) * 0x01010101u;
+            uint32_t bw = (uint32_t)((cell >> 12) & bgs) * 0x01010101u;
             uint8_t *o = dst + row * CELL_H * stride + col * 8;
 
             for (unsigned gy = 0; gy < CELL_H; gy++) {
@@ -3287,6 +3302,8 @@ static void text_render(uint8_t *dst, uint32_t stride)
         text_render_wide(dst, stride);
         return;
     }
+    /* Attribute bit 7 blinks, or is a bright ground (INT 10h AX=1003h). */
+    const unsigned bgs = x86_vga_attr_palette()[0x10] & 8u ? 7u : 15u;
 
     for (unsigned row = 0; row < TEXT_ROWS; row++) {
         for (unsigned vc = 0; vc < TEXT_VIS_COLS; vc++) {
@@ -3299,11 +3316,11 @@ static void text_render(uint8_t *dst, uint32_t stride)
                one. */
             unsigned ch = cell & 0xFF;
             uint8_t fg = (uint8_t)((cell >> 8) & 0x0F);
-            uint8_t bg = (uint8_t)((cell >> 12) & 0x07);
+            uint8_t bg = (uint8_t)((cell >> 12) & bgs);
             uint8_t *o = dst + row * CELL_H * stride + vc * CELL_W;
 
 #if X86_TEXT_AA
-            unsigned base = x86_text_aa ? aa_base[(bg << 4) | fg] : AA_NONE;
+            unsigned base = x86_text_aa ? aa_base[((bg & 7u) << 4) | fg] : AA_NONE;
             const unsigned char *g = font4x8aa_cp437[ch];
             (void)g;
             if (base != AA_NONE) {

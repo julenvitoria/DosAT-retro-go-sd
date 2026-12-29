@@ -1425,6 +1425,8 @@ X86_ONCE_TEXT static void app_init_once(uint8_t load_state, int8_t save_slot)
        the pool this claim comes from, so it is answerable here (unlike DTCM).
        A zero answer from an older firmware falls through to asking for the
        full size -- i.e. precisely the old behaviour. */
+    if (bonus && vga_aperture)
+        x86_video_dac_default(bonus + BONUS_VGAPAL_OFF);
     mods_claim();
 }
 

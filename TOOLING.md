@@ -1178,6 +1178,23 @@ program's own IDT; the selectors are `pdef` in `compare.asm`. If DOSBox-X itself
 `FLUSH=1 DOSBOX_SECS=10` writes every answer to disk at once and ends it soon, so the last
 line printed is the step it stopped at.
 
+`hard` is the hardware by its ports: the 8042 and the keyboard, the clock, the PIT, the PIC,
+the Sound Blaster's commands, interrupts and mixer, the CRTC and the DAC. `irq()` counts the
+interrupts a step raises. DOSBox-X's card is put on IRQ 5, as ours.
+
+### `dosbox_picture.py` — the same picture in DosAT and in DOSBox-X
+
+```bash
+python3 scripts/dosbox_picture.py --dosbox DIR/usr/bin/dosbox-x --core dosat.bin \
+    --elf dos_core.elf --out sheet.png [--only "split,320x400"] [--save DIR | --ref DIR]
+```
+
+Paints some forty scenes (`SCENES`: a mode, then the registers a game moves) in both and
+compares what reaches the screen: DOSBox-X's window as SDL's dummy driver writes it to
+files, our panel as `console_play.py` reads it. Prints how much of each agrees and writes a
+sheet with both and the points that differ. LOOK at the sheet: fine modes lose detail on a
+320x240 panel, and that is not a fault. `--dosbox-only --save DIR` makes the references.
+
 ### `dosbox_trace.py` — one title in DosAT and in DOSBox-X, call by call
 
 ```bash
@@ -1189,7 +1206,8 @@ Puts `tests/guest/calltrace.asm` in front of the title on both sides: it stays r
 writes every DOS/BIOS call, with its answer and a sum of the data read or written. Prints
 the calls answered differently, the first places where the two runs part, and how each
 ended. For a title that does not start, or does something it should not, run this before
-anything else. What comes from the clock or the keyboard parts without a fault.
+anything else. What comes from the clock or the keyboard parts without a fault. A DOSBox-X
+that outlives its time limit is stopped, and what it logged is still used.
 
 ### `dosbox_coverage.py` — which DOS/BIOS functions DOSBox-X has and we do not
 

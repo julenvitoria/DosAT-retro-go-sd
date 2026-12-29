@@ -445,6 +445,7 @@ extern X86CPUState *cpu_state_ptr;
    mode 13h has no storage, so a guest asking for it is REFUSED and logged
    like any other unrenderable mode rather than drawing into memory nothing
    reads. x86_vga13_ok is the witness. */
+void x86_video_dac_default(uint8_t *dac);   /* the 768 bytes a palette block starts with */
 void x86_video_set_aperture(void *aperture, void *palette_block);
 
 /* --- VGA aperture store hook (x86_video_planar.c) -------------------------
