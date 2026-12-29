@@ -110,7 +110,7 @@
     .word .op_pusha_60 + 1 // 0x60
     .word .op_popa_61 + 1 // 0x61
     .word .op_bound_62 + 1 // 0x62
-    .word .exit_loop + 1 // 0x63
+    .word .op_arpl_63 + 1 // 0x63
     .word .op_seg_fs_64 + 1 // 0x64
     .word .op_seg_gs_65 + 1 // 0x65
     .word .op_pfx_66 + 1 // 0x66

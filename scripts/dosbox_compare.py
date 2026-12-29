@@ -36,7 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 BUF = 0x7000
-STEPS = 0x800
+STEPS = 0x1000
 OWN = 0xFFFF
 EXIT_INFO, CODE_K = 2200, 2248            # X86CPUState.exit_info, code_k (offset.c)
 REGS = ("ax", "bx", "cx", "dx", "si", "di", "bp", "fl", "es")
@@ -1229,9 +1229,125 @@ def cpu(s):
         s.fuzz(t, f, CPU_N, o | CPU_WHOLE, CPU_SEED)
 
 
-CPU_PART, CPU_N, CPU_WHOLE, CPU_SEED = None, 24, 0, 1
+def cpu32_list():
+    """cpu_list() for a 32-bit segment: the counts and the jumps that were written for 16 bits, and without
+    the bytes given by hand whose length is another there."""
+    L = []
+    for t, f, o in cpu_list():
+        if any(x in t for x in ("0xF7,0xCF", "0x67,", "call $+4", "mov ax,cs", "push ss")):
+            continue
+        t = re.sub(r"and cx,(?=\d)", "and ecx,", t).replace("ecx,7\n.l:", "ecx,7\ninc ecx\n.l:").replace("strict near $+5", "strict near $+7")
+        L.append((f"bits 32\n{t}\nbits 16", f, o | 0x100))
+    return L
 
-GROUPS = {"cpu": cpu, "fpu": fpu, "video": video, "planar": planar, "modex": modex, "leave12": leave12, "text": text, "pixels": pixels, "palette": palette,
+
+def seg_list(bits):
+    """Descriptors: loaded, asked about, their limits and rights, gates, and what is refused.
+    The selectors are compare.asm's pdef."""
+    L = []
+
+    def a(t, f=ALLF, o=1):
+        L.append((f"bits {bits}\n{t}\nbits 16", f, o | (0x100 if bits == 32 else 0x200)))
+    sels = [*range(0, 0xA9, 8), 0x04, 0x0C, 0x14, 0x33, 0x83, 0x8B, 0x3, 0xFFF8]
+    for x in sels:
+        a(f"mov ax,{x}\nmov es,ax")
+        a(f"mov ax,{x}\nlar ecx,eax\nlar dx,ax")
+        a(f"mov ax,{x}\nlsl ecx,eax\nlsl dx,ax")
+        a(f"mov ax,{x}\nverr ax")
+        a(f"mov ax,{x}\nverw ax")
+        if x in (0x30, 0x38, 0x40, 0xA0):       # the 32 bytes; the rest start with this program
+            a(f"mov ax,{x}\nmov es,ax\nmov ecx,[es:4]\nmov edx,[es:9]")
+        elif x not in (0, 3, 0x28, 0x04):       # through a null one DOSBox-X reads, and so do we
+            a(f"mov ax,{x}\nmov es,ax\nmov ecx,[es:ebx]\nmov edx,[es:ebx+4]")
+        if x not in (0x28, 0x04):
+            a(f"mov ax,{x}\nmov es,ax\nmov [es:4],dl" if x in (0, 0x30, 0x38, 0x40, 0x48, 0xA0) else "nop")
+        if x not in (0x10, 0x18, 0x28, 0x30, 0x04, 0x80, 0x83, 0x58, 0xA0, 0x90):
+            a(f"mov ax,{x}\nmov ss,ax\nnop")
+        if x in (0, 3, 0x14, 0x98, 0xFFF8):   # DOSBox-X stops itself at a jump to data
+            a(f"jmp {x}:0")
+            a(f"call {x}:0")
+            a(f"push dword {x}\npush dword 0\no32 retf")
+            a(f"pushfd\npush dword {x}\npush dword 0\niretd")
+        a(f"mov ax,{x}\nlldt ax\nsldt cx")
+        a(f"mov ax,{x}\nltr ax\nstr cx\nlar edx,ecx")
+        a(f"push word {x}\npop fs" if bits == 16 else f"push dword {x}\npop fs")
+        a(f"mov dword [bx],0x12345678\nmov word [bx+4],{x}\nlgs ecx,[bx]")
+    # Limits: the last byte that fits and the first that does not, in each width and way.
+    for w, r in (("byte", "al"), ("word", "ax"), ("dword", "eax")):
+        for off in (0, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0xFFFF):
+            a(f"mov dx,0x30\nmov es,dx\nmov {r},[es:{off}]", ALLF)
+            a(f"mov dx,0x30\nmov es,dx\nmov [es:{off}],{r}", ALLF)
+        for off in ("ebx-8", "ebx+7", "ebx+8", "0xFFFC", "0xFFFD", "0xFFFF"):       # ebx = fbuf + 8, the limit fbuf + 15
+            a(f"mov dx,0x58\nmov es,dx\nmov {r},[es:{off}]")
+        a(f"mov {r},[0x10000]" if bits == 32 else f"mov {r},[dword 0x10000]")
+        a(f"mov {r},[ss:dword 0x10000]")
+        a(f"mov [cs:ebx],{r}")
+        a(f"mov {r},[cs:ebx]")
+        a(f"mov dx,0xA0\nmov es,dx\nmov {r},[es:0x10]\nmov {r},[es:0xFFF]")
+    a("mov dx,0x30\nmov es,dx\nmov edi,0x1E\nmov ecx,3\ncld\na32 rep stosb")
+    a("mov dx,0x30\nmov es,dx\nmov edi,0x1A\nmov ecx,4\ncld\na32 rep movsw")
+    a("mov dx,0x30\nmov ds,dx\nmov esi,0x1D\ncld\na32 lodsd")
+    a("mov dx,0x30\nmov es,dx\nmov ecx,0x21\nxor edi,edi\ncld\nmov al,0\na32 repne scasb", ALLF)
+    # Gates, far transfers that work, and the software interrupts.
+    here = "call $+5\npop ecx\n" if bits == 32 else "call $+3\npop cx\nmovzx ecx,cx\n"
+    n = 5 if bits == 32 else 3
+    a("call 0x70:0\nmov dword [esp-4],0\nmov dword [esp-8],0")
+    a("call 0x78:0")
+    a("call 0x70:0x1234\nmov dword [esp-4],0\nmov dword [esp-8],0")
+    for k in (0, 1, 3, 4, 5, 31, 32, 0x40, 0xFF):
+        a(f"int {k}" if k != 3 else "db 0xCD,3")
+    own = 0x20 if bits == 32 else 0x08
+    z = "dword" if bits == 32 else "word"
+    r = "ecx" if bits == 32 else "cx"
+    a(f"{here}add ecx,.x-.b+{n - n}\n.b: push {z} {own}\npush {r}\nretf\nmov ax,1\n.x: inc edx".replace(f"+{n - n}", "+.b-.a").replace(here, here.replace("pop", ".a: pop", 1)))
+    a(f"{here}add ecx,.x-.a\n{'pushfd' if bits == 32 else 'pushf'}\npush {z} {own}\npush {r}\n{'iretd' if bits == 32 else 'iretw'}\nmov ax,1\n.x: inc edx".replace(here, here.replace("pop", ".a: pop", 1)))
+    if bits == 32:                  # 50 is a 32-bit one
+        a(f"{here}add ecx,.x-.a\npush {z} 0x50\npush {r}\nretf\nmov ax,1\n.x: mov ax,cs".replace(here, here.replace("pop", ".a: pop", 1)))
+    # The registers of the system.
+    a("sldt ax\nsldt [bx]\nstr cx\nstr [bx+2]")
+    a("sgdt [bx]\nmov dword [bx+2],0")
+    a("sidt [bx]\nmov dword [bx+2],0")
+    a("smsw ax\nand ax,0xF", LOGF)
+    a("mov eax,cr0\nand eax,0xF", LOGF)
+    a("mov ax,8\nlmsw ax\nmov eax,cr0\nand eax,0xF\nclts\nmov ecx,cr0\nand ecx,0xF", LOGF)
+    a("mov eax,cr0\nor al,8\nmov cr0,eax\nfnop\nclts", LOGF)
+    a("mov eax,cr0\nor al,4\nmov cr0,eax\nfnop", LOGF)
+    a("mov eax,cr3\nand eax,0", LOGF)
+    a("mov eax,0x12345000\nmov cr2,eax\nmov ecx,cr2")
+    for t in ("ax,cx", "[bx],cx", "cx,dx"):
+        a(f"arpl {t}")
+    a("and ax,3\nor ax,0x30\nand cx,3\narpl ax,cx", LOGF)
+    a("pushfd\nor word [esp],0x3000\npopfd\npushfd\npop eax\nand eax,0x30ED7", LOGF)
+    a("pushfd\nor word [esp],0x4000\npopfd\npushfd\npop eax\nand eax,0x34ED7\ncmp al,al\npushfd\nand word [esp],0xBFFF\npopfd", LOGF)
+    a("push es\npush fs\npop es\npop fs")
+    a("mov ax,0x60\nlldt ax\nmov cx,4\nmov es,cx\nlar edx,ecx")
+    a("mov ax,0x60\nlldt ax\nmov cx,0xC\nmov es,cx")
+    a("mov ax,0x60\nlldt ax\nmov cx,0x14\nmov es,cx")
+    a("mov ax,0x30\nmov es,ax\nmov es,[bx+100]")
+    a("enter 8,1\nleave" if bits == 16 else "enter 8,1\nleave", ALLF)
+    a("bound ecx,[ebx]")
+    a("xor ecx,ecx\ndiv ecx", LOGF)
+    a("db 0x0F,0xFF")
+    a("db 0x0F,0x0B")
+    return L
+
+
+def fuzz_group(make):
+    def run(s):
+        for i, (t, f, o) in enumerate(CPU_PART or make()):
+            if i % FLUSH == 0:
+                s.code.append(10)
+            s.fuzz(t, f, CPU_N, o | CPU_WHOLE, CPU_SEED)
+    return run
+
+
+CPU_PART, CPU_N, CPU_WHOLE, CPU_SEED = None, 24, 0, 1
+FLUSH = int(os.environ.get("FLUSH", "20"))     # 1: a machine that stops says exactly where
+DOSBOX_SECS = int(os.environ.get("DOSBOX_SECS", "80"))
+FUZZ = {"cpu": cpu_list, "fpu": fpu_list, "cpu32": cpu32_list, "seg16": lambda: seg_list(16), "seg32": lambda: seg_list(32)}
+
+GROUPS = {"cpu": cpu, "fpu": fpu, "cpu32": fuzz_group(cpu32_list), "seg16": fuzz_group(FUZZ["seg16"]), "seg32": fuzz_group(FUZZ["seg32"]),
+          "video": video, "planar": planar, "modex": modex, "leave12": leave12, "text": text, "pixels": pixels, "palette": palette,
           "keyboard": keyboard, "mouse": mouse, "chips": chips, "sound": sound, "dos": dos, "memory": memory, "program": program}
 
 
@@ -1257,7 +1373,7 @@ def in_dosbox(exe, tmp, name, steps):
     lay(os.path.join(d, "c"), steps)
     with open(os.path.join(d, "c.conf"), "w") as f:
         f.write("[dosbox]\nmachine=vgaonly\nmemsize=8\nstartbanner=false\nquit warning=false\n"
-                "[cpu]\ncputype=386\ncore=normal\ncycles=fixed " + ("300000" if name in ("cpu", "fpu") else "20000") + "\n[sblaster]\nsbtype=sb16\n"
+                "[cpu]\ncputype=386\ncore=normal\ncycles=fixed " + ("300000" if name in FUZZ else "20000") + "\n[sblaster]\nsbtype=sb16\n"
                 "[dos]\nver=5.0\n[log]\nlogfile=/dev/null\n"
                 f"[autoexec]\nmount c {d}/c\nc:\nCOMPARE.COM\nexit\n")
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
@@ -1266,8 +1382,11 @@ def in_dosbox(exe, tmp, name, steps):
         if r.endswith("x86_64-linux-gnu"):
             env["LD_LIBRARY_PATH"] = r
             break
-    subprocess.run([exe, "-conf", "c.conf", "-nogui", "-nomenu", "-time-limit", "80"], cwd=d, env=env,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=100, check=False)
+    try:
+        subprocess.run([exe, "-conf", "c.conf", "-nogui", "-nomenu", "-time-limit", str(DOSBOX_SECS)], cwd=d, env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DOSBOX_SECS + 20, check=False)
+    except subprocess.TimeoutExpired:
+        pass                                    # it hangs: what it had answered is on disk
     with open(os.path.join(d, "c", "OUT.BIN"), "rb") as f:
         return f.read()
 
@@ -1412,7 +1531,7 @@ def main():
     global CPU_PART, CPU_N, CPU_WHOLE, CPU_SEED
     CPU_N, CPU_SEED = args.cases, args.seed
     if args.one:
-        CPU_PART = [x for x in (cpu_list() + fpu_list()) if args.one.replace(";", "\n") in x[0]]
+        CPU_PART = [x for x in FUZZ[args.only]() if args.one.replace(";", "\n") in x[0]]
         CPU_WHOLE = 0x80
         if len(CPU_PART) * CPU_N * 104 > 0x6000:
             CPU_PART = CPU_PART[:max(1, 0x6000 // (CPU_N * 104))]

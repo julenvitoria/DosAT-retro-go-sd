@@ -756,6 +756,7 @@ L(IRET_PMODE):
 #else
     MOV.W R1, #0
 #endif
+    EIP_GET R2
     BL x86_pmode_iret
     CBNZ R0, 1f
     LDR.W R11, [R8, #EFLAGS_OFFSET]

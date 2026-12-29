@@ -429,12 +429,15 @@ static int bios_video(uint8_t func)
            to agree with the screen or the next frame's BDA re-read undoes it. */
         bda_w8(BDA_MODE, x86_video_mode());
         bda_w16(BDA_COLS, x86_video_text_cols());
-        if (x86_video_mode() == mode)
+        if (x86_video_mode() == mode) {
             bda_mode_facts(mode);
+            /* "not cleared" is kept here, and AH=0Fh answers with it */
+            bda_w8(BDA + 0x87, (uint8_t)((bda_r8(BDA + 0x87) & 0x7Fu) | (cpu_state_ptr->regs[0] & 0x80u)));
+        }
         return 1;
     }
     case 0x0F:                      /* get mode */
-        x86_set_al(bda_r8(BDA_MODE));
+        x86_set_al((uint8_t)(bda_r8(BDA_MODE) | (bda_r8(BDA + 0x87) & 0x80u)));
         x86_set_ah((uint8_t)bda_r16(BDA_COLS));
         cpu_state_ptr->regs[3] = (cpu_state_ptr->regs[3] & 0xFFFF00FFu)
                                | ((uint32_t)bda_r8(BDA + 0x62) << 8);

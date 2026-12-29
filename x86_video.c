@@ -2559,6 +2559,8 @@ static int mode_select(uint8_t mode)
        so drop it first or the new mode inherits the old one's planes. */
     if (d->kind == VM_EGA4 && cur_desc->kind == VM_EGA4)
         x86_vga_planar_arm(0);
+    if (mode_keep && mode == 0x13 && video_mode == 0x12)
+        x86_vga_modey_chain();          /* 93h over 640x480: what a PC shows of it */
 
     planar_storage_follow(d->kind);
     if (mode == 0x12 && !x86_vga_modey_flat) {

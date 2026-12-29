@@ -888,6 +888,7 @@ extern uint32_t (*x86_io_time_ms)(void);
 extern void *(*x86_io_alloc)(uint32_t bytes);  /* host buffers (SB direct DAC) */
 void x86_vga_ega_ss_save(void);
 void x86_vga_modey_clear(void);
+void x86_vga_modey_chain(void);         /* 93h over 640x480 */
 unsigned x86_vga_attr16(unsigned n, unsigned cs);
 unsigned x86_vga_cs_split(unsigned rows, unsigned *top, unsigned *bot);
 unsigned x86_vga_scan_per_row(void);
@@ -1023,7 +1024,9 @@ extern volatile uint32_t x86_pmode_faults;     /* walks that raised          */
 int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
                        uint32_t err);
 /* `op32` is the INSTRUCTION's operand size, not the gate's. */
-int x86_pmode_iret(X86CPUState *cpu, uint32_t op32);
+int x86_pmode_iret(X86CPUState *cpu, uint32_t op32, uint32_t lin_after);
+int x86_fault_exit(X86CPUState *cpu);
+uint32_t x86_pmode_arpl(X86CPUState *cpu, uint32_t modrm, uint32_t lin);
 /* An interrupt, INT n / INT3 / INTO (`op` = the opcode) or exception raised in
    V86 mode, or a hardware IRQ (`op` = 0x100): back to protected mode through
    the IDT. 0 = delivered; else the fault is in pmode_excp / pmode_err. */

@@ -3188,6 +3188,26 @@ OP .op_bound_62
     MOV.W R4, #5                   @ three words from either pass
     B.W HANDLE_INTERRUPT_16
 
+/* ARPL Ew,Gw: nothing in real mode. The widths are the same in both passes, and the
+   rest is C's (x86_pmode_arpl): Windows and the DPMI hosts have one now and then. */
+.if PASS_16_BIT == 0
+OP_AGNOSTIC .op_arpl_63
+    LDR.W R3, [R8, #CPU_CR0]
+    TST.W R3, #1
+    BEQ.W .exit_loop
+    LDRB R1, [R10], #1
+    CMP R1, #192
+    BHS.N 1f
+    MODRM_CALL
+1:  MOV R0, R8
+    MOV R2, R7
+    BL x86_pmode_arpl
+    BFI R11, R0, #6, #1            @ ZF
+    LSRS R0, R0, #1
+    BNE.W .mem_fault
+    B.W .fetch_decode_loop
+.endif
+
 /* D8-DF, the x87 ESCAPE group, ON A MACHINE WITH NO COPROCESSOR.
  *
  * This is NOT an x87 implementation and must not be mistaken for one. It is the
@@ -4191,7 +4211,11 @@ OP .op_lds_C5
 L(LOAD_FAR_PTR):
     LDR.W R3, [R8, #CPU_CODE_K]    @ host -> LINEAR: the operand's pager
     SUB.W R12, R12, R3             @ fault may re-point code_k
-    ADD.W R12, R12, #1             @ (one past the opcode, as MOV Sreg)
+#if OPSZ == 4
+    ADD.W R12, R12, #0x40000000    @ the opcode's own, and the operand size:
+#else
+    ADD.W R12, R12, #0xC0000000    @ x86_pmode_mov_sreg
+#endif
     STR.W R12, [R8, #CPU_SREG_IP]
     STR.W R6, [R8, #CPU_SREG_R6]
     LDRB R1, [R10], #1

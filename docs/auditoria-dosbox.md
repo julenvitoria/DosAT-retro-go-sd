@@ -243,4 +243,37 @@ costaría tiempo en cada 66h), `FE F8` (el código propio con que DOSBox-X llama
 leer o escribir un registro del coprocesador vacío o lleno (nosotros avisamos, como dice el
 manual; DOSBox-X no). Los registros siguen siendo de 64 bits y no de 80.
 
-Falta por comparar: modo protegido, V86 y paginación.
+## Modo protegido (2026-12-29, rama `video-sin-borrar`)
+
+`--only cpu32,seg32,seg16`: las 710 formas de instrucción otra vez en un segmento de 32 bits,
+y 484 casos de descriptores en uno de 32 y en uno de 16: cargarlos en cada registro, LAR, LSL,
+VERR y VERW, límites, saltos y llamadas lejanas, puertas, LLDT, LTR e interrupciones.
+Los avisos se recogen por una IDT del propio programa.
+
+| Qué | Antes | Ahora |
+|---|---|---|
+| Instrucción que no existe, en modo protegido | el juego se paraba | excepción 6 por su IDT |
+| IRET con un selector que no vale | el juego se paraba | excepción 13 u 11, ESP como estaba |
+| LLDT, LTR e INT n que fallan | el juego se paraba | la excepción, en la instrucción |
+| LES, LDS, LSS, LFS y LGS con prefijo 66h que fallan | se repetían sin el prefijo | desde el prefijo |
+| JMP, CALL y RETF lejanos con prefijo 66h que fallan | se repetían sin el prefijo | desde el prefijo |
+| ARPL | faltaba | hecha |
+| CALL por una puerta de llamada, en el mismo anillo | faltaba | hecha |
+
+Distintas, y apuntadas una a una en `tests/compare/known.txt`:
+
+- Los LÍMITES de los segmentos de datos no se comprueban: sería una comparación en cada acceso
+  a memoria. Un programa que cuente con ese aviso no lo recibe. DOSBox-X sí los mira.
+- Un 67h suelto delante de un LES que falla: se repite sin él.
+- CR2 no se guarda, porque no hay paginación, y los bits altos de CR0 salen a cero.
+- El código de error de LLDT y LTR (nosotros quitamos los dos bits bajos, como el manual), y
+  ARPL en 32 bits (el manual escribe 16 bits; DOSBox-X, 32).
+
+Falta: puertas de llamada a un anillo interior, cambio de tarea, V86 y paginación.
+
+## Vídeo, dos diferencias menos (2026-12-29)
+
+- El modo 13h puesto SIN borrar encima del de 640x480 enseña lo que había, como un PC, y la
+  función 0Fh contesta con el bit 7 cuando el modo se puso así.
+- Los registros intermedios de la VGA conservan lo leído aunque se escriba después en el mismo
+  sitio; antes se volvían a leer.

@@ -9296,7 +9296,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 hlt_wait_ms = abi->HAL_GetTick();
                 break;
             }
-            if (reason == X86_EXIT_UNIMPLEMENTED && x86_invalid_opcode(cpu_state_ptr)) {
+            if ((reason == X86_EXIT_UNIMPLEMENTED && x86_invalid_opcode(cpu_state_ptr)) ||
+                (reason == X86_EXIT_GPF && x86_fault_exit(cpu_state_ptr))) {
                 cpu_state_ptr->exit_reason = 0;
                 continue;
             }

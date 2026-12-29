@@ -130,7 +130,7 @@ __attribute__((cold, optimize("Os"))) uint32_t x86_tf_step(uint32_t due, uint32_
  * AN OPCODE WE DO NOT HAVE IS #UD, and a program that hooked INT 6 to find out
  * what machine this is gets it, with the IP of that instruction in the frame.
  * Only when it hooked it: otherwise the guest stops and says which opcode.
- * Real mode only. Returns 1 when it was delivered.
+ * In protected mode the IDT says who takes it. Returns 1 when it was delivered.
  */
 __attribute__((cold, optimize("Os"))) int x86_invalid_opcode(X86CPUState *s)
 {
@@ -138,13 +138,18 @@ __attribute__((cold, optimize("Os"))) int x86_invalid_opcode(X86CPUState *s)
     uint32_t op = s->exit_info, n = op > 0xFFu ? 2u : 1u, at = 0;
     uint32_t cs = s->segs[X86_CPU_SEG_CS].base, sp;
 
-    if ((s->cr0 | s->v86) & 1u)
+    const uint32_t pm = s->cr0 & 1u;
+    const uint32_t mask = pm && (s->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG) ? 0xFFFFFFFFu : 0xFFFFu;
+
+    if (s->v86 & 1u)
         return 0;
-    if (x86_guest_copy_out(v, 6u * 4u, 4) != 4)
-        return 0;
-    if ((v[2] | v[3] << 8) == 0x60 || (v[2] | v[3] << 8) == 0xF000 || !(v[2] | v[3]))
-        return 0;                       /* the default (x86_hle.c) */
-    if (x86_guest_copy_out(b, cs + ((s->eip - 8u) & 0xFFFFu), 8) != 8)
+    if (!pm) {
+        if (x86_guest_copy_out(v, 6u * 4u, 4) != 4)
+            return 0;
+        if ((v[2] | v[3] << 8) == 0x60 || (v[2] | v[3] << 8) == 0xF000 || !(v[2] | v[3]))
+            return 0;                   /* the default (x86_hle.c) */
+    }
+    if (x86_guest_copy_out(b, cs + ((s->eip - 8u) & mask), 8) != 8)
         return 0;
     if ((op == 0xFEu || op == 0xFFu) && b[6] == op)
         at = 2;                         /* their ModRM may read as one too */
@@ -166,6 +171,14 @@ __attribute__((cold, optimize("Os"))) int x86_invalid_opcode(X86CPUState *s)
     while (at < 8u && (b[8u - at - 1u] == 0x66u || b[8u - at - 1u] == 0x67u ||
                        b[8u - at - 1u] == 0xF0u))
         at++;
+    if (pm) {                           /* through the IDT, or nobody takes it */
+        const uint32_t was = s->eip;
+        s->eip = (was - at) & mask;
+        if (!x86_pmode_int_gate(s, 6, 0, 0))
+            return 1;
+        s->eip = was;
+        return 0;
+    }
     sp = s->regs[4];
     uint16_t fr[3] = { (uint16_t)(s->eip - at), (uint16_t)s->segs[X86_CPU_SEG_CS].sel,
                        (uint16_t)s->eflags };

@@ -148,6 +148,9 @@ volatile uint32_t x86_pmode_faults;
 #define EX_SS 12
 #define EX_GP 13
 
+/* What runs once in a while: out of RAM_EMU, and as small as it goes. */
+#define PM_COLD(name) X86_UC_TEXT(name) __attribute__((cold, optimize("Os")))
+
 /* The error code for a SELECTOR fault is the selector with RPL cleared --
  * index and TI preserved. Uniform across both references: tiny386 uses
  * `sel & ~0x3` at i386.c:1065, :1105, :1109 and everywhere else, and DOSBox-X
@@ -163,7 +166,7 @@ volatile uint32_t x86_pmode_faults;
 
 /* ------------------------------------------------------------------------ */
 
-volatile uint32_t x86_pmode_seg_faults_delivered;
+volatile uint32_t x86_pmode_faults_delivered;     /* the guest had a gate for them */
 
 static int fault(X86CPUState *cpu, uint32_t vec, uint32_t err)
 {
@@ -558,7 +561,7 @@ int x86_pmode_load_seg(X86CPUState *cpu, uint32_t seg, uint32_t sel)
  * subsequent LDT-relative selector fails read_desc's bound. That is the
  * architectural behaviour and it falls out rather than needing a case.
  */
-X86_UC_TEXT(x86_pmode_lldt) int x86_pmode_lldt(X86CPUState *cpu, uint32_t sel)
+PM_COLD(x86_pmode_lldt) int x86_pmode_lldt(X86CPUState *cpu, uint32_t sel)
 {
     uint32_t w1, w2, flags;
     int rc;
@@ -1054,17 +1057,76 @@ int x86_pmode_int_gate(X86CPUState *cpu, uint32_t vec, uint32_t flags,
  * (x86_pmode_ring_out). A return to V86 mode is NOT BUILT and is #GP.
  */
 
-/* Deliver a restartable fault through the IDT. When the guest has no usable
+/* Deliver a restartable fault through the IDT, with EIP on the instruction at the linear
+   `lin`. When the guest has no usable
    gate for it the delivery itself faults; the guest then ends, and it must be
    reported as the ORIGINAL fault -- vector and error code -- not as the IDT
    fault that delivering it raised (tests/test_pmode.py arms D-H). */
-static int deliver_or_report(X86CPUState *cpu, uint32_t vec, uint32_t err)
+PM_COLD(fault_at)
+static int fault_at(X86CPUState *cpu, uint32_t vec, uint32_t err, uint32_t lin)
 {
-    if (!x86_pmode_int_gate(cpu, vec, X86_INT_HAS_ERROR, err))
+    cpu->eip = lin - cpu->segs[X86_CPU_SEG_CS].base;
+    if (!(cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
+        cpu->eip &= 0xFFFFu;
+    if (!x86_pmode_int_gate(cpu, vec, X86_INT_HAS_ERROR, err)) {
+        x86_pmode_faults_delivered++;
         return 1;
+    }
     cpu->pmode_excp = vec;
     cpu->pmode_err = err;
     return 2;
+}
+
+/* A protected-mode fault that left the interpreter (X86_EXIT_GPF): the program's own,
+   when the instruction it came from can be told -- a system instruction, 0F 00-03 and
+   20-26, or INT n through a gate that will not do -- whose end is where EIP was left.
+   From the frame loop. Returns 1 when it was delivered. */
+PM_COLD(x86_fault_exit)
+int x86_fault_exit(X86CPUState *cpu)
+{
+    const uint32_t base = cpu->segs[X86_CPU_SEG_CS].base;
+    const uint32_t d = (cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG) != 0;
+    const uint32_t vec = cpu->pmode_excp, was = cpu->eip;
+    uint32_t len = 0;
+    uint8_t b[16];
+
+    if (!(cpu->cr0 & 1u) || (cpu->v86 & 1u) || was < 16u ||
+        (vec != EX_GP && vec != EX_NP && vec != EX_SS) ||
+        x86_guest_copy_out(b, base + was - 16u, 16) != 16)
+        return 0;
+    for (uint32_t n = 3; n <= 8u && !len; n++) {
+        const uint32_t i = 16u - n, m = b[i + 2u], mod = m >> 6, rm = m & 7u;
+        uint32_t want = 3;
+        if (b[i] != 0x0Fu || (b[i + 1u] > 3u && (b[i + 1u] & 0xF8u) != 0x20u))
+            continue;
+        if (mod != 3u && (b[i + 1u] & 0xF8u) != 0x20u) {
+            if ((b[i - 1u] == 0x67u) == d) {
+                want += mod == 1u ? 1u : (mod == 2u || rm == 6u) ? 2u : 0u;
+            } else {
+                uint32_t r = rm;
+                if (rm == 4u && n > 3u) {
+                    want++;
+                    r = b[i + 3u] & 7u;
+                }
+                want += mod == 1u ? 1u : (mod == 2u || r == 5u) ? 4u : 0u;
+            }
+        }
+        if (want == n)
+            len = n;
+    }
+    if (!len && b[14] == 0xCDu)
+        len = 2;
+    if (!len)
+        return 0;
+    while (len < 12u && (b[15u - len] == 0x66u || b[15u - len] == 0x67u ||
+                         b[15u - len] == 0x26u || b[15u - len] == 0x2Eu ||
+                         b[15u - len] == 0x36u || b[15u - len] == 0x3Eu ||
+                         (b[15u - len] & 0xFEu) == 0x64u))
+        len++;
+    if (fault_at(cpu, vec, cpu->pmode_err, base + was - len) == 1)
+        return 1;
+    cpu->eip = was;
+    return 0;
 }
 
 /*
@@ -1082,7 +1144,7 @@ static int deliver_or_report(X86CPUState *cpu, uint32_t vec, uint32_t err)
  * hundred times a second under DOS/16M.
  * Returns 0 loaded, 1 fault delivered (resume at cpu->eip), 2 exit.
  */
-X86_UC_TEXT(x86_pmode_pop_sreg)
+PM_COLD(x86_pmode_pop_sreg)
 int x86_pmode_pop_sreg(X86CPUState *cpu, uint32_t seg, uint32_t width,
                        uint32_t lin_after)
 {
@@ -1102,11 +1164,9 @@ int x86_pmode_pop_sreg(X86CPUState *cpu, uint32_t seg, uint32_t width,
         uint32_t mask = ss_mask(cpu), esp = cpu->regs[4];
         cpu->regs[4] = (esp & ~mask) | ((esp - width) & mask);
     }
-    cpu->eip = lin_after - cpu->segs[X86_CPU_SEG_CS].base - (seg >= 4u ? 2u : 1u);
     if (vec != EX_GP && vec != EX_NP && vec != EX_SS)
         return 2;
-    x86_pmode_seg_faults_delivered++;
-    return deliver_or_report(cpu, vec, err);
+    return fault_at(cpu, vec, err, lin_after - (seg >= 4u ? 2u : 1u));
 }
 
 /*
@@ -1122,11 +1182,12 @@ int x86_pmode_pop_sreg(X86CPUState *cpu, uint32_t seg, uint32_t width,
  * its #NP handler on first use. The restart point is the LINEAR address one
  * past the opcode the handler stored (linear, because a pager fault in the
  * operand fetch can move the code frame and re-point code_k), less the
- * opcode, less a segment override if one was in force (R6 != R8 at entry). A 66/67 prefix would restart one byte late; no code seen has one.
+ * opcode, less a segment override if one was in force (R6 != R8 at entry). LES and
+ * kin record the operand size too, so that a 66h counts; a lone 67h does not, and a
+ * MOV Sreg after a 66h restarts without it, which is the same instruction.
  * Returns 0 loaded, 1 fault delivered (resume at cpu->eip), 2 exit.
  */
-volatile uint32_t x86_pmode_sreg_faults_delivered;
-X86_UC_TEXT(x86_pmode_mov_sreg)
+PM_COLD(x86_pmode_mov_sreg)
 int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel)
 {
     uint32_t vec, err, start;
@@ -1141,12 +1202,24 @@ int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel)
     err = cpu->pmode_err;
     if (vec != EX_GP && vec != EX_NP && vec != EX_SS)
         return 2;
-    start = cpu->sreg_ip - 1u - (cpu->sreg_r6 != (uint32_t)(uintptr_t)cpu ? 1u : 0u);
-    cpu->eip = start - cpu->segs[X86_CPU_SEG_CS].base;
-    if (!(cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
-        cpu->eip &= 0xFFFFu;
-    x86_pmode_sreg_faults_delivered++;
-    return deliver_or_report(cpu, vec, err);
+    const uint32_t ovr = cpu->sreg_r6 != (uint32_t)(uintptr_t)cpu ? 1u : 0u;
+    if (cpu->sreg_ip & 0x40000000u) {   /* LES and kin: bit 31 is a 16-bit operand */
+        const uint32_t d = (cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG) != 0;
+        uint32_t left = ovr + ((cpu->sreg_ip >> 31) == d);
+        uint8_t b;
+        start = cpu->sreg_ip & 0x3FFFFFFFu;
+        for (uint32_t at = start; left && start - at < 4u; ) {
+            if (x86_guest_copy_out(&b, --at, 1) != 1)
+                break;
+            if (b != 0x67u) {           /* one of those there must be; a 67h only between */
+                left--;
+                start = at;
+            }
+        }
+    } else {
+        start = cpu->sreg_ip - 1u - ovr;
+    }
+    return fault_at(cpu, vec, err, start);
 }
 
 /*
@@ -1158,8 +1231,35 @@ int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel)
  * Jackrabbit on its own entry point. FF /3 and /5 record no restart point
  * (sreg_ip = 0) and still exit. Returns 1 delivered, 2 exit.
  */
-volatile uint32_t x86_pmode_far_faults_delivered;
-X86_UC_TEXT(x86_pmode_far_fault)
+
+/* CALL ptr16:v (9A) through a call gate, in the ring it is in: the return address is
+   the one the handler had pushed, in its operand size, and goes back in the gate's.
+   One into an inner ring (parameters, the TSS's stack) is not built: it faults. */
+static int call_gate(X86CPUState *cpu, uint32_t sel, uint32_t ip)
+{
+    const uint32_t width = (cpu->sreg_esp - cpu->regs[4]) >> 1, esp = cpu->regs[4];
+    uint32_t w1, w2, f, t, eip, cs;
+    uint8_t op;
+
+    if ((width != 2u && width != 4u) || x86_guest_copy_out(&op, ip, 1) != 1 || op != 0x9Au ||
+        read_desc(cpu, sel, &w1, &w2))
+        return 0;
+    f = desc_flags(w2);
+    t = X86_DESC_TYPE(f);
+    if ((f & X86_DESC_S_FLAG) || (t != 4u && t != 12u) || !(f & X86_DESC_P_FLAG) ||
+        X86_DESC_DPL(f) < (cpu->cpl & 3u))
+        return 0;
+    if (stack_pop(cpu, &eip, width) || stack_pop(cpu, &cs, width) ||
+        stack_push(cpu, cs, t == 12u ? 4u : 2u) || stack_push(cpu, eip, t == 12u ? 4u : 2u) ||
+        x86_pmode_load_seg(cpu, X86_CPU_SEG_CS, ((w1 >> 16) & 0xFFFCu) | (cpu->cpl & 3u))) {
+        cpu->regs[4] = esp;
+        return 0;
+    }
+    cpu->eip = (w1 & 0xFFFFu) | (t == 12u ? w2 & 0xFFFF0000u : 0u);
+    return 1;
+}
+
+PM_COLD(x86_pmode_far_fault)
 int x86_pmode_far_fault(X86CPUState *cpu)
 {
     uint32_t vec = cpu->pmode_excp, err = cpu->pmode_err, ip = cpu->sreg_ip;
@@ -1167,12 +1267,21 @@ int x86_pmode_far_fault(X86CPUState *cpu)
     if (!ip || (vec != EX_GP && vec != EX_NP && vec != EX_SS))
         return 2;
     cpu->sreg_ip = 0;
+    if (vec == EX_GP && call_gate(cpu, err, ip))
+        return 1;
+    /* A 66h before it: by the selector of a JMP or CALL, or by what a RETF popped. */
+    {
+        const uint32_t w = (cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG) ? 2u : 4u;
+        uint8_t b[8];
+        if (x86_guest_copy_out(b, ip - 1u, 8) == 8 && b[0] == 0x66u &&
+            (b[1] == 0x9Au || b[1] == 0xEAu
+                 ? ((b[2u + w] | (uint32_t)b[3u + w] << 8) & 0xFFFCu) == err
+                 : cpu->regs[4] - cpu->sreg_esp - (b[1] == 0xCAu ? b[2] | (uint32_t)b[3] << 8 : 0u)
+                       == 2u * w))
+            ip--;
+    }
     cpu->regs[4] = cpu->sreg_esp;
-    cpu->eip = ip - cpu->segs[X86_CPU_SEG_CS].base;
-    if (!(cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
-        cpu->eip &= 0xFFFFu;
-    x86_pmode_far_faults_delivered++;
-    return deliver_or_report(cpu, vec, err);
+    return fault_at(cpu, vec, err, ip);
 }
 
 /*
@@ -1189,17 +1298,10 @@ int x86_pmode_far_fault(X86CPUState *cpu)
  * would restart one byte late; no code we have seen prefixes one.
  * Returns 1 delivered (resume at cpu->eip), 2 undeliverable.
  */
-volatile uint32_t x86_pmode_priv_gp;
-X86_UC_TEXT(x86_pmode_priv_fault)
+PM_COLD(x86_pmode_priv_fault)
 int x86_pmode_priv_fault(X86CPUState *cpu, uint32_t lin_after)
 {
-    cpu->eip = lin_after - 1u - cpu->segs[X86_CPU_SEG_CS].base;
-    if (!(cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG))
-        cpu->eip &= 0xFFFFu;
-    cpu->pmode_excp = EX_GP;
-    cpu->pmode_err = 0;
-    x86_pmode_priv_gp++;
-    return deliver_or_report(cpu, EX_GP, 0);
+    return fault_at(cpu, EX_GP, 0, lin_after - 1u);
 }
 
 volatile uint32_t x86_v86_entries;
@@ -1330,7 +1432,7 @@ int x86_pmode_int_entry(X86CPUState *cpu, uint32_t vec, uint32_t op)
     return x86_pmode_int_gate(cpu, vec, X86_INT_SOFTWARE, 0);
 }
 
-int x86_pmode_iret(X86CPUState *cpu, uint32_t op32)
+static int iret_go(X86CPUState *cpu, uint32_t op32)
 {
     uint32_t width = op32 ? 4u : 2u;
     uint32_t n_eip, n_cs, n_flags, w1, w2, cflags, ctype, cdpl, rpl, cpl;
@@ -1500,6 +1602,22 @@ int x86_pmode_iret(X86CPUState *cpu, uint32_t op32)
     return 0;
 }
 
+/* IRET, whole: a frame that cannot be returned through is the guest's own fault,
+   with ESP as it was and EIP on the instruction. `lin_after` is the linear EIP past
+   the opcode; a 66h before it is known by the width not being the segment's.
+   Returns 0 to go on at cpu->eip, or the vector when nobody takes it. */
+PM_COLD(x86_pmode_iret)
+int x86_pmode_iret(X86CPUState *cpu, uint32_t op32, uint32_t lin_after)
+{
+    const uint32_t d = (cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG) != 0;
+    const int rc = iret_go(cpu, op32);
+
+    if (!rc || (rc != EX_GP && rc != EX_NP && rc != EX_SS))
+        return rc;
+    return fault_at(cpu, (uint32_t)rc, cpu->pmode_err,
+                    lin_after - 1u - (d != (op32 != 0))) == 1 ? 0 : rc;
+}
+
 /* ===========================================================================
  * THE DESCRIPTOR-INSPECTION INSTRUCTIONS: LAR, LSL, VERR, VERW, STR, LTR.
  * ===========================================================================
@@ -1657,7 +1775,7 @@ volatile uint32_t x86_pmode_ltrs;       /* task registers loaded      */
  * this reading a stale layout: quoting a reference for a BIT INDEX is the
  * mistake docs/14 Sec.3 names, and this is exactly the site it names it for.
  */
-X86_UC_TEXT(x86_pmode_lar) int x86_pmode_lar(X86CPUState *cpu, uint32_t sel, uint32_t *ar)
+PM_COLD(x86_pmode_lar) int x86_pmode_lar(X86CPUState *cpu, uint32_t sel, uint32_t *ar)
 {
     uint32_t w1, w2, flags;
 
@@ -1677,7 +1795,7 @@ X86_UC_TEXT(x86_pmode_lar) int x86_pmode_lar(X86CPUState *cpu, uint32_t sel, uin
  * granularity too). decode_desc is reused rather than the shift rewritten,
  * so negative control 8 grades this arm as well as the load arms.
  */
-X86_UC_TEXT(x86_pmode_lsl) int x86_pmode_lsl(X86CPUState *cpu, uint32_t sel, uint32_t *limit)
+PM_COLD(x86_pmode_lsl) int x86_pmode_lsl(X86CPUState *cpu, uint32_t sel, uint32_t *limit)
 {
     uint32_t w1, w2;
     X86CPUSeg tmp;
@@ -1694,7 +1812,7 @@ X86_UC_TEXT(x86_pmode_lsl) int x86_pmode_lsl(X86CPUState *cpu, uint32_t sel, uin
 
 /* VERR/VERW. `write` selects which. Both are pure predicates -- they touch
    only ZF and never fault (cpu.cpp:2904, :2937). */
-X86_UC_TEXT(x86_pmode_verrw) int x86_pmode_verrw(X86CPUState *cpu, uint32_t sel, uint32_t write)
+PM_COLD(x86_pmode_verrw) int x86_pmode_verrw(X86CPUState *cpu, uint32_t sel, uint32_t write)
 {
     uint32_t w1, w2;
 
@@ -1732,7 +1850,7 @@ X86_UC_TEXT(x86_pmode_verrw) int x86_pmode_verrw(X86CPUState *cpu, uint32_t sel,
  * does -- would otherwise see a TSS it believes it installed still marked
  * available. It cannot straddle a granule: it is one byte.
  */
-X86_UC_TEXT(x86_pmode_ltr) int x86_pmode_ltr(X86CPUState *cpu, uint32_t sel)
+PM_COLD(x86_pmode_ltr) int x86_pmode_ltr(X86CPUState *cpu, uint32_t sel)
 {
     uint32_t w1, w2, flags, type;
     X86CPUSeg tmp;
@@ -1772,4 +1890,24 @@ X86_UC_TEXT(x86_pmode_ltr) int x86_pmode_ltr(X86CPUState *cpu, uint32_t sel)
     x86_guest_copy_in(cpu->gdt_base + (sel & 0xFFF8u) + 5u, &busy, 1);
     x86_pmode_ltrs++;
     return 0;
+}
+
+/* ARPL Ew,Gw: the destination's RPL is raised to the source's. `lin` is the operand's
+   address when it is memory. Returns ZF, or 2 when there is no such memory. */
+PM_COLD(x86_pmode_arpl)
+uint32_t x86_pmode_arpl(X86CPUState *cpu, uint32_t modrm, uint32_t lin)
+{
+    const uint32_t src = cpu->regs[(modrm >> 3) & 7u] & 3u, reg = modrm >= 0xC0u;
+    uint16_t v = (uint16_t)cpu->regs[modrm & 7u];
+
+    if (!reg && x86_guest_copy_out(&v, lin, 2) != 2)
+        return 2;
+    if ((v & 3u) >= src)
+        return 0;
+    v = (uint16_t)((v & ~3u) | src);
+    if (reg)
+        memcpy(&cpu->regs[modrm & 7u], &v, 2);
+    else if (x86_guest_copy_in(lin, &v, 2) != 2)
+        return 2;
+    return 1;
 }

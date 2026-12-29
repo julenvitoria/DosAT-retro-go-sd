@@ -865,6 +865,21 @@ __attribute__((always_inline)) static inline uint8_t *modey_flat_cell(uint32_t a
     return (c ? modey_pgstore[c - 1u] : x86_vga_planar_aperture) + 4u * o;
 }
 
+/* The planar card seen by 13h: pixel A is byte A & ~3 of plane A & 3, not the A / 4 the
+   aperture's own layout has. In place, upwards: the source is never behind. */
+X86_UC_TEXT(x86_vga_modey_chain) void x86_vga_modey_chain(void)
+{
+    uint32_t *ap = (uint32_t *)(void *)x86_vga_planar_aperture;
+
+    if (!ap || !x86_vga_modey_flat)
+        return;
+    readfix_settle();
+    for (uint32_t a = 0; a < X86_VGA_APERTURE_BYTES; a += 4u) {
+        const uint8_t *p = modey_flat_cell(a);
+        ap[a / 4u] = p ? *(const uint32_t *)(const void *)p : 0u;
+    }
+}
+
 /*
  * THE TRAPS OF A BYTE ON THE FLAT CARD, IN ITCM (2026-12-27).
  *
@@ -1889,6 +1904,10 @@ void x86_vga_ega_reseat(const void *old, uint32_t old_offsets)
  * could only do this on a read-modify-write; here it is right for a plain
  * `mov al,[si]` too, which is the whole of the write-mode-1 block copy.
  */
+/* The latches are the bytes AT THE READ. They are fetched at the store instead, from
+   where the read was, so a store over that very place leaves them held: the next one
+   with no read in between draws with what was there before. */
+#define LATCH_HELD 1u
 static void latch_reload(void)
 {
     const X86CPUState *cpu = cpu_state_ptr;
@@ -1906,6 +1925,8 @@ static void latch_reload(void)
     {
         uint32_t off = cpu->vga_latch - (uint32_t)(uintptr_t)x86_vga_planar_aperture;
         if (!x86_vga_planar_aperture || off >= X86_VGA_APERTURE_BYTES) {
+            if (cpu->vga_latch == LATCH_HELD)
+                return;
             x86_vga_latch_miss++;
             if (x86_vga_modey_armed)
                 latch[0] = latch[1] = latch[2] = latch[3] = 0;
@@ -2192,6 +2213,8 @@ __attribute__((noinline)) PLANAR_HOT static void planar_store_body(uint32_t off,
     for (i = 0; i < size; i++)
         planar_byte((off + i) & (X86_VGA_APERTURE_BYTES - 1u),
                     (uint8_t)(val >> (8u * i)));
+    if (cpu_state_ptr->vga_latch - (uint32_t)(uintptr_t)ap - off < size)
+        cpu_state_ptr->vga_latch = LATCH_HELD;
 }
 
 /*

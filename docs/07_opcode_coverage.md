@@ -92,11 +92,11 @@ only). That leaves roughly **185 one-byte opcodes believed correct**.
 
 | Metric | Count |
 |---|---|
-| One-byte slots with a handler | **255 / 256** |
-| One-byte slots dispatching to `.exit_loop` | **1 / 256** |
+| One-byte slots with a handler | **256 / 256** |
+| One-byte slots dispatching to `.exit_loop` | **0 / 256** |
 | Two-byte (0F) slots with a handler | **66 / 256** |
 | Two-byte slots dispatching to `.exit_loop` | **190 / 256** |
-| Implemented slots carrying at least one mechanical warning | **180** |
+| Implemented slots carrying at least one mechanical warning | **181** |
 
 Every row below is DERIVED. `status` is `reached` or `.exit_loop`, taken from
 the dispatch table. `mode` is `OP` (dual-emitted) or `OP_AGNOSTIC`, taken from the
@@ -220,7 +220,7 @@ Warning legend:
 | 60 | reached | `.op_pusha_60` | dual | - | no flag macro reachable |
 | 61 | reached | `.op_popa_61` | dual | - | no flag macro reachable |
 | 62 | reached | `.op_bound_62` | dual | - | no flag macro reachable |
-| 63 | **`.exit_loop`** | `.exit_loop` | - | - | - |
+| 63 | reached | `.op_arpl_63` | AGN | - | REVIEW: no width primitive, 1 bare word op(s), no flag macro reachable |
 | 64 | reached | `.op_seg_fs_64` | AGN | - | no flag macro reachable |
 | 65 | reached | `.op_seg_gs_65` | AGN | - | no flag macro reachable |
 | 66 | reached | `.op_pfx_66` | AGN | - | no flag macro reachable |

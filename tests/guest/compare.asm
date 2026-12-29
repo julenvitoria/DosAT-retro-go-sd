@@ -7,7 +7,7 @@ cpu 386
 org 100h
 BUF   equ 7000h                 ; 4 KB for the calls that take or fill a buffer
 LOG   equ 8000h
-STEPS equ 800h
+STEPS equ 1000h
 
 start:
     cld
@@ -265,16 +265,15 @@ op_code:                        ; len, a routine: ES:DI is where its answers go,
 ; whole instead: vector, IP, flags, eight registers, 64 bytes (104).
 ; Options: 1 pointers to the memory in EBX ESI EDI EBP   2 ECX 0-15   4 EDX small   8 EDX the sign of EAX
 ;          10h EDX 0   20h (E)CX the count of a REP: CX 0-7
+;          100h in protected mode, a 32-bit segment   200h the same, a 16-bit one. The
+;          selectors are in pgdt; the last 12 bytes of the stack are then the error code
+;          and DS ES FS GS as they were left.
 op_fuzz:
     lodsw
     mov cx,ax
     mov di,fslot
     rep movsb
-    mov al,0E9h
-    stosb
-    mov ax,fdone-2
-    sub ax,di
-    stosw
+    mov [fend],di
     lodsd
     mov [fmask],eax
     lodsw
@@ -285,6 +284,27 @@ op_fuzz:
     mov [fseed],eax
     mov [ssi],si
     mov [ssp],sp
+    mov di,[fend]               ; how it ends: a far jump out of a 32-bit segment,
+    test byte [fopt+1],1
+    jz .n16
+    push si
+    mov si,pend32
+    mov cx,3
+    rep movsw
+    pop si
+    jmp .mk
+.n16:
+    mov ax,fdone                ; or a near one, in protected mode to fdonep
+    test byte [fopt+1],2
+    jz .near
+    mov ax,fdonep
+.near:
+    mov byte [di],0E9h
+    sub ax,di
+    sub ax,3
+    mov [di+1],ax
+.mk:
+    call pmake
     cli
     push es
     xor ax,ax
@@ -366,6 +386,8 @@ op_fuzz:
     mov word [fip],0
     mov dword [fr+16],fstk+16
     mov sp,fmon
+    test byte [fopt+1],3
+    jnz near pgo
     mov ax,[ffl]
     and ax,8D5h
     or  ax,2
@@ -409,6 +431,7 @@ fdone:
     mov sp,fmon
     pushf
     pop ax
+fcommon:
     cli
     cld
     push cs
@@ -471,6 +494,227 @@ fdone:
     mov [lp],di
     jmp .n
 
+; The tables, with this program's own base: once for each piece of code.
+pmake:
+    pushad
+    xor eax,eax
+    mov ax,cs
+    mov [pback+3],ax
+    shl eax,4
+    mov ebp,eax
+    mov si,pdef
+    mov di,pgdt0
+    mov cx,PN
+.d: lodsd                       ; base, limit, access, flags
+    mov edx,eax
+    lodsw
+    stosw                       ; limit 0-15
+    lodsw
+    mov bx,ax
+    test bh,1                   ; not ours: flat, or a gate, whose words are as they are
+    jnz .raw
+    add edx,ebp
+.raw:
+    and bh,0F0h
+    mov [di],dx
+    shr edx,16
+    mov [di+2],dl
+    mov [di+3],bl
+    mov [di+4],bh
+    mov [di+5],dh
+    add di,6
+    loop .d
+    mov eax,ebp
+    add eax,pgdt
+    mov [pgdtr+2],eax
+    mov eax,ebp
+    add eax,pidt
+    mov [pidtr+2],eax
+    mov di,pidt                 ; 32 interrupt gates of a 286
+    mov ax,pstub
+    mov cx,32
+.i: mov [di],ax
+    mov word [di+2],8
+    mov word [di+4],8600h
+    mov word [di+6],0
+    add di,8
+    add ax,4
+    loop .i
+    popad
+    ret
+
+pgo:
+    mov si,pgdt0                ; what the last case did to them is undone
+    mov di,pgdt
+    mov cx,PN*2
+    rep movsd
+    mov word [ferr],0
+    mov eax,[ffl]
+    and eax,8D5h
+    or  al,2
+    mov [ffl],eax
+    lgdt [pgdtr]
+    lidt [pidtr]
+    mov eax,cr0
+    or  al,1
+    mov cr0,eax
+    jmp 8:.in
+.in:
+    mov ax,10h
+    test byte [cs:fopt+1],1
+    jnz .s
+    mov ax,18h
+.s: mov ds,ax
+    mov es,ax
+    mov ss,ax
+    xor ax,ax
+    mov fs,ax
+    mov gs,ax
+    lldt ax
+    mov esp,fmon
+    push word [ffl]
+    mov eax,[fr]
+    mov ecx,[fr+4]
+    mov edx,[fr+8]
+    mov ebx,[fr+12]
+    mov ebp,[fr+20]
+    mov esi,[fr+24]
+    mov edi,[fr+28]
+    test byte [fopt+1],1
+    jnz .32
+    popf
+    mov esp,[fr+16]
+    jmp near fslot
+.32:
+    popf
+    mov esp,[fr+16]
+    jmp 20h:fslot
+pend32:
+    db 66h,0EAh                 ; from a 32-bit segment, jmp 8:fdonep
+    dw fdonep,8
+
+pgate16:
+    mov dx,1234h
+    retf
+bits 32
+pgate32:
+    mov edx,12345678h
+    retf
+bits 16
+
+pstub:                          ; four bytes each: vectors 0 to 31
+%assign v 0
+%rep 32
+%if v = 8 || (v >= 10 && v <= 14) || v = 17
+    call ptrape
+%else
+    call ptrap
+%endif
+    nop
+%assign v v+1
+%endrep
+ptrape:
+    pop word [ss:fvec]
+    pop word [ss:ferr]
+    jmp ptrap.1
+ptrap:
+    pop word [ss:fvec]
+.1: pop word [ss:fip]
+    pop word [ss:fdum]
+    push word 8
+    push word .2                ; out with an IRET: a fault inside a fault is another thing
+    iretw
+.2:
+    mov dword [ss:fstk-4],0
+    mov dword [ss:fstk],0
+    mov dword [ss:fstk+4],0
+    mov dword [ss:fstk+8],0
+    mov dword [ss:fstk+12],0
+fdonep:
+    mov [ss:fr],eax
+    mov [ss:fr+4],ecx
+    mov [ss:fr+8],edx
+    mov [ss:fr+12],ebx
+    mov [ss:fr+16],esp
+    mov [ss:fr+20],ebp
+    mov [ss:fr+24],esi
+    mov [ss:fr+28],edi
+    mov [ss:fstk+22],ds
+    mov [ss:fstk+24],es
+    mov [ss:fstk+26],fs
+    mov [ss:fstk+28],gs
+    mov ax,18h
+    mov ss,ax
+    mov sp,fmon
+    pushf
+    pop word [ss:ffl]
+    mov ds,ax
+    mov es,ax
+    mov fs,ax
+    mov gs,ax
+    mov ax,[ferr]
+    mov [fstk+20],ax
+    mov word [fstk+30],0
+    mov eax,cr0
+    and al,0FEh
+    mov cr0,eax
+pback:
+    jmp 0:.r
+.r: mov ax,cs
+    mov ss,ax
+    mov sp,fmon
+    mov ds,ax
+    xor ax,ax
+    mov fs,ax
+    mov gs,ax
+    lidt [pidtr0]
+    mov ax,[ffl]
+    jmp fcommon
+
+PN equ 21
+; base, limit, access and flags: the high byte is G D/B 0 0 as in the descriptor, +1 when
+; the base is not ours to move
+%macro PD 4
+    dd %1
+    dw %2, %3 | (%4) << 8
+%endmacro
+align 4
+pdef:
+    PD 0,0,0,1                  ; 00
+    PD 0,0FFFFh,9Ah,0           ; 08 code, 16 bits
+    PD 0,0FFFFh,92h,40h         ; 10 data, 32-bit stack
+    PD 0,0FFFFh,92h,0           ; 18 data, 16-bit stack
+    PD 0,0FFFFh,9Ah,40h         ; 20 code, 32 bits
+    PD 0,0FFFFh,92h,0C1h        ; 28 flat, but for 000Fh in the limit's top: 256 MB
+    PD fbuf,1Fh,92h,0           ; 30 the 32 bytes of memory
+    PD fbuf,0FFFFh,90h,0        ; 38 read only
+    PD fbuf,0FFFFh,12h,0        ; 40 not present
+    PD 0,0FFFFh,98h,40h         ; 48 code that cannot be read
+    PD 0,0FFFFh,9Eh,40h         ; 50 conforming code
+    PD 0,fbuf+15,96h,0          ; 58 expand down: from fbuf+16 on
+    PD pldt,0Fh,82h,0           ; 60 an LDT
+    PD ptss,67h,89h,0           ; 68 a free TSS
+    PD 8,pgate16,84h,1          ; 70 a call gate of a 286 (its selector is the base's low word)
+    PD 20h,pgate32,8Ch,1        ; 78 one of a 386
+    PD 0,0FFFFh,0F2h,40h        ; 80 data for ring 3
+    PD 0,0FFFFh,0FAh,40h        ; 88 code for ring 3
+    PD ptss,67h,8Bh,0           ; 90 a busy TSS
+    PD 0,0FFFFh,1Ah,40h         ; 98 code, not present
+    PD fbuf,0,92h,80h           ; A0 one page of 4 KB
+pldt: dw 0FFFFh,0,9200h,0,0FFFFh,0,1200h,0       ; 04 data at 0, 0C one not present
+ptss: times 26 dd 0
+pgdtr dw PN*8-1
+      dd 0
+pidtr dw 32*8-1
+      dd 0
+pidtr0 dw 3FFh
+      dd 0
+ferr  dw 0
+align 4
+pgdt0 times PN*2 dd 0
+pgdt  times PN*2 dd 0
+pidt  times 64 dd 0
+
 align 4
 fspec dd 0,1,-1,80000000h,7FFFFFFFh,8000h,7FFFh,0FFFFh,80h,7Fh,0FFh,2,10h,1Fh,20h,0FFFF8000h
 fvec dw 0                       ; these stay in this order: they are what is folded
@@ -487,6 +731,7 @@ fn   dw 0
 fopt dw 0
 fivt dw 0
 fdum dw 0
+fend dw 0
      times 16 dw 0
 fmon:
 

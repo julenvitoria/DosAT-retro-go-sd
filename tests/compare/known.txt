@@ -1,13 +1,5 @@
 # dosbox_compare.py: group, step, DosAT's answer where it is not DOSBox-X's
 planar	mode 12h case 28: write 0 map E 0=0F 1=06 2=0C 3=0B 4=00 5=08 7=0A 8=7D plane 1	dd1e6a00
-planar	mode 13h case 1: write 2 map 9 0=0E 1=0E 2=0B 3=18 4=01 5=42 7=05 8=FF plane 3	bc1c959c
-planar	mode 13h case 31: write 0 map B 0=04 1=01 2=01 3=08 4=00 5=40 7=0A 8=FF plane 1	421f9455
-planar	mode 13h case 31: write 0 map B 0=04 1=01 2=01 3=08 4=00 5=40 7=0A 8=FF plane 3	ff190c6d
-leave12	93h after 12h: mode	al=13
-leave12	93h after 12h: 0000	01 09 11 19 02 0A 12 1A 03 0B 13 1B 04 0C 14 1C
-leave12	93h after 12h: 0040	11 19 21 29 12 1A 22 2A 13 1B 23 2B 14 1C 24 2C
-leave12	93h after 12h: 4000	00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
-leave12	93h after 12h: 8000	00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 text	mode 7: clear: page	60900000
 text	mode 7: AH=09: page	60900000
 text	mode 7: AH=0A: page	60900000
@@ -117,3 +109,130 @@ program	CHILDL.EXE T: AH=4D again	00 00
 ?	db 0xFE,0xF8	83 35 90 20
 ?	fninit;fldz;fstp st0;fld st3;fxam;fnstsw ax;and ax,0x7D00	85 8B 8E FF
 ?	fninit;fld1;fld1;fld1;fld1;fld1;fld1;fld1;fld1;fldz;fxam;fnstsw ax;and ax,0x3841	4E 97 1B 54
+# as in real mode; and DOSBox-X's 386 has bits 16-31 of CR0 set, which SMSW r32 shows
+?	bits 32;db 0x66,0x66,0x03,0xC1;bits 16	1F 60 FD 6A
+?	bits 32;db 0xFE,0xF8;bits 16	78 AF 11 89
+?	bits 32;smsw ax;and ax,0xF;bits 16	A2 3D 3D 45
+?	bits 32;smsw ax;and ax,0xF;bits 16	A2 3D 3D 45
+# a lone 67h before LES and kin that fault: the instruction restarts after it
+?	bits 32;les cx,[bx];mov ax,es;bits 16	8C 96 50 C8
+?	bits 32;o32 les ecx,[bx];mov ax,es;bits 16	3A 9C 2D 73
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],64;lgs ecx,[bx];bits 16	21 CC 19 F7
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],72;lgs ecx,[bx];bits 16	07 60 4B 59
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],96;lgs ecx,[bx];bits 16	A3 01 02 6B
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],104;lgs ecx,[bx];bits 16	68 CF 20 1A
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],112;lgs ecx,[bx];bits 16	DD 07 32 03
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],120;lgs ecx,[bx];bits 16	CE AC 92 93
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],144;lgs ecx,[bx];bits 16	B5 0A 0D 30
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],152;lgs ecx,[bx];bits 16	5F 71 1B 29
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],168;lgs ecx,[bx];bits 16	43 7B EF 53
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],4;lgs ecx,[bx];bits 16	17 AF F3 55
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],12;lgs ecx,[bx];bits 16	D1 68 2C 4E
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],20;lgs ecx,[bx];bits 16	E3 12 42 ED
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],51;lgs ecx,[bx];bits 16	79 D3 99 2B
+?	bits 32;mov dword [bx],0x12345678;mov word [bx+4],65528;lgs ecx,[bx];bits 16	8C 24 23 E6
+# ARPL in a 32-bit segment: DOSBox-X writes 32 bits, the manual says 16
+?	bits 32;db 0x63,0xC1;bits 16	1B 56 36 E2
+?	bits 32;arpl ax,cx;bits 16	D8 A0 8C 4B
+?	bits 32;arpl [bx],cx;bits 16	8B FB 62 38
+?	bits 32;arpl cx,dx;bits 16	3C FA B5 73
+?	bits 32;and ax,3;or ax,0x30;and cx,3;arpl ax,cx;bits 16	BA F1 78 62
+# the RPL in the error code of LLDT and LTR: the manual clears it; LTR of a null selector
+?	bits 32;mov ax,51;lldt ax;sldt cx;bits 16	6E 95 C2 53
+?	bits 32;mov ax,51;ltr ax;str cx;lar edx,ecx;bits 16	6E 95 C2 53
+?	bits 32;mov ax,131;lldt ax;sldt cx;bits 16	A3 C9 D2 7B
+?	bits 32;mov ax,131;ltr ax;str cx;lar edx,ecx;bits 16	A3 C9 D2 7B
+?	bits 32;mov ax,139;lldt ax;sldt cx;bits 16	7D B3 73 8B
+?	bits 32;mov ax,139;ltr ax;str cx;lar edx,ecx;bits 16	7D B3 73 8B
+?	bits 32;mov ax,3;lldt ax;sldt cx;bits 16	A2 31 DA AC
+?	bits 32;mov ax,3;ltr ax;str cx;lar edx,ecx;bits 16	6A FB E6 8F
+?	bits 32;sldt ax;sldt [bx];str cx;str [bx+2];bits 16	31 F7 37 23
+?	bits 16;mov ax,51;lldt ax;sldt cx;bits 16	59 24 24 34
+?	bits 16;mov ax,51;ltr ax;str cx;lar edx,ecx;bits 16	59 24 24 34
+?	bits 16;mov ax,131;lldt ax;sldt cx;bits 16	01 59 62 FC
+?	bits 16;mov ax,131;ltr ax;str cx;lar edx,ecx;bits 16	01 59 62 FC
+?	bits 16;mov ax,139;lldt ax;sldt cx;bits 16	C6 DE 66 8D
+?	bits 16;mov ax,139;ltr ax;str cx;lar edx,ecx;bits 16	C6 DE 66 8D
+?	bits 16;mov ax,3;lldt ax;sldt cx;bits 16	D4 84 EB B4
+?	bits 16;mov ax,3;ltr ax;str cx;lar edx,ecx;bits 16	84 8A DC 21
+?	bits 16;sldt ax;sldt [bx];str cx;str [bx+2];bits 16	9E 56 F0 B4
+# CR0's high bits again; CR2 is not kept (no paging)
+?	bits 32;mov eax,cr0;or al,8;mov cr0,eax;fnop;clts;bits 16	AC 72 CE C2
+?	bits 32;mov eax,cr0;or al,4;mov cr0,eax;fnop;bits 16	09 2C 3F B8
+?	bits 32;mov eax,0x12345000;mov cr2,eax;mov ecx,cr2;bits 16	43 0A 66 05
+?	bits 16;mov eax,cr0;or al,8;mov cr0,eax;fnop;clts;bits 16	C7 02 2E C0
+?	bits 16;mov eax,cr0;or al,4;mov cr0,eax;fnop;bits 16	54 AF A0 BD
+?	bits 16;mov eax,0x12345000;mov cr2,eax;mov ecx,cr2;bits 16	D1 2B 4B 03
+# segment limits, which are not checked on data: a comparison on every access
+?	bits 32;mov dx,0x30;mov es,dx;mov al,[es:32];bits 16	5F 47 A9 9E
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:32],al;bits 16	94 28 0C 94
+?	bits 32;mov dx,0x30;mov es,dx;mov al,[es:65535];bits 16	1F 1A 53 A6
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:65535],al;bits 16	C4 BD ED BC
+?	bits 32;mov dx,0x58;mov es,dx;mov al,[es:0xFFFC];bits 16	0A 53 D2 40
+?	bits 32;mov dx,0x58;mov es,dx;mov al,[es:0xFFFD];bits 16	16 40 56 37
+?	bits 32;mov al,[0x10000];bits 16	92 68 18 79
+?	bits 32;mov al,[ss:dword 0x10000];bits 16	92 68 18 79
+?	bits 32;mov dx,0x30;mov es,dx;mov ax,[es:31];bits 16	73 F9 FD 6B
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:31],ax;bits 16	62 96 DB 22
+?	bits 32;mov dx,0x30;mov es,dx;mov ax,[es:32];bits 16	25 58 E8 88
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:32],ax;bits 16	2F 13 E1 59
+?	bits 32;mov dx,0x30;mov es,dx;mov ax,[es:65535];bits 16	CB 1E 4F A7
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:65535],ax;bits 16	C4 BD ED BC
+?	bits 32;mov dx,0x58;mov es,dx;mov ax,[es:0xFFFC];bits 16	65 4E 04 3B
+?	bits 32;mov dx,0x58;mov es,dx;mov ax,[es:0xFFFD];bits 16	66 1A 05 FF
+?	bits 32;mov ax,[0x10000];bits 16	B9 68 06 F7
+?	bits 32;mov ax,[ss:dword 0x10000];bits 16	B9 68 06 F7
+?	bits 32;mov dx,0xA0;mov es,dx;mov ax,[es:0x10];mov ax,[es:0xFFF];bits 16	B8 EE 7C 5B
+?	bits 32;mov dx,0x30;mov es,dx;mov eax,[es:29];bits 16	43 4E C8 14
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:29],eax;bits 16	A6 6A 4C 03
+?	bits 32;mov dx,0x30;mov es,dx;mov eax,[es:30];bits 16	03 FB 97 3D
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:30],eax;bits 16	DB E5 D4 A6
+?	bits 32;mov dx,0x30;mov es,dx;mov eax,[es:31];bits 16	70 EA D7 50
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:31],eax;bits 16	19 7C 43 A2
+?	bits 32;mov dx,0x30;mov es,dx;mov eax,[es:32];bits 16	6E C8 8F A9
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:32],eax;bits 16	47 9D E6 84
+?	bits 32;mov dx,0x30;mov es,dx;mov eax,[es:65535];bits 16	97 0C 92 2E
+?	bits 32;mov dx,0x30;mov es,dx;mov [es:65535],eax;bits 16	C4 BD ED BC
+?	bits 32;mov dx,0x58;mov es,dx;mov eax,[es:0xFFFC];bits 16	DB B7 6F E4
+?	bits 32;mov dx,0x58;mov es,dx;mov eax,[es:0xFFFD];bits 16	F8 91 E6 E1
+?	bits 32;mov eax,[0x10000];bits 16	E6 F3 4B 65
+?	bits 32;mov eax,[ss:dword 0x10000];bits 16	E6 F3 4B 65
+?	bits 32;mov dx,0xA0;mov es,dx;mov eax,[es:0x10];mov eax,[es:0xFFF];bits 16	4B 30 D3 B2
+?	bits 32;mov dx,0x30;mov es,dx;mov edi,0x1E;mov ecx,3;cld;a32 rep stosb;bits 16	C1 06 85 85
+?	bits 32;mov dx,0x30;mov es,dx;mov edi,0x1A;mov ecx,4;cld;a32 rep movsw;bits 16	54 B3 C1 94
+?	bits 16;mov dx,0x30;mov es,dx;mov al,[es:32];bits 16	9D 2B C2 1B
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:32],al;bits 16	22 7E DB F6
+?	bits 16;mov dx,0x30;mov es,dx;mov al,[es:65535];bits 16	06 C2 B4 D7
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:65535],al;bits 16	D6 84 7F 38
+?	bits 16;mov dx,0x58;mov es,dx;mov al,[es:0xFFFC];bits 16	DC BD F8 A2
+?	bits 16;mov dx,0x58;mov es,dx;mov al,[es:0xFFFD];bits 16	69 B4 5B 3D
+?	bits 16;mov al,[dword 0x10000];bits 16	4C 97 B6 43
+?	bits 16;mov al,[ss:dword 0x10000];bits 16	4C 97 B6 43
+?	bits 16;mov dx,0x30;mov es,dx;mov ax,[es:31];bits 16	AA 8C 4D 19
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:31],ax;bits 16	15 10 14 93
+?	bits 16;mov dx,0x30;mov es,dx;mov ax,[es:32];bits 16	7F EB FB F9
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:32],ax;bits 16	AF F7 52 9A
+?	bits 16;mov dx,0x30;mov es,dx;mov ax,[es:65535];bits 16	90 C3 FD 16
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:65535],ax;bits 16	D6 84 7F 38
+?	bits 16;mov dx,0x58;mov es,dx;mov ax,[es:0xFFFC];bits 16	98 5D 23 98
+?	bits 16;mov dx,0x58;mov es,dx;mov ax,[es:0xFFFD];bits 16	C9 D4 CC 10
+?	bits 16;mov ax,[dword 0x10000];bits 16	78 BA 60 23
+?	bits 16;mov ax,[ss:dword 0x10000];bits 16	78 BA 60 23
+?	bits 16;mov dx,0xA0;mov es,dx;mov ax,[es:0x10];mov ax,[es:0xFFF];bits 16	8D 1C 04 C9
+?	bits 16;mov dx,0x30;mov es,dx;mov eax,[es:29];bits 16	91 E6 3F A8
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:29],eax;bits 16	B4 63 29 B5
+?	bits 16;mov dx,0x30;mov es,dx;mov eax,[es:30];bits 16	7C 55 F9 88
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:30],eax;bits 16	84 03 1C B7
+?	bits 16;mov dx,0x30;mov es,dx;mov eax,[es:31];bits 16	69 78 34 03
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:31],eax;bits 16	F7 88 09 EB
+?	bits 16;mov dx,0x30;mov es,dx;mov eax,[es:32];bits 16	E2 62 2F 55
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:32],eax;bits 16	2C C5 EB 71
+?	bits 16;mov dx,0x30;mov es,dx;mov eax,[es:65535];bits 16	49 88 DD 2D
+?	bits 16;mov dx,0x30;mov es,dx;mov [es:65535],eax;bits 16	D6 84 7F 38
+?	bits 16;mov dx,0x58;mov es,dx;mov eax,[es:0xFFFC];bits 16	84 99 54 04
+?	bits 16;mov dx,0x58;mov es,dx;mov eax,[es:0xFFFD];bits 16	AA 4B 08 39
+?	bits 16;mov eax,[dword 0x10000];bits 16	3A 82 DE 5F
+?	bits 16;mov eax,[ss:dword 0x10000];bits 16	3A 82 DE 5F
+?	bits 16;mov dx,0xA0;mov es,dx;mov eax,[es:0x10];mov eax,[es:0xFFF];bits 16	21 28 1C B7
+?	bits 16;mov dx,0x30;mov es,dx;mov edi,0x1E;mov ecx,3;cld;a32 rep stosb;bits 16	54 F8 93 85
+?	bits 16;mov dx,0x30;mov es,dx;mov edi,0x1A;mov ecx,4;cld;a32 rep movsw;bits 16	52 7C 06 1E
