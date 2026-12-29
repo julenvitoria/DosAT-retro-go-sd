@@ -8,6 +8,7 @@ text	mode 7: AH=09: page	60900000
 text	mode 7: AH=0A: page	60900000
 text	mode 7: AH=0E: page	60900000
 text	mode 7: AH=0E past the end: page	60900000
+text	mode 7: AH=0E new line in colour: page	60900000
 text	mode 7: AH=06 window: page	60900000
 text	mode 7: AH=07 page: page	60900000
 text	mode 7: AH=06 AL=0: page	60900000
