@@ -34,7 +34,7 @@ igual.
 | `cpu_profile` | `0` … `5` | El perfil por su número, directamente. |
 | `cycles_for` | `PROGRAMA número` | Una segunda velocidad solo para un programa que arranca el propio juego, y para lo que ese programa arranque; al salir de él vuelve la velocidad de antes. El nombre va sin carpeta: `PINBALL.EXE` solo vale para ese, y `PINBALL` vale para cualquier extensión. Para los lanzadores que llevan dos juegos que piden velocidades distintas: en **Pinball Fantasies Deluxe**, `cycles = 3000` y `cycles_for = PINBALL.EXE 2000` dejan Pinball Fantasies (F1, `PINBALL.EXE`) a 2000, como siempre, y Pinball Mania (F2, `PINBALL.COM`) a 3000. |
 | `fpu` | `true` / `false` | El coprocesador matemático (x87). Con `false` el juego no lo tiene, como un 386 sin 387, y su código se devuelve al juego como memoria (ver «Memoria que se puede ganar» más abajo). Solo para juegos que no hacen cuentas con decimales: los que solo comprueban si hay coprocesador lo verán ausente y seguirán. Sin la clave vale `true`. |
-| `jit` | `true` / `false` | El **traductor**: pasa el código del juego a código de la consola en vez de interpretarlo instrucción a instrucción. Solo sirve para los juegos de 32 bits (los de DOS/4GW): **Doom**, **Doom II**, **Heretic**, **Hexen** y **Dark Forces**, todos con `jit = true` y `jit_kb = 96`; sin él van mucho más lentos. En los de 16 bits (Wolfenstein 3D, los pinball, los antiguos) no hace nada y ocupa memoria: no lo pongas. Sin la clave vale `false`. |
+| `jit` | `true` / `false` | El **traductor**: pasa el código del juego a código de la consola en vez de interpretarlo instrucción a instrucción. Solo sirve para los juegos de 32 bits (los de DOS/4GW): **Doom**, **Doom II**, **Heretic**, **Hexen** y **Dark Forces**, todos con `jit = true` y `jit_kb = 96` ([listo para copiar](#juegos-pesados-listos-para-copiar)). En los de 16 bits (Wolfenstein 3D, los pinball, los antiguos) no hace nada y ocupa memoria: no lo pongas. Sin la clave vale `false`. |
 | `jit_kb` | `0`, o de `24` a `128` | Con `jit = true`, los KB de la memoria del juego que se usan para guardar el código traducido. Con `0` (lo que vale sin la clave) usa 48 KB que si no serían también del juego; con `96` Doom va más deprisa. |
 | `overclock` | `0`, `1` o `2` | La velocidad del procesador de la consola mientras el juego está abierto, con los niveles de «Overclock CPU» de los ajustes de RETRO-GO: `1` es Medio (312 MHz en vez de 280) y `2`, Máximo (340 MHz). Al salir del juego vuelve sola a la de esos ajustes. Con `0`, lo que vale sin la clave, mandan ellos; y si piden más que el juego, también. Gasta más batería y calienta más: déjalo para los juegos que no llegan a su velocidad. Si tu consola lleva la tarjeta SD por los pines de la memoria flash, RETRO-GO no lo permite y no hace nada. |
 | `flash_fast` | `0`, `1` o `2` | La velocidad a la que la consola lee su memoria flash mientras el juego está abierto, sin tocar la del procesador. RETRO-GO la lee a 64 MHz; con `1` va a 80 y con `2`, a 93. Solo se nota en los juegos que no caben en la memoria y tiran de la copia que se guarda en la flash, como **Doom**. `1` está dentro de lo que garantizan los fabricantes en todos los chips que hemos podido mirar; `2` no en todos (el Macronix de 64 MB normal promete 84), aunque RETRO-GO ya la pone a 97 y 104 con su «Overclock CPU». Antes de empezar comprueba que se lee igual, y si no, la deja como estaba. No hace nada si la consola ya va con «Overclock CPU» o si la tarjeta SD va por los pines de la flash. Con `0`, lo que vale sin la clave, no se toca. |
@@ -220,6 +220,10 @@ cycles = max
 jit    = true         ; el traductor
 jit_kb = 96
 
+[dos]
+xms_kb = 8192         ; 8 MB de memoria extendida
+ems    = false
+
 [video]
 vga_pages  = 2        ; solo Doom y Doom II
 vsync_lock = 2
@@ -231,8 +235,8 @@ vga_stride = 16384    ; solo Doom y Doom II
 - **Doom y Doom II** necesitan `vga_stride = 16384`: sin ella la barra de estado sale con
   rayas o sin fondo al empezar cada nivel. Cuesta en torno a un 10 % de
   velocidad.
-- **El traductor** (`jit`) es lo que los hace jugables: sin él van mucho más
-  lentos. Deja `jit_kb = 96`; con menos se vacía sin parar.
+- **El traductor** (`jit`) hace mucho más rápidos Doom, Doom II, Heretic y Hexen.
+  Dark Forces gana menos: de un 15 a un 20 % andando. Deja `jit_kb = 96`; con menos se vacía sin parar.
 - La primera vez van más lentos, hasta que hacen sus copias en la memoria flash
   de la consola. Vuelve a pasar si otro emulador la ha usado entre medias.
 
