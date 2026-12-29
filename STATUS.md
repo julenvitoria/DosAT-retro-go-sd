@@ -15,13 +15,13 @@ Last truth-pass 2026-12-25, on `23c813f` (v0.4.0). Running: [`TOOLING.md`](TOOLI
   - RETRO-GO's bars and menu leave a 256-colour picture alone ([`docs/08`](docs/08_vga_mode13h.md) §1);
   - a run that meets the card ends at its next instruction, so that the sound is refilled in time ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §12).
 - **New in v0.6.0**: Doom's engine draws its loops written out and no longer sleeps a refresh away with one buffer; DOS answers more like DOSBox-X (`tests/compare/`, `scripts/dosbox_trace.py`); a title that needs all of video memory is found out, told and started again by itself (`vga_pages`, [`docs/cfg.en.md`](docs/cfg.en.md)).
-- **New in v0.6.1**: the 386's instructions, the x87 and protected mode answer as DOSBox-X does in 2,544 cases of `dosbox_compare.py`, or the difference is written down ([`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md)); a fault in protected mode goes to the program's handler; a title that stops because it needs SVGA, VCPI or paging says so on the screen.
+- **New in v0.6.1** (built and tested, NOT published: Dark Forces walking came out below v0.6.0 on 2026-12-29, 3.9 and 4.1 against 4.2 and 5.3 frames/s, most of the spread being the card; Heretic and Hexen are level by their recorded demos): the 386's instructions, the x87 and protected mode answer as DOSBox-X does in 2,544 cases of `dosbox_compare.py`, or the difference is written down ([`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md)); a fault in protected mode goes to the program's handler; a title that stops because it needs SVGA, VCPI or paging says so on the screen.
 
 ## Verification state
 
 | Tier | State |
 |---|---|
-| 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **42 of 42** on 2026-12-28, in about 17 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
+| 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **43 of 43** on 2026-12-29, in about 17 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
 | 3: the console | the numbers below, stock clock, volume 0, firmware of 2026-12-22. The official RETRO-GO 2.0.0: under gwemu only so far (Doom's bars, menu, save, reload: right) |
 
 gwemu does not model timing: a speed without the console is not a measurement. It has to read TIME on PC5 (`GwemuTarget` refuses one that holds it low; never change either project's pin mapping).
