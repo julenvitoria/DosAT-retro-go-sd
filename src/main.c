@@ -6149,6 +6149,11 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
  * (x86_vga_modey_lost_drawn), so the setting is written here, once, as if chosen: the
  * next 256-colour mode set takes the flat card, and every launch from then on starts
  * with it. A .cfg that names `vga_pages` has decided, and nothing is learnt.
+ *
+ * NOT A 32-BIT TITLE. The card is 50 of the guest's frames, for good, and those are
+ * the titles that do not fit in what is left: Dark Forces draws off its pages, shows
+ * a right picture all the same, and once it had learnt went from 147 frames to 97 and
+ * from 5.0 pictures a second to 1.45 in its first mission (console, 2026-12-29).
  */
 #define PAGES_LEARN 1024u               /* UGH loses 1,400 in its title and is unreadable */
 #define PAGES_WAIT  360u                /* six seconds of frames for a mode set to put it right */
@@ -6163,6 +6168,7 @@ static int pages_told(void)
    set has not done so by itself, the user is told; early on the machine is reset
    too, and the title starts again with the whole card. */
 volatile uint32_t x86_pages_said;
+static uint8_t x86_pages_flat32;        /* a 32-bit title: it keeps its frames */
 static void say_box(const char (*say)[25], unsigned tenths);
 __attribute__((cold, noinline, optimize("Os"))) static void pages_learn(void)
 {
@@ -9503,7 +9509,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         X86_ZONE_EXIT();                            /* ZONES: end SWAP */
         X86_ZONE_ENTER(X86_ZONE_TAIL);              /* ZONES */
         frames_rendered++;
-        if (x86_vga_modey_lost_drawn >= PAGES_LEARN)
+        /* One frame seen in 32-bit code is enough: DOS/4GW goes to real mode and back. */
+        if (cpu_state_ptr->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG)
+            x86_pages_flat32 = 1;
+        if (x86_vga_modey_lost_drawn >= PAGES_LEARN && !x86_pages_flat32)
             pages_learn();
         /* Only if the guest actually ran. This is the slice BUDGET, not a
          * retired-instruction count, and it used to be added every frame

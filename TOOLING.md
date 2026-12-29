@@ -3280,6 +3280,9 @@ python3 tests/test_seam.py --frame-negative
                                          # objects, so a control's build left
                                          # behind would be tested as the fix.
 python3 tests/test_core_retrogo.py       # tier 2
+python3 tests/test_pages_learn.py        # tier 2: a title that draws past its video
+                                         # memory gets the whole card by itself; a
+                                         # 32-bit one must not (Dark Forces: 5.0 -> 1.45)
 python3 tests/test_hud_retrogo.py        # tier 2: RETRO-GO's bars and menu over a
                                          # picture with all 256 colours, on the
                                          # PANEL: no pixel may change but the
