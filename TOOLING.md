@@ -1164,6 +1164,14 @@ group's settings are in `CFG`): without the line a read there is the wrong plane
 `leave12` goes from 640x480 to 13h, cleared and not, and fails if 13h then holds more of the
 guest's frames than it did before.
 
+`cpu` and `fpu` run short pieces of code (`cpu_list()`, `fpu_list()`) from random registers,
+flags, memory and stack, and compare all of it folded in two numbers: with the flags the
+processor defines, and with all six («all flags»: for information). `--cases N` and
+`--seed N` choose the states; `--one TEXT` runs only the lines with that text (or `--one
+0-90`, by number) and prints every case whole. If DosAT stops, it says at which step, and the
+bytes there. After a change in `compare.asm` the answers of `--ref` must be made again: the
+addresses move.
+
 ### `dosbox_trace.py` — one title in DosAT and in DOSBox-X, call by call
 
 ```bash

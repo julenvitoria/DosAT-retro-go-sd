@@ -50,6 +50,9 @@ L(opcode_0f_dispatch_target):
  * member of the group. */
 OP .op_0f_00
     LDRB R1, [R10], #1
+    LDR.W R3, [R8, #CPU_CR0]       @ the whole group is #UD in real mode and V86
+    TST.W R3, #1
+    BEQ.W .exit_loop
     UBFX R3, R1, #3, #3
     CMP R3, #0
     BNE.N 1f

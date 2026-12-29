@@ -948,6 +948,11 @@ int x86_hle_dispatch(uint8_t vector)
            guest fails much later somewhere unrelated. */
         x86_hle_unhandled_vector = vector;
         x86_hle_unhandled_func = AH;
+        /* Or the guest's own UD2, with whatever came after it for a number. */
+        cpu_state_ptr->eip--;
+        cpu_state_ptr->exit_info = 0x0F0Bu;
+        if (!x86_invalid_opcode(cpu_state_ptr))
+            cpu_state_ptr->eip++;
         return 0;
     }
 }

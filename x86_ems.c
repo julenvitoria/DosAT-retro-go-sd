@@ -890,6 +890,8 @@ int x86_ems_int67(void)
         /* Loud, like every other unimplemented service in this tree. A 4.0
            call landing here is the signal that AH=46h's 3.2 was ignored. */
         x86_ems_unhandled = func;
+        if (func == 0xDE)
+            x86_need = X86_NEED_VCPI;
         return ems_err(X86_EMM_BAD_FUNC);
     }
     }

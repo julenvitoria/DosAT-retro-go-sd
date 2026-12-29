@@ -307,6 +307,12 @@ typedef struct X86CPUState X86CPUState;
 
 /* Why x86_cpu_interp_asm returned. Emitted into x86_offsets.inc by offset.c so
    the assembly and the C/Python consumers cannot disagree. */
+/* What a title has asked for and this machine has not got (src/main.c says it on the
+   screen if the title then stops): the call's number, or one of these. */
+#define X86_NEED_VESA   1u
+#define X86_NEED_VCPI   2u
+#define X86_NEED_PAGING 3u
+extern volatile uint32_t x86_need;
 #define X86_EXIT_NONE          0
 #define X86_EXIT_TERMINATE     1  /* guest asked to exit (INT 21h AH=4Ch) */
 #define X86_EXIT_HLE_INT       2  /* interrupt the host should service */

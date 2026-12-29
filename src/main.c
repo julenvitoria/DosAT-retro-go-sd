@@ -6203,6 +6203,45 @@ __attribute__((cold, noinline, optimize("Os"))) static void pages_learn(void)
     }
 }
 
+/*
+ * "THIS GAME NEEDS X". A title that stops within ten seconds of asking for something
+ * this machine has not got is told on the screen what it was, in place of a dead picture.
+ * Only then: many ask for VESA or VCPI, take no for an answer and play.
+ */
+#define NEED_FRAMES 600u
+volatile uint32_t x86_need;
+volatile uint32_t x86_need_said;        /* what the box said; 4: an instruction */
+static uint32_t need_was, need_at;
+__attribute__((cold, noinline, optimize("Os"))) static void need_say(void)
+{
+    static const char said[4][2][25] = {
+        { "NECESITA SVGA (VESA)", "NEEDS SVGA (VESA)" },
+        { "NECESITA VCPI (EMM386)", "NEEDS VCPI (EMM386)" },
+        { "NECESITA PAGINACION 386", "NEEDS 386 PAGING" },
+        { "INSTRUCCION SIN HACER", "MISSING INSTRUCTION" },
+    };
+    const char *lang = gw_firmware_abi()->i18n_lang_code();
+    const int en = lang[0] != 'e' || lang[1] != 's';
+    char box[2][25];
+    uint32_t n = x86_need;
+
+    if (cpu_state_ptr->cr0 >> 31)
+        n = X86_NEED_PAGING;
+    else if (n && n == need_was && frames_rendered - need_at > NEED_FRAMES)
+        n = 0;
+    if (!n && guest_exit_reason == X86_EXIT_UNIMPLEMENTED)
+        n = 4;
+    if (!n)
+        return;
+    x86_need_said = n;
+    memcpy(box[0], said[n - 1u][en], 25);
+    if (n == 4u)
+        snprintf(box[1], 25, "%04lX", (unsigned long)(cpu_state_ptr->exit_info & 0xFFFFu));
+    else
+        memcpy(box[1], en ? "DosAT does not have it  " : "DosAT aun no lo tiene   ", 25);
+    say_box((const char (*)[25])box, 10u);
+}
+
 int x86_video_modey_layout_flat(void)
 {
     /* `vga_pages = 3`, or `vga_stride = 16384`: pages of exactly one 16 K
@@ -9195,6 +9234,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 if (cpu_state_ptr->exit_reason == X86_EXIT_TERMINATE) {
                     guest_exit_reason = X86_EXIT_TERMINATE;
                     guest_halted = 1;
+                    need_say();
                     break;
                 }
                 /* An XMS move stopped for a timer tick (xms_pause_due): the
@@ -9265,6 +9305,7 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                the same faulting instruction forever, spinning the frame loop
                thousands of times a second and telling us nothing new. */
             guest_halted = 1;
+            need_say();
             break;
         }
 
@@ -9509,6 +9550,10 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
         X86_ZONE_EXIT();                            /* ZONES: end SWAP */
         X86_ZONE_ENTER(X86_ZONE_TAIL);              /* ZONES */
         frames_rendered++;
+        if (x86_need != need_was) {
+            need_was = x86_need;
+            need_at = frames_rendered;
+        }
         /* One frame seen in 32-bit code is enough: DOS/4GW goes to real mode and back. */
         if (cpu_state_ptr->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG)
             x86_pages_flat32 = 1;

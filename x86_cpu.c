@@ -146,11 +146,20 @@ __attribute__((cold, optimize("Os"))) int x86_invalid_opcode(X86CPUState *s)
         return 0;                       /* the default (x86_hle.c) */
     if (x86_guest_copy_out(b, cs + ((s->eip - 8u) & 0xFFFFu), 8) != 8)
         return 0;
+    if ((op == 0xFEu || op == 0xFFu) && b[6] == op)
+        at = 2;                         /* their ModRM may read as one too */
     /* The handler stops right after the opcode or after its ModRM. */
     for (uint32_t past = 0; past < 2u && !at; past++) {
         uint32_t i = 8u - past - n;
         if (b[i + n - 1u] == (uint8_t)op && (n == 1u || b[i] == 0x0Fu))
             at = 8u - i;
+    }
+    /* LES, LDS, LSS, LFS and LGS of a register have lost theirs on the way out. */
+    if (!at && b[7] >= 0xC0u) {
+        if (b[6] == 0xC4u || b[6] == 0xC5u)
+            at = 2;
+        else if (b[5] == 0x0Fu && (b[6] == 0xB2u || b[6] == 0xB4u || b[6] == 0xB5u))
+            at = 3;
     }
     if (!at)
         return 0;
@@ -169,6 +178,29 @@ __attribute__((cold, optimize("Os"))) int x86_invalid_opcode(X86CPUState *s)
     s->segs[X86_CPU_SEG_CS].sel = (uint16_t)(v[2] | v[3] << 8);
     s->segs[X86_CPU_SEG_CS].base = (uint32_t)(v[2] | v[3] << 8) << 4;
     return 1;
+}
+
+/* ENTER with a nesting level (Pascal's and Modula's nested procedures): EBP is already
+   pushed. Copies the level - 1 outer frame pointers, pushes this frame's own, and leaves
+   the room for the locals. From cpu_exec_handlers.S; `w` is the operand size in bytes. */
+__attribute__((cold, optimize("Os"))) void x86_enter_nested(uint32_t level, uint32_t w, uint32_t room)
+{
+    X86CPUState *s = cpu_state_ptr;
+    const uint32_t ss = s->segs[X86_CPU_SEG_SS].base;
+    const uint32_t mask = s->segs[X86_CPU_SEG_SS].flags & X86_DESC_D_FLAG ? 0xFFFFFFFFu : 0xFFFFu;
+    const uint32_t frame = s->regs[4];
+    uint32_t bp = s->regs[5], sp = frame, v = 0;
+
+    while (--level) {
+        bp -= w;
+        sp -= w;
+        x86_guest_copy_out(&v, ss + (bp & mask), w);
+        x86_guest_copy_in(ss + (sp & mask), &v, w);
+    }
+    sp -= w;
+    x86_guest_copy_in(ss + (sp & mask), &frame, w);
+    s->regs[4] = (frame & ~mask) | ((sp - room) & mask);
+    s->regs[5] = w == 2u ? (s->regs[5] & 0xFFFF0000u) | (frame & 0xFFFFu) : frame;
 }
 
 void x86_cpu_interp(X86CPUState *s, int max_cycles1)
@@ -480,6 +512,8 @@ int x86_div64(uint32_t lo, uint32_t hi, uint32_t d, uint32_t sgn)
 uint32_t x86_div_fault_eip(uint32_t r10, uint32_t op16, uint32_t seg_ovr)
 {
     uint8_t b[16];
+    const uint32_t bound = op16 & 2u;   /* 62 /r, which faults the same way */
+    op16 &= 1u;
     uint32_t cs16 = !(cpu_state_ptr->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG);
     uint32_t has66 = (op16 != 0) != cs16;
 
@@ -498,11 +532,11 @@ uint32_t x86_div_fault_eip(uint32_t r10, uint32_t op16, uint32_t seg_ovr)
                          c == 0x64 || c == 0x65) nseg++;
                 else if (c != 0xF0 && c != 0xF2 && c != 0xF3) break;
             }
-            if (i > 14u || (b[i] != 0xF6 && b[i] != 0xF7))
+            if (i > 14u || (bound ? b[i] != 0x62 : b[i] != 0xF6 && b[i] != 0xF7))
                 continue;
             uint32_t bytes = b[i] == 0xF6;       /* no operand size to agree on */
             uint32_t m = b[i + 1], mod = m >> 6, rm = m & 7u;
-            if (((m >> 3) & 7u) < 6u)
+            if (!bound && ((m >> 3) & 7u) < 6u)
                 continue;
             i += 2;
             if (mod != 3u) {

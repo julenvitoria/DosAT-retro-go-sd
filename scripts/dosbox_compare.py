@@ -36,7 +36,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 BUF = 0x7000
+STEPS = 0x800
 OWN = 0xFFFF
+EXIT_INFO, CODE_K = 2200, 2248            # X86CPUState.exit_info, code_k (offset.c)
 REGS = ("ax", "bx", "cx", "dx", "si", "di", "bp", "fl", "es")
 CF, ZF = 1, 0x40
 
@@ -50,12 +52,14 @@ class Steps:
 
     def __init__(self):
         self.code = bytearray()
+        self.ends = []                     # where in the list each one ends
         self.log = []                       # (group, text, kind, size, detail)
         self.group = "?"
         self._asm = []
 
     def _add(self, text, kind, size, detail=None):
         self.log.append((self.group, text, kind, size, detail))
+        self.ends.append(len(self.code))
 
     def begin(self, group):
         self.code.append(10)
@@ -110,24 +114,39 @@ class Steps:
         for t, n, *skip in answers:
             self._add(t, "mem", n, (0, set(*skip)))
 
+    def fuzz(self, asm, keep=0x8D5, n=64, opt=0, seed=1):
+        """`asm` from n random states (compare.asm, op_fuzz); `keep`: the flags the processor defines."""
+        self._asm.append((len(self.code), asm))
+        self.code += b"\x0d\0\0" + struct.pack("<IHHI", keep, n, opt, seed)
+        t = asm.strip().replace("\n", ";")
+        if opt & 0x80:
+            for i in range(n):
+                self._add(f"{t} #{i}", "case", 104, keep)
+        else:
+            self._add(t, "mem", 4, (0, set()))
+            self._add(t + " (all flags)", "mem", 4, (0, set()))
+
     def link(self):
         """Assemble the routines, all in one go, and put them in their places."""
         if not self._asm:
             return
         with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build", "run")) as d:
-            src = "bits 16\ncpu 386\norg 0\n"
+            src = "bits 16\ncpu 586\norg 0\n"
             for i, (_, a) in enumerate(self._asm):
-                src += f"dw e{i}-b{i}\nb{i}:\n{a}\nret\ne{i}:\n"
+                end = "" if self.code[self._asm[i][0]] == 13 else "\nret"
+                src += f"dw e{i}-b{i}\nb{i}:\n{a}{end}\ne{i}:\n"
             with open(os.path.join(d, "a.asm"), "w") as f:
                 f.write(src)
             subprocess.run(["nasm", "-f", "bin", "-o", os.path.join(d, "a"), os.path.join(d, "a.asm")], check=True)
             raw = open(os.path.join(d, "a"), "rb").read()
-        out, at, i = bytearray(), 0, 0
+        out, at, i, grown = bytearray(), 0, 0, []
         for pos, _ in self._asm:
             n = 2 + struct.unpack_from("<H", raw, i)[0]
+            grown.append((pos, n - 2))
             out += self.code[at:pos + 1] + raw[i:i + n]
             at, i = pos + 3, i + n
         self.code = out + self.code[at:]
+        self.ends = [e + sum(n for p, n in grown if p < e) for e in self.ends]
 
 
 # --- the steps, a function a group ------------------------------------------------
@@ -988,7 +1007,231 @@ def program(s):
             s.run("push es\n mov ax,cs\n mov es,ax\n mov dx,7040h\n mov bx,7100h\n mov ax,4B00h\n int 21h\n pop es\n stosw\n sbb ax,ax\n stosw", (f"EXEC: {t}", 4))
 
 
-GROUPS = {"video": video, "planar": planar, "modex": modex, "leave12": leave12, "text": text, "pixels": pixels, "palette": palette,
+# The flags each family leaves defined: CF 1, PF 4, AF 10h, ZF 40h, SF 80h, OF 800h.
+ALLF, LOGF, MULF, NOF = 0x8D5, 0x8C5, 0x801, 0
+
+
+def cpu_list():
+    """(instructions, flags defined, options): each family in every width, registers and memory."""
+    L = []
+
+    def a(t, f=ALLF, o=1):
+        if "and " in t[:-1].rpartition("\n")[0]:
+            f &= ~0x10                  # AF after a logical instruction is nobody's
+        L.append((t, f, o))
+    acc = {"byte": "al", "word": "ax", "dword": "eax"}
+    rr = {"byte": ("cl", "dh"), "word": ("cx", "di"), "dword": ("ecx", "edi")}
+    imm = {"byte": "0x9C", "word": "0x8A5C", "dword": "0x8001F05C"}
+    for w in ("byte", "word", "dword"):
+        r, q = rr[w]
+        for op in ("add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"):
+            f = LOGF if op in ("or", "and", "xor") else ALLF
+            a(f"{op} {r},{q}", f)
+            a(f"{op} {w} [bx+4],{q}", f)
+            a(f"{op} {q},{w} [si]", f)
+            a(f"{op} {acc[w]},{imm[w]}", f)
+            a(f"{op} {w} [di+3],{imm[w]}", f)
+            if w != "byte":
+                a(f"{op} {r},byte -3", f)
+                a(f"{op} {w} [bx],byte 0x7F", f)
+        for op in ("inc", "dec", "neg", "not"):
+            a(f"{op} {r}")
+            a(f"{op} {w} [bx+5]")
+        a(f"test {r},{q}", LOGF)
+        a(f"test {w} [bx],{q}", LOGF)
+        a(f"test {acc[w]},{imm[w]}", LOGF)
+        a(f"test {w} [si+1],{imm[w]}", LOGF)
+        for op in ("rol", "ror", "rcl", "rcr", "shl", "shr", "sar"):
+            rot = op[0] == "r"
+            a(f"{op} {r},1", ALLF if rot else LOGF)
+            a(f"{op} {w} [bx+2],1", ALLF if rot else LOGF)
+            for k in (3, 9, 17, 31):
+                a(f"{op} {q},{k}", 0x0D5 if rot else 0x0C5)
+            a(f"{op} {q},cl" if q != "dh" else f"{op} ah,cl", 0x0D5 if rot else 0x0C5)
+            a(f"{op} {w} [bx+6],cl", 0x0D5 if rot else 0x0C5)
+        a(f"mul {q}", MULF)
+        a(f"mul {w} [bx]", MULF)
+        a(f"imul {q}", MULF)
+        a(f"imul {w} [si]", MULF)
+        a(f"div {'cl' if w == 'byte' else 'bx' if w == 'word' else 'ebx'}", NOF, 0)
+        a(f"div {w} [bx+3]", NOF, 5)
+        a(f"idiv {'cl' if w == 'byte' else 'bx' if w == 'word' else 'ebx'}", NOF, 8)
+        a(f"idiv {w} [bx+3]", NOF, 9)
+        if w != "byte":
+            a(f"imul {r},{q}", MULF)
+            a(f"imul {r},{w} [bx+1]", MULF)
+            a(f"imul {r},{q},byte -7", MULF)
+            a(f"imul {q},{w} [bx],{imm[w]}", MULF)
+            for op in ("shld", "shrd"):
+                for k in (1, 5, 15):
+                    a(f"{op} {q},{r},{k}", 0x0C5)
+                a(f"{op} {w} [bx+2],{q},7", 0x0C5)
+                a(f"{op} {q},{acc[w]},cl", 0x0C5 if w == "dword" else NOF)
+                a(f"{op} {w} [bx+2],{acc[w]},cl", 0x0C5 if w == "dword" else NOF)
+            for op in ("bt", "bts", "btr", "btc"):
+                a(f"{op} {q},{r}", 1)
+                a(f"{op} {q},{13 if w == 'word' else 29}", 1)
+                a(f"{op} {w} [bx+4],{13 if w == 'word' else 29}", 1)
+                a(f"and {r},0x1F\n{op} {w} [bx],{r}", 1)
+                a(f"movsx {r},{acc['byte']}\nsar {r},4\n{op} {w} [bx+8],{r}", 1)
+            for op in ("bsf", "bsr"):
+                a(f"{op} {q},{r}", 0x40)
+                a(f"{op} {q},{w} [bx]", 0x40)
+            a(f"movzx {r},bl")
+            a(f"movsx {r},bl")
+            a(f"movzx {r},byte [bx+3]")
+            a(f"movsx {r},byte [bx+3]")
+            a(f"push {q}\npop {w} [bx+1]")
+            a(f"push {w} [bx+2]\npop {r}")
+            a(f"push {w} -5")
+            a("pusha" if w == "word" else "pushad\nadd esp,16", ALLF, 1)
+            a("popa" if w == "word" else "sub esp,16\npopad", ALLF, 1)
+            a(f"enter 8,0\nleave" if w == "word" else "o32 enter 8,0\no32 leave", ALLF, 0)
+            a(f"enter 4,2" if w == "word" else "o32 enter 4,1", ALLF, 1)
+            a(f"les {r},[bx]\nmov ax,es" if w == "word" else "o32 les ecx,[bx]\nmov ax,es")
+            a(f"xchg {acc[w]},{q}")
+            a(f"bound {r},[bx]" if w == "word" else "bound ecx,[ebx]")
+        a(f"xchg {r},{q}")
+        a(f"xchg {q},{w} [bx+7]")
+        a(f"mov {w} [bx+3],{imm[w]}")
+        z = {"byte": "b", "word": "w", "dword": "d"}[w]
+        for d in ("cld", "std"):
+            for op in ("movs", "stos", "lods", "scas", "cmps"):
+                a(f"{d}\nadd si,8\nadd di,8\n{op}{z}")
+                rep = ("repe", "repne") if op in ("scas", "cmps") else ("rep",)
+                for x in rep:
+                    a(f"{d}\nadd si,8\nadd di,8\nand cx,3\n{x} {op}{z}", ALLF, 0x21)
+        a(f"{'lodsb' if w == 'byte' else 'lodsw' if w == 'word' else 'lodsd'}")
+        a(f"and ecx,3\na32 rep movs{z}", ALLF, 0x21)
+    for op, f in (("daa", 0x0D5), ("das", 0x0D5), ("aaa", 0x011), ("aas", 0x011), ("aam", 0x0C4), ("aad", 0x0C4), ("aam 16", 0x0C4),
+                  ("aad 16", 0x0C4), ("aam 0", NOF), ("cbw", ALLF), ("cwd", ALLF), ("cwde", ALLF), ("cdq", ALLF), ("cmc", ALLF),
+                  ("clc", ALLF), ("stc", ALLF), ("lahf", ALLF), ("sahf", ALLF), ("salc", ALLF), ("xlatb", ALLF), ("into", ALLF),
+                  ("int3", ALLF), ("db 0xF1", ALLF), ("pushf\npop ax\nand ax,0x0ED7", ALLF), ("pushfd\npop eax\nand eax,0x30ED7", ALLF),
+                  ("push ax\nand word [esp],0x8D5\npopf", ALLF), ("nop", ALLF)):
+        a(op, f)
+    for i, cc in enumerate("o no c nc z nz na a s ns pe po l nl ng g".split()):
+        a(f"set{cc} dl\nset{cc} byte [bx+{i & 7}]")
+        a(f"j{cc} $+3\ninc ax")
+        a(f"j{cc} strict near $+5\ninc cx")
+    for x in ("loop", "loope", "loopne", "jcxz", "jecxz"):
+        a(f"and ecx,3\n{x} $+3\ninc ax")
+    a("and cx,7\n.l: inc ax\nloop .l")
+    for t in ("[bx+si]", "[bx+di-5]", "[bp+si+0x1234]", "[bp+di]", "[si-1]", "[di+0x8000]", "[bp-7]", "[bx+0x7F]", "[0x1234]"):
+        a(f"lea ax,{t}\nlea edx,{t}", ALLF, 0)
+    for t in ("[eax]", "[ecx+edx]", "[ebp+0]", "[ebp+eax*2-9]", "[esp+4]", "[edi*8+0x12345678]", "[esi+ebx*4+0x7F]", "[edx*2+ebp+0x80000001]"):
+        a(f"lea cx,{t}\nlea edx,{t}", ALLF, 0)
+    a("mov eax,[ebx+ecx*2]\nmov [ebx+ecx],dl", ALLF, 0x21)
+    a("mov ax,[esp+2]\nmov [esp+4],ecx")
+    a("push esp\npop eax\npush sp\npop cx")
+    a("pop word [esp]")
+    a("pop dword [esp+4]")
+    a("call $+4\nnop\npop ax")
+    a("push es\npush ds\npop es\npop ds\nmov ax,ds\nmov cx,es\nsub ax,cx\nmov cx,0")
+    a("mov ax,cs\nmov fs,ax\nmov gs,ax\nmov al,[fs:bx]\nadd [gs:bx+1],al\nmov ah,0")
+    a("es mov al,[bx]\nss mov ah,[bx+1]\ncs mov cl,[bx+2]")
+    # What the assembler does not write: aliases, prefixes piled up, opcodes no 386 has.
+    for t, f in (("db 0x82,0xC1,0x9C", ALLF), ("db 0xD0,0xF1", LOGF), ("db 0xD3,0xF7", 0x0C5), ("db 0xF6,0xC9,0x55", LOGF), ("db 0xF7,0xCF,0x55,0x81", LOGF),
+                 ("db 0x66,0x66,0x03,0xC1", ALLF), ("db 0xF3,0x03,0xC1", ALLF), ("and cx,3\ndb 0xF2,0xA4", ALLF), ("db 0x66,0x98", ALLF), ("db 0x67,0x8D,0x04,0x20", ALLF),
+                 ("db 0x67,0x66,0x8D,0x44,0x8B,0x10", ALLF), ("db 0xC0,0xF0,0x03", 0x0C5), ("db 0x8D,0xC0", ALLF), ("db 0xFE,0xF8", ALLF), ("db 0xFF,0xFF", ALLF),
+                 ("db 0x0F,0x0B", ALLF), ("db 0x0F,0xFF", ALLF), ("db 0x0F,0x04", ALLF), ("db 0x0F,0xB9,0xC0", ALLF),
+                 ("db 0xF0,0x03,0xC1", ALLF), ("db 0xF0,0x01,0x07", ALLF), ("db 0xF0,0x90", ALLF), ("db 0x63,0xC1", ALLF), ("db 0x0F,0x00,0xC0", ALLF),
+                 ("db 0x0F,0x02,0xC1", ALLF), ("db 0xC4,0xC1", ALLF), ("db 0x8C,0xF0", ALLF), ("db 0x8E,0xC8", ALLF), ("db 0xC6,0xC8,0x11", ALLF), ("db 0x8F,0xC8", ALLF)):
+        a(t, f)
+    a("smsw ax\nand ax,0xF", ALLF)
+    a("mov eax,cr0\nand eax,0xF", ALLF)
+    a("mov eax,dr7", ALLF)
+    return L
+
+
+def fpu_list():
+    """The x87, from integers and small fractions: what is exact in a double, or stored as a single."""
+    L = []
+    SW = "\nfnstsw ax\nand ax,0x7D00"            # C0 C2 C3 and the top of the stack; C1 is the rounding's
+
+    def a(t, sw=SW, o=1):
+        if sw == SW and not re.search("com|tst|xam|prem|db 0x", t):
+            sw = SW.replace("0x7D00", "0x3800")     # C0, C2 and C3 are left undefined by the rest
+        L.append(("fninit\n" + t + sw, LOGF, o))
+    two = "fild dword [bx]\nfild word [bx+4]\n"
+    frac = "fild word [bx+2]\nfild word [bx+4]\nmov word [bx+6],256\nfidiv word [bx+6]\n"
+    out, outs = "\nfstp qword [bx+8]", "\nfstp dword [bx+8]"
+    for op in ("fadd", "fsub", "fsubr", "fmul", "fdiv", "fdivr"):
+        o = outs if "div" in op else out
+        a(f"{two}{op}p st1{o}")
+        a(f"{two}{op} st0,st1{o}{o}")
+        a(f"{two}{op} st1,st0{o}{o}")
+        a(f"{two}fstp dword [bx+12]\n{op} dword [bx+12]{o}")
+        a(f"{two}fstp qword [bx+8]\n{op} qword [bx+8]{o}")
+        a(f"fild word [bx]\nfi{op[1:]} word [bx+4]{o}")
+        a(f"fild word [bx]\nfi{op[1:]} dword [bx+4]{o}")
+    for t in ("fcom st1", "fcomp st1", "fcompp", "fucom st1", "fucomp st1", "fucompp", "ftst", "fxam", "fchs", "fabs", "fxch st1", "fnop",
+              "ficom word [bx+6]", "ficomp dword [bx+6]", "fld st0", "fld st1", "fst st1", "fstp st1", "ffree st1", "fdecstp", "fincstp"):
+        a(two + t)
+        if t[:5] in ("fchs", "fabs", "fxch ", "fld s", "fst s", "fstp "):
+            a(two + t + out)
+    for v in ("fldz", "fld1", "fldpi", "fldl2e", "fldl2t", "fldlg2", "fldln2"):
+        a(v + out)
+        a(f"{v}\nfchs\nfxam\nfst qword [bx+8]")
+    a("fldz\nfldz\nfdivp st1\nfxam")
+    a("fld1\nfldz\nfdivp st1\nfxam" + out)
+    a("fld1\nfchs\nfsqrt\nfxam")
+    a("fxam")
+    a("fldz\nfldz\nfdivp st1\nfld1\nfucompp")
+    for rc in range(4):
+        for t in ("fistp word [bx+8]", "fistp dword [bx+8]", "fistp qword [bx+8]", "frndint" + out, "fstp dword [bx+8]"):
+            a(f"{frac}mov word [bp+20],0x37F|{rc << 10}\nfldcw [bp+20]\n{t}")
+    a("fild dword [bx]\nfimul dword [bx+4]\nfist word [bx+8]\nfistp dword [bx+12]")
+    a("fild qword [bx]\nfistp qword [bx+8]")
+    a("fild qword [bx]\nfrndint\nfabs" + outs)
+    a("fild dword [bx]\nfbstp [bx+8]")
+    a("fild dword [bx]\nfbstp [bx+8]\nfbld [bx+8]" + out)
+    a("fild dword [bx]\nfstp tword [bx+8]\nfld tword [bx+8]\nfchs" + out)
+    a("fild dword [bx]\nfstp tword [bx+8]")
+    for t in ("fsqrt", "fsin", "fcos", "fptan\nfstp st0", "fsincos\nfstp st0", "fsincos\nfxch\nfstp st0"):
+        a(f"{frac}fabs\n{t}{outs}")
+    a(f"{frac}fpatan{outs}")
+    a(f"{frac}fabs\nfild word [bx]\nfxch\nfyl2x{outs}")
+    a(f"fild word [bx]\nfild word [bx+4]\nmov dword [bx+6],0x40000\nfidiv dword [bx+6]\nfyl2xp1{outs}")
+    a(f"fild word [bx]\nmov dword [bx+6],0x8000\nfidiv dword [bx+6]\nf2xm1{outs}")
+    a("and word [bx+4],0x8007\nfild word [bx+4]\nfild word [bx]\nfscale" + out)
+    a("fild dword [bx]\nfxtract" + out + "\nfistp word [bx+4]")
+    a("fild word [bx]\nfild dword [bx+4]\nfprem" + out)
+    a("fild word [bx]\nfild dword [bx+4]\nfprem1" + out)
+    a("fild word [bx]\nfild dword [bx+4]\nfprem\nfnstsw ax\nand ax,0x4700", "")
+    a("fnstcw [bx]\nfnstsw [bx+2]")
+    a("fldz\nfld1\nfld1\nfnstenv [bx+4]\nand dword [bx+4],0xFFFF\nmov ax,[bx+8]\nmov dword [bx+8],0\nmov dword [bx+12],0\nmov dword [bx+16],0")
+    a("fld1\nfldpi\nsub sp,12\nfnstenv [bx+4]\nfninit\nfldenv [bx+4]\nmov dword [bx+4],0\nmov dword [bx+8],0\nmov dword [bx+12],0\nmov dword [bx+16],0")
+    a("fldz\nfstp qword [bx]\nfnclex\nfstp st0", "\nfnstsw ax\nand ax,0x7D41")
+    a("fldz\nfstp st0\nfld st3\nfxam")
+    a("fld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfldz\nfxam", "\nfnstsw ax\nand ax,0x7D41")
+    a("fldz\nfld1\nfdivrp st1\nfnstsw ax\nand ax,0x7D3F\nmov cx,ax", "")
+    a("fldz\nfldz\nfdivrp st1\nfnstsw ax\nand ax,0x7D3F\nmov cx,ax", "")
+    a("fild dword [bx]\nfistp word [bx+8]\nfnstsw ax\nand ax,0x7D01\nmov cx,ax", "")
+    for t in ("db 0xDC,0xD1", "db 0xDC,0xD9", "db 0xDE,0xD1", "db 0xDD,0xC9", "db 0xDF,0xC1", "db 0xDF,0xD1", "db 0xD9,0xD9", "fdisi", "feni", "db 0xDB,0xE4",
+              "fwait", "fnstsw [bx+8]"):
+        a(two + t)
+    return L
+
+
+def fpu(s):
+    """The coprocessor."""
+    for i, (t, f, o) in enumerate(CPU_PART or fpu_list()):
+        if i % 20 == 0:
+            s.code.append(10)
+        s.fuzz(t, f, CPU_N, o | CPU_WHOLE, CPU_SEED)
+
+
+def cpu(s):
+    """The integer instructions; `cpu` stops at 586 only so that the assembler takes everything."""
+    for i, (t, f, o) in enumerate(CPU_PART or cpu_list()):
+        if i % 20 == 0:
+            s.code.append(10)               # what is done, on disk: a hang is then easy to place
+        s.fuzz(t, f, CPU_N, o | CPU_WHOLE, CPU_SEED)
+
+
+CPU_PART, CPU_N, CPU_WHOLE, CPU_SEED = None, 24, 0, 1
+
+GROUPS = {"cpu": cpu, "fpu": fpu, "video": video, "planar": planar, "modex": modex, "leave12": leave12, "text": text, "pixels": pixels, "palette": palette,
           "keyboard": keyboard, "mouse": mouse, "chips": chips, "sound": sound, "dos": dos, "memory": memory, "program": program}
 
 
@@ -1014,7 +1257,7 @@ def in_dosbox(exe, tmp, name, steps):
     lay(os.path.join(d, "c"), steps)
     with open(os.path.join(d, "c.conf"), "w") as f:
         f.write("[dosbox]\nmachine=vgaonly\nmemsize=8\nstartbanner=false\nquit warning=false\n"
-                "[cpu]\ncputype=386\ncore=normal\ncycles=fixed 20000\n[sblaster]\nsbtype=sb16\n"
+                "[cpu]\ncputype=386\ncore=normal\ncycles=fixed " + ("300000" if name in ("cpu", "fpu") else "20000") + "\n[sblaster]\nsbtype=sb16\n"
                 "[dos]\nver=5.0\n[log]\nlogfile=/dev/null\n"
                 f"[autoexec]\nmount c {d}/c\nc:\nCOMPARE.COM\nexit\n")
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
@@ -1023,15 +1266,16 @@ def in_dosbox(exe, tmp, name, steps):
         if r.endswith("x86_64-linux-gnu"):
             env["LD_LIBRARY_PATH"] = r
             break
-    subprocess.run([exe, "-conf", "c.conf", "-nogui", "-nomenu", "-time-limit", "40"], cwd=d, env=env,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    subprocess.run([exe, "-conf", "c.conf", "-nogui", "-nomenu", "-time-limit", "80"], cwd=d, env=env,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=100, check=False)
     with open(os.path.join(d, "c", "OUT.BIN"), "rb") as f:
         return f.read()
 
 
-def in_dosat(args, tmp, name, steps):
+def in_dosat(args, tmp, name, steps, log=()):
     from scripts.common import tier2_media
     from scripts.common.elf import get_symbols
+    from scripts.common.probe import guest_read
     from scripts.common.target import Image, open_target
     fw = tier2_media.firmware_dir(args.firmware_dir)
     work = os.path.join(tmp, "at-" + name)
@@ -1049,19 +1293,31 @@ def in_dosat(args, tmp, name, steps):
                                      extflash=os.path.join(fw, "extflash.bin"), sdcard=sd, elf=args.elf, intflash_bank=1))
     try:
         runner.start()
-        b, ax, end, lent = runner.backend, 0, time.time() + 55, []
+        why = []
+        b, ax, end, lent = runner.backend, 0, time.time() + (25 if CPU_PART else 55), []
         while time.time() < end and ax != 0xC0DE:
             time.sleep(0.5)
             try:
                 if b.read_uint32(syms["core_magic"]) == 0x54494E59 and b.read_uint32(syms["core_ready"]):
                     st = b.read_uint32(syms["cpu_state_ptr"])
                     ax = b.read_uint32(st) & 0xFFFF if st else 0
+                    if st:
+                        why = [b.read_uint32(syms[n]) for n in ("guest_halted", "guest_exit_reason")]
+                        why += [b.read_uint32(st + EXIT_INFO), b.read_uint32(st + 32)]
+                        if why[0]:
+                            at = why[3] + b.read_uint32(st + 64) + b.read_uint32(st + CODE_K) & 0xFFFFFFFF
+                            done = guest_read(b, syms, 0x4F0, 2)
+                            done = int.from_bytes(done, "little") - STEPS
+                            print("  stopped at:", next((x[1] for x, e in log if e > done), "?"))
+                            print("  stopped, 4 bytes before EIP and 20 after:", b.read_memory(at - 4, 24).hex())
+                            break
                     if name == "leave12" and b.read_memory(syms["x86_video_mode_byte"], 1)[0] == 0x13:
                         lent.append(b.read_uint32(syms["x86_pg_donated"]))
             except Exception:           # the timeline's end stops the emulator
                 break
         if ax != 0xC0DE:
-            print(f"  {name}: DosAT did not reach the end (AX {ax:04X})")
+            print(f"  {name}: DosAT did not reach the end (AX {ax:04X}); halted, reason, opcode, EIP: "
+                  + " ".join(f"{x:X}" for x in why))
         elif name == "leave12":
             print(f"  {name}: of the guest's frames, still lent in 13h: {lent}")
             if not lent or lent[-1] > lent[0]:
@@ -1094,6 +1350,12 @@ def show(kind, raw, detail):
         return " ".join(o)
     if kind == "bytes":
         return f"{raw[0] & detail:02X}"
+    if kind == "case":
+        w = struct.unpack("<HHI8I", raw[:40])
+        o = [] if w[0] == 0xFFFF else [f"EXC({w[0]:X})@{w[1]:X}"]
+        o += [f"{n}={v:08X}" for n, v in zip(("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"), w[3:])]
+        o.append("fl=" + "".join(c if w[2] & b else "." for c, b in zip("CPAZSO", (1, 4, 16, 64, 128, 2048)) if detail & b))
+        return " ".join(o) + " " + raw[40:].hex()
     if kind == "mem":
         off, skip = detail
         return " ".join("--" if off + i in skip else f"{b:02X}" for i, b in enumerate(raw))
@@ -1140,7 +1402,17 @@ def main():
     p.add_argument("--all", action="store_true", help="print the answers that agree too")
     p.add_argument("--dosbox-only", action="store_true", help="run DOSBox-X alone (to look at its answers)")
     p.add_argument("--firmware-dir", default="references/game-and-watch-retro-go-sd/build")
+    p.add_argument("--one", help="cpu, fpu: only the lines with this text, every case whole (needs --dosbox)")
+    p.add_argument("--cases", type=int, default=24, help="cpu, fpu: how many states for each line")
+    p.add_argument("--seed", type=int, default=1, help="cpu, fpu: which states")
     args = p.parse_args()
+    global CPU_PART, CPU_N, CPU_WHOLE, CPU_SEED
+    CPU_N, CPU_SEED = args.cases, args.seed
+    if args.one:
+        CPU_PART = [x for x in (cpu_list() + fpu_list()) if args.one.replace(";", "\n") in x[0]]
+        CPU_WHOLE = 0x80
+        if len(CPU_PART) * CPU_N * 104 > 0x6000:
+            CPU_PART = CPU_PART[:max(1, 0x6000 // (CPU_N * 104))]
     if not args.dosbox and not args.ref:
         p.error("--dosbox PROGRAM or --ref FOLDER")
     if args.timeline is None:
@@ -1161,8 +1433,8 @@ def main():
         GROUPS[name](s)
         s.code.append(0)
         s.link()
-        if len(s.code) > BUF - 0x500:
-            sys.exit(f"{name}: {len(s.code)} bytes of steps, {BUF - 0x500} fit")
+        if len(s.code) > BUF - STEPS:
+            sys.exit(f"{name}: {len(s.code)} bytes of steps, {BUF - STEPS} fit")
         keep = os.path.join(args.ref or args.save or tmp, name + ".bin")
         if args.ref:
             dbx = open(keep, "rb").read()
@@ -1171,7 +1443,7 @@ def main():
             if args.save:
                 os.makedirs(args.save, exist_ok=True)
                 open(keep, "wb").write(dbx)
-        at = dbx if args.dosbox_only else in_dosat(args, tmp, name, s.code)
+        at = dbx if args.dosbox_only else in_dosat(args, tmp, name, s.code, list(zip(s.log, s.ends)))
         n, diffs = compare(s, dbx, at, args.all)
         total += len(diffs)
         found += [(g, t, y) for g, t, x, y in diffs]

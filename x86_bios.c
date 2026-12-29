@@ -868,6 +868,8 @@ static int bios_video(uint8_t func)
         int mr = x86_mod_call(0x10, func, cpu_state_ptr->regs[0] & 0xFFu);
         if (mr >= 0)
             return mr;
+        if (func == 0x4F)
+            x86_need = X86_NEED_VESA;
         x86_hle_unhandled_vector = 0x10;
         x86_hle_unhandled_func = func;
         return 0;

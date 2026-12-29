@@ -2928,17 +2928,20 @@ L(IMUL_IMM_DO):
 
 OP .op_enter_C8
     LDRH R5, [R10], #2
-    /* ENTER's nesting-level byte. The value is discarded (level nesting is not
-       implemented), but the fetch stays: it advances EIP and it faults on an
-       unmapped page, which is what the real instruction does. */
-    LDRB R12, [R10], #1
+    LDRB R0, [R10], #1             @ the nesting level, 0 in every C compiler
     LDR.W R3, [R8, #REG_EBP]
     PUSH_V R3, R4, R12
     LDR.W R3, [R8, #REG_ESP]
+    ANDS.W R0, R0, #31
+    BNE.N 9f
     STREG_V R3, #REG_EBP
     SUB.W R3, R3, R5
     SP_WRAP R3, R12
     STR.W R3, [R8, #REG_ESP]
+    B.W .fetch_decode_loop
+9:  MOV.W R1, #OPSZ                @ the outer frames' pointers, copied in C
+    MOV R2, R5
+    BL x86_enter_nested
     B.W .fetch_decode_loop
 
 
@@ -3110,8 +3113,14 @@ OP .op_bound_62
     BLT.N 1f
     CMP R0, R5
     BLE.W .fetch_decode_loop       @ inside [lower, upper]: nothing happens
-1:  MOV.W R4, #5                   @ #BR
-    B.W L(HANDLE_INTERRUPT)
+1:  EIP_LIN R0                     @ #BR is a fault: its IP is the BOUND's own
+    MOV R0, R10
+    MOV.W R1, #(2 + NSH / 16)      @ 2: a BOUND; 1: the 16-bit pass
+    SUB.W R2, R6, R8
+    BL x86_div_fault_eip
+    MOV R10, R0
+    MOV.W R4, #5                   @ three words from either pass
+    B.W HANDLE_INTERRUPT_16
 
 /* D8-DF, the x87 ESCAPE group, ON A MACHINE WITH NO COPROCESSOR.
  *
@@ -4004,6 +4013,9 @@ L(MOV_SREG_MEM):
     LDRH R5, [R3, #0]
 L(MOV_SREG_SET):
     UBFX R4, R1, #3, #3
+    MOV.W R3, #0x43000000          @ CS is #UD (the 8086 took it), and so are the
+    LSLS.W R3, R3, R4              @ two that do not exist, 6 and 7
+    BMI.W .exit_loop
     LDR.W R12, [R8, #CPU_CR0]
     TST.W R12, #1
     BNE.N L(MOV_SREG_PM)
@@ -4031,6 +4043,8 @@ OP_AGNOSTIC .op_mov_Ew_seg_8C
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
     BLO.N L(MOV_EW_SREG_MEM)
     UBFX R4, R1, #3, #3
+    CMP R4, #6                     @ there are six
+    BHS.W .exit_loop
     MOV.W R3, #SEG_STRIDE
     MLA R3, R4, R3, R8
     LDRH.W R5, [R3, #SEG_ES_SEL]
