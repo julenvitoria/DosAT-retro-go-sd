@@ -105,10 +105,10 @@ program	CHILD.EXE Q: AH=4D again	00 00
 program	CHILD.EXE T: AH=4D again	00 00
 program	CHILDL.EXE Q: AH=4D again	00 00
 program	CHILDL.EXE T: AH=4D again	00 00
-?	db 0x66,0x66,0x03,0xC1	12 AB DA BB
-?	db 0xFE,0xF8	83 35 90 20
-?	fninit;fldz;fstp st0;fld st3;fxam;fnstsw ax;and ax,0x7D00	85 8B 8E FF
-?	fninit;fld1;fld1;fld1;fld1;fld1;fld1;fld1;fld1;fldz;fxam;fnstsw ax;and ax,0x3841	4E 97 1B 54
+?	db 0x66,0x66,0x03,0xC1	7D F2 61 5F
+?	db 0xFE,0xF8	32 4E 05 CB
+?	fninit;fldz;fstp st0;fld st3;fxam;fnstsw ax;and ax,0x7D00	76 40 ED C7
+?	fninit;fld1;fld1;fld1;fld1;fld1;fld1;fld1;fld1;fldz;fxam;fnstsw ax;and ax,0x3841	1B 39 66 D0
 # as in real mode; and DOSBox-X's 386 has bits 16-31 of CR0 set, which SMSW r32 shows
 ?	bits 32;db 0x66,0x66,0x03,0xC1;bits 16	1F 60 FD 6A
 ?	bits 32;db 0xFE,0xF8;bits 16	78 AF 11 89
