@@ -364,7 +364,7 @@ Lo que sigue distinto, y por qué se queda:
 | 05h | paleta de una CGA de verdad (cian, rojo, blanco), a propósito |
 | 06h, 360x240 | el panel tiene la mitad de puntos: no es un fallo |
 
-**Tanda 3, relojes** (hecha el 2026-12-29, y quedan 320 B libres). El reloj de la placa
+**Tanda 3, relojes** (hecha el 2026-12-29, y con la consola quedan 64 B libres). El reloj de la placa
 (puertos 70h y 71h) interrumpe: a la frecuencia que pida el registro A, o cada segundo, por la IRQ 8
 (vector 70h). Los registros A y B guardan lo escrito, C dice qué ha pasado y se borra al leerlo, y el
 bit de «actualizando» sube tras cada segundo: un programa que lo esperase se quedaba colgado. INT 15h
@@ -383,7 +383,8 @@ porque son de utilidades y costarían unos 170 B; y la IRQ 9, que ninguna de nue
 hace siempre; antes salían las órdenes escritas en la pantalla. INT 2Fh AX=1A00h dice que ANSI.SYS
 está. Un tabulador avanza hasta la siguiente columna múltiplo de ocho; antes pintaba un símbolo.
 Las órdenes las cumple el módulo `ANSI`; el núcleo solo las junta (`x86_con_put`). Se comprueba con
-`dosbox_compare.py --only console`. No se hacen: cambiar teclas (`p`), meter y quitar líneas
+`dosbox_compare.py --only console`. De paso: al subir la pantalla, la línea nueva lleva el color que
+había bajo el cursor (INT 10h AH=0Eh y DOS); antes salía siempre negra sobre un fondo de color. No se hacen: cambiar teclas (`p`), meter y quitar líneas
 (`L`, `M`) y cambiar de modo (`h`, `l`).
 
 **Tanda 4, memoria.** UMB si el juego la pide; ampliar el hueco de los módulos (hoy lleno: 8.200 de
