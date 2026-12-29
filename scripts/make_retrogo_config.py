@@ -6,7 +6,7 @@ Preselecting a ROM here is what removes launcher navigation from automated
 testing, and main_menu_timeout_s=0 stops idle standby cutting a run short.
 Logic lives in scripts/common/retrogo_config.py.
 
-    python3 scripts/make_retrogo_config.py --out build/CONFIG --rom dos ALLEYCAT.dsk
+    python3 scripts/make_retrogo_config.py --out build/CONFIG --rom dos ALLEYCAT.dos
 """
 import os
 import sys

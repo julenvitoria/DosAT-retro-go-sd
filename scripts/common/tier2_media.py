@@ -53,15 +53,15 @@ def firmware_dir(path=DEFAULT_FIRMWARE):
 def ensure_sdcard(sd, fw_dir, core_bin="dosat.bin", rom=None):
     """Make `sd` exist and carry the CURRENT core; returns its path.
 
-    rom defaults to $GUEST_DSK, then ALLEYCAT.dsk beside the firmware build --
+    rom defaults to $GUEST_ROM, then the test card's ALLEYCAT.dos beside the firmware build --
     the title the tier-2 tests' expectations are written against."""
     if not os.path.exists(core_bin):
-        sys.exit(f"missing {core_bin} -- build the .dsk core first (make -f Makefile.core pack)")
+        sys.exit(f"missing {core_bin} -- build the core first (make -f Makefile.core pack)")
     if os.path.exists(sd) and os.path.getmtime(sd) >= os.path.getmtime(core_bin):
         return sd
     fw_root = os.path.dirname(os.path.abspath(fw_dir))
-    rom = rom or os.environ.get("GUEST_DSK") or os.path.join(
-        fw_root, "roms", "dos", "ALLEYCAT.dsk")
+    rom = rom or os.environ.get("GUEST_ROM") or os.path.join(
+        fw_root, "roms", "test-card", "roms", "dos", "ALLEYCAT.dos")
     content = os.path.join(fw_root, "sd_content")
     for need in (rom, content):
         if not os.path.exists(need):

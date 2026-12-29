@@ -25,7 +25,7 @@ CRC is standard CRC-32: crc32_le(0, ...) inverts in and out, matching zlib.
 
 Usage:
     python3 scripts/make_retrogo_config.py --out build/CONFIG \\
-        --rom dos ALLEYCAT.dsk --menu-timeout 0
+        --rom dos ALLEYCAT.dos --menu-timeout 0
 """
 
 import argparse
@@ -147,7 +147,7 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", default="CONFIG", help="output path")
     p.add_argument("--startup-file", default="",
-                   help="auto-launch this path at boot, e.g. /roms/dos/ALLEYCAT.dsk. "
+                   help="auto-launch this path at boot, e.g. /roms/dos/ALLEYCAT.dos. "
                         "Empty means show the launcher.")
     p.add_argument("--rom", nargs=2, metavar=("DIRNAME", "FILENAME"),
                    help="build the startup path from a core dirname + filename")

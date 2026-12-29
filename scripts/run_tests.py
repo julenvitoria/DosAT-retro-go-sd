@@ -10,7 +10,7 @@ summary prints its exit status, wall time and last line. Exit status is 1 if
 any test failed.
 
 The point is the ENVIRONMENT, set once here instead of by hand per test:
-  * GUEST_DSK defaults to ALLEYCAT.dsk beside the firmware build (the tier-1
+  * GUEST_ROM defaults to the test card's ALLEYCAT.dos beside the firmware build (the tier-1
     harness bakes it into extflash; several tests stop at make without it);
   * gwemu and mtools are put on PATH from their usual places when present
     (~/gwemu/build, ~/.local/opt/mtools/usr/bin) -- mformat missing is what
@@ -42,11 +42,11 @@ def environment():
                          os.path.join(home, ".local", "opt", "mtools", "usr", "bin"))
              if os.path.isdir(p)]
     env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
-    if not env.get("GUEST_DSK"):
+    if not env.get("GUEST_ROM"):
         fw = os.path.abspath(os.path.join(ROOT, tier2_media.firmware_dir()))
-        dsk = os.path.join(os.path.dirname(fw), "roms", "dos", "ALLEYCAT.dsk")
-        if os.path.exists(dsk):
-            env["GUEST_DSK"] = dsk
+        rom = os.path.join(os.path.dirname(fw), "roms", "test-card", "roms", "dos", "ALLEYCAT.dos")
+        if os.path.exists(rom):
+            env["GUEST_ROM"] = rom
     return env
 
 
@@ -65,7 +65,7 @@ def main():
                        datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     os.makedirs(out, exist_ok=True)
     env = environment()
-    print(f"GUEST_DSK={env.get('GUEST_DSK', '(unset)')}\nlogs -> {os.path.relpath(out, ROOT)}\n")
+    print(f"GUEST_ROM={env.get('GUEST_ROM', '(unset)')}\nlogs -> {os.path.relpath(out, ROOT)}\n")
 
     failed = []
     for t in tests:

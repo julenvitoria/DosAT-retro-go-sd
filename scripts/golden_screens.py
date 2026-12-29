@@ -154,7 +154,10 @@ def make_sd(name, entry, args):
     # 201 MB, Monkey Island 2 talkie 349 MB): room for the ROM plus the rest.
     # A POWER OF TWO: gwemu would not start on a 265 MB card (QMP refused),
     # as QEMU's SD model requires.
-    rom_mb = os.path.getsize(entry["rom"]) // (1024 * 1024)
+    from scripts.sdcard import folder_of
+    tree = folder_of(entry["rom"])
+    rom_mb = (sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(tree) for f in fs)
+              if tree else os.path.getsize(entry["rom"])) // (1024 * 1024)
     if rom_mb > 96:
         size = 256
         while size < rom_mb + 32:
@@ -462,13 +465,13 @@ AB_TIMELINE = "timelines/ab-boot.tl"
 
 
 def do_ab(args):
-    """The same capture under two cores, for any .dsk. See the module docstring."""
+    """The same capture under two cores, for any title. See the module docstring."""
     import copy
     roms = list(args.rom or [])
     if args.all_roms:
         roms += sorted(os.path.join(args.all_roms, f)
                        for f in os.listdir(args.all_roms)
-                       if f.lower().endswith(".dsk"))
+                       if f.lower().endswith((".dos", ".dsk")))
     if not roms:
         raise GoldenError("ab needs --rom or --all-roms")
     if not (args.core_bin_b and args.core_elf_b):
@@ -548,9 +551,9 @@ def main():
                               "ab": do_ab}[cmd])
         if cmd == "ab":
             sp.add_argument("--rom", action="append",
-                            help="a .dsk to compare; repeatable")
+                            help="a title's .dos to compare; repeatable")
             sp.add_argument("--all-roms", metavar="DIR",
-                            help="every .dsk in a directory")
+                            help="every title in a card's roms/dos")
             sp.add_argument("--insns", type=int, default=40_000_000,
                             help="guest_insns_total at the capture point "
                                  "(default 40M: past DOS and into the title)")

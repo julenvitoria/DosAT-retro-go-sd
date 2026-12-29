@@ -38,7 +38,15 @@ from scripts.common.sdcard import (                                        # noq
 )
 
 DEFAULT_CONTENT = "references/game-and-watch-retro-go-sd/sd_content"
-DEFAULT_ROM = "references/game-and-watch-retro-go-sd/roms/dos/ALLEYCAT.dsk"
+DEFAULT_ROM = "references/game-and-watch-retro-go-sd/roms/test-card/roms/dos/ALLEYCAT.dos"
+
+
+def folder_of(launcher):
+    """The C: folder of a title's .dos on a card-shaped tree
+    (X/roms/dos/NAME.dos -> X/dos/NAME), or None."""
+    top = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(launcher))))
+    d = os.path.join(top, "dos", os.path.splitext(os.path.basename(launcher))[0])
+    return d if launcher.lower().endswith(".dos") and os.path.isdir(d) else None
 
 
 def folders_from_dsk(roms, work):
@@ -79,14 +87,15 @@ def main():
     p.add_argument("--core", default="dosat.bin", help="packed core .bin")
     p.add_argument("--core-name", default="dosat", help="-> /cores/<name>.bin")
     p.add_argument("--rom", action="append", default=None,
-                   help="a title's launcher <NAME>.dos, or a guest .dsk that is "
+                   help="a title's launcher <NAME>.dos on a card-shaped tree "
+                        "(its folder goes too), or a guest .dsk that is "
                         "unpacked to /dos/<NAME>/ + /roms/dos/<NAME>.dos. "
                         "Repeatable: pass it once "
                         "per title to build a card with the whole library "
                         "(what an INTERACTIVE session wants). Defaults to one "
                         "title so an automated capture stays deterministic")
     p.add_argument("--all-roms", metavar="DIR",
-                   help="add every .dsk in DIR (with .cfg/.dosmeta/.jpg "
+                   help="add every .dos and .dsk in DIR (with .cfg/.dosmeta/.jpg "
                         "sidecars). Implies no single preselected title, so "
                         "use with --no-config")
     p.add_argument("--rom-dir", default="dos", help="-> /roms/<dir>/")
@@ -113,9 +122,10 @@ def main():
 
     if args.all_roms:
         import glob
-        found = sorted(glob.glob(os.path.join(args.all_roms, "*.dsk")))
+        found = sorted(glob.glob(os.path.join(args.all_roms, "*.dos")) +
+                       glob.glob(os.path.join(args.all_roms, "*.dsk")))
         if not found:
-            sys.exit(f"no .dsk files in {args.all_roms}")
+            sys.exit(f"no .dos or .dsk files in {args.all_roms}")
         args.rom = (args.rom or []) + found
     if not args.rom:
         args.rom = [DEFAULT_ROM]
@@ -129,6 +139,8 @@ def main():
     import shutil
     work = os.path.join("build", "run", f"sdcard-dsk-{os.getpid()}")
     atexit.register(shutil.rmtree, work, True)
+    for d in filter(None, map(folder_of, args.rom)):
+        shutil.copytree(d, os.path.join(work, "dos", os.path.basename(d)))
     if any(r.lower().endswith(".dsk") for r in args.rom):
         os.makedirs(work, exist_ok=True)
         args.rom = folders_from_dsk(args.rom, work)

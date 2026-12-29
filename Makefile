@@ -243,18 +243,16 @@ qemu_bank1.bin: test_core.elf
 qemu_bank2.bin: qemu_bank1.bin
 	dd if=/dev/zero of=qemu_bank2.bin bs=256k count=1 2>/dev/null
 
-# The guest DISK IMAGE. DOS titles ship as .dsk floppy images, not bare
-# executables -- a .dsk is a FAT12 filesystem, which is exactly what vdisk.c
-# already mounts, and it carries the game's own files rather than one .EXE
-# lifted out of context. The sibling .cfg/.dosmeta describe it to the launcher.
-GUEST_DSK ?= references/game-and-watch-retro-go-sd/roms/dos/ALLEYCAT.dsk
-GUEST_DSK_NAME := $(notdir $(GUEST_DSK))
+# The bare-metal tests' guest: the C: folder of a title on the test card, a
+# folder laid out like the console's card (TOOLING.md, "The test card").
+GUEST_DIR ?= references/game-and-watch-retro-go-sd/roms/test-card/dos/ALLEYCAT
 
-# Tier-2 extflash: the .dsk IS a FAT12 image, so it is used directly as the
-# backing store that vdisk_init() maps -- no repackaging.
-extflash.bin: $(GUEST_DSK)
+# Its files as a FAT12 floppy image, the store that vdisk_init() maps.
+extflash.bin: $(wildcard $(GUEST_DIR)/*)
+	python3 scripts/make_dsk.py --src $(GUEST_DIR) --out extflash.dsk.tmp >/dev/null
 	dd if=/dev/zero of=extflash.bin bs=1M count=64 2>/dev/null
-	dd if=$(GUEST_DSK) of=extflash.bin conv=notrunc 2>/dev/null
+	dd if=extflash.dsk.tmp of=extflash.bin conv=notrunc 2>/dev/null
+	rm -f extflash.dsk.tmp
 # Bare 1 MB unformatted card, enough for the tier-2 bare-metal harness which
 # never touches it.
 sdcard.img:

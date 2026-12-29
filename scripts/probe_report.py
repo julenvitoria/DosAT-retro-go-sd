@@ -4,7 +4,7 @@ One command, one title: every service and port it probed, and HOW WE ANSWERED.
 
     python3 scripts/probe_report.py --title keen4
     python3 scripts/probe_report.py --title wolf3d --settle 20
-    python3 scripts/probe_report.py --rom path/to/GAME.dsk --name mygame
+    python3 scripts/probe_report.py --rom path/to/GAME.dos --name mygame
     python3 scripts/probe_report.py --compare before.json after.json
 
 ------------------------------------------------------------------------------
@@ -63,13 +63,13 @@ from scripts.common.target import (Image, add_target_args,           # noqa: E40
                                    open_target, timeline_quit_time)
 
 FW_DIR = "references/game-and-watch-retro-go-sd/build"
-ROM_DIR = "references/game-and-watch-retro-go-sd/roms/dos"
+ROM_DIR = "references/game-and-watch-retro-go-sd/roms/test-card/roms/dos"
 CORE_MAGIC = 0x54494E59
 CORE_ELF = "build/core/dos_core.elf"
 OUT_DIR = "build/artifacts"
 
 # ---------------------------------------------------------------------------
-# Presets. A title is a .dsk plus the timeline that gets it running and the
+# Presets. A title is a .dos plus the timeline that gets it running and the
 # settle time it needs -- the three things that have to agree, which is why
 # this is a named preset and not three flags a caller has to get right.
 #
@@ -81,28 +81,28 @@ OUT_DIR = "build/artifacts"
 # ---------------------------------------------------------------------------
 TITLES = {
     "keen4": {
-        "rom": f"{ROM_DIR}/KEEN4.dsk",
+        "rom": f"{ROM_DIR}/KEEN4.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 22.0, "cmdtail": 1,
         "what": "Commander Keen 4: EGA-only. Its video detection cascade is "
                 "the interesting part -- INT 10h AH=12h, then mode 0Dh.",
     },
     "wolf3d": {
-        "rom": f"{ROM_DIR}/WOLF3D.dsk",
+        "rom": f"{ROM_DIR}/WOLF3D.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 22.0, "cmdtail": 1,
         "what": "Wolfenstein 3D: a long detection preamble (video, sound, "
                 "mouse, joystick) before it opens a single data file.",
     },
     "topbench": {
-        "rom": f"{ROM_DIR}/TOPBENCH.dsk",
+        "rom": f"{ROM_DIR}/TOPBENCH.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 12.0, "cmdtail": 0,
         "what": "TOPBENCH's menu: CGA text mode 3, a database read, an INT 16h "
                 "poll loop. It probes the machine deliberately and by design.",
     },
     "darkforces": {
-        "rom": f"{ROM_DIR}/STAR_WARS_DARKFORCES.dsk",
+        "rom": f"{ROM_DIR}/STAR_WARS_DARKFORCES.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 28.0, "cmdtail": 1,
         "what": "Star Wars: Dark Forces. A DOS/4GW title -- the question is "
@@ -110,7 +110,7 @@ TITLES = {
                 "before it refuses to start.",
     },
     "mortalkombat": {
-        "rom": f"{ROM_DIR}/MORTAL_KOMBAT.dsk",
+        "rom": f"{ROM_DIR}/MORTAL_KOMBAT.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 22.0, "cmdtail": 1,
         "what": "Mortal Kombat. Its C-runtime startup probes the machine "
@@ -123,7 +123,7 @@ TITLES = {
                 "gets re-measured badly.",
     },
     "epicpinball": {
-        "rom": f"{ROM_DIR}/EPIC_PINBALL.dsk",
+        "rom": f"{ROM_DIR}/EPIC_PINBALL.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 22.0, "cmdtail": 1,
         "what": "Epic Pinball. PINBALL.EXE is a LAUNCHER: it shrinks its own "
@@ -141,7 +141,7 @@ TITLES = {
                 "0x0F it used to report was the 0F ESCAPE. docs/13.",
     },
     "alleycat": {
-        "rom": f"{ROM_DIR}/ALLEYCAT.dsk",
+        "rom": f"{ROM_DIR}/ALLEYCAT.dos",
         "timeline": "timelines/profile-alleycat.tl",
         "settle": 28.0, "cmdtail": 1,
         "what": "Alley Cat past its joystick prompt and skill menu: CGA "
@@ -775,9 +775,9 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     add_target_args(p)
     p.add_argument("--title", choices=sorted(TITLES), default="keen4",
-                   help="named preset: a .dsk, its timeline and the settle "
+                   help="named preset: a .dos, its timeline and the settle "
                         "time that agrees with them")
-    p.add_argument("--rom", default=None, help="a .dsk of your own")
+    p.add_argument("--rom", default=None, help="a .dos of your own")
     p.add_argument("--name", default=None, help="name for a --rom run")
     p.add_argument("--settle", type=float, default=None,
                    help="override the preset's run seconds. The accumulator "

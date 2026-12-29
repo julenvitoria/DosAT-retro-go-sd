@@ -491,7 +491,7 @@ def main():
     fw = "references/game-and-watch-retro-go-sd/"
     p.add_argument("--firmware-dir", default=fw + "build", help="gwemu")
     p.add_argument("--content", default=fw + "sd_content", help="gwemu")
-    p.add_argument("--any-rom", default=fw + "roms/dos/ALLEYCAT.dsk", help="gwemu")
+    p.add_argument("--any-rom", default=fw + "roms/test-card/roms/dos/ALLEYCAT.dos", help="gwemu")
     p.add_argument("--gw-file", type=lambda s: int(s, 0), default=0, metavar="OFFSET", help="gwemu: see demo_ab.py")
     a = p.parse_args()
     a.cmd = ""

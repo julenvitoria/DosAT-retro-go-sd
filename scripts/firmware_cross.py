@@ -268,7 +268,7 @@ def main():
     p.add_argument("--play", type=float, default=8, help="seconds of play after it, and twice that before the power off")
     p.add_argument("--limit", type=float, default=240, help="longest wait for a start, a save or a load")
     p.add_argument("--tag", default="cross", help="how its pictures' names start")
-    p.add_argument("--any-rom", default="references/game-and-watch-retro-go-sd/roms/dos/ALLEYCAT.dsk", help="for sdcard.py; taken off the card")
+    p.add_argument("--any-rom", default="references/game-and-watch-retro-go-sd/roms/test-card/roms/dos/ALLEYCAT.dos", help="for sdcard.py; taken off the card")
     a = p.parse_args()
     a.core, a.fw, a.new = d.Core(a.core), os.path.realpath(a.fw), os.path.realpath(a.new)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))

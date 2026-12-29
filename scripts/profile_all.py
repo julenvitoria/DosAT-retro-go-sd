@@ -57,7 +57,7 @@ Usage:
     python3 scripts/profile_all.py --workload alleycat
     python3 scripts/profile_all.py --workload topbench-menu --window 15
     python3 scripts/profile_all.py --workload alleycat --passes zones
-    python3 scripts/profile_all.py --rom path/to/GAME.dsk --name mygame
+    python3 scripts/profile_all.py --rom path/to/GAME.dos --name mygame
 
     # did that change help?
     python3 scripts/profile_all.py --compare before.json after.json
@@ -81,13 +81,13 @@ from scripts.common.target import (Image, add_target_args,           # noqa: E40
                                    open_target, timeline_quit_time)
 
 FW_DIR = "references/game-and-watch-retro-go-sd/build"
-ROM_DIR = "references/game-and-watch-retro-go-sd/roms/dos"
+ROM_DIR = "references/game-and-watch-retro-go-sd/roms/test-card/roms/dos"
 CORE_MAGIC = 0x54494E59
 CORE_ELF = "build/core/dos_core.elf"
 OUT_DIR = "build/artifacts"
 
 # ---------------------------------------------------------------------------
-# Workloads. A preset is a .dsk plus the timeline that gets it running and the
+# Workloads. A preset is a .dos plus the timeline that gets it running and the
 # settle time it needs -- the three things that have to agree, and the reason
 # this is a named preset rather than three flags a caller has to get right.
 #
@@ -106,7 +106,7 @@ WORKLOADS = {
         # not started. The settle here is long BECAUSE it has to outlast the
         # timeline's last keypress. Verified with screenshot.py -- CGA mode 4,
         # full screen -- not assumed.
-        "rom": f"{ROM_DIR}/ALLEYCAT.dsk",
+        "rom": f"{ROM_DIR}/ALLEYCAT.dos",
         "timeline": "timelines/profile-alleycat.tl",
         "settle": 28.0,
         "cmdtail": 1,
@@ -114,7 +114,7 @@ WORKLOADS = {
                 "PC speaker, a real game loop. The steady-state workload.",
     },
     "alleycat-boot": {
-        "rom": f"{ROM_DIR}/ALLEYCAT.dsk",
+        "rom": f"{ROM_DIR}/ALLEYCAT.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 0.0,
         "cmdtail": 1,
@@ -122,7 +122,7 @@ WORKLOADS = {
                 "load and the unpacker. Disk-heavy, and NOT a steady state.",
     },
     "topbench-menu": {
-        "rom": f"{ROM_DIR}/TOPBENCH.dsk",
+        "rom": f"{ROM_DIR}/TOPBENCH.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 8.0,
         "cmdtail": 0,
@@ -131,7 +131,7 @@ WORKLOADS = {
                 "counterpart to alleycat's graphics/audio.",
     },
     "topbench-score": {
-        "rom": f"{ROM_DIR}/TOPBENCH.dsk",
+        "rom": f"{ROM_DIR}/TOPBENCH.dos",
         "timeline": "timelines/start-preselected-game.tl",
         "settle": 0.0,
         "cmdtail": 1,
@@ -717,10 +717,10 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     add_target_args(p)
     p.add_argument("--workload", choices=sorted(WORKLOADS), default="alleycat",
-                   help="named preset: a .dsk, its timeline and its settle "
+                   help="named preset: a .dos, its timeline and its settle "
                         "time, which have to agree with each other")
     p.add_argument("--rom", default=None,
-                   help="a .dsk of your own instead of a preset")
+                   help="a .dos of your own instead of a preset")
     p.add_argument("--name", default=None, help="name for a --rom workload")
     p.add_argument("--passes", default="zones,opcodes",
                    help="comma-separated: zones,opcodes,pcsample. Each is its "

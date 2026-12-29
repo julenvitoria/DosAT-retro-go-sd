@@ -639,7 +639,7 @@ x86_arena_refusals,x86_arena_deficit,x86_pinned_pages,x86_a20_state
 ```bash
 python3 scripts/probe_report.py --title keen4
 python3 scripts/probe_report.py --title wolf3d --settle 30
-python3 scripts/probe_report.py --rom .../GAME.dsk --name mygame
+python3 scripts/probe_report.py --rom .../GAME.dos --name mygame
 python3 scripts/probe_report.py --title keen4 --skip-build --skip-cost   # fast
 python3 scripts/probe_report.py --compare before.json after.json
 python3 scripts/probe_report.py --title epicpinball \
@@ -1109,10 +1109,10 @@ goldens' hashes.
 involved: "did this change move any picture, across the whole library?"
 
 ```bash
-python3 scripts/golden_screens.py ab --all-roms references/.../roms/dos \
+python3 scripts/golden_screens.py ab --all-roms references/.../roms/test-card/roms/dos \
     --core-bin dosat.bin --core-elf build/core/dos_core.elf \
     --core-bin-b OLD/dosat.bin --core-elf-b OLD/build/core/dos_core.elf
-python3 scripts/golden_screens.py ab --rom .../WOLF3D.dsk --insns 250000000 ...
+python3 scripts/golden_screens.py ab --rom .../WOLF3D.dos --insns 250000000 ...
 ```
 
 It gates nothing. Each title is booted once per core with
@@ -1603,7 +1603,7 @@ dragged.
 python3 scripts/profile_all.py --workload alleycat
 python3 scripts/profile_all.py --workload topbench-menu --window 15
 python3 scripts/profile_all.py --workload alleycat --passes zones   # quick
-python3 scripts/profile_all.py --rom .../GAME.dsk --name mygame
+python3 scripts/profile_all.py --rom .../GAME.dos --name mygame
 python3 scripts/profile_all.py --compare before.json after.json
 ```
 
@@ -1674,7 +1674,7 @@ python3 scripts/probe.py --retrogo --timeline timelines/start-preselected-game.t
 
 ```bash
 make -f Makefile.core clean && make -f Makefile.core pack X86_PGF_BENCH=1
-python3 scripts/deploy_device.py --no-firmware --preselect KEEN4.dsk
+python3 scripts/deploy_device.py --no-firmware --preselect KEEN4.dos
 python3 scripts/probe.py --retrogo --target hardware --no-flash --hard-reset \
     --timeline timelines/keen4-keypress.tl --interval 5 --samples 5 \
     --watch pgfb_grow4k,pgfb_inplace4k,pgfb_inplace1k,pgfb_inplace512,\
@@ -1708,7 +1708,7 @@ the arm to compare a title's loading against. See `docs/12` §9g.
 
 ```bash
 make -f Makefile.core clean && make -f Makefile.core pack X86_ISA_IO_TICKS=0
-python3 scripts/deploy_device.py --no-firmware --preselect WOLF3D.dsk
+python3 scripts/deploy_device.py --no-firmware --preselect WOLF3D.dos
 python3 scripts/probe.py --retrogo --target hardware --hard-reset \
     --timeline timelines/wolf3d-hw.tl --interval 6 --samples 3 \
     --watch x86_opl_t1_gap,x86_opl_timer_expiry,x86_opl_writes,\
@@ -1728,7 +1728,7 @@ demand. `docs/03` §4e.
 
 ```bash
 make -f Makefile.core clean && make -f Makefile.core pack X86_AUDIO_TONE=1
-python3 scripts/deploy_device.py --no-firmware --preselect WOLF3D.dsk
+python3 scripts/deploy_device.py --no-firmware --preselect WOLF3D.dos
 python3 scripts/probe.py --retrogo --target hardware --no-flash --hard-reset \
     --timeline timelines/wolf3d-hw.tl --interval 12 --samples 4 \
     --watch x86_audio_submits,x86_audio_peak_last,x86_audio_peak_max,\
@@ -1798,7 +1798,7 @@ makes it `-D`-overridable.
 
 ```bash
 make -f Makefile.core clean && make -f Makefile.core pack X86_EGA_SHPROF=1
-python3 scripts/deploy_device.py --no-firmware --preselect KEEN4.dsk
+python3 scripts/deploy_device.py --no-firmware --preselect KEEN4.dos
 python3 scripts/probe.py --retrogo --target hardware --no-flash --hard-reset \
     --timeline timelines/keen4-keypress.tl --interval 1 --samples 60 \
     --watch guest_insns_total,frames_rendered,x86_ega_shadow_rebuilds,\
@@ -2121,7 +2121,7 @@ UNDEFINSTR HardFault far from the cause.
 ### `make_retrogo_config.py` — generate `/CONFIG`
 
 ```bash
-python3 scripts/make_retrogo_config.py --out build/CONFIG --rom dos ALLEYCAT.dsk
+python3 scripts/make_retrogo_config.py --out build/CONFIG --rom dos ALLEYCAT.dos
 ```
 
 Preselects a ROM (so no launcher navigation is needed) and disables idle
@@ -2175,14 +2175,14 @@ Add `--hard-reset` to reboot into freshly flashed firmware.
 ```bash
 # a card for INTERACTIVE use: every DOS title, no preselection
 python3 scripts/sdcard.py --image build/sd-menu.img --no-config \
-    --core dosat.bin --all-roms references/game-and-watch-retro-go-sd/roms/dos
+    --core dosat.bin --all-roms references/game-and-watch-retro-go-sd/roms/test-card/roms/dos
 
 # populate an EXISTING card (e.g. one from a gwemu profile) instead of recreating
 python3 scripts/sdcard.py --image existing.img --keep --no-config \
-    --core dosat.bin --all-roms references/game-and-watch-retro-go-sd/roms/dos
+    --core dosat.bin --all-roms references/game-and-watch-retro-go-sd/roms/test-card/roms/dos
 ```
 
-`--rom` is repeatable and `--all-roms DIR` takes every `.dsk` in a directory,
+`--rom` is repeatable and `--all-roms DIR` takes every `.dos` in a directory,
 with `.cfg`/`.dosmeta`/`.jpg` sidecars. More than one ROM REFUSES to write a
 `/CONFIG` rather than picking one arbitrarily — `/CONFIG` preselects exactly
 one title. `--preselect NAME.dsk` names it explicitly: a card that
@@ -2191,7 +2191,7 @@ disk menu ("A:" cap) needs to have something to list:
 
 ```bash
 python3 scripts/sdcard.py --image build/run/sd-swap.img --core dosat.bin \
-    --rom .../ALLEYCAT.dsk --rom .../PRINCE.dsk --preselect ALLEYCAT.dsk
+    --rom .../ALLEYCAT.dos --rom .../PRINCE.dos --preselect ALLEYCAT.dos
 ```
 
 **`--no-config` DELETES an existing `/CONFIG`, it does not merely skip writing
@@ -2208,7 +2208,7 @@ P=~/.local/share/gwemu/gwemu/profiles/<profile>
 cp "$P/sdcard.qcow2" "$P/sdcard.qcow2.bak"
 qemu-img convert -f qcow2 -O raw "$P/sdcard.qcow2" build/run/sd.img
 python3 scripts/sdcard.py --image build/run/sd.img --keep --no-config \
-    --core dosat.bin --all-roms references/game-and-watch-retro-go-sd/roms/dos
+    --core dosat.bin --all-roms references/game-and-watch-retro-go-sd/roms/test-card/roms/dos
 qemu-img convert -f raw -O qcow2 build/run/sd.img "$P/sdcard.qcow2.new"
 mv "$P/sdcard.qcow2.new" "$P/sdcard.qcow2"
 ```
@@ -2218,7 +2218,7 @@ mv "$P/sdcard.qcow2.new" "$P/sdcard.qcow2"
 ```bash
 # boot to the retro-go menu and drive it yourself (no ROM preselected)
 python3 scripts/sdcard.py --image build/sd-menu.img \
-    --rom references/game-and-watch-retro-go-sd/roms/dos/KEEN4.dsk \
+    --rom references/game-and-watch-retro-go-sd/roms/test-card/roms/dos/KEEN4.dos \
     --core dosat.bin --no-config
 python3 scripts/gwemu_run.py --sd build/sd-menu.img
 
@@ -2288,11 +2288,18 @@ with retro-go spinning in `show_corrupted_installation_screen()`.
 
 ## Harnesses (`tests/`)
 
+**The test card.** The tests that need a real title take it from
+`references/game-and-watch-retro-go-sd/roms/test-card/`, a folder laid out like the console's
+card and never committed: `roms/dos/NAME.dos` with `dos/NAME/` for ALLEYCAT, KEEN4 (shareware)
+and WOLF3D. `sdcard.py --rom X/roms/dos/NAME.dos` takes `X/dos/NAME/` along. From an old image:
+`python3 scripts/dsk2dir.py .../test-card NAME.dsk --cfg-dir DIR`. `extflash.bin`, the bare-metal
+tests' disk, is a floppy image made from `dos/ALLEYCAT` (`make extflash.bin`).
+
 ```bash
 python3 scripts/run_tests.py             # ALL of them, sequentially: PASS/FAIL,
                                          # rc, time and last line each; logs in
                                          # build/run/tests/<stamp>/; exit 1 on any
-                                         # failure. Sets GUEST_DSK (ALLEYCAT.dsk)
+                                         # failure. Sets GUEST_ROM (ALLEYCAT.dos)
                                          # and puts ~/gwemu/build and mtools on
                                          # PATH -- no setup by hand
 python3 scripts/run_tests.py seam paging # only names containing these
@@ -3587,7 +3594,7 @@ python3 scripts/console_play.py measure build/core/dos_core.elf play.tl build/ar
         # ms/KB, seek) when the build has those counters; names an older ELF
         # lacks are dropped rather than failing the sample. THE way to compare
         # two cores on Doom or Dark Forces: same walk, 3 x ~45 s each.
-python3 scripts/console_play.py sweep build/core/dos_core.elf KEEN4.dsk RICK.dsk ...
+python3 scripts/console_play.py sweep build/core/dos_core.elf KEEN4.dos RICK.dos ...
         # launch each, two samples --gap 6 s apart after --wait 40 s, a capture
         # each in --outdir: does every title still REACH its first screens?
         # --keys "0.5 press a; 3 press start; ..." plays those events on every
@@ -3877,7 +3884,7 @@ Importable support only — no CLIs.
 | `elf.py` | `get_symbols`, `nearest_symbol` |
 | `panel.py` | `restart(backend)` / `reset_and_halt(backend)`: reset the console with the panel's 1.8 V and 3.3 V cut first, as the firmware does before a hot boot. A reset with the panel still powered sometimes leaves it WHITE, and no capture shows it. Every script that restarts the console uses it; never a bare `reset_and_halt()` + `resume()` |
 | `sdcard.py` | Three SD destinations (image / probe / mounted) plus `compose()`, which lays out what the firmware needs |
-| `tier2_media.py` | The tier-2 tests' media, found or made: `firmware_dir()` falls back to the MAIN worktree's `references/.../build` when this checkout has none (a git worktree never does), and `ensure_sdcard()` builds `sdcard_retrogo.img` with `scripts/sdcard.py` when it is missing or OLDER than `dosat.bin` -- the stale-image trap of `docs/04`. ROM: `$GUEST_DSK`, else ALLEYCAT.dsk. Used by `test_core_retrogo`, `test_screen`, `test_timeline`, which now run with no arguments (mtools still has to be on `PATH`) |
+| `tier2_media.py` | The tier-2 tests' media, found or made: `firmware_dir()` falls back to the MAIN worktree's `references/.../build` when this checkout has none (a git worktree never does), and `ensure_sdcard()` builds `sdcard_retrogo.img` with `scripts/sdcard.py` when it is missing or OLDER than `dosat.bin` -- the stale-image trap of `docs/04`. ROM: `$GUEST_ROM`, else ALLEYCAT.dos. Used by `test_core_retrogo`, `test_screen`, `test_timeline`, which now run with no arguments (mtools still has to be on `PATH`) |
 | `timeline.py` | The `.tl` grammar (gwemu's, in full) plus the two players: gwemu replays a file itself, hardware gets `ShadowWordPlayer` writing `0x30001FF4` over the probe. `--timeline` therefore means the same thing on both tiers. Reports what was ACTUALLY delivered — lateness per state change and the hold each press got — instead of assuming the file's schedule |
 | `retrogo_build.py` | Firmware build + artifact staging. Builds with `REMOTE_INPUT=1` and CHECKS the built image for it; also re-cuts `qemu_bank{1,2}.bin`, which `gwemu_release` silently does not (see below) |
 | `retrogo_config.py` | `/CONFIG` blob generation |

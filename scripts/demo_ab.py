@@ -677,7 +677,7 @@ def main():
     p.add_argument("--card", help="gwemu: a mounted card with the title (read only)")
     p.add_argument("--firmware-dir", default="references/game-and-watch-retro-go-sd/build", help="gwemu")
     p.add_argument("--content", default="references/game-and-watch-retro-go-sd/sd_content", help="gwemu")
-    p.add_argument("--any-rom", default="references/game-and-watch-retro-go-sd/roms/dos/ALLEYCAT.dsk", help="gwemu")
+    p.add_argument("--any-rom", default="references/game-and-watch-retro-go-sd/roms/test-card/roms/dos/ALLEYCAT.dos", help="gwemu")
     p.add_argument("--gw-file", type=lambda s: int(s, 0), default=0, metavar="OFFSET",
                    help="gwemu: a core built with X86_GW_FILE=0x90000000+OFFSET")
     a = p.parse_args()
