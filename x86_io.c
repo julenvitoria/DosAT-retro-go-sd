@@ -463,6 +463,7 @@ X86_UC_TEXT(x86_pic_eoi_nonspecific) void x86_pic_eoi_nonspecific(void)
     case 0x08u: eff &= (uint8_t)~0x01u; break;
     case 0x09u: eff &= (uint8_t)~0x02u; break;
     case 0x0Du: eff &= (uint8_t)~0x20u; break;
+    case 0x70u: eff &= (uint8_t)~0x04u; break;
     default: break;
     }
     /* AN EOI WITH NOTHING IN SERVICE IS A HANDLER SOMEBODY CALLED. Pinball
@@ -2674,6 +2675,90 @@ X86_SB_TEXT(x86_sb_raise_irq) int x86_sb_raise_irq(X86CPUState *cpu)
 }
 
 /*
+ * THE CLOCK CHIP'S INTERRUPT, IRQ 8 (vector 70h), as in DOSBox-X's cmos.cpp:
+ * periodic at 32768 >> (rate - 1) Hz and once a second, each let through by its
+ * bit of status B, and none after one until status C is read. INT 15h AH=83h
+ * waits on the same clock. x86_rtc_on is the spacing in PIT counts while a
+ * program uses any of it and 0 otherwise: the frame loop then cuts its runs to
+ * it and calls x86_rtc_raise_irq() before each. Time is the real-time clock's.
+ */
+uint32_t x86_rtc_on;
+uint8_t  x86_rtc_a = 0x26, x86_rtc_b = 0x02;       /* status A and B, as kept */
+static uint8_t  rtc_c, rtc_taken;
+static uint32_t rtc_last, rtc_second, rtc_wait_at, rtc_wait_lin;
+
+static void rtc_plan(void)
+{
+    /* 1193182 / 32768 is 4661 / 128; rates 1 and 2 are 8 and 9. */
+    const unsigned r = x86_rtc_a & 15u;
+    x86_rtc_on = (x86_rtc_b & 0x50u) || rtc_wait_lin
+               ? (4661u << (r < 3u ? r + 7u : r)) >> 8 : 0u;
+}
+
+/* The flags time has set, whoever looks. Returns the counts since the second. */
+static uint32_t rtc_run(void)
+{
+    x86_pit_sync();
+    const uint32_t now = pit_rt, per = x86_rtc_on ? x86_rtc_on : 1165u;
+    uint32_t d = now - rtc_last;
+    if (d >= per) {
+        rtc_last = d < 4u * per ? rtc_last + per : now;
+        rtc_c |= 0x40u;
+    }
+    d = now - rtc_second;
+    if (d >= 1193182u) {
+        d %= 1193182u;
+        rtc_second = now - d;
+        rtc_c |= 0x10u;
+    }
+    return d;
+}
+
+uint32_t x86_rtc_status(unsigned reg)
+{
+    const uint32_t d = rtc_run();
+    uint32_t v = rtc_c;
+    if (reg == 0x0Au)               /* bit 7: the time is being updated */
+        return x86_rtc_a | (d < 292u ? 0x80u : 0u);
+    if (v & x86_rtc_b & 0x70u)
+        v |= 0x80u;
+    rtc_c = rtc_taken = 0;
+    return v;
+}
+
+/* INT 15h AH=83h: bit 7 of the byte at `lin` in `us`. lin 0 takes it back. */
+int x86_rtc_wait(uint32_t lin, uint32_t us)
+{
+    if (lin && rtc_wait_lin)
+        return -1;                  /* one at a time, as the BIOS */
+    x86_pit_sync();
+    rtc_wait_at = pit_rt + us + us / 5u - us / 146u;      /* x 1.19318 */
+    rtc_wait_lin = lin;
+    rtc_plan();
+    return 0;
+}
+
+void x86_rtc_raise_irq(X86CPUState *cpu)
+{
+    rtc_run();
+    if (rtc_wait_lin && (int32_t)(pit_rt - rtc_wait_at) >= 0) {
+        uint8_t *p = x86_guest_ptr(rtc_wait_lin, 1);
+        if (p)
+            *p |= 0x80u;
+        rtc_wait_lin = 0;
+        rtc_plan();
+    }
+    if (rtc_taken || !(rtc_c & x86_rtc_b & 0x70u) || (pic_isr & 7u)
+        || (pic_imr & 4u) || (pic_imr2 & 1u) || cpu->hard_int_pending)
+        return;
+    rtc_taken = 1;
+    pic_isr |= 4u;                  /* the slave hangs from level 2 */
+    cpu->hard_int_pending = 0x70u;
+    if (cpu->eflags & 0x200u)
+        x86_pit_counter_forced(1);
+}
+
+/*
  * The source window.
  *
  * A DMA transfer is a walk up guest LINEAR memory, and the granule seam
@@ -3959,9 +4044,8 @@ X86_SB_TEXT(dsp_exec) static void dsp_exec(uint8_t c)
            (a timer interrupt or a delay loop). Queued for sb_dac_render(). */
         sb_dac_put(dsp.args[0]);
         break;
-    case 0x24:                        /* 8-bit DMA INPUT: nothing to record */
-        x86_sb_dma_refused++;
-        break;
+    case 0x24:                        /* 8-bit DMA INPUT: nothing to record, but it ends */
+        x86_sb_dma_refused++;         /* fall through */
     case 0x80:                        /* silence: N samples of it, then the interrupt */
         sb_start(0, 0, 0, 0, SB_NO_DMA, dsp_len() + 1u);
         break;
@@ -4479,6 +4563,13 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         break;
     case 0x70:
         x86_cmos_index = (uint8_t)value;
+        break;
+    case 0x71:
+        if ((x86_cmos_index & 0x7Fu) == 0x0Au)
+            x86_rtc_a = value & 0x7Fu;
+        else if ((x86_cmos_index & 0x7Fu) == 0x0Bu)
+            x86_rtc_b = (uint8_t)value;
+        rtc_plan();
         break;
     case 0x43:
         pit_write_control((uint8_t)value);

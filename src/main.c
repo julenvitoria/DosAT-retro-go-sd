@@ -1617,7 +1617,6 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
         }
         disk_cache_mem = (uint32_t)(uintptr_t)dc;
         x86_disk_cache_bytes = dc ? want : 0;
-        x86_disk_cache_init(dc, dc ? want : 0);
         x86_ahb_free = (uint32_t)abi->mem_ctl(GW_MEM_OP_FREE_SIZE, GW_MEM_AHB, 0, 0);
     }
 
@@ -3540,7 +3539,11 @@ again:
     goto again;
 }
 
-static FATFS dsk_fs;
+/* All of a FATFS but its last field, the 512-byte sector window: x86_hostfs.c
+   answers from the card's files and has no sectors. */
+static uint32_t dsk_fs_mem[offsetof(FATFS, win) / 4u];
+_Static_assert(offsetof(FATFS, win) % 4u == 0, "dsk_fs_mem");
+#define dsk_fs (*(FATFS *)dsk_fs_mem)
 
 /*
  * COMMAND.COM's search order for a program named WITHOUT an extension:
@@ -3904,6 +3907,7 @@ X86_UC_TEXT(guest_reset) static void guest_reset(void)
                    into the bytes after it */
         0x29,   /* DOS fast console output: a 1 KB Sokoban draws its whole
                    board through it, and the bare IRET drew nothing */
+        0x70,   /* the clock chip's interrupt, for one nobody hooked */
     };
     x86_hle_install(hle_vectors, sizeof(hle_vectors));
 
@@ -7354,7 +7358,6 @@ X86_UC_TEXT(ss_borrow) static uint8_t *ss_borrow(const gw_firmware_abi_t *abi,
     *bsz = SS_BIG;
     *heap = p != NULL;
     if (!p && disk_cache_mem && x86_disk_cache_bytes >= 8192u) {
-        x86_disk_cache_flush();
         p = (uint8_t *)(uintptr_t)disk_cache_mem;
         *bsz = x86_disk_cache_bytes < SS_BIG ? x86_disk_cache_bytes & ~4095u : SS_BIG;
     }
@@ -7366,8 +7369,6 @@ X86_UC_TEXT(ss_return) static void ss_return(const gw_firmware_abi_t *abi,
 {
     if (heap)
         abi->free(p);
-    else if (p)
-        x86_disk_cache_flush();
 }
 
 /* What stdio still buffers goes first, so the stream is empty and
@@ -7761,10 +7762,7 @@ X86_UC_TEXT(ss_load_run) static bool ss_load_run(const char *path)
     x86_hostfs_ss_loaded();             /* no restored handle owns a pool FILE */
 
     x86_io_ss_loaded();
-    /* The card is the truth for the .dsk: drop every cached view of it. */
-    x86_disk_cache_flush();
-    dsk_fs.winsect = (LBA_t)0 - 1u;
-    dsk_fs.wflag = 0;
+    /* The card is the truth: what the image knew of its free room is old. */
     dsk_fs.free_clst = 0xFFFFFFFFu;
     /* What the panel and the LTDC hold is this session's too. */
     x86_video_refresh_palette();
@@ -8159,7 +8157,7 @@ X86_ONCE_TEXT static void ss_init(uint8_t load_state, int8_t save_slot)
     odroid_system_emu_init(ss_load, ss_save, ss_picture, NULL,
                            x86_sleep_wake, x86_sleep_flush, NULL);
     x86_io_ss_keep();
-    x86_disk_ss_keep();
+    x86_ss_keep((void *)&x86_disk_cache_bytes, sizeof x86_disk_cache_bytes);
     x86_hostfs_ss_keep();
     /* WHAT THE FIRMWARE HANDED OUT AT THIS BOOT, NOT THE SAVED MACHINE'S
        (gwemu, 2026-12-23). The AHB heap is laid out by the firmware, and the
@@ -8918,6 +8916,11 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
 #endif
         if (chunk < MAX_SLICE_FLOOR)
             chunk = MAX_SLICE_FLOOR;
+        if (x86_rtc_on) {                   /* IRQ 8: a boundary for each */
+            const uint32_t q = x86_rtc_on * (x86_pit_rt_kips / 16u) / 75u;
+            if (q < chunk)
+                chunk = q < 256u ? 256u : q;
+        }
         uint32_t run = sub_left < chunk ? sub_left : chunk;
         uint32_t kbd_retries = 0;           /* see KBD_RETRY_RUN */
         uint32_t oneshot_retry = ONESHOT_RETRY;
@@ -9003,6 +9006,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                sub-slice boundary, and not once per frame. The card's line stays
                asserted until the guest reads 0x22E, so a refusal costs nothing
                but a retry. */
+            if (x86_rtc_on)
+                x86_rtc_raise_irq(cpu_state_ptr);
             if (x86_mod_sb)
                 x86_sb_raise_irq(cpu_state_ptr);
             /* Re-entering the guest is the one moment at which no host pointer
@@ -9646,7 +9651,6 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
                 frame_hist[i] = 0;
             frame_ms_worst = frame_ms_worst2 = frame_overruns = 0;
             frame_hist_from = frames_rendered;
-            x86_disk_stats_reset();
         }
         frame_hist_add(frame_ms_last, panel_ms_min);
 

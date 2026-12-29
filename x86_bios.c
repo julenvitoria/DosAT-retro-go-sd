@@ -1139,8 +1139,17 @@ int x86_bios_system(uint8_t func)
         x86_set_ah(0);
         x86_hle_set_cf(0);
         return 1;
+    case 0x83: {                    /* event wait: bit 7 of ES:BX in CX:DX us */
+        const uint32_t off = (cpu_state_ptr->regs[0] & 0xFFu) == 1u ? 0u
+                           : cpu_state_ptr->segs[0].base + (cpu_state_ptr->regs[3] & 0xFFFFu);
+        const int busy = x86_rtc_wait(off, cpu_state_ptr->regs[1] << 16
+                                           | (cpu_state_ptr->regs[2] & 0xFFFFu));
+        if (busy)
+            x86_set_ah(0x80);
+        x86_hle_set_cf(busy != 0);
+        return 1;
+    }
     case 0x87:                      /* move block to extended memory */
-    case 0x83:                      /* event wait */
         /* A PC/XT-class BIOS does not have these, and it says so the way the
            interface provides for: CF set, AH=86h. That is an ANSWER. Leaving
            the vector on the bare IRET instead returned the caller's own AH
@@ -1180,8 +1189,8 @@ uint32_t x86_cmos_read(void)
     case 0x07: case 0x08: v = 1; break;
     case 0x09: v = 90; break;
     case 0x32: v = 19; break;
-    case 0x0A: return 0x26;
-    case 0x0B: return 0x02;                     /* 24 hours, BCD */
+    case 0x0A: case 0x0C: return x86_rtc_status(x86_cmos_index & 0x7Fu);
+    case 0x0B: return x86_rtc_b;                /* 24 hours, BCD */
     case 0x0D: return 0x80;                     /* its battery is good */
     case 0x14: return bda_r8(BDA_EQUIP);
     case 0x15: return 0x80;                     /* 640 KB */

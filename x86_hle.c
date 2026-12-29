@@ -851,6 +851,10 @@ int x86_hle_dispatch(uint8_t vector)
         return x86_bios_system(AH);
     case 0x16:
         return x86_bios_keyboard(AH);
+    case 0x70:
+        x86_rtc_status(0x0C);
+        x86_pic_eoi_level(2);
+        return 1;
     case 0x1A:
         return x86_bios_time(AH);
     case 0x08:

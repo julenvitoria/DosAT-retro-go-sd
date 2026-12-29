@@ -249,9 +249,6 @@ hard	clock: 03h keeps 12h	00
 hard	clock: 05h keeps 12h	00
 hard	clock: 40h keeps 12h	00
 hard	clock: 33h keeps 12h	00
-hard	clock: periodic interrupt	00
-hard	clock: update interrupt	00
-hard	INT 15h AH=83: flag after the wait	01 00
 hard	timer 2 in decimal	00
 hard	INT 0Ah stands for IRQ 9 (INT 71h)	00
 hard	DSP 34h, then reset, then its version	04 05

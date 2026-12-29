@@ -964,6 +964,12 @@ int x86_sb_playing(void);
 /* Hand the guest IRQ 5 if the card is asking for one and the 8259 can take it.
    Same contract as x86_kbd_raise_irq(); call it from the same places. */
 int x86_sb_raise_irq(X86CPUState *cpu);
+/* The clock chip (ports 70h/71h) and its interrupt: x86_io.c. */
+extern uint32_t x86_rtc_on;                     /* PIT counts between two, or 0 */
+extern uint8_t  x86_rtc_a, x86_rtc_b;
+void     x86_rtc_raise_irq(X86CPUState *cpu);
+uint32_t x86_rtc_status(unsigned reg);          /* 0Ah, or 0Ch and clear it */
+int      x86_rtc_wait(uint32_t lin, uint32_t us);
 
 #define X86_MODE_REC_STRIDE     2048
 #define X86_MODE_REC_TABLE_OFF  1024

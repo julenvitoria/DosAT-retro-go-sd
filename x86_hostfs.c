@@ -705,7 +705,7 @@ FRESULT f_mount(FATFS *fs, const TCHAR *path, BYTE opt)
     vol = fs;
     if (!fs)
         return FR_OK;
-    memset(fs, 0, sizeof(*fs));
+    memset(fs, 0, offsetof(FATFS, win));    /* the caller may keep no more of it */
     vol_fill(fs);
     return hostio_stat(root, NULL) == 2 ? FR_OK : FR_NO_FILESYSTEM;
 }

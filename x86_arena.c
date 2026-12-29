@@ -17,6 +17,7 @@
 
 #include "cutils.h"
 #include "x86_arena.h"
+#include "x86_modules.h"
 #include "x86_cpu.h"
 
 volatile uint32_t x86_arena_bytes     = 0;
@@ -107,7 +108,7 @@ static void arena_recount(void)
     x86_arena_largest = largest * X86_ARENA_PAGE;
 }
 
-void x86_arena_reset(void)
+X86_ONCE_TEXT void x86_arena_reset(void)
 {
     x86_arena_loaned = 0;
     memset(regions, 0, sizeof(regions));
