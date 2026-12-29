@@ -3319,6 +3319,22 @@ static void text_render(uint8_t *dst, uint32_t stride)
     /* Attribute bit 7 blinks, or is a bright ground (INT 10h AX=1003h). */
     const unsigned bgs = x86_vga_attr_palette()[0x10] & 8u ? 7u : 15u;
 
+    /* 160x100 IN 16 COLOURS, the CGA's trick: rows of so few scan lines that
+       only the top of each character shows, a half block (DDh, DEh) being two
+       points side by side. A hundred rows, two lines of ours to each. */
+    if (x86_vga_scan_per_row() <= 4u) {
+        for (unsigned i = 0; i < 100u * TEXT_COLS; i++) {
+            const uint16_t cell = ((const uint16_t *)cga_vram)
+                [(x86_vga_crtc_start() + i) & (X86_VRAM_BYTES / 2u - 1u)];
+            const unsigned g = x86_font8x8()[cell & 0xFFu][0];
+            const uint32_t m = text_mask4[(g & 1u) | (g >> 1 & 2u) | (g >> 2 & 4u) | (g >> 3 & 8u)];
+            uint32_t *o = (uint32_t *)(dst + i / TEXT_COLS * 2u * stride) + i % TEXT_COLS;
+            o[0] = o[stride / 4u] = (m & (cell >> 8 & 15u) * 0x01010101u)
+                                  | (~m & (cell >> 12 & bgs) * 0x01010101u);
+        }
+        return;
+    }
+
     for (unsigned row = 0; row < TEXT_ROWS; row++) {
         for (unsigned vc = 0; vc < TEXT_VIS_COLS; vc++) {
             unsigned col = left + vc;

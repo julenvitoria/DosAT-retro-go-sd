@@ -292,9 +292,9 @@ leído del código. **Ayuda** (a cuántos juegos) es una estimación; los tamañ
 | **Sound Blaster** | versión, detección, bloques de 8 y 16 bits, seguidos y sueltos, ADPCM, pausa, entrada, interrupción pedida (F2h) | **80h, silencio con interrupción al final** (no llega nunca); 20h, F8h, 34h; el mezclador SB16 (30h-3Eh) arranca a 0 y no a F8h | algunos | 250 B |
 | **FM** | OPL2 y sus relojes | DOSBox-X es OPL3 (388h lee 0; el nuestro, 6: OPL2). A propósito: el OPL3 dobla las voces y no hay procesador para ello | casi ninguno pierde el sonido, usan OPL2 | no se hace |
 | **MPU-401, GUS, General MIDI** | «no hay» | DOSBox-X tiene MPU-401 | descartado: contestar que hay una haría elegir una música que no suena | no se hace |
-| **PIC, interrupciones** | máscaras, EOI, en servicio, pedidas, vectores movidos (ICW2) | INT 71h no pasa a INT 0Ah; la segunda solo guarda la máscara, no entrega nada (IRQ 8 a 15) | casi ninguno, salvo por el reloj | 60 B |
+| **PIC, interrupciones** | máscaras, EOI, en servicio, pedidas, vectores movidos (ICW2) | INT 71h no pasa a INT 0Ah; la segunda solo guarda la máscara, solo entrega la IRQ 8 | casi ninguno, salvo por el reloj | 60 B |
 | **PIT, temporizador** | canales 0 y 2, modos, un solo disparo, lectura con cerrojo | orden de relectura (C0h-EFh) sin hacer: devuelve la cuenta en vez del estado; canal 1 parado; cuenta en decimal | algunos: medidores de velocidad y relojes de precisión | 200 B |
-| **Reloj, CMOS** | hora, fecha, equipo | no guarda lo que se escribe; sin alarma; **sin interrupción periódica (IRQ 8)** ni de cada segundo; INT 15h AH=83h; INT 1Ah AH=06h/07h | algunos, pocos: reproductores de sonido digital y juegos que marcan el paso con ella | 500 B, nada si no se usa |
+| **Reloj, CMOS** | hora, fecha, equipo | no guarda lo que se escribe; sin alarma, INT 1Ah AH=06h/07h; lo demás, hecho en la tanda 3 | algunos, pocos: reproductores de sonido digital y juegos que marcan el paso con ella | 500 B, nada si no se usa |
 | **VGA, registros** | modos, planos, modos de escritura, paleta, partida, desplazamiento, 13h modificado, 480 líneas | el bloqueo de los registros 0-7 del CRTC (bit 7 del 11h) se ignora; 3CAh; líneas contadas por el retrazo horizontal (depende de la velocidad) | algunos | 60 B |
 | **VGA, lo que se ve** | -- | **no se compara**: solo se comparan memoria y respuestas. Modos retocados a mano, 9 puntos, desplazamiento por píxel | muchos | primero, la herramienta |
 | **VESA** | «no hay» | todo | algunos, casi todos de 1994 en adelante; el panel es de 320x240 | grande, ver `docs/17` |
@@ -334,13 +334,13 @@ DOSBox-X sin diferencias nuevas, pruebas, juegos en el emulador y velocidad en l
 
 De 75 diferencias a 55. Se quedan fuera, a propósito: INT 13h (hoy leer un sector dice «bien»;
 contestar «error» podría parar una copia que hoy arranca), INT 14h y 17h, la cuenta en decimal
-y F8h. La CMOS que guarda y la alarma pasan a la tanda 3, con el resto del reloj.
+y F8h. La CMOS que guarda y la alarma se miraron en la tanda 3.
 La autoprueba del controlador contesta 55h, como el 8042; DOSBox-X dice AAh.
 
 **Tanda 2, ver lo que se ve.** Una comparación de la IMAGEN: el mismo programa pinta en los dos y
 se comparan los píxeles, por modos y con los registros retocados. Es herramienta, no núcleo. Es lo
 que falta para cazar fallos de vídeo sin esperar a un juego. Después, arreglar lo que salga.
-Hecho el 2026-12-29 (`scripts/dosbox_picture.py`, 46 escenas): de 17 iguales a 39. Arreglado:
+Hecho el 2026-12-29 (`scripts/dosbox_picture.py`, 46 escenas): de 17 iguales a 40. Arreglado:
 
 - Los 256 colores que deja la BIOS. En 13h, un programa que no cargara su paleta salía en grises.
   Se ponen en cada cambio a 13h, salvo que el programa pida conservar la suya (AX=1201h, BL=31h).
@@ -351,6 +351,7 @@ Hecho el 2026-12-29 (`scripts/dosbox_picture.py`, 46 escenas): de 17 iguales a 3
   paleta, y siguen atendiendo a los puertos 3D8h y 3D9h, que una VGA no tiene.
 - El bit de brillo de INT 10h AH=0Bh, BH=0, en los modos de CGA.
 - Los fondos brillantes del texto (AX=1003h, BL=0).
+- 160x100 en 16 colores, el truco de la CGA con filas de texto de dos o cuatro líneas.
 - La máscara de la paleta (puerto 3C6h) en 256 colores, y los planos apagados (atributo 12h).
 
 Lo que sigue distinto, y por qué se queda:
@@ -360,12 +361,22 @@ Lo que sigue distinto, y por qué se queda:
 | 13h con filas de cuatro líneas | nadie lo ha pedido; cuesta tocar el pintado de cada cuadro |
 | 13h con la pantalla apagada (secuenciador 1, bit 5) | se ve el dibujo a medias en vez de negro |
 | Texto de 50 filas | se ven 25: con 50 no se leerían las letras en el panel |
-| 160x100 hecho con texto | por hacer; pocos juegos, casi todos de CGA |
 | 05h | paleta de una CGA de verdad (cian, rojo, blanco), a propósito |
 | 06h, 360x240 | el panel tiene la mitad de puntos: no es un fallo |
 
-**Tanda 3, relojes.** Interrupción periódica y de cada segundo del reloj (IRQ 8), INT 15h AH=83h,
-IRQ 9. Toca la entrega de interrupciones: hay que repasar los pinball.
+**Tanda 3, relojes** (hecha el 2026-12-29, y quedan 320 B libres). El reloj de la placa
+(puertos 70h y 71h) interrumpe: a la frecuencia que pida el registro A, o cada segundo, por la IRQ 8
+(vector 70h). Los registros A y B guardan lo escrito, C dice qué ha pasado y se borra al leerlo, y el
+bit de «actualizando» sube tras cada segundo: un programa que lo esperase se quedaba colgado. INT 15h
+AH=83h avisa pasado un tiempo. El bucle solo se trocea más mientras un programa lo usa
+(`x86_rtc_on`); para los demás no cambia nada. La grabación por la Sound Blaster (24h) da silencio
+y su interrupción, en vez de dejar esperando al programa.
+
+El sitio salió de quitar lo que quedaba del disco en un archivo: la ventana de sector de FatFs (512 B)
+y el arranque y los contadores de la caché de sectores.
+
+Se quedan fuera: la memoria del reloj no guarda lo escrito y no hay alarma (INT 1Ah AH=06h y 07h),
+porque son de utilidades y costarían unos 170 B; y la IRQ 9, que ninguna de nuestras tarjetas usa.
 
 **Tanda 4, memoria.** UMB si el juego la pide; ampliar el hueco de los módulos (hoy lleno: 8.200 de
 8.208 B) solo para quien los use. Mover a módulo lo raro de las tandas 1 y 3.
