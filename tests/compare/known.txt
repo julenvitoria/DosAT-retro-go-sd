@@ -239,3 +239,59 @@ program	CHILDL.EXE T: AH=4D again	00 00
 ?	bits 16;mov dx,0xA0;mov es,dx;mov eax,[es:0x10];mov eax,[es:0xFFF];bits 16	21 28 1C B7
 ?	bits 16;mov dx,0x30;mov es,dx;mov edi,0x1E;mov ecx,3;cld;a32 rep stosb;bits 16	54 F8 93 85
 ?	bits 16;mov dx,0x30;mov es,dx;mov edi,0x1A;mov ecx,4;cld;a32 rep movsw;bits 16	52 7C 06 1E
+# the hardware: what is for a later batch, or on purpose (docs/auditoria-dosbox.md)
+hard	keyboard: self test	01 55 00 00
+hard	keyboard: output port	01 01 00 00
+hard	keyboard: reset	02 FA AA 00
+hard	keyboard: on again	01 FA 00 00
+hard	clock: 01h keeps 12h	00
+hard	clock: 03h keeps 12h	00
+hard	clock: 05h keeps 12h	00
+hard	clock: 40h keeps 12h	00
+hard	clock: 33h keeps 12h	00
+hard	clock: periodic interrupt	00
+hard	clock: update interrupt	00
+hard	INT 15h AH=83: flag after the wait	01 00
+hard	timer 2 in decimal	00
+hard	INT 0Ah stands for IRQ 9 (INT 71h)	00
+hard	DSP 34h, then reset, then its version	04 05
+hard	DSP 20h: one sample in	7F FF
+hard	DSP F8h	FF FF
+hard	mixer 30h	C0
+hard	mixer 30h after FFh	FF
+hard	mixer 32h	C0
+hard	mixer 32h after FFh	FF
+hard	mixer 34h	C0
+hard	mixer 34h after FFh	FF
+hard	mixer 36h	00
+hard	mixer 36h after FFh	FF
+hard	mixer 38h after FFh	FF
+hard	mixer 3Ah after FFh	FF
+hard	mixer 3Eh after FFh	FF
+hard	mixer 44h	CC
+hard	FM status on 388h	06
+hard	MPU-401 answers FEh to a reset	80 FF
+hard	MPU-401 status	C0
+hard	printer data	FF
+hard	printer status	FF
+hard	printer control	FF
+hard	serial 1 line	FF
+hard	serial 1 modem	F0
+hard	serial 1 interrupts	FF
+hard	serial 2 line	FF
+hard	hard disk status	FF
+hard	CRTC 0 written while locked	00
+hard	lines counted between two retraces	00
+hard	PS/2 mouse	ah=86 CF=1
+hard	power management	ah=86 CF=1
+hard	PCI	ah=B1 CF=1
+hard	alarm set	CF=1
+hard	alarm off	CF=1
+hard	serial status	ah=03
+hard	printer status	ah=02
+hard	disk status	ah=01 CF=0
+hard	disk sector read	ah=02 CF=0
+hard	floppy sector read	ah=02 CF=0
+hard	SHARE	al=00
+hard	ANSI	al=00
+hard	link upper memory	CF=1

@@ -333,9 +333,18 @@ static void pit_ch_loaded(unsigned ch)
     pit_ch_running[ch] = (ch == 2) ? (uint8_t)(x86_io.port61 & 1u) : 1u;
 }
 
+static uint8_t pit_ch_status[3];       /* latched by a read-back, 0 = none */
+
 static uint32_t pit_read_data(unsigned ch)
 {
     x86_pit_sync();
+    if (pit_ch_status[ch]) {
+        const uint8_t st = pit_ch_status[ch];
+        pit_ch_status[ch] = 0;
+        return st;
+    }
+    if (ch == 1u)                      /* memory refresh: 18 clocks, over and over */
+        return 17u - pit_rt % 18u;
     uint16_t c = pit_ch_latched[ch] ? pit_ch_latch[ch] : pit_count(ch);
     uint8_t acc = (ch == 0) ? x86_io.pit0_access : x86_io.pit2_access;
     uint8_t v;
@@ -404,7 +413,7 @@ static uint8_t pic_icw[2], pic_icw1[2];
 static const uint8_t pic_at_base[2] = { 0x08, 0x70 };
 
 /* One write to a PIC's DATA port while its initialisation is in progress. */
-static void pic_icw_write(unsigned n, uint32_t value)
+X86_UC_TEXT(pic_icw_write) static void pic_icw_write(unsigned n, uint32_t value)
 {
     unsigned left = pic_icw[n];
     unsigned need3 = !(pic_icw1[n] & 2u), need4 = pic_icw1[n] & 1u;
@@ -415,7 +424,7 @@ static void pic_icw_write(unsigned n, uint32_t value)
 }
 
 /* INT 15h AH=89h programs the PICs the way the BIOS would. */
-void x86_pic_set_bases(uint8_t master, uint8_t slave)
+X86_UC_TEXT(x86_pic_set_bases) void x86_pic_set_bases(uint8_t master, uint8_t slave)
 {
     cpu_state_ptr->pic_delta[0] = (uint8_t)((master & 0xF8u) - pic_at_base[0]);
     cpu_state_ptr->pic_delta[1] = (uint8_t)((slave & 0xF8u) - pic_at_base[1]);
@@ -1417,11 +1426,44 @@ static int vga_in_mode13(void)
     return x86_video_mode() == 0x13;
 }
 
+/*
+ * THE READ-BACK COMMAND of the 8254 (C0h-FFh): latch the count and the status of several
+ * channels at once. It was dropped, and what followed read a count where a status was
+ * expected. The status is OUT, "count loaded" (0), the access and the mode.
+ */
+X86_UC_TEXT(pit_read_back) __attribute__((cold)) static void pit_read_back(uint8_t v)
+{
+    x86_pit_sync();
+    for (unsigned ch = 0; ch < 3u; ch++) {
+        if (!(v & (2u << ch)))
+            continue;
+        if (!(v & 0x10u) && !pit_ch_status[ch]) {
+            const uint8_t acc = ch == 1u ? 1u : ch ? x86_io.pit2_access : x86_io.pit0_access;
+            const unsigned mode = ch == 1u ? 2u : x86_pit_ch_mode[ch];
+            unsigned out = 1;
+            if (ch != 1u && mode == 3u)
+                out = pit_count(ch) >= (pit_ch_reload(ch) >> 1);
+            else if (mode < 2u)
+                out = pit_rt - pit_ch_start[ch] >= pit_ch_reload(ch);
+            pit_ch_status[ch] = (uint8_t)(out << 7 | (acc ? acc : 3u) << 4 | mode << 1);
+        }
+        if (!(v & 0x20u) && ch != 1u && !pit_ch_latched[ch]) {
+            pit_ch_latch[ch] = pit_count(ch);
+            pit_ch_latched[ch] = 1;
+            pit_ch_rdphase[ch] = 0;
+        }
+    }
+}
+
 static void pit_write_control(uint8_t v)
 {
     unsigned ch = v >> 6;
-    if (ch != 0 && ch != 2)
-        return;                     /* channel 1 is DRAM refresh: nothing here */
+    if (ch == 3) {
+        pit_read_back(v);
+        return;
+    }
+    if (ch == 1)
+        return;                     /* DRAM refresh: port 41h counts by itself */
     unsigned access = (v >> 4) & 3;
     /* Access field 0 is the COUNTER LATCH command, not an access mode: it
        freezes the count for reading and leaves the programmed mode alone.
@@ -1917,19 +1959,103 @@ static uint16_t kbd_isr_stuck;    /* raise attempts refused by an un-EOI'd IRQ 1
 static uint8_t  kbd_spins;        /* times the handler has read the same E0 */
 
 volatile uint32_t x86_kbd_port60_reads = 0;
-volatile uint8_t x86_kbd_read_log[32];   /* bytes: a scancode is one (2026-10-24, -96 B RAM_EMU) */
+
+/*
+ * WHAT THE KEYBOARD AND ITS CONTROLLER ANSWER to the commands a program sends them on
+ * 60h and 64h: LEDs, repeat rate, identify, the self tests, the command byte. None got
+ * an answer until 2026-12-29, and a program that waits for the FAh with no limit stood
+ * still. After DOSBox-X's keyboard.cpp (Copyright (C) 2002-2021 The DOSBox Team, GPL v2
+ * or later), without its delays, its mouse port or its scan code sets.
+ *
+ * An answer goes before the keys that wait. It is there for the next read of the port,
+ * and only one that nobody read by the end of the run calls IRQ 1: the program that
+ * polls for it with interrupts on is not the one that wants the interrupt.
+ */
+static uint8_t kbd_rep[4], kbd_rep_n;
+static uint8_t kbd_rep_new;            /* the byte in the buffer is an answer, not read */
+static uint8_t kbd_dev_cmd;            /* the keyboard waits for this one's argument */
+static uint8_t kbd_ctl = 0x65;         /* the controller's command byte */
+X86_UC_BSS(x86_kbd_read_log) volatile uint8_t x86_kbd_read_log[32];   /* bytes: a scancode is one (2026-10-24, -96 B RAM_EMU) */
 volatile uint32_t x86_kbd_read_log_idx = 0;
 
 /* Move the next queued code into the output buffer. The log records what the
    controller HANDED OUT, once per code, however many times the guest reads it. */
-static void kbd_load(void)
+X86_UC_TEXT(kbd_load) __attribute__((cold)) static void kbd_load(void)
 {
+    if (kbd_rep_n) {                  /* an answer goes before any key */
+        x86_io.kbd_last = kbd_rep[0];
+        memmove(kbd_rep, kbd_rep + 1, --kbd_rep_n);
+        kbd_obf = kbd_rep_new = 1;
+        return;
+    }
     x86_io.kbd_last = x86_io.kbd_queue[x86_io.kbd_head];
     x86_io.kbd_head = (uint8_t)((x86_io.kbd_head + 1u) & 15u);
     kbd_obf = 1;
     kbd_spins = 0;
     x86_kbd_read_log[x86_kbd_read_log_idx & 31] = x86_io.kbd_last;
     x86_kbd_read_log_idx++;
+}
+
+X86_UC_TEXT(kbd_answer) __attribute__((cold)) static void kbd_answer(uint8_t v)
+{
+    if (kbd_rep_n < sizeof(kbd_rep))
+        kbd_rep[kbd_rep_n++] = v;
+    if (!kbd_obf)
+        kbd_load();
+}
+
+/* A byte on port 60h. */
+X86_UC_TEXT(kbd_write_data) __attribute__((cold)) static void kbd_write_data(uint8_t v)
+{
+    const uint8_t ctl = x86_io.kbd_cmd, dev = kbd_dev_cmd;
+    x86_io.kbd_cmd = kbd_dev_cmd = 0;
+    switch (ctl) {
+    case 0xD1u:                       /* the output port: bit 1 is A20 */
+        x86_io.kbd_outport = v;
+        x86_a20_set((v & 0x02u) != 0u);
+        return;
+    case 0x60u: kbd_ctl = v; return;
+    case 0xD2u: kbd_answer(v); return;         /* back, as if typed */
+    case 0xD3u: case 0xD4u: return;            /* the mouse port: nobody there */
+    default: break;
+    }
+    if (dev) {
+        kbd_answer(0xFAu);
+        if (dev == 0xF0u && v == 0)
+            kbd_answer(0x43u);        /* set 2, seen through the translation */
+        return;
+    }
+    switch (v) {
+    case 0xEDu: case 0xF0u: case 0xF3u:
+        kbd_dev_cmd = v;
+        kbd_answer(0xFAu);
+        break;
+    case 0xEEu: kbd_answer(0xEEu); break;
+    case 0xF2u: kbd_answer(0xFAu); kbd_answer(0xABu); kbd_answer(0x83u); break;
+    case 0xF4u: case 0xF5u: case 0xF6u: kbd_answer(0xFAu); break;
+    case 0xFFu: kbd_answer(0xFAu); kbd_answer(0xAAu); break;
+    default:    kbd_answer(0xFEu); break;      /* send it again */
+    }
+}
+
+/* A command on port 64h. A20's are here because bit 1 of the output port is A20, and
+   A20 decides whether this machine has memory above 1 MB. A command that takes no
+   argument clears the pending one: a stale D1h would turn the guest's next keyboard
+   byte into an output-port write, which masks A20 mid-run. */
+X86_UC_TEXT(kbd_write_cmd) __attribute__((cold)) static void kbd_write_cmd(uint8_t v)
+{
+    x86_io.kbd_cmd = 0;
+    switch (v) {
+    case 0x60u: case 0xD0u: case 0xD1u: case 0xD2u: case 0xD3u: case 0xD4u:
+        x86_io.kbd_cmd = v;           /* D0h: its answer is the read side's */
+        break;
+    case 0x20u: kbd_answer(kbd_ctl); break;
+    case 0xA9u: case 0xABu: kbd_answer(0x00u); break;  /* the two ports: no fault */
+    case 0xAAu: kbd_answer(0x55u); break;              /* the controller's own test */
+    case 0xDDu: x86_a20_set(0); break;
+    case 0xDFu: x86_a20_set(1); break;
+    default: break;
+    }
 }
 
 void x86_kbd_latch_next(void)
@@ -1940,11 +2066,11 @@ void x86_kbd_latch_next(void)
 
 int x86_kbd_raise_irq(X86CPUState *cpu)
 {
-    if (!x86_kbd_pending())
+    if (!x86_kbd_pending() && !(kbd_rep_n | kbd_rep_new))
         return 0;
-    /* IRQ 1 masked: the guest polls 0x64/0x60 itself. Hand it the next code
-       once it has read the last one, and raise nothing. */
-    if (pic_imr & 0x02u) {
+    /* IRQ 1 masked, there or in the controller: the guest polls 0x64/0x60 itself. Hand
+       it the next code once it has read the last one, and raise nothing. */
+    if ((pic_imr & 0x02u) || !(kbd_ctl & 1u)) {
         if (!kbd_obf)
             kbd_load();
         return 0;
@@ -1980,7 +2106,9 @@ int x86_kbd_raise_irq(X86CPUState *cpu)
     if (cpu->hard_int_pending)
         return 0;
     kbd_isr_stuck = 0;
-    kbd_load();
+    if (!kbd_rep_new)
+        kbd_load();
+    kbd_rep_new = 0;
     pic_isr |= 0x02u;
     cpu->hard_int_pending = 0x09;
     if (cpu->eflags & 0x200u)
@@ -2024,7 +2152,7 @@ static uint8_t kbd_read_data(void)
     x86_kbd_port60_reads++;
     if (x86_io.kbd_last == 0xE0u && (pic_isr & 0x02u) && x86_kbd_pending() && ++kbd_spins > 8u)
         kbd_load();
-    kbd_obf = 0;
+    kbd_obf = kbd_rep_new = 0;
     return x86_io.kbd_last;
 }
 
@@ -2462,7 +2590,8 @@ static void opl_write(uint32_t port, uint8_t v)
 #define SB_DMA_END  0xFFFFFFFFu
 
 static struct {
-    uint8_t  active, autoinit, paused, bits16, stereo, sign, silent;
+    uint8_t  active, autoinit, paused, bits16, stereo, sign, silent;   /* silent: 1, or: */
+#define SB_NO_DMA 2u                    /* command 80h: time goes by, nothing is fetched */
     uint8_t  dma8, dma16;         /* the channels the mixer has selected   */
     uint32_t rate;                /* sample rate in Hz                     */
     uint32_t blk, blk_left;       /* DSP block length, in SAMPLES          */
@@ -2828,6 +2957,12 @@ X86_SB_TEXT(sb_next_sample) static int sb_next_sample(void)
         }
         sbp.last = (int16_t)((((int32_t)sbp.adpcm_out[sbp.adpcm_i++]) - 128)
                              << 8);
+        return 1;
+    }
+
+    if (sbp.silent == SB_NO_DMA) {
+        sbp.last = 0;
+        sb_block_tick();
         return 1;
     }
 
@@ -3495,26 +3630,15 @@ X86_SB_TEXT(sb_stop) static void sb_stop(void)
  *                         and the interrupt is never dropped.
  */
 static uint8_t mixer_idx;
-static uint8_t mixer_regs[0x40];
+static uint8_t mixer_regs[0x40] = {   /* as mixer_reset() leaves them: the card is on before anybody asks */
+    [0x04] = 0xCC, [0x22] = 0xCC, [0x26] = 0xCC, [0x30] = 0xC0, [0x31] = 0xC0,
+    [0x32] = 0xC0, [0x33] = 0xC0, [0x34] = 0xC0, [0x35] = 0xC0 };
 
 X86_SB_TEXT(mixer_reset) static void mixer_reset(void)
 {
-    memset(mixer_regs, 0, sizeof(mixer_regs));
-    mixer_regs[0x04] = 0xCC;          /* voice  L/R, legacy pair            */
-    mixer_regs[0x0A] = 0x00;          /* mic                                */
-    mixer_regs[0x22] = 0xCC;          /* master L/R, legacy pair            */
-    mixer_regs[0x26] = 0xCC;          /* FM                                 */
-    mixer_regs[0x28] = 0x00;          /* CD                                 */
-    mixer_regs[0x2E] = 0x00;          /* line                               */
-    mixer_regs[0x30] = mixer_regs[0x31] = 0xC0;   /* master L / R           */
-    mixer_regs[0x32] = mixer_regs[0x33] = 0xC0;   /* voice  L / R           */
-    mixer_regs[0x34] = mixer_regs[0x35] = 0xC0;   /* MIDI   L / R           */
-    mixer_regs[0x36] = mixer_regs[0x37] = 0x00;
-    mixer_regs[0x38] = mixer_regs[0x39] = 0x00;
-    mixer_regs[0x3A] = 0x00;
-    mixer_regs[0x3B] = mixer_regs[0x3C] = 0x00;
-    mixer_regs[0x3D] = mixer_regs[0x3E] = 0x00;
-    mixer_regs[0x3F] = 0x00;
+    memset(mixer_regs, 0, sizeof(mixer_regs));    /* mic, CD, line, tone: 0 */
+    mixer_regs[0x04] = mixer_regs[0x22] = mixer_regs[0x26] = 0xCC;  /* voice, master, FM: the old pairs */
+    memset(mixer_regs + 0x30, 0xC0, 6);           /* master, voice, MIDI, L and R */
     sbp.dma8 = 1;
     sbp.dma16 = 5;
 }
@@ -3602,12 +3726,14 @@ X86_SB_TEXT(dsp_cmd_args) static uint8_t dsp_cmd_args(uint8_t c)
     case 0xE0:                        /* DSP identify                      */
     case 0xE2:                        /* DMA identification                */
     case 0xE4:                        /* write test register               */
+    case 0x38:                        /* a byte to the MIDI port           */
         return 1;
     case 0x14: case 0x15:             /* 8-bit single-cycle DMA output     */
     case 0x16: case 0x17:             /* 2-bit ADPCM                       */
     case 0x24:                        /* 8-bit DMA input                   */
     case 0x41: case 0x42:             /* SB16 output / input sample rate   */
     case 0x48:                        /* set DMA block size                */
+    case 0x80:                        /* silence                           */
     case 0x74: case 0x75:             /* 4-bit ADPCM                       */
     case 0x76: case 0x77:             /* 2.6-bit ADPCM                     */
         return 2;
@@ -3836,6 +3962,10 @@ X86_SB_TEXT(dsp_exec) static void dsp_exec(uint8_t c)
     case 0x24:                        /* 8-bit DMA INPUT: nothing to record */
         x86_sb_dma_refused++;
         break;
+    case 0x80:                        /* silence: N samples of it, then the interrupt */
+        sb_start(0, 0, 0, 0, SB_NO_DMA, dsp_len() + 1u);
+        break;
+    case 0x20: dsp_push(0x7Fu); break;             /* one sample in: silence */
     default:
         x86_sb_cmds_unknown++;
         break;
@@ -4002,6 +4132,8 @@ static uint32_t port_read_inner(uint32_t port)
     /* The counters. Not the reload value: see the PIT clock block above. */
     case 0x40:
         return pit_read_data(0);
+    case 0x41:
+        return pit_read_data(1);
     case 0x42:
         return pit_read_data(2);
     case 0x20:
@@ -4061,7 +4193,9 @@ static uint32_t port_read_inner(uint32_t port)
     case 0x64:
         /* Status: bit 0 = output buffer full, bit 2 = self-test passed. Polled
            by code that reads the port without using the interrupt. */
-        return (uint32_t)((kbd_obf ? 1u : 0u) | 4u);
+        if (kbd_rep_n && !kbd_obf)
+            kbd_load();                  /* the rest of an answer */
+        return (uint32_t)((kbd_obf || x86_io.kbd_cmd == 0xD0u ? 1u : 0u) | 4u);
     case 0x61: {
         /*
          * The two bits of 0x61 that a real machine DRIVES rather than stores.
@@ -4258,6 +4392,8 @@ static uint32_t port_read_inner(uint32_t port)
              ? 0u : vga_regs.attr[vga_regs.attr_idx & 0x1Fu];
     case 0x3CC:
         return vga_regs.misc;
+    case 0x3CA:                          /* feature control */
+        return 0;
     case 0x3C2:
         /* Input status 0. Bit 4 is the DAC comparator ("switch sense"), which
            a detection routine reads; 0 is the safe answer. */
@@ -4422,52 +4558,12 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         x86_pic_imr_writes++;
         break;
 
-    /*
-     * The 8042, as far as the A20 GATE is concerned -- and no further.
-     *
-     * Keyboard commands are still accepted and ignored, exactly as before;
-     * what is modelled here is the output port, because bit 1 of it is A20 and
-     * A20 decides whether this machine has memory above 1 MB. Three commands
-     * matter and all three are in real BIOSes and real extenders:
-     *
-     *   0xD0  read output port  -> the answer arrives on 0x60 (see the read side)
-     *   0xD1  write output port -> the NEXT byte written to 0x60 is the value
-     *   0xDD / 0xDF             -> disable / enable A20 outright
-     *
-     * Anything else clears the pending-argument latch rather than leaving it
-     * armed: a stale 0xD1 would turn the guest's next keyboard command byte
-     * into an output-port write, which silently masks A20 mid-run.
-     */
+    /* The keyboard's controller. */
     case 0x64:
-        switch (value & 0xFFu) {
-        case 0xD0:
-        case 0xD1:
-            x86_io.kbd_cmd = (uint8_t)value;
-            break;
-        case 0xDD:
-            x86_io.kbd_cmd = 0;
-            x86_a20_set(0);
-            break;
-        case 0xDF:
-            x86_io.kbd_cmd = 0;
-            x86_a20_set(1);
-            break;
-        default:
-            x86_io.kbd_cmd = 0;      /* controller command: accepted, ignored */
-            break;
-        }
+        kbd_write_cmd((uint8_t)value);
         break;
-
     case 0x60:
-        /* Only meaningful as the argument to a pending 0xD1. A bare write to
-           0x60 is a keyboard command (set LEDs, set typematic) and stays
-           dropped -- modelling those is a separate piece of work with its own
-           ACK protocol, and half-modelling it is worse than not. */
-        if (x86_io.kbd_cmd == 0xD1u) {
-            x86_io.kbd_cmd = 0;
-            x86_io.kbd_outport = (uint8_t)value;
-            x86_a20_set((value & 0x02u) != 0u);
-        }
+        kbd_write_data((uint8_t)value);
         break;
 
     case 0x92:
@@ -4512,6 +4608,12 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         unsigned idx = vga_regs.crtc_idx;
         if (idx > VGA_CRTC_LAST)
             break;
+        /* Bit 7 of 11h locks 0-7, but for the line compare bit in 7. */
+        if (idx <= 7u && (vga_regs.crtc[0x11] & 0x80u)) {
+            if (idx != 7u)
+                break;
+            value = (vga_regs.crtc[7] & ~0x10u) | (value & 0x10u);
+        }
         vga_regs.crtc[idx] = (uint8_t)value;
         if (idx == 0x0Du) {
             const uint16_t st = (uint16_t)(vga_regs.crtc[0x0C] << 8 | value);

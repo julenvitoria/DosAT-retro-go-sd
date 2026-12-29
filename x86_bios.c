@@ -1037,7 +1037,7 @@ int x86_bios_memsize(void)
  */
 void x86_pic_set_bases(uint8_t master, uint8_t slave);
 
-static int bios_pm_switch(void)
+__attribute__((cold)) static int bios_pm_switch(void)
 {
     X86CPUState *c = cpu_state_ptr;
     uint32_t t = c->segs[X86_CPU_SEG_ES].base + (c->regs[6] & 0xFFFFu);

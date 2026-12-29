@@ -324,10 +324,18 @@ el vídeo o la EMS, que esa herramienta no registra. Se miran después de las ta
 Primero lo que ayuda a más y cuesta menos. Cada tanda es una versión: rama, comparación con
 DOSBox-X sin diferencias nuevas, pruebas, juegos en el emulador y velocidad en la consola.
 
-**Tanda 1, pequeña y segura.** Teclado 8042; silencio de la Sound Blaster (80h) y las órdenes
-sueltas; mezclador SB16; relectura del temporizador, canal 1 y decimal; bloqueo del CRTC y 3CAh;
-CMOS que guarda; INT 13h, 14h y 17h que contestan bien; alarma de INT 1Ah. Unos 1,2 KB *est.*;
-nada en los caminos rápidos. Se comprueba con `--only hard`.
+**Tanda 1, pequeña y segura** (hecha el 2026-12-29, sin una sola página menos para el juego):
+
+- Teclado 8042: contesta a las órdenes por 60h y 64h. Una respuesta que nadie lee llama a la IRQ 1.
+- Sound Blaster: silencio con su interrupción (80h), un byte MIDI (38h) que ya no se toma por
+  otra orden, una muestra de entrada (20h), y el mezclador con sus valores desde el principio.
+- Temporizador: relectura de cuenta y estado (C0h-FFh) y canal 1.
+- VGA: el bloqueo de los registros 0-7 del CRTC, y 3CAh.
+
+De 75 diferencias a 55. Se quedan fuera, a propósito: INT 13h (hoy leer un sector dice «bien»;
+contestar «error» podría parar una copia que hoy arranca), INT 14h y 17h, la cuenta en decimal
+y F8h. La CMOS que guarda y la alarma pasan a la tanda 3, con el resto del reloj.
+La autoprueba del controlador contesta 55h, como el 8042; DOSBox-X dice AAh.
 
 **Tanda 2, ver lo que se ve.** Una comparación de la IMAGEN: el mismo programa pinta en los dos y
 se comparan los píxeles, por modos y con los registros retocados. Es herramienta, no núcleo. Es lo
