@@ -28,7 +28,7 @@ gwemu does not model timing: a speed without the console is not a measurement. I
 
 ## Speed, on the console (2026-12-24 and 25)
 
-Playing, first level, v0.5.0 -> v0.6.0, frames/s (2026-12-29; still, walking, turning; a first run is slower: compare at `x86_ft_captures` 0). Doom 17.5 -> 21.8, 26.3 -> 29.3, 22.5 -> 26.3; Heretic 6.6 -> 9.2, 4.5 -> 7.0, 4.1 -> 5.3; Hexen 3.2 -> 3.8, 2.9 -> 3.2, 2.9 -> 4.4. Jazz (its cfg; still, running): 51 -> 69, 29 -> 36.
+Playing, first level, v0.5.0 -> v0.6.0, frames/s (2026-12-29; still, walking, turning; a first run is slower: compare at `x86_ft_captures` 0). Doom 17.5 -> 22, 26.3 -> 31, 22.5 -> 26; Heretic 6.6 -> 9.8, 4.5 -> 6.8, 4.1 -> 5.4; Hexen 3.2 -> 4.5, 2.9 -> 4.3, 2.9 -> 3.2. Jazz (its cfg; still, running): 51 -> 63, 29 -> 35. The published core, 785324d8d396.
 
 | | before | v0.4.0 |
 |---|---|---|
