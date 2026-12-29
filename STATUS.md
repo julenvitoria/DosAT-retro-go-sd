@@ -14,19 +14,20 @@ Last truth-pass 2026-12-25, on `23c813f` (v0.4.0). Running: [`TOOLING.md`](TOOLI
   - a pager that weighs a page's age against what it costs to bring back, and 12 more guest frames out of a block nobody used any more ([`docs/12`](docs/12_memory_tiers.md) §9j, §9k);
   - RETRO-GO's bars and menu leave a 256-colour picture alone ([`docs/08`](docs/08_vga_mode13h.md) §1);
   - a run that meets the card ends at its next instruction, so that the sound is refilled in time ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §12).
-
-- **Next version** (branch `aviso-memoria`, not published): Doom's engine draws its loops written out and no longer sleeps a refresh away with one buffer; DOS answers more like DOSBox-X (`tests/compare/`, `scripts/dosbox_trace.py`); a title that needs all of video memory is found out, told and started again by itself (`vga_pages`, [`docs/cfg.en.md`](docs/cfg.en.md)).
+- **New in v0.6.0**: Doom's engine draws its loops written out and no longer sleeps a refresh away with one buffer; DOS answers more like DOSBox-X (`tests/compare/`, `scripts/dosbox_trace.py`); a title that needs all of video memory is found out, told and started again by itself (`vga_pages`, [`docs/cfg.en.md`](docs/cfg.en.md)).
 
 ## Verification state
 
 | Tier | State |
 |---|---|
-| 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **41 of 41** on 2026-12-25, in about 13 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
+| 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **42 of 42** on 2026-12-28, in about 17 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
 | 3: the console | the numbers below, stock clock, volume 0, firmware of 2026-12-22. The official RETRO-GO 2.0.0: under gwemu only so far (Doom's bars, menu, save, reload: right) |
 
 gwemu does not model timing: a speed without the console is not a measurement. It has to read TIME on PC5 (`GwemuTarget` refuses one that holds it low; never change either project's pin mapping).
 
 ## Speed, on the console (2026-12-24 and 25)
+
+Playing, first level, v0.5.0 -> v0.6.0, frames/s (2026-12-29; still, walking, turning; a first run is slower: compare at `x86_ft_captures` 0). Doom 17.5 -> 21.8, 26.3 -> 29.3, 22.5 -> 26.3; Heretic 6.6 -> 9.2, 4.5 -> 7.0, 4.1 -> 5.3; Hexen 3.2 -> 3.8, 2.9 -> 3.2, 2.9 -> 4.4.
 
 | | before | v0.4.0 |
 |---|---|---|
