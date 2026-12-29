@@ -238,8 +238,10 @@ def mode_switch_checks(b, syms):
         return [c[:16].index(v) for v in c[16:20]]
 
     guest_set_mode(b, syms, 4)
-    for ax, bx, want, what in ((0x0B00, 0x000F, [15, 11, 13, 15], "BH=0 BL=0Fh"),
-                               (0x0B00, 0x0100, [15, 10, 12, 14], "BH=1 BL=0"),
+    # BH=0 carries the bright bit too (BL bit 4), as in DOSBox-X's int10_pal.cpp.
+    for ax, bx, want, what in ((0x0B00, 0x000F, [15, 3, 5, 7], "BH=0 BL=0Fh"),
+                               (0x0B00, 0x0100, [15, 2, 4, 6], "BH=1 BL=0"),
+                               (0x0B00, 0x0011, [1, 10, 12, 14], "BH=0 BL=11h"),
                                (0x0004, 0, [0, 11, 13, 15], "mode 4 again"),
                                (0x0006, 0, [0, 15, 15, 15], "mode 6"),
                                (0x0004, 0, [0, 11, 13, 15], "mode 4 after 6")):

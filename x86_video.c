@@ -460,7 +460,7 @@ void x86_video_refresh_palette(void)
     cga_clut_dirty = 1;
 }
 
-void x86_video_init(void *vram, void *lut8_palette)
+X86_ONCE_TEXT void x86_video_init(void *vram, void *lut8_palette)
 {
     cga_vram = (uint8_t *)vram;
     cga_clut = (uint32_t *)lut8_palette;
@@ -738,8 +738,8 @@ static void cga_mode6_blit(uint8_t *dst, uint32_t stride)
  */
 static uint16_t vga_dac_wr;         /* byte offset into vga_dac, write side  */
 static uint16_t vga_dac_rd;         /* byte offset into vga_dac, read side   */
-static uint8_t  vga_dac_mask = 0xFF;    /* 0x3C6 PEL mask: latched, applied
-                                           nowhere -- a guest reads it back  */
+static uint8_t  vga_dac_mask = 0xFF;    /* 0x3C6 PEL mask: which bits of a
+                                           pixel reach the DAC (256 colours) */
 static uint8_t  vga_dac_dirty;      /* DAC_*: what has not seen the DAC yet  */
 #define DAC_UNBUILT  1u             /* vga_clut256: rebuild before the push  */
 #define DAC_UNPICKED 2u             /* hud_host[]: hud_pick()                */
@@ -783,7 +783,7 @@ X86_ONCE_TEXT void x86_video_dac_default(uint8_t *dac)
         }
 }
 
-void x86_video_set_aperture(void *aperture, void *palette_block)
+X86_ONCE_TEXT void x86_video_set_aperture(void *aperture, void *palette_block)
 {
     vga_aperture = (uint8_t *)aperture;
     /* The store hook resolves its window offsets against the same base. One
@@ -818,10 +818,10 @@ static void vga_clut_rebuild(void)
 {
     if (!(vga_dac_dirty & DAC_UNBUILT) || !vga_clut256)
         return;
-    for (unsigned i = 0; i < 256; i++)
-        vga_clut256[i] = dac_expand(vga_dac[i * 3 + 0],
-                                    vga_dac[i * 3 + 1],
-                                    vga_dac[i * 3 + 2]);
+    for (unsigned i = 0; i < 256; i++) {
+        const uint8_t *e = vga_dac + (i & vga_dac_mask) * 3u;
+        vga_clut256[i] = dac_expand(e[0], e[1], e[2]);
+    }
     if (x86_hud_drawn >= X86_HUD_TABLE)
         for (unsigned k = 0; k < X86_HUD_SLOTS; k++)
             vga_clut256[hud_host[k]] = vga_clut256[X86_HUD_SLOT0 + k];
@@ -1046,7 +1046,14 @@ uint8_t x86_vga_dac_state(unsigned reg)
     return reg == 7u ? (vga_dac_reading ? 3u : 0u)
          : vga_dac_reading ? (uint8_t)(vga_dac_rd / 3u + 1u) : (uint8_t)(vga_dac_wr / 3u);
 }
-void x86_vga_dac_set_mask(uint8_t m)          { vga_dac_mask = m; }
+void x86_vga_dac_set_mask(uint8_t m)
+{
+    if (m == vga_dac_mask)
+        return;
+    vga_dac_mask = m;
+    vga_dac_dirty = DAC_MOVED;
+    ega_clut_valid = 0;
+}
 uint8_t x86_vga_dac_get_mask(void)            { return vga_dac_mask; }
 
 void x86_vga_dac_write(uint8_t v)
@@ -1526,7 +1533,7 @@ X86_UC_TEXT(ega_resolve) static int ega_resolve(unsigned base)
     int moved = 0;
 
     for (unsigned i = 0; i < 16; i++) {
-        const uint8_t *e = vga_dac + (attr[i] & 0x3Fu) * 3u;
+        const uint8_t *e = vga_dac + (attr[i & attr[0x12]] & 0x3Fu) * 3u;
         const uint32_t c = dac_expand(e[0], e[1], e[2]);
         if (cga_clut[base + i] != c) {
             cga_clut[base + i] = c;
@@ -2660,6 +2667,7 @@ static void dac_load_ega64(void)
  */
 void x86_video_set_mode(uint8_t mode)
 {
+    x86_vga_dac_set_mask(0xFF);     /* the BIOS's */
     /* Tag 6 BEFORE anything else: a set to the mode already up adopts nothing
        (mode_select() short-circuits) and so logs no tag 1, yet it still CLEARS
        the display -- which is the loudest thing this call does. Without this

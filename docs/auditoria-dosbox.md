@@ -340,6 +340,25 @@ La autoprueba del controlador contesta 55h, como el 8042; DOSBox-X dice AAh.
 **Tanda 2, ver lo que se ve.** Una comparación de la IMAGEN: el mismo programa pinta en los dos y
 se comparan los píxeles, por modos y con los registros retocados. Es herramienta, no núcleo. Es lo
 que falta para cazar fallos de vídeo sin esperar a un juego. Después, arreglar lo que salga.
+Hecho el 2026-12-29 (`scripts/dosbox_picture.py`, 38 escenas): de 17 iguales a 31. Arreglado:
+
+- Los 256 colores que deja la BIOS. En 13h, un programa que no cargara su paleta salía en grises.
+  Se ponen al arrancar, no en cada cambio de modo: uno que pase por 16 colores y vuelva a 13h sin
+  cargar la suya ve cambiados los primeros 64.
+- El bit de brillo de INT 10h AH=0Bh, BH=0, en los modos de CGA.
+- Los fondos brillantes del texto (AX=1003h, BL=0).
+- La máscara de la paleta (puerto 3C6h) en 256 colores, y los planos apagados (atributo 12h).
+
+Lo que sigue distinto, y por qué se queda:
+
+| Escena | Por qué |
+|---|---|
+| 13h con filas de cuatro líneas | nadie lo ha pedido; cuesta tocar el pintado de cada cuadro |
+| 13h con la pantalla apagada (secuenciador 1, bit 5) | se ve el dibujo a medias en vez de negro |
+| Texto de 50 filas | se ven 25: con 50 no se leerían las letras en el panel |
+| 160x100 hecho con texto | por hacer; pocos juegos, casi todos de CGA |
+| 05h | paleta de una CGA de verdad (cian, rojo, blanco), a propósito |
+| 06h, 360x240 | el panel tiene la mitad de puntos: no es un fallo |
 
 **Tanda 3, relojes.** Interrupción periódica y de cada segundo del reloj (IRQ 8), INT 15h AH=83h,
 IRQ 9. Toca la entrega de interrupciones: hay que repasar los pinball.
@@ -361,7 +380,7 @@ Cómo se comprueba cada pieza:
 | DOS, EMS, XMS, programas | `--only dos,memory,program` |
 | Teclado, reloj, PIT, PIC, Sound Blaster, puertos | `--only hard,chips,sound,keyboard` |
 | Memoria y registros de vídeo | `--only video,planar,modex,text,pixels,palette` |
-| Imagen | por hacer (tanda 2) |
+| Imagen | `dosbox_picture.py` |
 | Un juego entero, llamada a llamada | `dosbox_trace.py` |
 | Paginación | `dosbox_paging.py` (rama `paginacion`) |
 | Funciones que existen o no | `dosbox_coverage.py` |

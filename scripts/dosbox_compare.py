@@ -772,7 +772,7 @@ def hard(s):
         dma += "mov al,5\n out 0D4h,al\n mov al,59h\n out 0D6h,al\n xor al,al\n out 0D8h,al\n out 0C4h,al\n out 0C4h,al\n out 0C6h,al\n mov al,1\n out 0C6h,al\n mov al,8\n out 8Bh,al\n mov al,1\n out 0D4h,al\n"
         irq(s, f"Sound Blaster interrupts, {t}", 0x0D, "in al,21h\n and al,0DFh\n out 21h,al\n sti\n" + dma + dsp(seq, "nop"),
             f"mov dx,{P + 6}\n mov al,1\n out dx,al\n mov cx,200\n.z: in al,dx\n loop .z\n xor al,al\n out dx,al",
-            f"mov dx,{P + 0xE}\n in al,dx\n mov dx,{P + 0xF}\n in al,dx", ticks=5, spin=2500000)
+            f"mov dx,{P + 0xE}\n in al,dx\n mov dx,{P + 0xF}\n in al,dx", ticks=12, spin=6000000)
     s.begin("hard")
     for r_, v in [(x, 0xFF) for x in (0x30, 0x32, 0x34, 0x36, 0x38, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x41, 0x43, 0x44, 0x46)]:
         s.out(P + 4, r_)

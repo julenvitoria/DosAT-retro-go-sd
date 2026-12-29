@@ -1425,8 +1425,17 @@ X86_ONCE_TEXT static void app_init_once(uint8_t load_state, int8_t save_slot)
        the pool this claim comes from, so it is answerable here (unlike DTCM).
        A zero answer from an older firmware falls through to asking for the
        full size -- i.e. precisely the old behaviour. */
-    if (bonus && vga_aperture)
-        x86_video_dac_default(bonus + BONUS_VGAPAL_OFF);
+    /* The display layer's start, here because it is once-only code. */
+    if (guest_vram) {
+        x86_video_init(guest_vram, core_clut);
+        /* The mode 13h aperture and its palette block, both out of the bonus
+           pool. NULL is legal and means 13h refuses itself loudly rather than
+           the guest drawing into the open-bus filler. */
+        if (vga_aperture)
+            x86_video_dac_default(bonus + BONUS_VGAPAL_OFF);
+        x86_video_set_aperture(vga_aperture,
+                               vga_aperture ? bonus + BONUS_VGAPAL_OFF : NULL);
+    }
     mods_claim();
 }
 
@@ -1662,12 +1671,7 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
          * while the overlay read 32-47, which are zeros, so the menu dimmed
          * the game to solid black. Pushing 32 also gives the anti-aliased text
          * renderer the eight four-entry blocks it allocates per frame. */
-        x86_video_init(guest_vram, core_clut);
-        /* The mode 13h aperture and its palette block, both out of the bonus
-           pool. NULL is legal and means 13h refuses itself loudly rather than
-           the guest drawing into the open-bus filler. */
-        x86_video_set_aperture(vga_aperture,
-                               vga_aperture ? bonus + BONUS_VGAPAL_OFF : NULL);
+        /* (x86_video_init() has filled it: app_init_once()) */
         abi->lcd_set_clut(core_clut, CORE_CLUT_ENTRIES);
         cga_clut_dirty = 0;
     }

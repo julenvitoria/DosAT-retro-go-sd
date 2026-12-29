@@ -1252,7 +1252,8 @@ X86_UC_TEXT(x86_vga_cs_split) unsigned x86_vga_cs_split(unsigned rows, unsigned 
    Control register says so (bit 7). */
 unsigned x86_vga_attr16(unsigned n, unsigned cs)
 {
-    unsigned v = vga_regs.attr[n & 15u] & 0x3Fu;
+    /* Color Plane Enable: a plane left out counts as 0. */
+    unsigned v = vga_regs.attr[n & vga_regs.attr[0x12] & 15u] & 0x3Fu;
 
     if (vga_regs.attr[0x10] & 0x80u)
         v = (v & 0x0Fu) | ((cs & 3u) << 4);
@@ -1321,6 +1322,7 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
                                             (x86_vga_display_width) */
     vga_regs.crtc[0x04] = (mode == 0x0D) ? 0x2B : 0x54; /* the sync after them
                                             (x86_vga_display_left) */
+    vga_regs.attr[0x12] = 0x0F;          /* the four planes shown */
     if (mode <= 0x03) {
         /* Text: rows of 16 scan lines, 80 (40) cells apart, the first one
            whole; character set 0 for both values of attribute bit 3, and
@@ -1402,7 +1404,6 @@ X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
     for (unsigned i = 0; i < 9; i++)
         vga_regs.gc[i] = gc13[i];
     vga_regs.attr[0x10] = 0x41;
-    vga_regs.attr[0x12] = 0x0F;
     vga_regs.crtc[0x14] = 0x40;
     vga_regs.crtc[0x17] = 0xA3;
 }
