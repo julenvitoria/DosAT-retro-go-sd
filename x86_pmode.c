@@ -1144,7 +1144,7 @@ int x86_fault_exit(X86CPUState *cpu)
  * hundred times a second under DOS/16M.
  * Returns 0 loaded, 1 fault delivered (resume at cpu->eip), 2 exit.
  */
-PM_COLD(x86_pmode_pop_sreg)
+X86_UC_TEXT(x86_pmode_pop_sreg)
 int x86_pmode_pop_sreg(X86CPUState *cpu, uint32_t seg, uint32_t width,
                        uint32_t lin_after)
 {
@@ -1187,19 +1187,12 @@ int x86_pmode_pop_sreg(X86CPUState *cpu, uint32_t seg, uint32_t width,
  * MOV Sreg after a 66h restarts without it, which is the same instruction.
  * Returns 0 loaded, 1 fault delivered (resume at cpu->eip), 2 exit.
  */
-PM_COLD(x86_pmode_mov_sreg)
-int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel)
+PM_COLD(mov_sreg_fault)
+static int mov_sreg_fault(X86CPUState *cpu)
 {
-    uint32_t vec, err, start;
+    const uint32_t vec = cpu->pmode_excp, err = cpu->pmode_err;
+    uint32_t start;
 
-    if (!x86_pmode_load_seg(cpu, seg, sel & 0xFFFFu)) {
-        /* The SS interrupt shadow, as L(SET_SREG_PMODE) does it. */
-        if (seg == X86_CPU_SEG_SS && cpu->pit_counter == 1u)
-            cpu->pit_counter = 2u;
-        return 0;
-    }
-    vec = cpu->pmode_excp;
-    err = cpu->pmode_err;
     if (vec != EX_GP && vec != EX_NP && vec != EX_SS)
         return 2;
     const uint32_t ovr = cpu->sreg_r6 != (uint32_t)(uintptr_t)cpu ? 1u : 0u;
@@ -1220,6 +1213,17 @@ int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel)
         start = cpu->sreg_ip - 1u - ovr;
     }
     return fault_at(cpu, vec, err, start);
+}
+
+X86_UC_TEXT(x86_pmode_mov_sreg)
+int x86_pmode_mov_sreg(X86CPUState *cpu, uint32_t seg, uint32_t sel)
+{
+    if (x86_pmode_load_seg(cpu, seg, sel & 0xFFFFu))
+        return mov_sreg_fault(cpu);
+    /* The SS interrupt shadow, as L(SET_SREG_PMODE) does it. */
+    if (seg == X86_CPU_SEG_SS && cpu->pit_counter == 1u)
+        cpu->pit_counter = 2u;
+    return 0;
 }
 
 /*
@@ -1606,16 +1610,25 @@ static int iret_go(X86CPUState *cpu, uint32_t op32)
    with ESP as it was and EIP on the instruction. `lin_after` is the linear EIP past
    the opcode; a 66h before it is known by the width not being the segment's.
    Returns 0 to go on at cpu->eip, or the vector when nobody takes it. */
-PM_COLD(x86_pmode_iret)
-int x86_pmode_iret(X86CPUState *cpu, uint32_t op32, uint32_t lin_after)
+PM_COLD(iret_fault)
+static int iret_fault(X86CPUState *cpu, uint32_t op32, uint32_t lin_after, int rc,
+                      uint32_t csf)
 {
-    const uint32_t d = (cpu->segs[X86_CPU_SEG_CS].flags & X86_DESC_D_FLAG) != 0;
-    const int rc = iret_go(cpu, op32);
+    const uint32_t d = (csf & X86_DESC_D_FLAG) != 0;
 
-    if (!rc || (rc != EX_GP && rc != EX_NP && rc != EX_SS))
+    if (rc != EX_GP && rc != EX_NP && rc != EX_SS)
         return rc;
     return fault_at(cpu, (uint32_t)rc, cpu->pmode_err,
                     lin_after - 1u - (d != (op32 != 0))) == 1 ? 0 : rc;
+}
+
+/* In RAM_EMU, cached: DOS/4GW comes through here on every interrupt. */
+int x86_pmode_iret(X86CPUState *cpu, uint32_t op32, uint32_t lin_after)
+{
+    const uint32_t csf = cpu->segs[X86_CPU_SEG_CS].flags;   /* the IRET's own CS */
+    const int rc = iret_go(cpu, op32);
+
+    return rc ? iret_fault(cpu, op32, lin_after, rc, csf) : 0;
 }
 
 /* ===========================================================================
