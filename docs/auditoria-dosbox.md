@@ -220,3 +220,27 @@ ocupado (contestar sin más), `C3h`, `4Fh`.
   cinco rechazos), `tests/test_mod_retrogo.py` (nivel 2, el módulo leído de
   la SD en gwemu, y sin él como control), y las funciones de cada módulo en
   `test_dosbox_p1.py` (vídeo), `test_ems.py` (fase E) y `test_dos.py` (FCB).
+
+## Procesador y coprocesador (2026-12-29, rama `dosbox-procesador`)
+
+`scripts/dosbox_compare.py --only cpu,fpu`: 715 formas de instrucción y 152 del coprocesador,
+cada una desde 24 estados al azar, con registros, indicadores, memoria y excepciones
+comparados con DOSBox-X. Quedan 4 distintas, todas miradas.
+
+| Qué | Antes | Ahora |
+|---|---|---|
+| ENTER con niveles, BOUND (dirección del fallo), PUSH/POP y MOV de segmentos que no existen, MOV CS | distinto | igual |
+| Instrucciones que no existen (#UD): grupos FE/FF, LES/LDS de registro, 0F 00 en modo real, UD2 del juego | el juego se paraba | excepción 6, como un PC |
+| MOV EAX,DR7 | 0 | 400h, como un PC |
+| FILD/FISTP de 64 bits (copiar de 8 en 8 bytes) | perdía los bits bajos por encima de 2^53 | exacto |
+| FNSAVE, FRSTOR, FNSTENV, FLDENV | no hacían nada | hechos, en 16 y 32 bits |
+| FUCOMPP, FYL2X, FYL2XP1, FXTRACT, FPREM1, FBLD, FBSTP | faltaban | hechos |
+| FPREM: bits del cociente | C1 y C3 cruzados | como el 387 |
+| Avisos de división por cero, pila vacía o llena, y su resumen | faltaban | como el 387 |
+
+Distintas a propósito: el prefijo 66h repetido (DOSBox-X lo anula de dos en dos; quitarlo
+costaría tiempo en cada 66h), `FE F8` (el código propio con que DOSBox-X llama a su BIOS), y
+leer o escribir un registro del coprocesador vacío o lleno (nosotros avisamos, como dice el
+manual; DOSBox-X no). Los registros siguen siendo de 64 bits y no de 80.
+
+Falta por comparar: modo protegido, V86 y paginación.

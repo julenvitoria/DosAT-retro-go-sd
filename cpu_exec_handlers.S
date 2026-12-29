@@ -403,8 +403,10 @@
 #define ALU_TABLE_M CONCAT(ALU_TABLE, OP_SUFFIX)
 #define SHIFT_TABLE_M CONCAT(SHIFT_TABLE, OP_SUFFIX)
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_nop
     B.W .fetch_decode_loop
+.endif
 
 /* AF is bit 4 of (a ^ b ^ result). With b == 1 that aux word is a ^ 1, NOT
    ~a -- MVN inverts every bit including the one the macro reads, so AF came
@@ -473,6 +475,7 @@ OP .op_mov_r32_imm32
     STREG_V R3, R2
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_alu_eb_gb
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -509,6 +512,7 @@ L(ALU_DISPATCH_8):
     TBH [PC, R12, LSL #1]
 L(ALU_TABLE_EB_GB):
     ALU_TABLE_M L(ALU_TABLE_EB_GB), L(ALU_DISPATCH_8), 8
+.endif
 
 OP .op_alu_ev_gv
     LDRB R1, [R10], #1
@@ -542,6 +546,7 @@ L(ALU_DISPATCH_32):
 L(ALU_TABLE_EV_GV):
     ALU_TABLE_M L(ALU_TABLE_EV_GV), L(ALU_DISPATCH_32), 
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_alu_gb_eb
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -580,6 +585,7 @@ L(ALU_DISPATCH_8_GB_EB):
     TBH [PC, R12, LSL #1]
 L(ALU_TABLE_GB_EB):
     ALU_TABLE_M L(ALU_TABLE_GB_EB), L(ALU_DISPATCH_8_GB_EB), 8
+.endif
 
 OP .op_alu_gv_ev
     LDRB R1, [R10], #1
@@ -615,6 +621,7 @@ L(ALU_DISPATCH_32_GV_EV):
 L(ALU_TABLE_GV_EV):
     ALU_TABLE_M L(ALU_TABLE_GV_EV), L(ALU_DISPATCH_32_GV_EV), 
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_alu_al_imm8
     LDRB R5, [R10], #1
     ADD.W R2, R8, #REG_EAX
@@ -625,6 +632,7 @@ L(ALU_DISPATCH_8_AL):
     TBH [PC, R12, LSL #1]
 L(ALU_TABLE_AL):
     ALU_TABLE_M L(ALU_TABLE_AL), L(ALU_DISPATCH_8_AL), 8
+.endif
 
 OP .op_alu_eax_imm32
     FETCH_V R5
@@ -637,6 +645,7 @@ L(ALU_DISPATCH_32_EAX):
 L(ALU_TABLE_EAX):
     ALU_TABLE_M L(ALU_TABLE_EAX), L(ALU_DISPATCH_32_EAX), 
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_alu_eb_imm8_80
     LDRB R1, [R10], #1
     UBFX R12, R1, #3, #3
@@ -664,6 +673,7 @@ L(ALU_DISPATCH_EB_IMM8_80):
     TBH [PC, R12, LSL #1]
 L(ALU_TABLE_EB_IMM8_80):
     ALU_TABLE_M L(ALU_TABLE_EB_IMM8_80), L(ALU_DISPATCH_EB_IMM8_80), 8
+.endif
 
 OP .op_alu_ev_imm32_81
     LDRB R1, [R10], #1
@@ -729,6 +739,7 @@ L(ALU_TABLE_EV_IMM8_83):
    forms -- 84, A8 and A9 -- computed the AND and then set no flag at all, so a
    program branching on a bit test always took the same path. 84 did not even
    compute it: the handler decoded the ModRM and returned. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_test_eb_gb_84
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -762,6 +773,7 @@ L(TEST_EB_GB_84_MEM):
     REGS_BIAS R4
     LDRB.W R5, [R8, R4]
     B.N L(TEST_EB_GB_84_FLAGS)
+.endif
 
 OP .op_test_ev_gv_85
     LDRB R1, [R10], #1
@@ -792,6 +804,7 @@ L(TEST_EV_GV_85_MEM):
     LDREG_V R5, R4
     B.N L(TEST_EV_GV_85_FLAGS)
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_xchg_eb_gb_86
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -824,6 +837,7 @@ L(XCHG_EB_GB_86_MEM):
     VGA_ST_B R5, R12, R7
     STRB.W R3, [R8, R4]
     B.W .fetch_decode_loop
+.endif
 
 OP .op_xchg_ev_gv_87
     LDRB R1, [R10], #1
@@ -955,6 +969,7 @@ OP .op_lea_8D
     ST_V R7, R4
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_mov_gb_eb_8A
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -988,6 +1003,7 @@ L(MOV_GB_EB_MEM):
     REGS_BIAS R2
     STRB.W R5, [R8, R2]
     B.W .fetch_decode_loop
+.endif
 
 OP .op_mov_gv_ev_8B
     LDRB R1, [R10], #1
@@ -1101,12 +1117,14 @@ OP .op_popfd_9D
     BNE.W .tf_popf
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_mov_al_moffs8_A0
     MOFFS_ADDR R4, R3
     MEM_GET_PTR_RB R3, R4
     LDRB R3, [R3, #0]
     STRB.W R3, [R8, #REG_EAX]
     B.W .fetch_decode_loop
+.endif
 
 OP .op_mov_eax_moffs32_A1
     MOFFS_ADDR R4, R3
@@ -1115,12 +1133,14 @@ OP .op_mov_eax_moffs32_A1
     STREG_V R3, #REG_EAX           @ 16-bit MOV must not clear the high half
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_mov_moffs8_al_A2
     MOFFS_ADDR R4, R3
     LDRB.W R3, [R8, #REG_EAX]
     MEM_GET_PTR_WB R12, R4
     VGA_ST_B R3, R12, R4
     B.W .fetch_decode_loop
+.endif
 
 OP .op_mov_moffs32_eax_A3
     MOFFS_ADDR R4, R3
@@ -1129,6 +1149,7 @@ OP .op_mov_moffs32_eax_A3
     VGA_ST_V R3, R12, R4
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_test_al_imm8_A8
     LDRB R5, [R10], #1
     LDRB.W R3, [R8, #REG_EAX]
@@ -1136,6 +1157,7 @@ OP_AGNOSTIC .op_test_al_imm8_A8
     LSLS.W R0, R3, #24
     X86_FLAGS_LOGIC R3, R0, R1
     B.W .fetch_decode_loop
+.endif
 
 OP .op_test_eax_imm32_A9
     FETCH_V R5
@@ -1145,6 +1167,7 @@ OP .op_test_eax_imm32_A9
     X86_FLAGS_LOGIC R3, R0, R1
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_movsb_A4
     STR_SRC R4, R3
     MEM_GET_PTR_RB R3, R4
@@ -1156,6 +1179,7 @@ OP_AGNOSTIC .op_movsb_A4
     STR_ADV REG_ESI, R7, R4
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
+.endif
 
 OP .op_movsd_A5
     STR_SRC R4, R3
@@ -1169,6 +1193,7 @@ OP .op_movsd_A5
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_cmpsb_A6
     STR_SRC R4, R3
     MEM_GET_PTR_RB R3, R4
@@ -1187,6 +1212,7 @@ OP_AGNOSTIC .op_cmpsb_A6
     STR_ADV REG_ESI, R7, R4
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
+.endif
 
 OP .op_cmpsd_A7
     STR_SRC R4, R3
@@ -1207,6 +1233,7 @@ OP .op_cmpsd_A7
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_stosb_AA
     STR_DST R5, R12
     MEM_GET_PTR_WB R12, R5
@@ -1215,6 +1242,7 @@ OP_AGNOSTIC .op_stosb_AA
     STR_DELTA R7, 1
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
+.endif
 
 OP .op_stosd_AB
     STR_DST R5, R12
@@ -1225,6 +1253,7 @@ OP .op_stosd_AB
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_lodsb_AC
     STR_SRC R4, R3
     MEM_GET_PTR_RB R3, R4
@@ -1233,6 +1262,7 @@ OP_AGNOSTIC .op_lodsb_AC
     STR_DELTA R7, 1
     STR_ADV REG_ESI, R7, R4
     B.W .str_exit
+.endif
 
 OP .op_lodsd_AD
     STR_SRC R4, R3
@@ -1243,6 +1273,7 @@ OP .op_lodsd_AD
     STR_ADV REG_ESI, R7, R4
     B.W .str_exit
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_scasb_AE
     STR_DST R5, R12
     MEM_GET_PTR_RB R12, R5
@@ -1258,6 +1289,7 @@ OP_AGNOSTIC .op_scasb_AE
     STR_DELTA R7, 1
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
+.endif
 
 OP .op_scasd_AF
     STR_DST R5, R12
@@ -1296,6 +1328,7 @@ OP .op_scasd_AF
  * INS takes ES:DI and ignores a segment override (architectural); OUTS takes
  * DS:SI through the override, which STR_SRC already implements.
  * ------------------------------------------------------------------------- */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_insb_6C
     MOV R4, R2                     @ the mode record, across the C call
     CHECK_IOPL R2, R3
@@ -1310,6 +1343,7 @@ OP_AGNOSTIC .op_insb_6C
     STR_DELTA R7, 1
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
+.endif
 
 OP .op_insv_6D
     MOV R4, R2
@@ -1326,6 +1360,7 @@ OP .op_insv_6D
     STR_ADV REG_EDI, R7, R5
     B.W .str_exit
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_outsb_6E
     STR_SRC R4, R3
     MEM_GET_PTR_RB R3, R4
@@ -1339,6 +1374,7 @@ OP_AGNOSTIC .op_outsb_6E
     BL x86_port_write
     MOV R2, R4
     B.W .str_exit
+.endif
 
 OP .op_outsv_6F
     STR_SRC R4, R3
@@ -1354,6 +1390,7 @@ OP .op_outsv_6F
     MOV R2, R4
     B.W .str_exit
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_mov_r8_imm8
     AND.W R2, R0, #7
     AND.W R3, R2, #3
@@ -1363,6 +1400,7 @@ OP_AGNOSTIC .op_mov_r8_imm8
     LDRB R3, [R10], #1
     STRB.W R3, [R8, R2]
     B.W .fetch_decode_loop
+.endif
 
 OP .op_ret_C3
     POP_V R4, R0, R12
@@ -1392,6 +1430,7 @@ OP .op_leave_C9
     STREG_V R3, #REG_EBP
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_mov_eb_imm8_C6
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -1413,6 +1452,7 @@ L(MOV_EB_IMM8_C6_MEM):
     MEM_GET_PTR R12, R7
     VGA_ST_B R5, R12, R4
     B.W .fetch_decode_loop
+.endif
 
 OP .op_mov_ev_imm32_C7
     LDRB R1, [R10], #1
@@ -1667,6 +1707,7 @@ L(SHIFT_DONE):
     VGA_ST_V R3, R2, R12
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_shift_eb_imm8_C0
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -1690,11 +1731,14 @@ L(SHIFT_EB_IMM8_C0_MEM):
     LDRB R5, [R10], #1
     AND.W R5, R5, #31
     B.N L(SHIFT_DISPATCH_8)
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_shift_eb_1_D0
     LDRB R1, [R10], #1
     MOV.W R5, #1
     B.N L(SHIFT_EB_DECODE)
+.endif
 
 OP_AGNOSTIC .op_shift_eb_cl_D2
     LDRB R1, [R10], #1
@@ -1894,6 +1938,7 @@ L(SHIFT8_DONE):
  * first step produced. AAA/AAS leave SF, ZF and PF undefined and so leave them
  * alone; DAA/DAS define them and set them from the result.
  */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_daa_27
     LDRB.W R3, [R8, #REG_EAX]      @ AL
     MOV.W R4, R3                   @ old AL
@@ -1918,6 +1963,7 @@ OP_AGNOSTIC .op_daa_27
     UXTB R3, R3
     STRB.W R3, [R8, #REG_EAX]
     B.N L(BCD_RESULT_FLAGS)
+.endif
 
 OP_AGNOSTIC .op_das_2F
     LDRB.W R3, [R8, #REG_EAX]
@@ -1952,6 +1998,7 @@ L(BCD_RESULT_FLAGS):
     X86_PF R3, R5
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_aaa_37
     LDRH.W R3, [R8, #REG_EAX]      @ AX
     AND.W R5, R3, #0x0F
@@ -1966,7 +2013,9 @@ OP_AGNOSTIC .op_aaa_37
 3:  BIC.W R3, R3, #0xF0            @ AL &= 0x0F, AH untouched
     STRH.W R3, [R8, #REG_EAX]
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_aas_3F
     LDRH.W R3, [R8, #REG_EAX]
     AND.W R5, R3, #0x0F
@@ -1983,10 +2032,13 @@ OP_AGNOSTIC .op_aas_3F
     UXTH R3, R3
     STRH.W R3, [R8, #REG_EAX]
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_cld_FC
     BIC.W R11, R11, #1024
     B.W .fetch_decode_loop
+.endif
 
 OP_AGNOSTIC .op_std_FD
     ORR.W R11, R11, #1024
@@ -2422,13 +2474,16 @@ OP .op_jmp_rel32_E9
     B.W .fetch_decode_loop
 .endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_jmp_rel8_EB
     LDRSB R5, [R10], #1
     JUMP_NEAR R5, R3, R12
     EIP_LIN R12
     ADD R10, R5
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_grp4_FE
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -2477,6 +2532,7 @@ L(GRP4_DEC):
 L(GRP4_STORE):
     VGA_ST_B R3, R2, R12
     B.W .fetch_decode_loop
+.endif
 
 OP .op_grp5_FF
     LDRB R1, [R10], #1
@@ -2986,6 +3042,7 @@ OP .op_retf_imm16_CA
     STR.W R4, [R8, #REG_ESP]
     B.W .fetch_new_eip
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_aam_D4
     LDRB R5, [R10], #1
     CMP R5, #0
@@ -3008,7 +3065,9 @@ OP_AGNOSTIC .op_aam_D4
 9:  EIP_LIN R0                     @ AAM 0 is a divide error, at the AAM
     SUB.W R10, R10, #2
     B.W L(DIVIDE_ERROR_AT)
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_aad_D5
     LDRB R5, [R10], #1
     LDRB.W R3, [R8, #REG_EAX]
@@ -3024,7 +3083,9 @@ OP_AGNOSTIC .op_aad_D5
     X86_SF_ZF R0, R1
     X86_PF R3, R1
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_salc_D6
     UBFX R3, R11, #0, #1
     CMP R3, #1
@@ -3033,6 +3094,7 @@ OP_AGNOSTIC .op_salc_D6
     MOVNE R4, #0
     STRB.W R4, [R8, #REG_EAX]
     B.W .fetch_decode_loop
+.endif
 
 /* D7 XLAT/XLATB: AL = DS:[BX + AL]. It used raw EBX + AL as a LINEAR address --
    no DS base, no segment-override support, and no wrap of the index at the
@@ -3041,6 +3103,7 @@ OP_AGNOSTIC .op_salc_D6
    0, which is what every font/palette/translation table in DOS code depends on.
    R2 is the live mode record (nothing has clobbered it) and R6 the segment
    descriptor pointer, exactly as MOFFS_ADDR uses them. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_xlat_D7
     LDR.W R3, [R8, #REG_EBX]
     LDRB.W R4, [R8, #REG_EAX]            @ AL
@@ -3060,14 +3123,17 @@ OP_AGNOSTIC .op_xlat_D7
     LDRB R4, [R4, #0]
     STRB.W R4, [R8, #REG_EAX]
     B.W .fetch_decode_loop
+.endif
 
 /* 9B WAIT/FWAIT. It waits for the coprocessor to finish and then takes any
    pending unmasked FP exception. There is no coprocessor fitted (see the ESC
    group below) so there is never a pending exception and the instruction is
    architecturally a no-op -- but it reached .exit_loop, which ENDED THE RUN.
    Every C runtime that emits `FNSTSW` emits a `WAIT` beside it. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_wait_9B
     B.W .fetch_decode_loop
+.endif
 
 /* F1 ICEBP/INT1. Undocumented but real on every 386 and later: it raises
    vector 1 through the IVT with no imm8 to fetch. Some packers and copy
@@ -3150,6 +3216,7 @@ OP .op_bound_62
  * displacement to step over, so the address-size decoder from the mode record
  * runs (its result is then discarded); mod=11 is the whole instruction and must
  * NOT be walked -- L(OP_SLDT) avoids the same call for the same reason. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_esc_x87
     LDRB R1, [R10], #1
     MOV.W R4, #0                   @ mod==3 hands the core a NULL operand
@@ -3193,6 +3260,8 @@ OP_AGNOSTIC .op_esc_x87
 5:  ADDS R3, R3, R7
     MEM_TRAP_W R3
 6:  MOV R4, R3
+    STR.W R7, [R8, #CPU_SREG_IP]   @ for FNSAVE and kin (x87_env): the linear address
+    STR.W R10, [R8, #CPU_SREG_R6]  @ and where the instruction ends, host
 7:  PUSH {R0-R3, R12, LR}
     MOV R2, R1                     @ the ModRM byte
     MOV R1, R0                     @ the escape opcode
@@ -3212,6 +3281,7 @@ OP_AGNOSTIC .op_esc_x87
 L(X87_STORE_MASK):
     .byte 0x00, 0xCC, 0x00, 0x8C, 0x00, 0xCC, 0x00, 0xCC
     .p2align 1
+.endif
 
 OP .op_loopnz_E0
     LDRSB R5, [R10], #1
@@ -3268,8 +3338,10 @@ L(LOOP_TAKEN):
     EIP_WRAP
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_lock_F0
     B.W .fetch_decode_loop
+.endif
 
 /* HLT is not a stop, it is "idle until the next interrupt" -- which is how a
    timing loop waits for the periodic tick. Reported with its own exit reason so
@@ -3303,18 +3375,25 @@ L(PM_PRIV_GP):
     BNE.W .raise_gp_fault
     B.W .pm_fault_resume
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_cmc_F5
     EOR.W R11, R11, #1
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_clc_F8
     BIC.W R11, R11, #1
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_stc_F9
     ORR.W R11, R11, #1
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_cli_FA
     LDR.W R2, [R8, #CPU_CR0]
     TST.W R2, #1
@@ -3327,7 +3406,9 @@ OP_AGNOSTIC .op_cli_FA
 L(OP_CLI_FA_OK):
     BIC.W R11, R11, #512
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_sti_FB
     LDR.W R2, [R8, #CPU_CR0]
     TST.W R2, #1
@@ -3350,6 +3431,7 @@ L(OP_STI_FB_OK):
     STR.W R12, [R8, #CPU_PIT_COUNTER]
     ORR.W R11, R11, #512
     B.W .fetch_decode_loop
+.endif
 
 /* ===========================================================================
  * Port I/O.
@@ -3362,9 +3444,11 @@ L(OP_STI_FB_OK):
  * interpreter's R6/R8/R9/R10/R11 survive it; R2 (the mode record) does not,
  * but no port instruction takes a ModRM so it is already dead.
  * =========================================================================== */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_in_al_dx_EC
     LDRH.W R0, [R8, #REG_EDX]
     B.N L(DO_IN_B)
+.endif
 
 OP_AGNOSTIC .op_in_al_imm8_E4
     LDRB R0, [R10], #1
@@ -3390,9 +3474,11 @@ L(DO_IN_V):
     STREG_V R0, #REG_EAX
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_out_dx_al_EE
     LDRH.W R0, [R8, #REG_EDX]
     B.N L(DO_OUT_B)
+.endif
 
 OP_AGNOSTIC .op_out_imm8_al_E6
     LDRB R0, [R10], #1
@@ -3416,17 +3502,21 @@ L(DO_OUT_V):
     BL x86_port_write
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_sahf_9E
     LDRB.W R3, [R8, #(REG_EAX + 1)]
     BFI R11, R3, #0, #8
     PF_FROM_R11 R3
     B.W .fetch_decode_loop
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_lahf_9F
     PF_TO_R11 R3
     UBFX R3, R11, #0, #8
     STRB.W R3, [R8, #(REG_EAX + 1)]
     B.W .fetch_decode_loop
+.endif
 
 OP_AGNOSTIC .op_grp3_eb_F6
     LDRB R1, [R10], #1
@@ -3803,29 +3893,41 @@ L(F7_IDIV64):
  * also skips the PIT decrement, which is correct -- a prefixed instruction is
  * one instruction, not two.
  * --------------------------------------------------------------- */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_seg_es_26
     ADD.W R6, R8, #SEG_ES_SEL
     B.W .fetch_next_byte_no_reset
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_seg_cs_2E
     ADD.W R6, R8, #SEG_CS_SEL
     B.W .fetch_next_byte_no_reset
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_seg_ss_36
     ADD.W R6, R8, #SEG_SS_SEL
     B.W .fetch_next_byte_no_reset
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_seg_ds_3E
     ADD.W R6, R8, #SEG_DS_SEL
     B.W .fetch_next_byte_no_reset
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_seg_fs_64
     ADD.W R6, R8, #SEG_FS_SEL
     B.W .fetch_next_byte_no_reset
+.endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_seg_gs_65
     ADD.W R6, R8, #SEG_GS_SEL
     B.W .fetch_next_byte_no_reset
+.endif
 
 /* ---------------------------------------------------------------
  * Operand-size (66) and address-size (67) prefixes.
@@ -3841,9 +3943,11 @@ OP_AGNOSTIC .op_seg_gs_65
  * gives a 32-bit operand with 16-bit addressing, and 67 in a 32-bit segment
  * gives the reverse. Applying a prefix twice cancels, as on real hardware.
  * --------------------------------------------------------------- */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_pfx_66
     EOR.W R2, R2, #OPSIZE_XOR
     B.W .fetch_next_byte_no_reset
+.endif
 
 OP_AGNOSTIC .op_pfx_67
     EOR.W R2, R2, #ADDRSIZE_XOR
@@ -3990,6 +4094,7 @@ L(SET_SREG_PMODE):
     B.W .pm_far_fault
 
 /* MOV Sreg, Ew (8E). The source is always 16 bits regardless of operand size. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_mov_seg_Ew_8E
     LDR.W R12, [R8, #CPU_CODE_K]   @ restart point for a delivered pmode
     SUB.W R12, R10, R12            @ fault (x86_pmode_mov_sreg): LINEAR, one
@@ -4036,8 +4141,10 @@ L(MOV_SREG_PM):
     BLO.W .fetch_decode_loop           @ 0: loaded
     BHI.W L(PMODE_EXIT_GPF)            @ >1: undeliverable, exit
     B.W .pm_fault_resume             @ 1: delivered
+.endif
 
 /* MOV Ew, Sreg (8C). Always a 16-bit store. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_mov_Ew_seg_8C
     LDRB R1, [R10], #1
     CMP R1, #192                   @ mod==3 iff modrm >= 0xC0
@@ -4065,6 +4172,7 @@ L(MOV_EW_SREG_MEM):
     MEM_GET_PTR R3, R7
     VGA_ST_H R5, R3, R12
     B.W .fetch_decode_loop
+.endif
 
 /* LES (C4) / LDS (C5): Gv <- [mem], then Sreg <- [mem + operand size].
    The selector is always 16 bits; the offset follows the operand size. */
@@ -4362,9 +4470,11 @@ L(FAR_SET):
 1:  B.W .fetch_decode_loop
 #endif
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_repne_F2
     MOV.W R4, #0                   @ REPNE: stop once ZF becomes 1
     B.N L(REP_ENTER)
+.endif
 OP_AGNOSTIC .op_rep_F3
     MOV.W R4, #1                   @ REP/REPE: stop once ZF becomes 0
 L(REP_ENTER):

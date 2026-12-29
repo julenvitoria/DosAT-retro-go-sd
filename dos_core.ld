@@ -142,7 +142,9 @@ SECTIONS
     *x86_xms.o(.text .text.* .rodata*)
     . = ALIGN(8);
     __MOD_FPU_START__ = .;
-    *x86_x87.o(.text .text.* .rodata*)
+    /* Its rare half: the instructions themselves run from ITCM (.core_itcm). */
+    *x86_x87.o(.text.x86_x87_init .text.x86_x87_peek_* .text.x87_env .text.x87_escape* .text.x87_load80)
+    *x86_x87.o(.text.x87_store80 .text.x87_fprem .text.x87_sincos .text.x87_log2_1p .rodata*)
     . = ALIGN(8);
     __MOD_SB_START__ = .;
     *(.mods_sb.*)
@@ -189,6 +191,10 @@ SECTIONS
     __CORE_ITCM_CODE_START__ = .;
     *(.itcram_hot)
     *(.itcram_hot*)
+    /* The x87, in what the second copy of the size-agnostic handlers used to fill
+       (OP_AGNOSTIC, cpu_exec.S): a guest frame for every title, and no cache misses for
+       the few that compute in floating point. */
+    *x86_x87.o(.text .text.*)
     . = ALIGN(4);
     __CORE_ITCM_CODE_END__ = .;
   } >ITCM :itcm

@@ -62,9 +62,9 @@ Playing, first level, v0.5.0 -> v0.6.0, frames/s (2026-12-29; still, walking, tu
 
 It forces a real re-link, refuses a stale ELF, and exits non-zero when ITCM, `__CORE_BSS_END__`, the implied frame count or `docs/07` regressed. Thresholds and their dates: `tests/budgets.json`.
 
-| | 2026-12-25 |
+| | 2026-12-29 |
 |---|---|
-| ITCM | 64,184 of 65,536 B: 1,352 free. New hot code needs something moved out first |
+| ITCM | 65,264 of 65,536 B, 5 KB of it the x87 (2026-12-29; it fills what the second copy of the `OP_AGNOSTIC` handlers took, and can go back to RAM_EMU for a frame) |
 | RAM_EMU | the pool starts at `0x24066FA0`: at most 152 frames of 4,104 B, and 12 more out of the AHB heap (the translator's cache takes those). It moves at every merge: measure it, never quote it |
 | DTCM | **a cliff: 8 B left** (`core_dtcm_next` = `0x20019FF8` of `0x2001A000`, console, 2026-12-14). The 64 KB VGA aperture is its last tenant: if it does not fit it goes to the arena and the EGA card is refused. Read `core_dtcm_next` and `x86_vga_ega_refused` after any change there; the gate does not |
 | arena | 143,360 B: read `x86_arena_largest`, not `_free`; claims fragment |

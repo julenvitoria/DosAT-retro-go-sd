@@ -3,7 +3,7 @@
 
     make -f Makefile.core pack && python3 tests/test_compare.py [--only dos,text]
 
-About 1,600 calls and port accesses of scripts/dosbox_compare.py, group by group. What
+About 1,700 calls and port accesses, and 860 instructions from 24 states each, of scripts/dosbox_compare.py, group by group. What
 differs and was looked at is in tests/compare/known.txt with OUR answer; anything else
 that differs fails: a changed answer, or a step the guest never reached. DOSBox-X is not
 needed. After a change of the steps, or of an answer on purpose:
@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GROUPS = "planar,modex,leave12,text,pixels,palette,keyboard,mouse,chips,sound,dos,memory,program"
+GROUPS = "planar,modex,leave12,text,pixels,palette,keyboard,mouse,chips,sound,dos,memory,program,cpu,fpu"
 
 if __name__ == "__main__":
     only = [] if "--only" in sys.argv else ["--only", GROUPS]

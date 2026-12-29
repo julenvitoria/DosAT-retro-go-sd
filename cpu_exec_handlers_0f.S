@@ -301,12 +301,14 @@ L(OP_LAR_GO):
  *
  * Privileged: CPL 0 in protected mode, unprivileged in real mode, the same
  * predicate LGDT/LIDT/LLDT/LTR/LMSW share. No ModRM byte at all. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_0f_clts_06
     BL L(LXXX_CPL_CHECK)
     LDR.W R3, [R8, #CPU_CR0]
     BIC.W R3, R3, #8
     STR.W R3, [R8, #CPU_CR0]
     B.W .fetch_decode_loop
+.endif
 
 OP .op_0f_01
     LDRB R1, [R10], #1
@@ -867,6 +869,7 @@ L(OP_0F_SETCC_MEM):
  *
  * MEASURED on MORTAL_KOMBAT (docs/13): `66 B8 01 00 00 00 / 0F A2 / 8A C4 /
  * 25 0F 00` -- leaf 1, then AH masked to the family nibble. Its THIRD wall. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_0f_cpuid_A2
     LDR.W R3, [R8, #CPU_REGS]
     CBNZ R3, 1f
@@ -889,6 +892,7 @@ OP_AGNOSTIC .op_0f_cpuid_A2
     STR.W R4, [R8, #(CPU_REGS + 8)]    @ no FPU, no TSC, no MSR, no CX8
     STR.W R4, [R8, #(CPU_REGS + 12)]
     B.W .fetch_decode_loop
+.endif
 
 /* 0F BA -- Group 8: BT/BTS/BTR/BTC with an IMMEDIATE bit number.
  *
@@ -1257,9 +1261,11 @@ L(DSH_NOFLAGS):
 4:  VGA_ST_V R3, R2, R1
     B.W .fetch_decode_loop
 
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_0f_mov_r32_cr_20
     MOV.W R4, #0
     B.N L(OP_0F_CR)
+.endif
 OP_AGNOSTIC .op_0f_mov_cr_r32_22
     MOV.W R4, #1
 L(OP_0F_CR):
@@ -1312,17 +1318,25 @@ L(OP_0F_CR):
  * the DPMI host DJGPP programs carry -- clears DR7 as it enters protected mode;
  * without these the interpreter stopped on the 0F escape there (Frankie Jones
  * 3D, 45,000 instructions in). Always 32-bit, mod ignored, like MOV CRn. */
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_0f_mov_r32_dr_21
     LDRB R1, [R10], #1
     AND.W R2, R1, #7               @ the r32
     MOV.W R2, R2, LSL #2
     REGS_BIAS R2
-    MOV.W R5, #0
+    UBFX R5, R1, #3, #3            @ DR7: its bit 10 is always set
+    CMP R5, #7
+    ITE EQ
+    MOVEQ.W R5, #0x400
+    MOVNE.W R5, #0
     STR.W R5, [R8, R2]
     B.W .fetch_decode_loop
+.endif
+.if PASS_16_BIT == 0
 OP_AGNOSTIC .op_0f_mov_dr_r32_23
     ADD.W R10, R10, #1             @ the ModRM; the write itself is dropped
     B.W .fetch_decode_loop
+.endif
 
 OP .op_0f_movzx_gv_eb
     LDRB R1, [R10], #1

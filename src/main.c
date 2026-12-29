@@ -6209,7 +6209,6 @@ __attribute__((cold, noinline, optimize("Os"))) static void pages_learn(void)
  * Only then: many ask for VESA or VCPI, take no for an answer and play.
  */
 #define NEED_FRAMES 600u
-volatile uint32_t x86_need;
 volatile uint32_t x86_need_said;        /* what the box said; 4: an instruction */
 static uint32_t need_was, need_at;
 __attribute__((cold, noinline, optimize("Os"))) static void need_say(void)

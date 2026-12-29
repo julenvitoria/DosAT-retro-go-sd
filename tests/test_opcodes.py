@@ -3721,12 +3721,14 @@ def run_test(args):
                 # The only real work in .op_esc_x87 is stepping over the
                 # operand. If the ModRM+disp16 is not consumed the INC never
                 # runs and EIP lands mid-instruction.
-                "name": "x87 ABSENT: DD /6 [disp16] consumes its operand, stores nothing",
-                # FNSTSW [0x0300] ; INC AX ; HLT
+                "name": "x87: DD /6 [disp16] (FNSAVE) consumes its operand, stores the 94 bytes",
+                # FNSAVE [0x0300] ; INC AX ; HLT
                 "code": bytes([0xDD, 0x36, 0x00, 0x03, 0x40, 0xF4]),
                 "mode": 16,
-                "ram_setup": [(0x300, bytes([0xFF, 0xFF]))],
-                "mem_expected": [(0x300, bytes([0xFF, 0xFF]))],
+                "ram_setup": [(0x300, bytes([0xAA] * 96))],
+                # control, status and tag words of an empty x87; not a byte past the 94
+                "mem_expected": [(0x300, bytes([0x7F, 0x03, 0x00, 0x00, 0xFF, 0xFF])),
+                                 (0x35E, bytes([0xAA, 0xAA]))],
                 "regs_initial": {0: 0x00000041},
                 "regs_expected": {0: 0x00000042},
                 "expected_eip": 6,
@@ -4671,11 +4673,11 @@ def run_test(args):
                 'expected_eip': 13,
             },
             {
-                "name": "FCOMP m64: a NaN is UNORDERED -- C3|C2|C0 all set, plus IE|ES",
+                "name": "FCOMP m64: a NaN is UNORDERED -- C3|C2|C0 all set, plus IE (masked: no ES)",
                 "code": bytes([0xDB, 0xE3, 0xD9, 0xEE, 0xDC, 0x1D, 0x00, 0x04, 0x00, 0x00, 0xDF, 0xE0, 0xF4]),
                 'ram_setup': [(0x400, b'\x01\x00\x00\x00\x00\x00\xf8\x7f')],
                 'regs_initial': {0: 0xDEADFFFF},
-                'regs_expected': {0: 0xDEAD4581},
+                'regs_expected': {0: 0xDEAD4501},
                 'expected_eip': 13,
             },
             {
@@ -4701,7 +4703,7 @@ def run_test(args):
                 "code": bytes([0xDB, 0xE3, 0xD9, 0xEE, 0xDC, 0x1D, 0x00, 0x04, 0x00, 0x00, 0xDF, 0xE0, 0x9E, 0x73, 0x05, 0xBB, 0x11, 0x00, 0x00, 0x00, 0xF4]),
                 'ram_setup': [(0x400, b'\x01\x00\x00\x00\x00\x00\xf8\x7f')],
                 'regs_initial': {0: 0xDEADFFFF},
-                'regs_expected': {0: 0xDEAD4581, 3: 0x11},
+                'regs_expected': {0: 0xDEAD4501, 3: 0x11},
                 'flags_expected': {"CF": 1, "ZF": 1, "PF": 1},
                 'expected_eip': 21,
             },

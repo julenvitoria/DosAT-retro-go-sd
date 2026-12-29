@@ -390,6 +390,7 @@ ftrap:
     pop word [cs:fip]
     pop word [cs:fdum]
     popf
+    mov dword [cs:fstk-4],0
     mov dword [cs:fstk],0       ; what an exception leaves under SP is not the
     mov dword [cs:fstk+4],0     ; program's: its CS, and the BIOS's own when it is
     mov dword [cs:fstk+8],0     ; the emulator that delivers it

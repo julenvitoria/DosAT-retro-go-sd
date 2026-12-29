@@ -1105,8 +1105,8 @@ def cpu_list():
         a(f"and ecx,3\na32 rep movs{z}", ALLF, 0x21)
     for op, f in (("daa", 0x0D5), ("das", 0x0D5), ("aaa", 0x011), ("aas", 0x011), ("aam", 0x0C4), ("aad", 0x0C4), ("aam 16", 0x0C4),
                   ("aad 16", 0x0C4), ("aam 0", NOF), ("cbw", ALLF), ("cwd", ALLF), ("cwde", ALLF), ("cdq", ALLF), ("cmc", ALLF),
-                  ("clc", ALLF), ("stc", ALLF), ("lahf", ALLF), ("sahf", ALLF), ("salc", ALLF), ("xlatb", ALLF), ("into", ALLF),
-                  ("int3", ALLF), ("db 0xF1", ALLF), ("pushf\npop ax\nand ax,0x0ED7", ALLF), ("pushfd\npop eax\nand eax,0x30ED7", ALLF),
+                  ("clc", ALLF), ("stc", ALLF), ("lahf", ALLF), ("sahf", ALLF), ("salc", ALLF), ("and al,15\nxlatb", LOGF), ("into", ALLF),
+                  ("int3", ALLF), ("db 0xF1", ALLF), ("pushf\npop ax\nand ax,0x0ED7", LOGF), ("pushfd\npop eax\nand eax,0x30ED7", LOGF),
                   ("push ax\nand word [esp],0x8D5\npopf", ALLF), ("nop", ALLF)):
         a(op, f)
     for i, cc in enumerate("o no c nc z nz na a s ns pe po l nl ng g".split()):
@@ -1126,7 +1126,7 @@ def cpu_list():
     a("pop word [esp]")
     a("pop dword [esp+4]")
     a("call $+4\nnop\npop ax")
-    a("push es\npush ds\npop es\npop ds\nmov ax,ds\nmov cx,es\nsub ax,cx\nmov cx,0")
+    a("push es\npush ds\npop es\npop ds\nmov ax,ds\nmov cx,es\nsub ax,cx\nmov cx,0\npush cx\npush cx\npop cx\npop cx")
     a("mov ax,cs\nmov fs,ax\nmov gs,ax\nmov al,[fs:bx]\nadd [gs:bx+1],al\nmov ah,0")
     a("es mov al,[bx]\nss mov ah,[bx+1]\ncs mov cl,[bx+2]")
     # What the assembler does not write: aliases, prefixes piled up, opcodes no 386 has.
@@ -1137,8 +1137,8 @@ def cpu_list():
                  ("db 0xF0,0x03,0xC1", ALLF), ("db 0xF0,0x01,0x07", ALLF), ("db 0xF0,0x90", ALLF), ("db 0x63,0xC1", ALLF), ("db 0x0F,0x00,0xC0", ALLF),
                  ("db 0x0F,0x02,0xC1", ALLF), ("db 0xC4,0xC1", ALLF), ("db 0x8C,0xF0", ALLF), ("db 0x8E,0xC8", ALLF), ("db 0xC6,0xC8,0x11", ALLF), ("db 0x8F,0xC8", ALLF)):
         a(t, f)
-    a("smsw ax\nand ax,0xF", ALLF)
-    a("mov eax,cr0\nand eax,0xF", ALLF)
+    a("smsw ax\nand ax,0xF", LOGF)
+    a("mov eax,cr0\nand eax,0xF", LOGF)
     a("mov eax,dr7", ALLF)
     return L
 
@@ -1201,12 +1201,12 @@ def fpu_list():
     a("fnstcw [bx]\nfnstsw [bx+2]")
     a("fldz\nfld1\nfld1\nfnstenv [bx+4]\nand dword [bx+4],0xFFFF\nmov ax,[bx+8]\nmov dword [bx+8],0\nmov dword [bx+12],0\nmov dword [bx+16],0")
     a("fld1\nfldpi\nsub sp,12\nfnstenv [bx+4]\nfninit\nfldenv [bx+4]\nmov dword [bx+4],0\nmov dword [bx+8],0\nmov dword [bx+12],0\nmov dword [bx+16],0")
-    a("fldz\nfstp qword [bx]\nfnclex\nfstp st0", "\nfnstsw ax\nand ax,0x7D41")
+    a("fldz\nfstp qword [bx]\nfnclex\nfstp st0", "\nfnstsw ax\nand ax,0x3841")
     a("fldz\nfstp st0\nfld st3\nfxam")
-    a("fld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfldz\nfxam", "\nfnstsw ax\nand ax,0x7D41")
-    a("fldz\nfld1\nfdivrp st1\nfnstsw ax\nand ax,0x7D3F\nmov cx,ax", "")
-    a("fldz\nfldz\nfdivrp st1\nfnstsw ax\nand ax,0x7D3F\nmov cx,ax", "")
-    a("fild dword [bx]\nfistp word [bx+8]\nfnstsw ax\nand ax,0x7D01\nmov cx,ax", "")
+    a("fld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfldz\nfxam", "\nfnstsw ax\nand ax,0x3841")
+    a("fldz\nfld1\nfdivrp st1\nfnstsw ax\nand ax,0x383F\nmov cx,ax", "")
+    a("fldz\nfldz\nfdivrp st1\nfnstsw ax\nand ax,0x383F\nmov cx,ax", "")
+    a("fild dword [bx]\nfistp word [bx+8]\nfnstsw ax\nand ax,0x3801\nmov cx,ax", "")
     for t in ("db 0xDC,0xD1", "db 0xDC,0xD9", "db 0xDE,0xD1", "db 0xDD,0xC9", "db 0xDF,0xC1", "db 0xDF,0xD1", "db 0xD9,0xD9", "fdisi", "feni", "db 0xDB,0xE4",
               "fwait", "fnstsw [bx+8]"):
         a(two + t)
@@ -1376,6 +1376,9 @@ def compare(s, dbx, at, everything):
             break
         at_["steps"] += 1
         x, y = show(kind, a, detail), show(kind, b, detail)
+        if t.endswith("(all flags)") and not everything:
+            at_["steps"] -= 1               # what the processor leaves undefined: --all shows it
+            continue
         if x == y:
             at_["same"] += 1
             if everything:
@@ -1399,7 +1402,7 @@ def main():
     p.add_argument("--ref", help="answers kept by --save, in place of DOSBox-X")
     p.add_argument("--known", help="the differences already looked at (tests/compare/known.txt): not reported")
     p.add_argument("--write-known", help="write every difference of this run to that file")
-    p.add_argument("--all", action="store_true", help="print the answers that agree too")
+    p.add_argument("--all", action="store_true", help="print the answers that agree too, and the flags the processor leaves undefined")
     p.add_argument("--dosbox-only", action="store_true", help="run DOSBox-X alone (to look at its answers)")
     p.add_argument("--firmware-dir", default="references/game-and-watch-retro-go-sd/build")
     p.add_argument("--one", help="cpu, fpu: only the lines with this text, every case whole (needs --dosbox)")

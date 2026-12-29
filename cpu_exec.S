@@ -1262,7 +1262,11 @@ x86_interp_new_eip:
 
 #define OP OP_32
 
-// Define macros for agnostic instructions
+/* Size-agnostic handlers: one label, one body, shared by both tables. The file is
+   included twice, so a body nothing of the 16-bit pass jumps into goes between
+   `.if PASS_16_BIT == 0` and `.endif`: 59 of them were assembled again for nobody,
+   4,968 B of ITCM (2026-12-29). The dozen without it lend a label to a per-pass
+   handler. */
 .macro OP_AGNOSTIC name
 .if PASS_16_BIT == 0
 \name:

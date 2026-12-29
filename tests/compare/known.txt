@@ -113,3 +113,7 @@ program	CHILD.EXE Q: AH=4D again	00 00
 program	CHILD.EXE T: AH=4D again	00 00
 program	CHILDL.EXE Q: AH=4D again	00 00
 program	CHILDL.EXE T: AH=4D again	00 00
+?	db 0x66,0x66,0x03,0xC1	12 AB DA BB
+?	db 0xFE,0xF8	83 35 90 20
+?	fninit;fldz;fstp st0;fld st3;fxam;fnstsw ax;and ax,0x7D00	85 8B 8E FF
+?	fninit;fld1;fld1;fld1;fld1;fld1;fld1;fld1;fld1;fldz;fxam;fnstsw ax;and ax,0x3841	4E 97 1B 54

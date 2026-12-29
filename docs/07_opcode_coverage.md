@@ -96,7 +96,7 @@ only). That leaves roughly **185 one-byte opcodes believed correct**.
 | One-byte slots dispatching to `.exit_loop` | **1 / 256** |
 | Two-byte (0F) slots with a handler | **66 / 256** |
 | Two-byte slots dispatching to `.exit_loop` | **190 / 256** |
-| Implemented slots carrying at least one mechanical warning | **179** |
+| Implemented slots carrying at least one mechanical warning | **180** |
 
 Every row below is DERIVED. `status` is `reached` or `.exit_loop`, taken from
 the dispatch table. `mode` is `OP` (dual-emitted) or `OP_AGNOSTIC`, taken from the
@@ -219,7 +219,7 @@ Warning legend:
 | 5F | reached | `.op_pop_r32` | dual | - | no flag macro reachable |
 | 60 | reached | `.op_pusha_60` | dual | - | no flag macro reachable |
 | 61 | reached | `.op_popa_61` | dual | - | no flag macro reachable |
-| 62 | reached | `.op_bound_62` | dual | - | - |
+| 62 | reached | `.op_bound_62` | dual | - | no flag macro reachable |
 | 63 | **`.exit_loop`** | `.exit_loop` | - | - | - |
 | 64 | reached | `.op_seg_fs_64` | AGN | - | no flag macro reachable |
 | 65 | reached | `.op_seg_gs_65` | AGN | - | no flag macro reachable |
@@ -337,14 +337,14 @@ Warning legend:
 | D5 | reached | `.op_aad_D5` | AGN | - | no flag macro reachable |
 | D6 | reached | `.op_salc_D6` | AGN | - | no flag macro reachable |
 | D7 | reached | `.op_xlat_D7` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
-| D8 | reached | `.op_esc_x87` | AGN | - | no flag macro reachable |
-| D9 | reached | `.op_esc_x87` | AGN | - | no flag macro reachable |
-| DA | reached | `.op_esc_x87` | AGN | - | no flag macro reachable |
-| DB | reached | `.op_esc_x87` | AGN | - | no flag macro reachable |
-| DC | reached | `.op_esc_x87` | AGN | - | no flag macro reachable |
-| DD | reached | `.op_esc_x87` | AGN | - | no flag macro reachable |
-| DE | reached | `.op_esc_x87` | AGN | - | no flag macro reachable |
-| DF | reached | `.op_esc_x87` | AGN | - | no flag macro reachable |
+| D8 | reached | `.op_esc_x87` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
+| D9 | reached | `.op_esc_x87` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
+| DA | reached | `.op_esc_x87` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
+| DB | reached | `.op_esc_x87` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
+| DC | reached | `.op_esc_x87` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
+| DD | reached | `.op_esc_x87` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
+| DE | reached | `.op_esc_x87` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
+| DF | reached | `.op_esc_x87` | AGN | - | REVIEW: no width primitive, 2 bare word op(s), no flag macro reachable |
 | E0 | reached | `.op_loopnz_E0` | dual | - | no flag macro reachable |
 | E1 | reached | `.op_loopz_E1` | dual | - | no flag macro reachable |
 | E2 | reached | `.op_loop_E2` | dual | - | no flag macro reachable |
@@ -971,9 +971,9 @@ failures. 400/400 agree.
 
 ### What it cost
 
-+384 B ITCM (the handler is `OP_AGNOSTIC` but its body is still assembled in
-both operand-size passes) and ~3.7 KB RAM_EMU, which `dos_core.ld` makes **one
-pager frame** taken from the guest. `tests/budgets.json` was updated for both.
+Since 2026-12-29 the handler is assembled once and the instructions themselves run
+from ITCM (`dos_core.ld`, `.core_itcm`): 5 KB there. The rare half (FNSAVE and kin, m80,
+FPREM, FSIN/FCOS) is in RAM_EMU, ~2 KB; `[cpu] fpu = false` gives that back.
 
 ## Defects, prioritised
 
