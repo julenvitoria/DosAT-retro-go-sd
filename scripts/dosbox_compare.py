@@ -1403,7 +1403,8 @@ def in_dosat(args, tmp, name, steps, log=()):
     lay(os.path.join(content, "dos", "COMPARE"), steps)
     rom = os.path.join(work, "COMPARE.dos")
     with open(rom, "w") as f:
-        f.write("[gamepad]\nmouse = on\n" + CFG.get(name, "") + "[autoexec]\nCOMPARE.COM P\n")
+        # A opens the program and may still be down when it starts: not a mouse button here.
+        f.write("[gamepad]\nmouse = on\n" + ("a = none\n" if name == "mouse" else "") + CFG.get(name, "") + "[autoexec]\nCOMPARE.COM P\n")
     sd = os.path.join(work, "sd.img")
     subprocess.run([sys.executable, "scripts/sdcard.py", "--image", sd, "--core", args.core, "--rom", rom,
                     "--content", content], check=True, stdout=subprocess.DEVNULL, cwd=ROOT)
