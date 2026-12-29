@@ -219,9 +219,12 @@ def in_dosbox(args, tmp, src, auto, keys, pad):
         if r.endswith("x86_64-linux-gnu"):
             env["LD_LIBRARY_PATH"] = r
             break
-    subprocess.run([args.dosbox, "-conf", "c.conf", "-nogui", "-nomenu", "-time-limit", str(args.secs)], cwd=tmp,
-                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   timeout=args.secs + 20)
+    try:                    # some titles outlive -time-limit: what they logged until then is good
+        subprocess.run([args.dosbox, "-conf", "c.conf", "-nogui", "-nomenu", "-time-limit", str(args.secs)], cwd=tmp,
+                       env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=args.secs + 10)
+    except subprocess.TimeoutExpired:
+        print("DOSBox-X was stopped by us")
     with open(os.path.join(c, "CALLS.LOG"), "rb") as f:
         return f.read()
 

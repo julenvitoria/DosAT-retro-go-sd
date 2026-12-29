@@ -596,6 +596,271 @@ def sound(s):
     s.inb(0x388, "FM status, cleared", 0xE0)
 
 
+# --- the hardware behind the BIOS: what a program that talks to the chips finds -----
+
+# [cs:7000h] counts the interrupts of vector {v} while {code} runs and {ticks} ticks go by.
+IRQ = """push ds
+ xor ax,ax
+ mov ds,ax
+ cli
+ push dword [{v}*4]
+ mov ax,cs
+ shl eax,16
+ call .here
+.here: pop ax
+ add ax,.h-.here
+ mov [{v}*4],eax
+ mov word [cs:7000h],0
+ in al,21h
+ push ax
+ in al,0A1h
+ push ax
+ {code}
+ sti
+ mov ax,40h
+ mov ds,ax
+ mov bx,[6Ch]
+ mov ecx,{spin}
+.w: mov ax,[6Ch]
+ sub ax,bx
+ cmp ax,{ticks}
+ jae .out
+ a32 loop .w
+.out: cli
+ {undo}
+ pop ax
+ out 0A1h,al
+ pop ax
+ out 21h,al
+ xor ax,ax
+ mov ds,ax
+ pop dword [{v}*4]
+ pop ds
+ sti
+ mov ax,[cs:7000h]
+ jmp .end
+.h: inc word [cs:7000h]
+ push ax
+ push dx
+ {inh}
+ mov al,20h
+ {slave}
+ out 20h,al
+ pop dx
+ pop ax
+ iret
+.end: {answer}
+"""
+
+
+def irq(s, t, v, code, undo="nop", inh="nop", slave="nop", ticks=6, answer="", size=1, spin=3000000):
+    """How many interrupts `v` calls: none, one, or more (the count itself moves)."""
+    a = answer or "cmp ax,3\n jb .n\n mov al,3\n.n: stosb"
+    s.run(IRQ.format(v=v, code=code, undo=undo, inh=inh, slave=slave, ticks=ticks, answer=a, spin=spin), (t, size))
+
+
+def hard(s):
+    s.begin("hard")
+    # The keyboard and its controller, by hand: what comes back on 60h (count, bytes).
+    for t, seq in (("LEDs", "60:ED 60:02"), ("echo", "60:EE"), ("identify", "60:F2"), ("rate", "60:F3 60:20"),
+                   ("enable", "60:F4"), ("defaults", "60:F6"), ("which scan codes", "60:F0 60:00"),
+                   ("command byte", "64:20"), ("command byte written", "64:60 60:45 64:20"), ("self test", "64:AA"),
+                   ("interface test", "64:AB"), ("keyboard on", "64:AE"), ("mouse port test", "64:A9"),
+                   ("output port", "64:D0"), ("a byte put back", "64:D2 60:5A"), ("reset", "60:FF"), ("on again", "64:AE 60:F4")):
+        asm = "cli\n in al,21h\n push ax\n or al,2\n out 21h,al\n xor bx,bx\n mov [cs:7000h],bx\n mov [cs:7002h],bx\n"
+        for i, w in enumerate(seq.split()):
+            port, v = w.split(":")
+            asm += f"""mov cx,4000
+.a{i}: in al,64h
+ test al,2
+ loopnz .a{i}
+ mov al,0{v}h
+ out {port}h,al
+ mov dx,60
+.b{i}: mov cx,200
+.c{i}: in al,64h
+ test al,1
+ jnz .d{i}
+ loop .c{i}
+ dec dx
+ jnz .b{i}
+ jmp .e{i}
+.d{i}: in al,60h
+ cmp bx,3
+ jae .b{i}
+ mov [cs:bx+7000h],al
+ inc bx
+ jmp .b{i}
+.e{i}:
+"""
+        s.run(asm + "pop ax\n out 21h,al\n sti\n mov al,bl\n stosb\n mov ax,[cs:7000h]\n stosw\n mov al,[cs:7002h]\n stosb", (f"keyboard: {t}", 4))
+    s.begin("hard")
+    # The clock chip.
+    for r_ in (0x01, 0x03, 0x05, 0x40, 0x33):
+        s.out(0x70, r_)
+        s.out(0x71, 0x12)
+        s.out(0x70, r_)
+        s.inb(0x71, f"clock: {r_:02X}h keeps 12h")
+    slave = "out 0A0h,al"
+    s.begin("hard")
+    irq(s, "clock: periodic interrupt", 0x70, "in al,0A1h\n and al,0FEh\n out 0A1h,al\n in al,21h\n and al,0FBh\n out 21h,al\n"
+        "mov al,0Bh\n out 70h,al\n mov al,42h\n out 71h,al\n mov al,0Ch\n out 70h,al\n in al,71h",
+        "mov al,0Bh\n out 70h,al\n mov al,2\n out 71h,al", "mov al,0Ch\n out 70h,al\n in al,71h", slave)
+    irq(s, "clock: update interrupt", 0x70, "in al,0A1h\n and al,0FEh\n out 0A1h,al\n in al,21h\n and al,0FBh\n out 21h,al\n"
+        "mov al,0Bh\n out 70h,al\n mov al,12h\n out 71h,al\n mov al,0Ch\n out 70h,al\n in al,71h",
+        "mov al,0Bh\n out 70h,al\n mov al,2\n out 71h,al", "mov al,0Ch\n out 70h,al\n in al,71h", slave, ticks=24, spin=12000000,
+        answer="cmp ax,1\n cmc\n setc al\n stosb")
+    s.run("mov cx,0\n mov dx,8000\n mov ah,86h\n int 15h\n setc al\n stosb", ("INT 15h AH=86 waits", 1))
+    s.run("push es\n mov byte [cs:7000h],0\n push cs\n pop es\n mov bx,7000h\n mov cx,0\n mov dx,8000\n mov ax,8300h\n int 15h\n setc al\n pop es\n stosb\n"
+          "push ds\n mov ax,40h\n mov ds,ax\n sti\n mov bx,[6Ch]\n.w: mov ax,[6Ch]\n sub ax,bx\n cmp ax,4\n jb .w\n pop ds\n mov al,[cs:7000h]\n stosb",
+          ("INT 15h AH=83: flag after the wait", 2))
+    # The timer.
+    s.begin("hard")
+    for m in range(6):
+        s.run(f"mov al,{0xB0 | m << 1}\n out 43h,al\n in al,61h\n and al,0FCh\n out 61h,al\n or al,1\n out 61h,al\n mov al,0\n out 42h,al\n mov al,80h\n out 42h,al\n"
+              "mov cx,300\n.l: loop .l\n mov al,80h\n out 43h,al\n in al,42h\n mov bl,al\n in al,42h\n mov bh,al\n cmp bx,8000h\n setb al\n stosb\n"
+              "mov al,0E8h\n out 43h,al\n in al,42h\n and al,3Fh\n stosb\n in al,61h\n and al,0FCh\n out 61h,al", (f"timer 2, mode {m}: it counts; its status", 2))
+    s.run("mov al,0C2h\n out 43h,al\n in al,40h\n mov bl,al\n in al,40h\n mov bh,al\n mov al,0E2h\n out 43h,al\n in al,40h\n and al,3Fh\n stosb", ("timer 0 status by read-back", 1))
+    s.run("mov al,40h\n out 43h,al\n in al,41h\n mov ah,al\n mov cx,50\n.l: loop .l\n mov al,40h\n out 43h,al\n in al,41h\n cmp al,ah\n setne al\n stosb",
+          ("timer 1 (memory refresh) counts", 1))
+    s.run("mov al,0B1h\n out 43h,al\n mov al,0\n out 42h,al\n mov al,10h\n out 42h,al\n in al,61h\n or al,1\n out 61h,al\n mov cx,60\n.l: loop .l\n mov al,80h\n out 43h,al\n"
+          "in al,42h\n mov ah,al\n and al,0Fh\n cmp al,0Ah\n setb al\n mov bl,al\n mov al,ah\n shr al,4\n cmp al,0Ah\n setb al\n and al,bl\n stosb\n in al,42h\n in al,61h\n and al,0FCh\n out 61h,al",
+          ("timer 2 in decimal", 1))
+    irq(s, "timer 0, mode 0: one interrupt", 8, "mov al,30h\n out 43h,al\n mov al,0\n out 40h,al\n mov al,10h\n out 40h,al",
+        "mov al,36h\n out 43h,al\n mov al,0\n out 40h,al\n out 40h,al", ticks=6, spin=400000)
+    irq(s, "timer 0 four times faster", 8, "mov al,36h\n out 43h,al\n mov al,0\n out 40h,al\n mov al,40h\n out 40h,al",
+        "mov al,36h\n out 43h,al\n mov al,0\n out 40h,al\n out 40h,al", ticks=6, spin=1500000)
+    # The interrupt controllers.
+    s.begin("hard")
+    irq(s, "timer: in service inside its interrupt", 8, "mov byte [cs:7002h],0", "mov al,0Ah\n out 20h,al", "mov al,0Bh\n out 20h,al\n in al,20h\n mov [cs:7002h],al",
+        ticks=6, spin=1500000, answer="mov al,[cs:7002h]\n and al,1\n stosb")
+    s.run("cli\n in al,21h\n push ax\n or al,1\n out 21h,al\n mov al,0Ah\n out 20h,al\n mov ecx,300000\n.l: in al,20h\n test al,1\n jnz .g\n a32 loop .l\n.g: and al,1\n stosb\n pop ax\n out 21h,al\n sti",
+          ("timer requested while masked", 1))
+    irq(s, "timer moved to vector 50h (ICW2)", 0x50, "mov al,11h\n out 20h,al\n mov al,50h\n out 21h,al\n mov al,4\n out 21h,al\n mov al,1\n out 21h,al\n mov al,0FEh\n out 21h,al",
+        "mov al,11h\n out 20h,al\n mov al,8\n out 21h,al\n mov al,4\n out 21h,al\n mov al,1\n out 21h,al", spin=900000)
+    irq(s, "INT 0Ah stands for IRQ 9 (INT 71h)", 0x0A, "int 71h")
+    s.run("in al,0A1h\n push ax\n mov al,0A5h\n out 0A1h,al\n in al,0A1h\n stosb\n pop ax\n out 0A1h,al", ("second controller keeps its mask", 1))
+    # Sound Blaster commands: each one, then E1h. A command whose arguments we miscount shifts the answer.
+    s.begin("hard")
+    P = 0x220
+    put = "\n".join(f"""mov cx,400
+.p{{i}}: mov dx,{P + 0xC}
+ in al,dx
+ test al,80h
+ loopnz .p{{i}}
+ mov al,{{v}}
+ out dx,al""".split("\n"))
+    def dsp(seq, tail):
+        a = f"mov dx,{P + 6}\n mov al,1\n out dx,al\n mov cx,200\n.r1: in al,dx\n loop .r1\n xor al,al\n out dx,al\n mov cx,2000\n.r2: mov dx,{P + 0xE}\n in al,dx\n test al,80h\n loopz .r2\n mov dx,{P + 0xA}\n in al,dx\n"
+        for i, v in enumerate(seq):
+            a += put.format(i=i, v=v) + "\n"
+        return a + tail
+    get2 = "\n".join(f"mov cx,3000\n.g{i}: mov dx,{P + 0xE}\n in al,dx\n test al,80h\n loopz .g{i}\n mov dx,{P + 0xA}\n in al,dx\n stosb" for i in range(2))
+    for t, seq in (("80h silence", (0x80, 0x03, 0x00)), ("38h MIDI byte", (0x38, 0xE1)), ("45h", (0x45,)), ("47h", (0x47,)),
+                   ("04h", (0x04, 0xE1)), ("05h", (0x05, 0xE1, 0xE1)), ("0Eh", (0x0E, 0xE1, 0xE1)), ("F9h", (0xF9, 0xE1)), ("FAh", (0xFA, 0xE1, 0xE1)),
+                   ("41h rate", (0x41, 0x2B, 0x11)), ("42h rate", (0x42, 0x2B, 0x11)), ("48h", (0x48, 0xFF, 0)), ("D9h", (0xD9,)), ("A0h", (0xA0,)), ("A8h", (0xA8,)), ("30h", (0x30,)), ("34h, then reset", (0x34,))):
+        s.run(dsp((*seq, 0xE1), get2), (f"DSP {t}, then its version", 2))
+    s.run(dsp((0x20,), get2), ("DSP 20h: one sample in", 2))
+    s.run(dsp((0xF8,), get2), ("DSP F8h", 2))
+    s.run(dsp((0x08, 0x03), get2), ("DSP 08h 03h: advanced chip", 2))
+    for t, seq in (("F2h", (0xF2,)), ("80h: a silence of 100 samples", (0x40, 0xA6, 0x80, 99, 0)), ("14h: 100 bytes", (0x40, 0xA6, 0x14, 99, 0)),
+                   ("1Ch: blocks of 100", (0x40, 0xA6, 0x48, 99, 0, 0x1C)), ("24h: 100 bytes in", (0x40, 0xA6, 0x24, 99, 0)),
+                   ("C0h: 100 bytes", (0x41, 0x2B, 0x11, 0xC0, 0, 99, 0)), ("B0h: 100 words", (0x41, 0x2B, 0x11, 0xB0, 0x10, 99, 0))):
+        s.begin("hard")
+        s.fill(0x8000, 0, 0x400, 0x80)
+        dma = "mov al,5\n out 0Ah,al\n mov al,%d\n out 0Bh,al\n xor al,al\n out 0Ch,al\n out 2,al\n out 2,al\n out 3,al\n mov al,2\n out 3,al\n mov al,8\n out 83h,al\n mov al,1\n out 0Ah,al\n" % (0x45 if "in" in t.split()[-1] else 0x59)
+        dma += "mov al,5\n out 0D4h,al\n mov al,59h\n out 0D6h,al\n xor al,al\n out 0D8h,al\n out 0C4h,al\n out 0C4h,al\n out 0C6h,al\n mov al,1\n out 0C6h,al\n mov al,8\n out 8Bh,al\n mov al,1\n out 0D4h,al\n"
+        irq(s, f"Sound Blaster interrupts, {t}", 0x0D, "in al,21h\n and al,0DFh\n out 21h,al\n sti\n" + dma + dsp(seq, "nop"),
+            f"mov dx,{P + 6}\n mov al,1\n out dx,al\n mov cx,200\n.z: in al,dx\n loop .z\n xor al,al\n out dx,al",
+            f"mov dx,{P + 0xE}\n in al,dx\n mov dx,{P + 0xF}\n in al,dx", ticks=5, spin=2500000)
+    s.begin("hard")
+    for r_, v in [(x, 0xFF) for x in (0x30, 0x32, 0x34, 0x36, 0x38, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x41, 0x43, 0x44, 0x46)]:
+        s.out(P + 4, r_)
+        s.inb(P + 5, f"mixer {r_:02X}h")
+        s.out(P + 5, v)
+        s.inb(P + 5, f"mixer {r_:02X}h after FFh")
+    s.out(P + 4, 0)
+    s.out(P + 5, 0)
+    for p_ in (0x388, 0x38A, 0x222):
+        s.inb(p_, f"FM status on {p_:03X}h", 0x06)
+    # Other cards and ports a program looks for.
+    s.begin("hard")
+    s.run("mov dx,331h\n mov cx,2000\n.a: in al,dx\n test al,40h\n loopnz .a\n mov al,0FFh\n out dx,al\n mov cx,4000\n.b: in al,dx\n test al,80h\n loopnz .b\n and al,80h\n stosb\n dec dx\n in al,dx\n stosb",
+          ("MPU-401 answers FEh to a reset", 2))
+    for p_, m, t in ((0x331, 0xC0, "MPU-401 status"), (0x378, 0xFF, "printer data"), (0x379, 0xFF, "printer status"), (0x37A, 0xFF, "printer control"), (0x3FD, 0xFF, "serial 1 line"), (0x3FE, 0xF0, "serial 1 modem"),
+                     (0x3FA, 0xFF, "serial 1 interrupts"), (0x2FD, 0xFF, "serial 2 line"), (0x3F4, 0xFF, "floppy status"), (0x1F7, 0xFF, "hard disk status"), (0x240, 0xFF, "240h (GUS)"), (0x530, 0xFF, "530h (WSS)"),
+                     (0x210, 0xFF, "210h"), (0x41, 0, "timer 1"), (0x80, 0, "80h"), (0x3CA, 0xFF, "feature control"), (0x3C3, 0xFF, "VGA enable"), (0x3BC, 0xFF, "printer at 3BCh")):
+        s.inb(p_, t, m)
+    s.out(0x201, 0)
+    s.inb(0x201, "joystick just after its trigger")
+    # Video registers the modes do not show.
+    s.begin("hard")
+    s.int(0x10, 0x13, see="", text="mode 13h")
+    for r_ in (0x22, 0x24, 0x26, 0x19, 0x1E, 0x40):
+        s.out(0x3D4, r_)
+        s.inb(0x3D5, f"CRTC {r_:02X}h")
+    for r_ in (5, 6, 7, 8):
+        s.out(0x3C4, r_)
+        s.inb(0x3C5, f"sequencer {r_:02X}h")
+    for r_ in (9, 0x0A, 0x0F):
+        s.out(0x3CE, r_)
+        s.inb(0x3CF, f"graphics {r_:02X}h")
+    s.out(0x3C7, 5)
+    s.inb(0x3C7, "DAC state, reading", 3)
+    s.out(0x3C8, 5)
+    s.inb(0x3C7, "DAC state, writing", 3)
+    for v in (0x00, 0x3F):
+        s.out(0x3C8, 0)
+        for _ in range(3):
+            s.out(0x3C9, v)
+        s.retrace()
+        s.inb(0x3C2, f"monitor sense, colour 0 at {v:02X}h", 0x10)
+    s.out(0x3D4, 0x11)
+    s.out(0x3D5, 0x8E)
+    s.out(0x3D4, 0)
+    s.out(0x3D5, 0x77)
+    s.inb(0x3D5, "CRTC 0 written while locked")
+    s.out(0x3D4, 7)
+    s.out(0x3D5, 0xFF)
+    s.inb(0x3D5, "CRTC 7 written while locked")
+    s.run("mov dx,3DAh\n cli\n.a: in al,dx\n test al,8\n jz .a\n.b: in al,dx\n test al,8\n jnz .b\n xor bx,bx\n xor cx,cx\n.c: in al,dx\n test al,8\n jnz .d\n and al,1\n cmp al,ah\n je .c\n mov ah,al\n inc bx\n jmp .c\n.d: sti\n cmp bx,600\n setae al\n stosb",
+          ("lines counted between two retraces", 1))
+    s.int(0x10, 3, see="", text="mode 03h")
+    # Services that say what machine this is.
+    s.begin("hard")
+    s.int(0x10, 0x4F00, di=BUF, see="ax", text="VESA")
+    s.int(0x10, 0x4F03, see="ax", text="VESA mode")
+    s.int(0x67, 0xDE00, see="ah", text="VCPI")
+    s.int(0x2F, 0x1687, see="ax", text="DPMI")
+    s.int(0x15, 0xC201, see="ah", fl=CF, text="PS/2 mouse")
+    s.int(0x15, 0x5300, see="ah", fl=CF, text="power management")
+    s.int(0x15, 0xC100, see="", fl=CF, text="extended BIOS data")
+    s.int(0x1A, 0xB101, see="ah", fl=CF, text="PCI")
+    s.int(0x1A, 0x0600, cx=0x2359, dx=0x5900, see="", fl=CF, text="alarm set")
+    s.int(0x1A, 0x0700, see="", fl=CF, text="alarm off")
+    s.int(0x1A, 0x0300, cx=0x1200, see="", fl=CF, text="clock set")
+    s.int(0x14, 0x0300, see="ah", text="serial status")
+    s.int(0x17, 0x0200, see="ah", text="printer status")
+    s.int(0x13, 0x0100, dx=0x80, see="ah", fl=CF, text="disk status")
+    s.int(0x13, 0x0201, bx=BUF, cx=1, dx=0x80, see="ah", fl=CF, text="disk sector read")
+    s.int(0x13, 0x0201, bx=BUF, cx=1, dx=0, see="ah", fl=CF, text="floppy sector read")
+    s.int(0x16, 0x0300 | 6, see="ah", text="AH=03 AL=06")
+    s.int(0x2F, 0x1200, see="al", text="DOS internals")
+    s.int(0x2F, 0x122E, see="", text="error tables")
+    s.int(0x2F, 0x1600, see="al", text="Windows")
+    s.int(0x2F, 0xB700, see="al", text="APPEND")
+    s.int(0x2F, 0x1000, see="al", text="SHARE")
+    s.int(0x2F, 0x0100, see="al", text="PRINT")
+    s.int(0x2F, 0x1A00, see="al", text="ANSI")
+    s.int(0x2F, 0x4800, see="al", text="DOSKEY")
+    s.int(0x2F, 0x4680, see="ax", text="4680h")
+    s.dos(0x5800, text="memory strategy")
+    s.dos(0x5802, see="al", text="upper memory linked")
+    s.dos(0x5803, bx=1, see="", text="link upper memory")
+    s.dos(0x5800, text="memory strategy")
+    s.dos(0x5803, bx=0, see="", text="unlink")
+
+
 def dos(s):
     s.begin("dos")
     F, D = BUF, BUF + 0x200
@@ -1348,7 +1613,7 @@ FUZZ = {"cpu": cpu_list, "fpu": fpu_list, "cpu32": cpu32_list, "seg16": lambda: 
 
 GROUPS = {"cpu": cpu, "fpu": fpu, "cpu32": fuzz_group(cpu32_list), "seg16": fuzz_group(FUZZ["seg16"]), "seg32": fuzz_group(FUZZ["seg32"]),
           "video": video, "planar": planar, "modex": modex, "leave12": leave12, "text": text, "pixels": pixels, "palette": palette,
-          "keyboard": keyboard, "mouse": mouse, "chips": chips, "sound": sound, "dos": dos, "memory": memory, "program": program}
+          "keyboard": keyboard, "mouse": mouse, "chips": chips, "hard": hard, "sound": sound, "dos": dos, "memory": memory, "program": program}
 
 
 CFG = {"modex": "[video]\nvga_pages = 3\n"}      # a group's settings in its .dos
@@ -1373,7 +1638,7 @@ def in_dosbox(exe, tmp, name, steps):
     lay(os.path.join(d, "c"), steps)
     with open(os.path.join(d, "c.conf"), "w") as f:
         f.write("[dosbox]\nmachine=vgaonly\nmemsize=8\nstartbanner=false\nquit warning=false\n"
-                "[cpu]\ncputype=386\ncore=normal\ncycles=fixed " + ("300000" if name in FUZZ else "20000") + "\n[sblaster]\nsbtype=sb16\n"
+                "[cpu]\ncputype=386\ncore=normal\ncycles=fixed " + ("300000" if name in FUZZ else "20000") + "\n[sblaster]\nsbtype=sb16\nirq=5\n"
                 "[dos]\nver=5.0\n[log]\nlogfile=/dev/null\n"
                 f"[autoexec]\nmount c {d}/c\nc:\nCOMPARE.COM\nexit\n")
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")

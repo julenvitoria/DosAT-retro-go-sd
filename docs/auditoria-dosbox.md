@@ -279,3 +279,81 @@ Falta: puertas de llamada a un anillo interior, cambio de tarea, V86 y paginaci�
   sitio; antes se volvían a leer. Queda un caso: si esa escritura va por el camino rápido (modo
   0, máscara completa, sin operación), se pierde lo leído. Son 4 respuestas de `planar` y
   `modex`, en `known.txt`: mirarlo costaría una comparación en cada byte que pinta Wolf3D.
+
+## El hardware (2026-12-29, rama `dosbox-tanda1`)
+
+`scripts/dosbox_compare.py --only hard`: 175 preguntas directas a los circuitos (puertos e
+interrupciones, sin pasar por la BIOS), en DOSBox-X y en DosAT 0.6.1. Medido en el emulador, no
+leído del código. **Ayuda** (a cuántos juegos) es una estimación; los tamaños, también (*est.*).
+
+| Pieza | Ya igual | Falta o contesta distinto | Ayuda | Coste (*est.*) |
+|---|---|---|---|---|
+| **Teclado, 8042** | teclas, A20 por 64h, 92h y D0h/D1h | ninguna orden recibe respuesta: LED (EDh), eco, identificar, velocidad (F3h), activar, reinicio, byte de órdenes (20h/60h), autopruebas (AAh, ABh). La respuesta a D0h no enciende el bit «hay dato» | algunos: quien espera el FAh sin límite se para | 400 B |
+| **Sound Blaster** | versión, detección, bloques de 8 y 16 bits, seguidos y sueltos, ADPCM, pausa, entrada, interrupción pedida (F2h) | **80h, silencio con interrupción al final** (no llega nunca); 20h, F8h, 34h; el mezclador SB16 (30h-3Eh) arranca a 0 y no a F8h | algunos | 250 B |
+| **FM** | OPL2 y sus relojes | DOSBox-X es OPL3 (388h lee 0; el nuestro, 6: OPL2). A propósito: el OPL3 dobla las voces y no hay procesador para ello | casi ninguno pierde el sonido, usan OPL2 | no se hace |
+| **MPU-401, GUS, General MIDI** | «no hay» | DOSBox-X tiene MPU-401 | descartado: contestar que hay una haría elegir una música que no suena | no se hace |
+| **PIC, interrupciones** | máscaras, EOI, en servicio, pedidas, vectores movidos (ICW2) | INT 71h no pasa a INT 0Ah; la segunda solo guarda la máscara, no entrega nada (IRQ 8 a 15) | casi ninguno, salvo por el reloj | 60 B |
+| **PIT, temporizador** | canales 0 y 2, modos, un solo disparo, lectura con cerrojo | orden de relectura (C0h-EFh) sin hacer: devuelve la cuenta en vez del estado; canal 1 parado; cuenta en decimal | algunos: medidores de velocidad y relojes de precisión | 200 B |
+| **Reloj, CMOS** | hora, fecha, equipo | no guarda lo que se escribe; sin alarma; **sin interrupción periódica (IRQ 8)** ni de cada segundo; INT 15h AH=83h; INT 1Ah AH=06h/07h | algunos, pocos: reproductores de sonido digital y juegos que marcan el paso con ella | 500 B, nada si no se usa |
+| **VGA, registros** | modos, planos, modos de escritura, paleta, partida, desplazamiento, 13h modificado, 480 líneas | el bloqueo de los registros 0-7 del CRTC (bit 7 del 11h) se ignora; 3CAh; líneas contadas por el retrazo horizontal (depende de la velocidad) | algunos | 60 B |
+| **VGA, lo que se ve** | -- | **no se compara**: solo se comparan memoria y respuestas. Modos retocados a mano, 9 puntos, desplazamiento por píxel | muchos | primero, la herramienta |
+| **VESA** | «no hay» | todo | algunos, casi todos de 1994 en adelante; el panel es de 320x240 | grande, ver `docs/17` |
+| **Joystick** | «no hay mando», que es lo que hace DOSBox-X sin mando | mando de verdad con la cruceta | algunos, y a pocos les hace falta: casi todos admiten teclado | 300 B; el puerto más leído de Wolf3D no puede costar más |
+| **Ratón** | el controlador (INT 33h) | por la BIOS (PS/2, INT 15h C2h) y por el puerto serie | casi ninguno | no se hace |
+| **DMA** | los canales, cuenta y páginas | pedir por programa y el canal 0 | casi ninguno | no se hace |
+| **Impresora y serie** | «no hay» en los puertos | INT 14h y 17h devuelven el registro como estaba: hay que contestar «sin respuesta» | casi ninguno | 40 B |
+| **Disco por INT 13h** | parámetros | leer un sector devuelve AH=02h sin aviso de error y sin datos | casi ninguno; una protección podría creérselo | 40 B |
+| **EMS y XMS** | 23 de 25 y 22 de 22 | VCPI (DEh) | ver paginación | -- |
+| **Memoria superior (UMB)** | «no hay» | 5803h: DOSBox-X la ofrece | algunos: más memoria libre para quien pide 600 KB | sale de la del juego, solo si la pide |
+| **MSCDEX** | entrar, leer, tamaños, datos | música del CD (órdenes de tocar y dónde va), contada como disco de una sola pista | algunos juegos de CD con música en pistas; las carpetas no la traen | sin archivos de música no hay qué tocar |
+| **SHARE y ANSI.SYS** | -- | DOSBox-X dice que están | casi ninguno; SHARE la piden algunos programas de Windows y de red | 20 B |
+| **DPMI** | «no hay» | todo; DOSBox-X tampoco lo trae: lo pone el extensor del juego | casi ninguno | CWSDPMI de prueba |
+| **Paginación, V86, cambio de tarea** | V86 parcial | paginación, puertas a otro anillo, tareas | pocos: ninguno de los que tenemos la enciende | grande, ver `docs/17` |
+
+Igual a propósito y en `known.txt`: 125 casos del procesador, y lo mirado de texto, píxeles,
+paleta, ratón, DOS y sonido.
+
+**Los dos Aces** (pantalla negra tras el logotipo): registrados con `dosbox_trace.py`, hacen en
+DosAT las mismas llamadas a DOS y BIOS que en DOSBox-X y con las mismas respuestas hasta donde
+llega cada prueba (838 y 923 llamadas; las dos últimas son lecturas del mismo archivo, y a partir
+de ahí DOSBox-X solo va más adelante). Así que **no les falta una función de DOS ni de BIOS**: queda
+el vídeo o la EMS, que esa herramienta no registra. Se miran después de las tandas.
+
+## La lista, en orden
+
+Primero lo que ayuda a más y cuesta menos. Cada tanda es una versión: rama, comparación con
+DOSBox-X sin diferencias nuevas, pruebas, juegos en el emulador y velocidad en la consola.
+
+**Tanda 1, pequeña y segura.** Teclado 8042; silencio de la Sound Blaster (80h) y las órdenes
+sueltas; mezclador SB16; relectura del temporizador, canal 1 y decimal; bloqueo del CRTC y 3CAh;
+CMOS que guarda; INT 13h, 14h y 17h que contestan bien; alarma de INT 1Ah. Unos 1,2 KB *est.*;
+nada en los caminos rápidos. Se comprueba con `--only hard`.
+
+**Tanda 2, ver lo que se ve.** Una comparación de la IMAGEN: el mismo programa pinta en los dos y
+se comparan los píxeles, por modos y con los registros retocados. Es herramienta, no núcleo. Es lo
+que falta para cazar fallos de vídeo sin esperar a un juego. Después, arreglar lo que salga.
+
+**Tanda 3, relojes.** Interrupción periódica y de cada segundo del reloj (IRQ 8), INT 15h AH=83h,
+IRQ 9. Toca la entrega de interrupciones: hay que repasar los pinball.
+
+**Tanda 4, memoria.** UMB si el juego la pide; ampliar el hueco de los módulos (hoy lleno: 8.200 de
+8.208 B) solo para quien los use. Mover a módulo lo raro de las tandas 1 y 3.
+
+**Tanda 5, joystick** con la cruceta, apagado de fábrica y por juego.
+
+**Consultar antes, por grandes:** paginación con VCPI (rama `paginacion`), música de CD, VESA.
+
+**No se hace:** OPL3, MPU-401, GUS, ESS, ratón PS/2, PCI, APM, PC-98, PCjr, red, FCB raras.
+
+Cómo se comprueba cada pieza:
+
+| Pieza | Herramienta |
+|---|---|
+| Procesador, coprocesador, modo protegido | `dosbox_compare.py --only cpu,fpu,cpu32,seg32,seg16` |
+| DOS, EMS, XMS, programas | `--only dos,memory,program` |
+| Teclado, reloj, PIT, PIC, Sound Blaster, puertos | `--only hard,chips,sound,keyboard` |
+| Memoria y registros de vídeo | `--only video,planar,modex,text,pixels,palette` |
+| Imagen | por hacer (tanda 2) |
+| Un juego entero, llamada a llamada | `dosbox_trace.py` |
+| Paginación | `dosbox_paging.py` (rama `paginacion`) |
+| Funciones que existen o no | `dosbox_coverage.py` |
