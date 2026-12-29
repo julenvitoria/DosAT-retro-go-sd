@@ -29,6 +29,11 @@
 ; mismatch parks with
 ;   BAD7  XMS missing / allocate / move     BAD8  memory, XMS or EMS differs
 ;   BAD9  EMS frame / allocate / map
+;
+; And the x87 (2026-12-29): the first boot leaves in it a control word that is not the
+; default, a 64-bit integer no double holds, pi, a zero, -1/3 and three empty registers,
+; and keeps the FNSAVE of that. Every loop saves and restores it and compares: BADA. The
+; second boot never touches it, so what is there after the load is the state's.
         org 0x100
         mov ax, 0x3D00                  ; second boot?
         mov dx, f_mark
@@ -47,6 +52,15 @@
         jmp .wait
 
 first:  xor bp, bp
+        fninit
+        fldcw [xcw]
+        fild qword [xbig]
+        fldpi
+        fldz
+        fld1
+        fidiv word [xm3]
+        fnsave [x87_0]
+        frstor [x87_0]
         cmp byte [0x80], 0              ; "M" in the command tail: the memory part
         je .nomem
         mov byte [mem], 1
@@ -80,7 +94,21 @@ first:  xor bp, bp
         mov ah, 0x3E
         int 0x21
 
-again:  mov word [step], 0xBAD4
+again:  mov word [step], 0xBADA
+        fnsave [x87_1]
+        frstor [x87_1]
+        mov si, x87_0
+        mov di, x87_1
+        mov cx, 3                       ; control, status, tags; then the registers: the
+        repe cmpsw                      ; rest is where the last instruction was
+        jne fail
+        add si, 8
+        add di, 8
+        mov cx, 40
+        repe cmpsw
+        jne fail
+
+        mov word [step], 0xBAD4
         mov bx, [h_read]
         call rewind
         jc fail
@@ -349,6 +377,11 @@ cd_len equ $ - cd_txt
 want:   db "DosAT folder test", 13, 10
 want_len equ $ - want
 buf:    times 64 db 0
+xcw:    dw 0x0B7F                       ; round up, 64-bit mantissa, all masked
+xbig:   dq 0x7123456789ABCDEF
+xm3:    dw -3
+x87_0:  times 94 db 0
+x87_1:  times 94 db 0
 XMS_KB  equ 128
 mem:    db 0
 EMS_PAGES equ 48

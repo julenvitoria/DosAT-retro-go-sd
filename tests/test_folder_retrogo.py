@@ -171,7 +171,7 @@ SLEEP_STEP = {0xBAD1: "open READ.TXT", 0xBAD2: "create OUT.TXT",
               0xBAD5: "write/read back OUT.TXT through the held handle",
               0xBAD6: "read D:\\README.TXT through the held handle",
               0xBAD7: "XMS detect / allocate / move", 0xBAD8: "memory, XMS or EMS differs",
-              0xBAD9: "EMS frame / allocate / map"}
+              0xBAD9: "EMS frame / allocate / map", 0xBADA: "the x87 is not as it was left"}
 SLEEP_TL = """\
 4.0  press a
 5.0  press a
