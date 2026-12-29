@@ -4101,6 +4101,10 @@ X86_SB_TEXT(dsp_write_reset) static void dsp_write_reset(uint8_t v)
     sb_stop();
     sb_ring_r = sb_ring_w;            /* ...and what it had queued */
     sb_irq_line = 0;
+    if (cpu_state_ptr->hard_int_pending == 0x0Du) {     /* asked for, not yet taken: gone */
+        cpu_state_ptr->hard_int_pending = 0;
+        pic_isr &= (uint8_t)~0x20u;
+    }
     sb_irq_kind = 0;
     sbp.blk = sbp.blk_left = 0;
     dsp_push(0xAAu);                  /* THE handshake: "a card is here"   */
