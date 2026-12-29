@@ -276,4 +276,6 @@ Falta: puertas de llamada a un anillo interior, cambio de tarea, V86 y paginaci�
 - El modo 13h puesto SIN borrar encima del de 640x480 enseña lo que había, como un PC, y la
   función 0Fh contesta con el bit 7 cuando el modo se puso así.
 - Los registros intermedios de la VGA conservan lo leído aunque se escriba después en el mismo
-  sitio; antes se volvían a leer.
+  sitio; antes se volvían a leer. Queda un caso: si esa escritura va por el camino rápido (modo
+  0, máscara completa, sin operación), se pierde lo leído. Son 4 respuestas de `planar` y
+  `modex`, en `known.txt`: mirarlo costaría una comparación en cada byte que pinta Wolf3D.

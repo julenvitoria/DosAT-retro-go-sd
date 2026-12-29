@@ -1,5 +1,8 @@
 # dosbox_compare.py: group, step, DosAT's answer where it is not DOSBox-X's
 planar	mode 12h case 28: write 0 map E 0=0F 1=06 2=0C 3=0B 4=00 5=08 7=0A 8=7D plane 1	dd1e6a00
+planar	mode 13h case 1: write 2 map 9 0=0E 1=0E 2=0B 3=18 4=01 5=42 7=05 8=FF plane 3	bc1c959c
+planar	mode 13h case 31: write 0 map B 0=04 1=01 2=01 3=08 4=00 5=40 7=0A 8=FF plane 1	421f9455
+planar	mode 13h case 31: write 0 map B 0=04 1=01 2=01 3=08 4=00 5=40 7=0A 8=FF plane 3	ff190c6d
 text	mode 7: clear: page	60900000
 text	mode 7: AH=09: page	60900000
 text	mode 7: AH=0A: page	60900000
