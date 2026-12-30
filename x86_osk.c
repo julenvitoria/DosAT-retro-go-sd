@@ -925,7 +925,7 @@ int x86_osk_visible(void) { return x86_osk_mode != MODE_OFF; }
 int x86_osk_over(void)
 {
     int xy;
-    return x86_osk_mode | osk_say_ms || x86_mouse_cursor(&xy, &xy);
+    return x86_osk_mode | osk_say_ms ? 2 : x86_mouse_cursor(&xy, &xy) != 0;
 }
 
 void x86_osk_cycle(void)

@@ -6085,6 +6085,11 @@ static void modey_hud_frame(const gw_firmware_abi_t *abi)
    640x480 title half its CPU. */
 static uint8_t modey_paint_bufs = 2;
 
+static int osk_owns_paint(void)
+{
+    return !fb_single && x86_osk_over() > 1;
+}
+
 static void modey_paint_both(const gw_firmware_abi_t *abi)
 {
     /* VPROF: the PARENT bracket. x86_video_render() and x86_osk_draw() carry
@@ -6097,22 +6102,18 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
 #endif
     /* SOMETHING OF OURS OVER THE PICTURE: render into the buffer the panel is NOT on
        and copy the finished picture to the other. Rendered in its turn, that one showed
-       the bare picture until the keys were back on it, at every page flip: The
-       Incredible Machine's mouse help blinked (the owner's video, 2026-12-30). The
-       "active" one can be the one on the glass -- lcd_swap() changes the name at once
-       and the panel only at its vblank, with the guest running in between -- so the
-       panel is asked (L1CFBAR). */
+       the bare picture until the keys were back on it: The Incredible Machine's mouse
+       help blinked (the owner's video, 2026-12-30). x86_video_page_flip() leaves these
+       paints to the frame loop, which has waited for the panel. */
     /* fb_single: the second buffer is guest memory (single_enter) */
     const unsigned bufs = fb_single ? 1u : modey_paint_bufs;
-    const int over = bufs > 1u && x86_osk_over();
     uint8_t *two[2] = { abi->lcd_get_active_buffer(), abi->lcd_get_inactive_buffer() };
-    const unsigned turn = over && *(volatile uint32_t *)0x500010ACu == (uint32_t)(uintptr_t)two[0];
     for (unsigned which = 0; which < bufs; which++) {
-        uint8_t *fb = two[which ^ turn];
+        uint8_t *fb = two[which];
         if (!fb)
             continue;
-        if (over && which) {
-            memcpy(fb, two[turn], FRAME_W * FRAME_H);
+        if (which && x86_osk_over()) {
+            memcpy(fb, two[0], FRAME_W * FRAME_H);
             continue;
         }
         x86_video_render(fb, FRAME_W);
@@ -6287,10 +6288,13 @@ void x86_video_page_flip(void)
        present here instead lands wherever the beam happens to be: on Pinball
        Fantasies' table 383 of 2,659 paints started on lines 48-143 of the
        panel, each one a frame cut in two, and the policy then skips the loop's
-       paint for the frames after it. frame_owes_paint() paints every frame. */
+       paint for the frames after it. frame_owes_paint() paints every frame.
+       NOR WITH THE KEYBOARD, THE HELP OR A NOTICE UP: with a swap pending, which is
+       most of the time then, one buffer is on the glass and the other goes there at
+       the vblank, so there is none to draw in (console: 7% of looks had no keys). */
     {
         extern uint8_t x86_vga_lock_early;
-        if (x86_vga_lock_early || x86_vsync_lock)
+        if (x86_vga_lock_early || x86_vsync_lock || osk_owns_paint())
             return;
     }
     /* VPROF: this call is reached from INSIDE x86_cpu_interp_asm(), so every
@@ -6424,7 +6428,7 @@ static int frame_owes_paint(const gw_firmware_abi_t *abi)
            Mode Y to the flips, and paint_due() then owes nothing for the eight
            frames after the last one: Pinball Illusions' table stops scrolling with
            the ball still moving, and the ball stood still for 114 ms. */
-        return (x86_vga_lock_early || x86_vsync_lock) ? 1 : due;
+        return (x86_vga_lock_early || x86_vsync_lock || osk_owns_paint()) ? 1 : due;
     }
 #else
     return 1;
