@@ -72,14 +72,14 @@ def main(args):
             print("FAIL: the OSK arm never completed")
             return False
 
-        r = [b.read_uint32(syms["osk_r"] + 4 * i) for i in range(30)]
+        r = [b.read_uint32(syms["osk_r"] + 4 * i) for i in range(32)]
         (px_max, overflow, vis0, vis1, key_a, key_s, key_bsp, key_at,
          shift_flags, vram_same, top_ink, bottom_ink, picture_ink,
          mouse_mode, vis_mouse, vis_off,
          irq_armed_if0, pit_if0, irq_refused, irq_armed_if1,
          key_colon, colon_shift_flags,
          lock_1, lock_2, unlock, lock_flags, disk_mode, disk_back,
-         grey_two, grey_loop) = r
+         grey_two, grey_loop, help_bands, off_bands) = r
 
         def check(label, got, want, fmt=str):
             nonlocal ok
@@ -111,6 +111,8 @@ def main(args):
         check("mouse mode is the second state", mouse_mode, 2)
         check("mouse mode owns the buttons", vis_mouse, 1)
         check("third GAME closes it", vis_off, 0)
+        check("its help: 3 s, the top band only", help_bands, 0x011, hexw)
+        check("closing it is said for 2.5 s", off_bands, 0x01, hexw)
 
         # WHEN a cell press becomes visible to the guest, not just whether it
         # arrives. The frame loop arms IRQ 1 once per frame through

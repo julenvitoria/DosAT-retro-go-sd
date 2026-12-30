@@ -52,7 +52,10 @@ las que están al lado de la que monta `mount a` (ver [discos.md](discos.md)).
 
 Desde el teclado en pantalla, otra pulsación de GAME pasa al ratón: la cruceta
 mueve el puntero, **B** y **A** son los botones izquierdo y derecho y **TIME**
-vuelve al teclado.
+vuelve al teclado. Arriba salen los botones durante tres segundos y luego se
+quitan, para que el juego tenga toda la pantalla: el ratón sigue puesto hasta
+otra pulsación de GAME, y entonces sale `MOUSE OFF` (`GAMEPAD` si el `.cfg` tiene
+`mouse = on` y la cruceta sigue moviendo el puntero).
 
 Para jugar todo el rato con ratón es más cómodo ponerlo en el `.cfg`
 (`mouse = on` en `[gamepad]`): la cruceta mueve el puntero sin abrir nada.

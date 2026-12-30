@@ -51,7 +51,10 @@ folders beside the one `mount a` names (see [discos.en.md](discos.en.md)).
 
 From the on-screen keyboard, another press of GAME switches to the mouse: the
 D-pad moves the pointer, **B** and **A** are the left and right buttons and
-**TIME** goes back to the keyboard.
+**TIME** goes back to the keyboard. The buttons are shown at the top for three
+seconds and then go away, so the game has the whole screen: the mouse stays on
+until GAME is pressed again, and `MOUSE OFF` says it is closed (`GAMEPAD` when
+the `.cfg` has `mouse = on` and the D-pad keeps moving the pointer).
 
 To play with the mouse all the time it is easier to set it in the `.cfg`
 (`mouse = on` in `[gamepad]`): the D-pad moves the pointer without opening

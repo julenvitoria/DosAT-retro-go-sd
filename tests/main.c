@@ -106,7 +106,7 @@ volatile uint32_t kbd_r[20];
    into the right SCANCODES and that the BIOS decodes them into the right BDA
    entry -- shift included, which is the part with no other witness. */
 volatile uint32_t run_osk_flag = 0;
-volatile uint32_t osk_r[30];
+volatile uint32_t osk_r[32];
 
 /* DOS file I/O self-test: INT 21h 3Dh/3Fh/42h/3Eh/43h/4Eh/4Fh, driven from
    GUEST code against a FAT12 volume the HOST built in dosfile_img.
@@ -3435,6 +3435,20 @@ static uint16_t osk_frame(uint32_t buttons)
     return osk_ring_pop();
 }
 
+/* Paint at host time `ms`: bit 0 = ink in the top band, bit 1 = in the bottom one. */
+static uint32_t osk_bands(uint32_t ms)
+{
+    uint32_t r = 0;
+    x86_osk_set_now_ms(ms);
+    x86_video_render(cga_test_out, 320);
+    x86_osk_draw(cga_test_out, 320);
+    for (unsigned i = 0; i < 20u * 320u; i++) {
+        r |= cga_test_out[i] ? 1u : 0u;
+        r |= cga_test_out[220u * 320u + i] ? 2u : 0u;
+    }
+    return r;
+}
+
 static void osk_test_run(void)
 {
     static const uint8_t hle_vectors[] = {
@@ -3578,8 +3592,16 @@ static void osk_test_run(void)
     x86_osk_cycle();
     osk_r[13] = x86_osk_mode;                    /* expect 2 (mouse)         */
     osk_r[14] = (uint32_t)x86_osk_visible();     /* expect 1                 */
+    /* Its help covers the top band for three seconds and the bottom one never;
+       closing it says so for two and a half. Four paints, one bit a band. */
+    osk_r[30] = osk_bands(0);                    /* expect 1: help up        */
+    osk_r[30] |= osk_bands(2999) << 4;           /* expect 1                 */
+    osk_r[30] |= osk_bands(3000) << 8;           /* expect 0: gone by itself */
     x86_osk_cycle();
     osk_r[15] = (uint32_t)x86_osk_visible();     /* expect 0                 */
+    osk_r[31] = osk_bands(5499);                 /* expect 1: "MOUSE OFF"    */
+    osk_r[31] |= osk_bands(5500) << 4;           /* expect 0                 */
+    x86_osk_set_now_ms(0);
 
     /* ---- IRQ 1 arming, which is what decides WHEN a cell press is visible.
      *

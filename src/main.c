@@ -6138,12 +6138,26 @@ static void modey_paint_both(const gw_firmware_abi_t *abi)
 #ifdef X86_DBG_BEAM
     if (fb_single) x86_dbg_beam[((*(volatile uint32_t *)0x50001044u) & 0xFFFFu) >> 4 & 15u]++;
 #endif
+    /* SOMETHING OF OURS OVER THE PICTURE: render into the buffer the panel is NOT on
+       and copy the finished picture to the other. Rendered in its turn, that one showed
+       the bare picture until the keys were back on it, at every page flip: The
+       Incredible Machine's mouse help blinked (the owner's video, 2026-12-30). The
+       "active" one can be the one on the glass -- lcd_swap() changes the name at once
+       and the panel only at its vblank, with the guest running in between -- so the
+       panel is asked (L1CFBAR). */
     /* fb_single: the second buffer is guest memory (single_enter) */
-    for (unsigned which = 0; which < (fb_single ? 1u : modey_paint_bufs); which++) {
-        uint8_t *fb = (uint8_t *)(which ? abi->lcd_get_inactive_buffer()
-                                        : abi->lcd_get_active_buffer());
+    const unsigned bufs = fb_single ? 1u : modey_paint_bufs;
+    const int over = bufs > 1u && x86_osk_over();
+    uint8_t *two[2] = { abi->lcd_get_active_buffer(), abi->lcd_get_inactive_buffer() };
+    const unsigned turn = over && *(volatile uint32_t *)0x500010ACu == (uint32_t)(uintptr_t)two[0];
+    for (unsigned which = 0; which < bufs; which++) {
+        uint8_t *fb = two[which ^ turn];
         if (!fb)
             continue;
+        if (over && which) {
+            memcpy(fb, two[turn], FRAME_W * FRAME_H);
+            continue;
+        }
         x86_video_render(fb, FRAME_W);
         /* Unchained only, so the hook cannot have fired -- but a mode change
            between the two paints is the guest's to make, not ours to assume. */
@@ -6921,6 +6935,10 @@ static void poll_input(const gw_firmware_abi_t *abi)
         const uint32_t game = 1u << 6;
         const int was_up = x86_osk_visible();
 
+        /* Real host time, every frame: held-direction repeat runs at a fixed
+           rate, and the help and the notices leave on time with it closed. */
+        x86_osk_set_now_ms(abi->HAL_GetTick());
+
         if ((changed & game) && (keys & game)) {
             if (!was_up) {
                 for (unsigned i = 0; i < 10; i++)
@@ -6935,9 +6953,6 @@ static void poll_input(const gw_firmware_abi_t *abi)
                it does not come back already past the repeat delay. */
             x86_pad_repeat(0, 0, pad_emit);
             if (x86_osk_visible() && was_up) {
-                /* Real host time, so held-direction repeat runs at a fixed
-                   rate rather than a frame-rate-dependent one. */
-                x86_osk_set_now_ms(abi->HAL_GetTick());
                 x86_osk_input(keys);
             }
             goto deliver;

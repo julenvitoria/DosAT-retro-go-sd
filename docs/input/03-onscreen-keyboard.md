@@ -55,6 +55,12 @@ had to come in properly. Original provenance and licence: the user's own code.
 > directions repeat when held; A presses, B is Backspace, TIME steps Shift
 > exactly like its cap (there are no layers left to cycle). The status line is gone in keyboard
 > mode -- the caps show the latches; mouse mode keeps its top-band readout.
+>
+> **2026-12-30: mouse mode shows its help for three seconds and then nothing.** The
+> position readout is gone, the bottom band is never blanked (a 240-row picture has its
+> score there: The Incredible Machine) and leaving the mode says `MOUSE OFF`, or
+> `GAMEPAD` under `mouse = on`, for two and a half. Times are the host clock's
+> (`x86_osk_set_now_ms()`, every frame), not paints.
 > Colours come from `x86_video_ui_colour()`: fixed CGA entries in every
 > 32-entry-CLUT mode (EGA's 16-31 are now the fixed CGA colours rather than a
 > mirror), nearest palette entry in 256-colour modes.

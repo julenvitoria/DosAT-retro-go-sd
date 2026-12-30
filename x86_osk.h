@@ -43,14 +43,18 @@ void x86_osk_reset(void);
 /* True while the OSK owns the buttons -- in EITHER non-off mode. The caller
    consults this and must not care which of the two it is. */
 int x86_osk_visible(void);
+/* Whether x86_osk_draw() has anything to put over the picture: the OSK, a notice,
+   the mouse driver's own cursor. */
+int x86_osk_over(void);
 
 /* GAME: advance one step round  off -> keyboard -> mouse -> off. */
 void x86_osk_cycle(void);
 
 /* Consume one frame of button state. Edge detection is internal, so this must
    be called exactly once per frame and only while visible. */
-/* Host clock in milliseconds, for typematic repeat when a direction is held.
-   Call before x86_osk_input(). Never calling it leaves repeat disabled. */
+/* Host clock in milliseconds, for typematic repeat when a direction is held and for
+   how long a notice stays. Call once a frame, before x86_osk_cycle()/_input(). Never
+   calling it leaves repeat disabled and the notices up. */
 void x86_osk_set_now_ms(uint32_t ms);
 
 void x86_osk_input(uint32_t buttons);
@@ -66,8 +70,8 @@ void x86_osk_mouse_drive(uint32_t buttons);
    nothing for a dirty-count to save and a stale bar is not possible. */
 void x86_osk_draw(uint8_t *fb, uint32_t stride);
 
-/* Announce something for about a second and a half over the top eight rows, in
-   any mode including OFF. */
+/* Announce something for two and a half seconds over the top eight rows, with the
+   OSK closed. A change of mode takes it away. */
 void x86_osk_toast(const char *s);
 /* A centred progress box (label <= 24 chars, pct 0..100), in the guest's colours;
    and the same box with a second line instead of the bar. */

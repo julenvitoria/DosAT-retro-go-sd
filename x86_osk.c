@@ -50,6 +50,7 @@
 #include "x86_cpu.h"
 #include "x86_osk.h"
 #include "x86_mouse.h"
+#include "x86_pad.h"
 
 /* ---------------------------------------------------------------------------
  * Layout
@@ -174,8 +175,6 @@ enum {
     MODE_DISK = MODE_COUNT,   /* the disk list, opened by the A: cap only */
 };
 
-#define OSK_ECHO_MAX 38
-
 volatile uint32_t x86_osk_mode = MODE_OFF;
 volatile uint32_t x86_osk_presses = 0;
 volatile uint32_t x86_osk_codes = 0;
@@ -207,8 +206,6 @@ static uint32_t osk_prev;            /* edge detection for navigation */
 static uint32_t osk_now_ms;          /* host clock, 0 if the caller has none */
 static uint32_t osk_hold_dir;        /* the direction bits currently held */
 static uint32_t osk_repeat_at;       /* when the next repeat step is due */
-static char     osk_echo[OSK_ECHO_MAX + 1];
-static uint8_t  osk_echo_len;
 
 #define STICKY_SHIFT 1u
 #define STICKY_CTRL  2u
@@ -220,10 +217,21 @@ static uint8_t  osk_echo_len;
 static uint8_t  disk_n;
 static uint8_t  disk_sel;
 
-#define OSK_TOAST_FRAMES 90
+/* Told in milliseconds, not in paints: a Mode Y title paints twice a flip and a slow
+   one seven times a second, and the same line stayed one second or ten. */
+#define OSK_TOAST_MS     2500u
+#define OSK_HELP_MS      3000u
 #define OSK_TOAST_MAX    40
 static char     osk_toast[OSK_TOAST_MAX + 1];
-static uint16_t osk_toast_frames;
+static uint32_t osk_say_from;        /* when the toast or mouse mode's help came up */
+static uint16_t osk_say_ms;          /* how long it stays; 0 = nothing to say */
+
+static int osk_saying(void)
+{
+    if (osk_say_ms && osk_now_ms - osk_say_from >= osk_say_ms)
+        osk_say_ms = 0;
+    return osk_say_ms != 0;
+}
 
 /* Panel geometry. 320x200 inside a 320x240 panel leaves a 20-row bar top and
  * bottom (x86_video.c), and an 8x8 glyph row plus padding fits twice in each. */
@@ -306,6 +314,10 @@ static void osk_set_mode(uint32_t m)
         return;
     osk_release();
     x86_osk_mode = m;
+    osk_say_ms = 0;
+    osk_say_from = osk_now_ms;
+    if (m == MODE_MOUSE)
+        osk_say_ms = OSK_HELP_MS;
 
     if (m != MODE_MOUSE && mouse_buttons) {
         mouse_buttons = 0;      /* a click let go by a mode switch, not by the
@@ -410,48 +422,18 @@ static void draw_row(uint8_t *fb, uint32_t stride, int y, uint8_t r)
     }
 }
 
-/* Three digits, right-aligned, without pulling in snprintf: the core's RAM_EMU
-   headroom is measured in hundreds of bytes (TOOLING.md) and stdio's formatter
-   is kilobytes. */
-static int put_num(char *out, int v)
+/* Mouse mode's help: the top band, for OSK_HELP_MS after GAME brought it. Then the
+   whole picture is the game's again, with the pointer still on the d-pad. The
+   bottom band is never touched: a 240-row picture has its score there (The
+   Incredible Machine). */
+static void draw_mouse_help(uint8_t *fb, uint32_t stride)
 {
-    if (v < 0) v = 0;
-    if (v > 999) v = 999;
-    out[0] = (char)('0' + v / 100);
-    out[1] = (char)('0' + (v / 10) % 10);
-    out[2] = (char)('0' + v % 10);
-    return 3;
-}
-
-static void draw_status(uint8_t *fb, uint32_t stride)
-{
-    int x;
-
     memset(fb, C_BLACK, OSK_BAR * stride);
-
-    if (x86_osk_mode == MODE_MOUSE) {
-        /* Mouse mode replaces the whole top bar rather than sharing it: the
-           position readout changes every frame and interleaving it with the
-           modifier indicators made both unreadable. */
-        char st[20];
-        int n = 0;
-        memcpy(st + n, "MSE ", 4); n += 4;
-        n += put_num(st + n, mouse_x);
-        st[n++] = ',';
-        n += put_num(st + n, mouse_y);
-        memcpy(st + n, " CUR", 4); n += 4;
-        st[n++] = mouse_render ? '+' : '-';
-        st[n] = 0;
-        draw_text(fb, stride, 0, OSK_TOP_Y0, st, C_WHITE, C_BLACK);
-        /* GAME must be named here: it is the only control that exists on every
-           unit and the only way back to the game. */
-        draw_text(fb, stride, 0, OSK_TOP_Y1,
-                  "dpad move B/A click TIME kbd GAME off", C_DIM, C_BLACK);
-        return;
-    }
-
-    /* Keyboard mode: the top band is the first two key rows (x86_osk_draw). */
-    (void)x;
+    draw_text(fb, stride, 0, OSK_TOP_Y0, "MOUSE ON", C_WHITE, C_BLACK);
+    /* GAME must be named here: it is the only control that exists on every
+       unit and the only way back to the game. */
+    draw_text(fb, stride, 0, OSK_TOP_Y1,
+              "dpad move B/A click TIME kbd GAME off", C_WHITE, C_BLACK);
 }
 
 /* An 8x8 arrow. 1 = body; the outline is drawn by testing the neighbours, so
@@ -544,7 +526,8 @@ void x86_osk_toast(const char *s)
     for (i = 0; i < OSK_TOAST_MAX && s[i]; i++)
         osk_toast[i] = s[i];
     osk_toast[i] = 0;
-    osk_toast_frames = OSK_TOAST_FRAMES;
+    osk_say_from = osk_now_ms;
+    osk_say_ms = OSK_TOAST_MS;
 }
 
 void x86_osk_draw(uint8_t *fb, uint32_t stride)
@@ -554,14 +537,14 @@ void x86_osk_draw(uint8_t *fb, uint32_t stride)
 
     if (x86_osk_mode == MODE_OFF) {
         /* the 256-entry search only when something will actually be drawn */
-        if (osk_toast_frames || x86_mouse_in_use())
+        const int say = osk_saying();
+        if (say || x86_mouse_in_use())
             ui_map_refresh();
-        if (osk_toast_frames) {
+        if (say) {
             /* One 8-row band, cleared first so the text is legible against
                whatever the guest drew underneath. */
             memset(fb + OSK_TOP_Y0 * stride, C_BLACK, 8 * stride);
             draw_text(fb, stride, 0, OSK_TOP_Y0, osk_toast, C_WHITE, C_BLACK);
-            osk_toast_frames--;
         }
         /* `mouse = on` with the keyboard closed: the driver's cursor, if a
            guest has it shown (mouse_draw decides; nothing otherwise) */
@@ -573,10 +556,8 @@ void x86_osk_draw(uint8_t *fb, uint32_t stride)
 
     if (x86_osk_mode == MODE_MOUSE) {
         mouse_draw(fb, stride);
-        draw_status(fb, stride);
-        /* The grid is not reachable in mouse mode, so drawing it would offer
-           keys the buttons cannot press. */
-        memset(fb + (OSK_BAR + OSK_PIC_ROWS) * stride, C_BLACK, OSK_BAR * stride);
+        if (osk_saying())
+            draw_mouse_help(fb, stride);
         return;
     }
 
@@ -610,18 +591,6 @@ void x86_osk_draw(uint8_t *fb, uint32_t stride)
 /* ---------------------------------------------------------------------------
  * Sending
  * ------------------------------------------------------------------------- */
-
-static void osk_echo_push(char c)
-{
-    if (c < 0x20 || c > 0x7E)
-        return;
-    if (osk_echo_len >= OSK_ECHO_MAX) {
-        memmove(osk_echo, osk_echo + 1, OSK_ECHO_MAX - 1);
-        osk_echo_len = OSK_ECHO_MAX - 1;
-    }
-    osk_echo[osk_echo_len++] = c;
-    osk_echo[osk_echo_len] = '\0';
-}
 
 static void osk_code(uint8_t sc)
 {
@@ -683,7 +652,6 @@ static void osk_send(const osk_key_t *k)
     {
         uint8_t a = x86_kbd_ascii(k->sc, shift);
         x86_osk_last_key = ((uint32_t)k->sc << 8) | a;
-        osk_echo_push((char)a);
     }
     x86_osk_presses++;
     /* Sticky: one keypress consumes the latch -- except a LOCKED Shift. */
@@ -847,8 +815,8 @@ void x86_osk_input(uint32_t buttons)
             disk_sel = (uint8_t)((disk_sel + 1) % disk_n);
         else if ((went & X86_OSK_A) && disk_n) {
             int rc = x86_osk_disk_insert(disk_sel);
+            osk_set_mode(MODE_OFF);         /* first: a change of mode takes the toast away */
             x86_osk_toast(rc == 0 ? "Disco cambiado" : "Error de disco");
-            osk_set_mode(MODE_OFF);
         }
         return;
     }
@@ -932,9 +900,7 @@ void x86_osk_reset(void)
     osk_col = 1;
     osk_sticky = 0;
     osk_prev = 0;
-    osk_echo[0] = '\0';
-    osk_echo_len = 0;
-    osk_toast_frames = 0;
+    osk_say_ms = 0;
     mouse_x = MOUSE_VW / 2;
     mouse_y = MOUSE_VH / 2;
     mouse_buttons = 0;
@@ -956,13 +922,29 @@ void x86_osk_reset(void)
 
 int x86_osk_visible(void) { return x86_osk_mode != MODE_OFF; }
 
+int x86_osk_over(void)
+{
+    int xy;
+    return x86_osk_mode | osk_say_ms || x86_mouse_cursor(&xy, &xy);
+}
+
 void x86_osk_cycle(void)
 {
     if (x86_osk_mode == MODE_DISK)
         osk_set_mode(MODE_OFF);         /* GAME leaves the list straight away */
-    else
-        osk_set_mode((x86_osk_mode + 1u) % MODE_COUNT);
+    else {
+        const uint32_t was = x86_osk_mode;
+        osk_set_mode(was == MODE_MOUSE ? MODE_OFF : was + 1u);
+        /* With the help gone nothing on the screen tells mouse mode from none, so
+           leaving it is said. `mouse = on` keeps the pointer on the d-pad: there it
+           is the buttons that go back to the game. */
+        if (was == MODE_MOUSE)
+            x86_osk_toast(x86_pad_mouse_on ? "GAMEPAD" : "MOUSE OFF");
+    }
 }
+
+/* The harness links no x86_pad.c: there the d-pad is never the pointer. */
+__attribute__((weak)) uint8_t x86_pad_mouse_on;
 
 /* The harness (and any frontend without a disk menu) gets an empty list. */
 __attribute__((weak)) int x86_osk_disk_scan(void) { return 0; }
