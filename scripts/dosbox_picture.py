@@ -313,7 +313,11 @@ SCENES = [
     ("0Eh", "mode 0Eh\n planar 80,200"),
     ("0Eh start 60 rows down", "mode 0Eh\n planar 80,400\n crtc 0Ch,12h\n crtc 0Dh,0C0h"),
     ("10h", "mode 10h\n planar 80,350"),
+    ("0Eh split at row 150", "mode 0Eh\n planar 80,400\n crtc 0Ch,12h\n crtc 0Dh,0C0h\n unlock\n crtc 18h,2Bh\n crtc 7,1Fh\n crtc 9,80h"),
+    ("10h split at row 250", "mode 10h\n planar 80,350\n crtc 0Ch,6\n crtc 0Dh,40h\n unlock\n crtc 18h,0F9h\n crtc 7,0Fh\n crtc 9,0"),
     ("12h", "mode 12h\n planar 80,480"),
+    # The Incredible Machine's: 368 rows of a page, 80 of score board from offset 0, 448 shown.
+    ("12h split at row 368", "mode 12h\n planar 80,560\n crtc 0Ch,19h\n unlock\n crtc 18h,6Fh\n crtc 7,3Eh\n crtc 9,0\n crtc 15h,0BFh"),
     # The DAC entries a VGA BIOS puts behind colours 6 and 8-15 (Borland's SetRGBPalette writes them).
     ("0Dh DAC entries", "mode 0Dh\n planar 40,200\n dac 16,10,40,63\n dac 20,63,40,0\n dac 23,0,63,30\n "),
     ("10h DAC entries", "mode 10h\n planar 80,350\n dac 20,63,0,20\n dac 56,10,40,63\n dac 60,63,40,0\n dac 63,0,63,30\n "),

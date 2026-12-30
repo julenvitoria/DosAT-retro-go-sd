@@ -1234,13 +1234,16 @@ X86_UC_TEXT(blit_vga12) static void blit_vga12(uint8_t *dst, uint32_t stride)
        those rows spread over the 240, not 480 of which the bottom 80 are a
        page the guest never meant to show. */
     const unsigned grows = x86_vga_guest_rows();
+    /* Below Line Compare the card starts again at offset 0: The Incredible
+       Machine's score board, 80 rows under 368 of a picture it flips. */
+    const unsigned lc = x86_vga_split_row();
     const uint32_t start = addr;
 
-    for (unsigned y = 0; y < 240u; y++, dst += stride, addr += step) {
+    for (unsigned y = 0; y < 240u; y++, dst += stride) {
+        const unsigned gy = step == pitch ? y : y * (grows < 480u ? grows : 480u) / 240u;
         unsigned x = 0;
 
-        if (step != pitch && grows < 480u)
-            addr = start + (y * grows / 240u) * pitch;
+        addr = gy < lc ? start + gy * pitch : (gy - lc) * pitch;
 
         if (y == split)
             vga12_pairs(two, cs2);
@@ -1737,6 +1740,7 @@ static void blit_ega16_wide(uint8_t *dst, uint32_t stride)
     }
     ega_sync_palette();
     const unsigned split = ega_split_row();
+    const unsigned lc = x86_vga_split_row();    /* below it, offset 0 */
     x86_vga_ega_frame(start, pitch, grows);
     if (!ptab) {
         for (unsigned y = 0; y < rows; y++)
@@ -1746,12 +1750,13 @@ static void blit_ega16_wide(uint8_t *dst, uint32_t stride)
     for (unsigned y = 0; y < rows; y++, dst += stride) {
         uint32_t line[(2u * EGA_WIDTH + 8u) / 4u];
         const uint8_t *l;
-        const unsigned addr = (start + (grows > rows ? y * grows / rows : y)
-                                       * pitch) & 0xFFFFu;
+        const unsigned gy = grows > rows ? y * grows / rows : y;
+        const unsigned addr = (gy < lc ? start + gy * pitch : (gy - lc) * pitch)
+                              & 0xFFFFu;
 
         ega16_row(line, addr, EGA_WIDE_ROWBYTES + 1u, ptab);
         l = (const uint8_t *)line + pan;
-        const uint8_t hi = split && y * grows / rows >= split ? 16u : 0u;
+        const uint8_t hi = split && gy >= split ? 16u : 0u;
         for (unsigned x = 0; x < EGA_WIDTH; x++, l += 2)
             dst[x] = (uint8_t)((l[0] ? l[0] : l[1]) + hi);
     }
