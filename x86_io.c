@@ -2494,9 +2494,15 @@ static void opl_push_status(void)
        control bit 6 masks timer 1, bit 5 masks timer 2. The flags are STICKY
        -- only a write of 0x80 to register 4 clears them -- because the whole
        detection sequence is "start it, spin, read it back". */
+    /* PRESET FFh IS A DETECTION, and its one step comes sooner than 80 us: the chip's
+       prescaler runs free, so the first one is anywhere from 0 to 80 us away. Probe's
+       drivers (Terminator 2) wait on channel 2 of the PIT, and the bus time that wait
+       is mostly made of is not charged: 35 ticks here, never 96, so a title set to
+       Sound Blaster or AdLib found "no card" and was silent (2026-12-30). */
     if (opl.t1_run && !(opl.ctrl & 0x40u) &&
         (uint32_t)(now - opl.t1_start) >=
-            (uint32_t)(256u - opl.t1_preset) * OPL_T1_STEP)
+            (opl.t1_preset == 0xFFu ? OPL_T1_STEP / 4u
+                                    : (uint32_t)(256u - opl.t1_preset) * OPL_T1_STEP))
         f |= 0x40u;
     if (opl.t2_run && !(opl.ctrl & 0x20u) &&
         (uint32_t)(now - opl.t2_start) >=
