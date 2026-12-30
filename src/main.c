@@ -2,11 +2,7 @@
  * TinyEMU x86 — Retro-Go SD external core.
  *
  * The emulator loop: guest memory, CGA video, PC speaker and input, driven a
- * frame at a time. What it does NOT have yet is the DOS layer (#3), so the
- * guest it runs is a built-in real-mode program rather than a loaded .EXE --
- * see demo_guest[]. That program drives the same paths a real game does
- * (segment loads, REP STOSW into video memory, port writes), so video, audio
- * and input are exercised end to end rather than asserted to work.
+ * frame at a time.
  *
  * It also still proves the pieces the architecture rests on:
  *
@@ -18,8 +14,6 @@
  *      load targets" -- gnw_core_meta.h).
  *   3. The benchmark and the opcode suite produce the same numbers here as in
  *      the bare-metal harness, so tier 2 and tier 3 are comparable.
- *
- * Video, input, sound and the DOS layer are deliberately absent.
  */
 
 #include <stdint.h>
@@ -865,49 +859,12 @@ volatile uint32_t hle_bad_func = 0;
 volatile uint32_t guest_ax = 0;
 
 /*
- * Built-in guest, 16-bit real mode, entered at 0000:0100.
- *
- * Sets the CGA colour-select register, fills the video aperture through
- * ES:DI with REP STOSW, programs PIT channel 2 and opens the speaker gate,
- * then spins. Every one of those goes through a path this core implements
- * from scratch, so if the screen or the tone is wrong the failure is here and
- * not in a missing DOS layer.
+ * What stands in for a title that did not load, at 0000:0100: HLT for ever, a black
+ * text screen, while need_say() says so and goes back to the list. It used to be the
+ * demo this core was born with -- an orange screen full of pink arrows and a whistle --
+ * and the owner photographed it as a fault (a folder with no files yet, 2026-12-30).
  */
-static const uint8_t demo_guest[] = {
-    /* INT 10h AH=0Eh: teletype a character through the BIOS */
-    0xB4, 0x0E,                   /* mov ah, 0x0E        */
-    0xB0, 0x41,                   /* mov al, 'A'         */
-    0xCD, 0x10,                   /* int 0x10            */
-    /* INT 21h AH=30h: ask DOS its version */
-    0xB4, 0x30,                   /* mov ah, 0x30        */
-    0xCD, 0x21,                   /* int 0x21            */
-    /* colour select: palette 1, high intensity */
-    0xBA, 0xD9, 0x03,             /* mov dx, 0x03D9      */
-    0xB0, 0x30,                   /* mov al, 0x30        */
-    0xEE,                         /* out dx, al          */
-    /* mode: graphics, video enabled */
-    0xBA, 0xD8, 0x03,             /* mov dx, 0x03D8      */
-    0xB0, 0x0A,                   /* mov al, 0x0A        */
-    0xEE,                         /* out dx, al          */
-    /* fill 16 KB of VRAM: ES = 0xB800, DI = 0, CX = 8192, AX = pattern */
-    0xB8, 0x00, 0xB8,             /* mov ax, 0xB800      */
-    0x8E, 0xC0,                   /* mov es, ax          */
-    0x31, 0xFF,                   /* xor di, di          */
-    0xB9, 0x00, 0x20,             /* mov cx, 8192        */
-    0xB8, 0x1B, 0x6C,             /* mov ax, 0x6C1B      */
-    0xF3, 0xAB,                   /* rep stosw           */
-    /* speaker: 0xB6 to the PIT control port, divisor 0x0497 (~1 kHz) */
-    0xB0, 0xB6,                   /* mov al, 0xB6        */
-    0xE6, 0x43,                   /* out 0x43, al        */
-    0xB0, 0x97,                   /* mov al, 0x97        */
-    0xE6, 0x42,                   /* out 0x42, al        */
-    0xB0, 0x04,                   /* mov al, 0x04        */
-    0xE6, 0x42,                   /* out 0x42, al        */
-    0xE4, 0x61,                   /* in  al, 0x61        */
-    0x0C, 0x03,                   /* or  al, 3           */
-    0xE6, 0x61,                   /* out 0x61, al        */
-    0xEB, 0xFE,                   /* jmp $               */
-};
+static const uint8_t no_guest[] = { 0xF4, 0xEB, 0xFD };     /* hlt ; jmp $-1 */
 
 /* Host-visible results, read over the debug backend exactly as in the
  * bare-metal harness so the same Python instruments work against both. */
@@ -4086,12 +4043,12 @@ X86_UC_TEXT(guest_reset) static void guest_reset(void)
         /*
          * guest_ram is a page POOL, not a flat image of the low megabyte, so
          * `guest_ram + 0x100` was the pool's first frame and NOT guest linear
-         * 0x100. The demo was written somewhere the guest never executes, and
+         * 0x100. The stand-in was written somewhere the guest never executes, and
          * the guest instead started at 0000:0100 -- inside the IVT -- and ran
          * table bytes as code. Write it through the pager like everything
          * else, and pin CS to 0 so 0000:0100 is where the bytes actually are.
          */
-        x86_guest_copy_in(0x100, demo_guest, sizeof(demo_guest));
+        x86_guest_copy_in(0x100, no_guest, sizeof(no_guest));
         cpu_state_ptr->segs[1].sel = 0;
         cpu_state_ptr->segs[1].base = 0;
         cpu_state_ptr->eip = 0x100;
@@ -6247,15 +6204,16 @@ __attribute__((cold, noinline, optimize("Os"))) static void pages_learn(void)
  * Only then: many ask for VESA or VCPI, take no for an answer and play.
  */
 #define NEED_FRAMES 600u
-volatile uint32_t x86_need_said;        /* what the box said; 4: an instruction */
+volatile uint32_t x86_need_said;        /* what the box said; 4: an instruction; 5: no program */
 static uint32_t need_was, need_at;
 __attribute__((cold, noinline, optimize("Os"))) static void need_say(void)
 {
-    static const char said[4][2][25] = {
+    static const char said[5][2][25] = {
         { "NECESITA SVGA (VESA)", "NEEDS SVGA (VESA)" },
         { "NECESITA VCPI (EMM386)", "NEEDS VCPI (EMM386)" },
         { "NECESITA PAGINACION 386", "NEEDS 386 PAGING" },
         { "INSTRUCCION SIN HACER", "MISSING INSTRUCTION" },
+        { "FALTAN ARCHIVOS DE JUEGO", "GAME FILES NOT FOUND" },
     };
     const char *lang = gw_firmware_abi()->i18n_lang_code();
     const int en = lang[0] != 'e' || lang[1] != 's';
@@ -6268,15 +6226,21 @@ __attribute__((cold, noinline, optimize("Os"))) static void need_say(void)
         n = 0;
     if (!n && guest_exit_reason == X86_EXIT_UNIMPLEMENTED)
         n = 4;
+    if (dsk_exec_rc)
+        n = 5;
     if (!n)
         return;
     x86_need_said = n;
     memcpy(box[0], said[n - 1u][en], 25);
     if (n == 4u)
         snprintf(box[1], 25, "%04lX", (unsigned long)(cpu_state_ptr->exit_info & 0xFFFFu));
+    else if (n == 5u)
+        snprintf(box[1], 25, "%s", x86_settings_str(X86_STR_ENTRY));
     else
         memcpy(box[1], en ? "DosAT does not have it  " : "DosAT aun no lo tiene   ", 25);
-    say_box((const char (*)[25])box, 10u);
+    say_box((const char (*)[25])box, n == 5u ? 40u : 10u);
+    if (n == 5u)
+        gw_firmware_abi()->odroid_system_switch_app(0);     /* nothing to stay for */
 }
 
 int x86_video_modey_layout_flat(void)
@@ -9621,6 +9585,8 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
             x86_pages_flat32 = 1;
         if (x86_vga_modey_lost_drawn >= PAGES_LEARN && !x86_pages_flat32)
             pages_learn();
+        if (dsk_exec_rc && frames_rendered >= 3u)
+            need_say();
         /* Only if the guest actually ran. This is the slice BUDGET, not a
          * retired-instruction count, and it used to be added every frame
          * unconditionally -- so a guest latched at X86_EXIT_UNIMPLEMENTED went

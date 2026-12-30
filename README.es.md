@@ -39,6 +39,9 @@ Cada juego es una carpeta con sus archivos, tal cual, sin imagen de disco.
 - **Poner un juego**: copia su carpeta a `/dos/MONKEY/` y crea
   `/roms/dos/MONKEY.dos`. Los dos nombres han de coincidir: el del `.dos` es
   el que sale en la lista y el de la carpeta que el juego ve como `C:`.
+- **O que lo prepare Game Prep**: [esta página](https://julenvitoria.github.io/game-prep-retro-go-sd/)
+  convierte los archivos de un juego en su carpeta y su `.dos`, listos para
+  copiar a la tarjeta.
 - **Cada juego solo ve su carpeta**: no puede tocar la de otro juego ni el
   resto de la tarjeta.
 - **El `.dos` es el `.cfg`**: el texto de
@@ -58,7 +61,7 @@ o con instalador: [**docs/discos.md**](docs/discos.md).
 
 ## Configurar un juego (`.cfg`)
 
-> **Un `.cfg` de otro sitio (DOS G&W Imager, otro jugador) es un punto de
+> **Un `.cfg` de otro sitio (Game Prep, otro jugador) es un punto de
 > partida.** Cada juego es distinto: pruébalo en la consola y haz tú el ajuste
 > final (sobre todo `cycles` y los botones) editando el `.dos` con cualquier
 > editor de texto.
@@ -107,6 +110,9 @@ time   = f5           ; TIME: F5 (en Monkey Island, guardar partida)
   necesitan algo que el núcleo aún no tiene: vídeo SVGA (VESA), VCPI o la
   paginación del 386. Si un juego se para poco después de pedirlo, la pantalla
   dice cuál. Eso no se arregla con ningún ajuste.
+- **Dice FALTAN ARCHIVOS DE JUEGO y vuelve a la lista**: no está el programa
+  que se nombra debajo. Copia los archivos del juego a `/dos/NOMBRE`, con el
+  mismo nombre que su `.dos`, y repasa la última línea de `[autoexec]`.
 - **Arranca y vuelve a empezar solo tras un aviso**: resulta que el juego
   necesita toda la memoria de vídeo. El núcleo lo recuerda y lo arranca de
   nuevo con ella; no hay que hacer nada.

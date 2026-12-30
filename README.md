@@ -39,6 +39,9 @@ Each game is a folder holding its files as they are, with no disk image.
 - **Adding a game**: copy its folder to `/dos/MONKEY/` and create
   `/roms/dos/MONKEY.dos`. The two names must match: the `.dos`'s is what shows
   in the list and the name of the folder the game sees as `C:`.
+- **Or let Game Prep do it**: [this page](https://julenvitoria.github.io/game-prep-retro-go-sd/)
+  turns a game's files into its folder and its `.dos`, ready to copy to the
+  card.
 - **Each game sees only its own folder**: it cannot touch another game's
   folder or the rest of the card.
 - **The `.dos` is the `.cfg`**: the text of
@@ -58,7 +61,7 @@ installer: [**docs/discos.en.md**](docs/discos.en.md).
 
 ## Configuring a game (`.cfg`)
 
-> **A `.cfg` from elsewhere (DOS G&W Imager, another player) is a starting
+> **A `.cfg` from elsewhere (Game Prep, another player) is a starting
 > point.** Every game is different: try it on the console and make the final
 > adjustments yourself (above all `cycles` and the buttons) by editing the
 > `.dos` with any text editor.
@@ -106,6 +109,10 @@ time   = f5           ; TIME: F5 (in Monkey Island, save game)
   something the core does not have yet: SVGA (VESA) video, VCPI or 386
   paging. If a game stops soon after asking for one of them, the screen says
   which. No setting fixes that.
+- **It says GAME FILES NOT FOUND and goes back to the list**: the program
+  named below the message is not there. Copy the game's files into
+  `/dos/NAME`, the same name as its `.dos`, and check the last line of
+  `[autoexec]`.
 - **It starts, then comes back by itself after a message**: the game turned
   out to need all of the video memory. The core remembers it and starts the
   game again with it; there is nothing to do.
