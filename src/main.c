@@ -6406,7 +6406,8 @@ X86_UC_TEXT(swap_free) static int swap_free(void)
 {
     extern uint8_t x86_vga_lock_early;          /* the loop paints every frame then */
     return !x86_wait_old && guest_kips == 0u && !x86_vsync_lock && !x86_vga_lock_early
-        && x86_video_modey_quiet() && !last_slice_halted && !cga_clut_dirty && !x86_osk_visible()
+        && x86_video_modey_quiet() && !last_slice_halted && !cga_clut_dirty
+        && x86_osk_over() < 2                   /* the loop paints then: osk_owns_paint() */
         && !(hud_hold | x86_hud_state | x86_hud_drawn);
 }
 
