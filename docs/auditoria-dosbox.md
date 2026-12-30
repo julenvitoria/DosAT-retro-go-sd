@@ -304,7 +304,7 @@ leído del código. **Ayuda** (a cuántos juegos) es una estimación; los tamañ
 | **Impresora y serie** | «no hay» en los puertos | INT 14h y 17h devuelven el registro como estaba: hay que contestar «sin respuesta» | casi ninguno | 40 B |
 | **Disco por INT 13h** | parámetros | leer un sector devuelve AH=02h sin aviso de error y sin datos | casi ninguno; una protección podría creérselo | 40 B |
 | **EMS y XMS** | 23 de 25 y 22 de 22 | VCPI (DEh) | ver paginación | -- |
-| **Memoria superior (UMB)** | «no hay» | 5803h: DOSBox-X la ofrece | algunos: más memoria libre para quien pide 600 KB | sale de la del juego, solo si la pide |
+| **Memoria superior (UMB)** | por XMS (10h, 11h) y, desde 2026-12-30, por DOS (5803h, módulo `UMB`) | -- | algunos: más memoria libre para quien pide 600 KB | sale de la del juego, solo si la pide |
 | **MSCDEX** | entrar, leer, tamaños, datos | música del CD (órdenes de tocar y dónde va), contada como disco de una sola pista | algunos juegos de CD con música en pistas; las carpetas no la traen | sin archivos de música no hay qué tocar |
 | **SHARE** (ANSI.SYS, hecho) | -- | DOSBox-X dice que está | casi ninguno; SHARE la piden algunos programas de Windows y de red | 20 B |
 | **DPMI** | «no hay» | todo; DOSBox-X tampoco lo trae: lo pone el extensor del juego | casi ninguno | CWSDPMI de prueba |
@@ -387,8 +387,19 @@ Las órdenes las cumple el módulo `ANSI`; el núcleo solo las junta (`x86_con_p
 había bajo el cursor (INT 10h AH=0Eh y DOS); antes salía siempre negra sobre un fondo de color. No se hacen: cambiar teclas (`p`), meter y quitar líneas
 (`L`, `M`) y cambiar de modo (`h`, `l`).
 
-**Tanda 4, memoria.** UMB si el juego la pide; ampliar el hueco de los módulos (hoy lleno: 8.200 de
-8.208 B) solo para quien los use. Mover a módulo lo raro de las tandas 1 y 3.
+**Tanda 4, memoria** (2026-12-30). La memoria superior por DOS: `AX=5803h` la enlaza y la suelta, y
+`AH=48h` hace caso de los bits 6 y 7 de la estrategia (arriba y luego abajo, o solo arriba). Son 64 KB
+en `D000h`, los mismos que ya daba XMS `AH=10h`; no existen hasta que alguien los pide, así que a los
+demás no les cuesta nada. Lo que XMS ya repartió no se enlaza. Se comprueba con `dosbox_compare.py
+--only memory` (grupo `umb`). Dos diferencias a propósito: sin enlazar, DOSBox-X reparte memoria
+superior si la estrategia lo dice y nosotros no, como el DOS de verdad; y `BX=2` nos da error.
+
+El hueco de los módulos no crece: `UMB` ocupa el sitio de `FCB`, como `ANSI` el de `VBIOS`
+(`OVER`, en `mod_pack.py`), y el que llega echa al otro. Es el camino para los siguientes: un hueco
+mayor quitaría dos páginas más al juego que cargue un módulo, y compartir sitio no quita ninguna.
+No se mueve a módulo más código de las tandas 1 y 3: lo que queda en el núcleo lo llaman los
+extensores (`AH=52h`, `33h`, `34h`: DOS/4GW, o sea Doom, Heretic y Dark Forces), y cargar un módulo
+les costaría dos páginas durante toda la partida.
 
 **Tanda 5, joystick** con la cruceta, apagado de fábrica y por juego.
 

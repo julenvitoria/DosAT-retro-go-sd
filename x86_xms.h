@@ -158,5 +158,7 @@ extern volatile uint32_t x86_xms_unhandled;   /* last AH we do not implement */
 #define X86_UMB_PARAS       0x1000u
 #define X86_UMB_FIRST_PAGE  (X86_UMB_SEG >> 8)
 #define X86_UMB_PAGES       (X86_UMB_PARAS >> 8)
+extern uint16_t x86_xms_umb_used;       /* paragraphs handed out             */
+void x86_xms_umb_map(void);             /* first use: make them guest pages  */
 
 #endif /* X86_XMS_H */

@@ -137,9 +137,16 @@ static void mcb_write(uint16_t seg, const mcb_t *m)
        AH=31h returns through, and it returned to 0000:0000. */
 }
 
+/* The upper memory chain (mods/umb.c): its first header, 0 until a program
+   links it, and whether it is linked now. */
+uint16_t x86_dos_umb_head;
+uint8_t  x86_dos_umb_linked;
+
 void x86_dos_arena_init(void)
 {
     mcb_t m;
+    x86_dos_umb_head = 0;
+    x86_dos_umb_linked = 0;
     m.type = MCB_LAST;
     m.owner = MCB_FREE;
     m.size = (uint16_t)(ARENA_END_SEG - ARENA_FIRST_MCB - 1u);
@@ -246,8 +253,13 @@ static uint16_t dos_strategy;
 static uint16_t mcb_alloc_fit(uint16_t paras, uint16_t owner, uint16_t *largest,
                               unsigned fit)
 {
-    uint16_t seg = ARENA_FIRST_MCB, best = 0, pick = 0, pick_size = 0;
+    /* Bits 6 and 7 of the strategy: upper memory first, and only there (40h)
+       or then low (80h). They mean something while it is linked. */
+    uint8_t high = x86_dos_umb_linked ? (uint8_t)(dos_strategy & 0xC0u) : 0;
+    uint16_t seg, best = 0, pick = 0, pick_size = 0;
     mcb_t m, n;
+again:
+    seg = high ? x86_dos_umb_head : ARENA_FIRST_MCB;
     while (mcb_read(seg, &m)) {
         while (m.owner == MCB_FREE && m.type != MCB_LAST &&
                mcb_read((uint16_t)(seg + m.size + 1u), &n) &&
@@ -259,7 +271,7 @@ static uint16_t mcb_alloc_fit(uint16_t paras, uint16_t owner, uint16_t *largest,
         if (m.owner == MCB_FREE) {
             if (m.size > best)
                 best = m.size;
-            if (m.size >= paras && (fit == 2u || !pick || m.size < pick_size)) {
+            if (m.size >= paras && (fit == 2u || !pick || (fit && m.size < pick_size))) {
                 pick = seg;
                 pick_size = m.size;
             }
@@ -267,6 +279,10 @@ static uint16_t mcb_alloc_fit(uint16_t paras, uint16_t owner, uint16_t *largest,
         if (m.type == MCB_LAST)
             break;
         seg = (uint16_t)(seg + m.size + 1u);
+    }
+    if (!pick && high == 0x80u) {
+        high = 0;
+        goto again;
     }
     if (!pick || !mcb_read(pick, &m)) {
         if (largest)
@@ -2561,33 +2577,23 @@ static int dos_sysvars(void)
        'Z' header at exactly this segment. */
     sv_w16(p, b - 2, ARENA_FIRST_MCB);
 
-    /* The chains we do not model. 0xFFFF is DOS's end-of-chain offset. */
-    sv_wfar(p, b + 0x00, 0xFFFF, 0xFFFF);       /* DPB chain    */
-    sv_wfar(p, b + 0x04, 0xFFFF, 0xFFFF);       /* SFT chain    */
-    sv_wfar(p, b + 0x08, 0xFFFF, 0xFFFF);       /* CLOCK$       */
-    sv_wfar(p, b + 0x0C, 0xFFFF, 0xFFFF);       /* CON          */
+    /* The chains we do not model, all FFFF:FFFF -- offset FFFFh is DOS's end of
+       chain: 00h DPB, 04h SFT, 08h CLOCK$, 0Ch CON, 12h disk buffers, 16h CDS,
+       1Ah FCB table, 22h the driver after NUL. */
+    memset(p + b, 0xFF, 0x26);
     sv_w16 (p, b + 0x10, 512);                  /* max sector size -- REAL */
-    sv_wfar(p, b + 0x12, 0xFFFF, 0xFFFF);       /* disk buffers */
-    sv_wfar(p, b + 0x16, 0xFFFF, 0xFFFF);       /* CDS array    */
-    sv_wfar(p, b + 0x1A, 0xFFFF, 0xFFFF);       /* FCB table    */
     sv_w16 (p, b + 0x1E, 0);                    /* protected FCBs */
     sv_w8  (p, b + 0x20, 1);                    /* block devices  -- REAL */
     sv_w8  (p, b + 0x21, x86_cd_letter ? x86_cd_letter + 1u : 1u); /* LASTDRIVE */
 
-    /* The NUL device header. A real header, and a chain that really does end. */
-    sv_wfar(p, b + 0x22, 0xFFFF, 0xFFFF);       /* next driver: none */
+    /* The NUL device header. A real header, and a chain that really does end.
+       Its strategy and interrupt entries (28h, 2Ah) stay 0: no driver. */
     sv_w16 (p, b + 0x26, 0x8004);               /* DEVTYP OR ISNULL  */
-    sv_w16 (p, b + 0x28, 0);                    /* strategy: no driver */
-    sv_w16 (p, b + 0x2A, 0);                    /* interrupt: no driver */
     memcpy(p + b + 0x2C, "NUL     ", 8);
 
-    sv_w8  (p, b + 0x34, 0);                    /* no JOINed drives */
-    sv_w16 (p, b + 0x35, 0);                    /* no special-entry segment */
-    sv_wfar(p, b + 0x37, 0, 0);                 /* no SETVER list */
-    sv_w16 (p, b + 0x3B, 0);                    /* no A20 fix routine */
-    sv_w16 (p, b + 0x3D, 0);                    /* nothing in the HMA */
-    sv_w16 (p, b + 0x3F, 0);                    /* BUFFERS: we have none, and */
-    sv_w16 (p, b + 0x41, 0);                    /*   saying 50 would be filler */
+    /* 0 from the memset, and meant: 34h JOINed drives, 35h special entry, 37h
+       SETVER list, 3Bh A20 fix, 3Dh nothing in the HMA, 3Fh/41h BUFFERS -- we
+       have none, and saying 50 would be filler. */
     sv_w8  (p, b + 0x43, 1);                    /* boot drive A:  -- REAL */
     sv_w8  (p, b + 0x44, 1);                    /* 386 DWORD move -- REAL */
     sv_w16 (p, b + 0x45, (uint16_t)x86_xms_total_kb);  /* extended KB -- REAL */
@@ -3547,9 +3553,9 @@ static int dos_int21_raw(uint8_t func)
     /* ---- memory ---------------------------------------------------- */
     case 0x48: {                                /* allocate */
         uint16_t largest = 0;
-        uint16_t seg = (dos_strategy & 3u)
+        uint16_t seg = dos_strategy
             ? mcb_alloc_fit(bx, psp_seg ? psp_seg : MCB_OWNER_DOS, &largest,
-                            (dos_strategy & 3u) == 1u ? 1u : 2u)
+                            dos_strategy & 3u)
             : mcb_alloc(bx, psp_seg, &largest);
         if (seg) {
             x86_set_ax(seg);
@@ -3580,9 +3586,8 @@ static int dos_int21_raw(uint8_t func)
     case 0x58: {                                /* allocation strategy / UMB link */
         /* Frankie Jones 3D (DJGPP + CWSDPMI) asks this as it starts; the
            invalid-function answer made it quit after 45,000 instructions.
-           There are no upper memory blocks here; the strategy is honoured
-           by 48h (see dos_strategy) and the UMB link reads back "not linked"
-           -- exactly a DOS 5 without DOS=UMB.
+           The strategy is honoured by 48h (see dos_strategy). Upper memory
+           starts out not linked, and linking it is a module (mods/umb.c).
            AL=00 get strategy, 01 set (BX), 02 get UMB link, 03 set (BX). */
         uint8_t al = (uint8_t)cpu_state_ptr->regs[0];
         if (al == 0u) {
@@ -3590,9 +3595,11 @@ static int dos_int21_raw(uint8_t func)
         } else if (al == 1u) {
             dos_strategy = bx;
         } else if (al == 2u) {
-            x86_set_ax(0);                      /* AL = 0: UMBs not linked */
+            x86_set_ax(x86_dos_umb_linked);
         } else if (al == 3u) {
-            if (bx) { fail(0x01); return 1; }   /* linking needs UMBs: none */
+            if (bx != x86_dos_umb_linked && x86_mod_call(0x21, 0x58, 3) >= 0)
+                return 1;
+            if (bx != x86_dos_umb_linked) { fail(0x01); return 1; }
         } else {
             fail(0x01);
             return 1;

@@ -292,4 +292,6 @@ hard	disk sector read	ah=02 CF=0
 hard	floppy sector read	ah=02 CF=0
 hard	SHARE	al=00
 hard	ANSI	al=00
-hard	link upper memory	CF=1
+# not linked, DOS leaves upper memory alone whatever the strategy; 5803h takes 0 and 1
+umb	high only, not linked: CF, above A000h	01 00
+umb	5803h BX=2: CF	01

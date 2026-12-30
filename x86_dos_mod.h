@@ -38,6 +38,8 @@ void     x86_dos_fcb_path(const uint8_t *fcb, char *out, unsigned max);  /* NAME
 extern char     x86_dos_cwd[48];               /* "" = root, no trailing '/'  */
 extern uint16_t x86_dos_fcb_slots;             /* bit i: slot i opened by FCB */
 extern uint16_t x86_dos_psp_seg;               /* the current PSP (AH=26h copies it) */
+extern uint16_t x86_dos_umb_head;              /* upper memory's first MCB, 0 = none yet */
+extern uint8_t  x86_dos_umb_linked;            /* AX=5802h                    */
 int      x86_dos_con_getc(uint8_t *ch);        /* 1 = a byte, 0 = none yet    */
 extern uint8_t  x86_dos_con_pending;           /* second byte of an extended key */
 extern uint16_t x86_dos_ext_err;               /* last error code (AH=59h)    */

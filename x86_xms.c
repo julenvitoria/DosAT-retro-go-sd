@@ -93,7 +93,8 @@ void x86_xms_set_backing(x86_xms_open_fn op, x86_xms_close_fn cl,
 
 /* Paragraphs of the upper memory block handed out so far: blocks are cut from
    its bottom in order and only the LAST one can be given back. */
-static uint16_t xms_umb_used;
+uint16_t x86_xms_umb_used;
+extern uint16_t x86_dos_umb_head;      /* x86_dos.c: DOS took the rest (mods/umb.c) */
 
 /* The paused move ("A MOVE THAT LETS THE MUSIC PLAY", below). */
 static struct {
@@ -101,6 +102,17 @@ static struct {
     uint32_t ssp, req;                  /* SS:SP linear, DS:SI linear         */
     uint32_t lin, off, left, len;
 } xms_p;
+
+/* The first block: the sixteen pages become the pager's, and their fold entries
+   go from the filler to a demand fault. mods/umb.c calls it too. */
+__attribute__((noinline)) void x86_xms_umb_map(void)
+{
+    if (x86_xms_umb_used)
+        return;
+    x86_pager_own_aux(X86_UMB_FIRST_PAGE, X86_UMB_PAGES);
+    for (uint32_t i = 0; i < X86_UMB_PAGES; i++)
+        x86_pager_refold(X86_UMB_FIRST_PAGE + i);
+}
 
 void x86_xms_reset(void)
 {
@@ -115,7 +127,7 @@ void x86_xms_reset(void)
         xms_h[i].kb = 0;
     }
     xms_a20_local = 0;
-    xms_umb_used = 0;
+    x86_xms_umb_used = 0;
     xms_p.active = 0;
     x86_xms_total_kb = xms_kb;
     x86_xms_used_kb = 0;
@@ -801,7 +813,7 @@ int x86_xms_control(void)
     }
 
     case 0x10: {                                /* request an upper memory block */
-        uint16_t left = (uint16_t)(X86_UMB_PARAS - xms_umb_used);
+        uint16_t left = (uint16_t)(X86_UMB_PARAS - x86_xms_umb_used);
         if (!left) {
             x86_set_dx(0);
             return xms_err(0xB1);               /* no UMBs available */
@@ -810,24 +822,19 @@ int x86_xms_control(void)
             x86_set_dx(left);
             return xms_err(0xB0);               /* only a smaller one */
         }
-        if (!xms_umb_used) {
-            /* First block: the sixteen pages become the pager's, and their
-               fold entries go from the filler to a demand fault. */
-            x86_pager_own_aux(X86_UMB_FIRST_PAGE, X86_UMB_PAGES);
-            for (uint32_t i = 0; i < X86_UMB_PAGES; i++)
-                x86_pager_refold(X86_UMB_FIRST_PAGE + i);
-        }
-        x86_set_bx((uint16_t)(X86_UMB_SEG + xms_umb_used));
+        x86_xms_umb_map();
+        x86_set_bx((uint16_t)(X86_UMB_SEG + x86_xms_umb_used));
         x86_set_dx(dx);
-        xms_umb_used = (uint16_t)(xms_umb_used + dx);
+        x86_xms_umb_used = (uint16_t)(x86_xms_umb_used + dx);
         x86_set_ax(1);
         return 1;
     }
     case 0x11:                                  /* release an upper memory block */
-        if (xms_umb_used && dx >= X86_UMB_SEG &&
-            dx < X86_UMB_SEG + xms_umb_used) {
-            if (dx == X86_UMB_SEG)
-                xms_umb_used = 0;               /* the memory stays mapped */
+        if (x86_xms_umb_used && dx >= X86_UMB_SEG &&
+            dx < X86_UMB_SEG + x86_xms_umb_used) {
+            /* The memory stays mapped; what DOS has linked stays DOS's. */
+            if (dx == X86_UMB_SEG && !x86_dos_umb_head)
+                x86_xms_umb_used = 0;
             x86_set_ax(1);
             return 1;
         }

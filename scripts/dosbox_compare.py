@@ -1011,6 +1011,134 @@ def dos(s):
     s.int(0x2A, 0, see="ah", text="INT 2Ah")
 
 
+UMB = """
+    jmp near go
+cf: setc al
+    stosb
+    ret
+lk: pushf                       ; 5802h after the call before: its CF, then AL
+    mov ax,5802h
+    int 21h
+    popf
+    push ax
+    call cf
+    pop ax
+    stosb
+    ret
+hi: mov ah,48h                  ; allocate BX: CF, then whether it is above A000h
+    int 21h
+    mov cx,ax
+    setc al
+    stosb
+    cmp cx,0A000h
+    setae al
+    stosb
+    ret
+st: mov ax,5801h
+    int 21h
+    ret
+sh: push es                     ; free CX
+    mov es,cx
+    mov ah,49h
+    int 21h
+    pop es
+    ret
+go: mov ax,5803h
+    mov bx,1
+    int 21h
+    call lk
+    mov bx,40h
+    call st
+    mov bx,100h
+    call hi
+    mov si,cx
+    push ds
+    mov ds,si
+    mov word [0],1234h
+    mov word [0FFEh],5678h
+    mov ax,[0]
+    add ax,[0FFEh]
+    pop ds
+    stosw
+    push es
+    mov es,si
+    mov bx,180h
+    mov ah,4Ah
+    int 21h
+    mov dx,[es:0FFEh]
+    pop es
+    call cf
+    mov al,dl
+    stosb
+    mov bx,80h
+    call hi
+    dec di
+    cmp cx,si
+    seta al
+    stosb
+    push es
+    mov es,si
+    mov bx,0F000h
+    mov ah,4Ah
+    int 21h
+    pop es
+    mov dx,ax
+    call cf
+    mov al,dl
+    stosb
+    call sh
+    call cf
+    mov cx,si
+    call sh
+    call cf
+    mov bx,42h
+    call st
+    mov bx,20h
+    call hi
+    call sh
+    mov bx,40h
+    call st
+    mov bx,0F000h
+    mov ah,48h
+    int 21h
+    mov dx,ax
+    call cf
+    mov al,dl
+    stosb
+    mov ax,5803h
+    xor bx,bx
+    int 21h
+    call lk
+    mov bx,10h
+    call hi
+    call sh
+    mov bx,80h
+    call st
+    mov bx,0F000h
+    call hi
+    mov ax,5803h
+    mov bx,1
+    int 21h
+    call lk
+    mov ax,5803h
+    xor bx,bx
+    int 21h
+    mov ax,5803h
+    xor bx,bx
+    int 21h
+    call lk
+    mov ax,5803h
+    mov bx,2
+    int 21h
+    call cf
+    mov ax,5800h
+    int 21h
+    stosw
+    xor bx,bx
+    call st
+"""
+
+
 def memory(s):
     s.begin("ems")
     s.int(0x67, 0x4000, see="ah", text="EMS status")
@@ -1040,6 +1168,15 @@ def memory(s):
     s.int(0x67, 0x4500, dx=1, see="ah", text="EMS free")
     s.int(0x67, 0x4500, dx=1, see="ah", text="EMS free twice")
     s.int(0x67, 0x9900, see="ah", text="EMS no such call")
+    # Upper memory linked into DOS's chain (mods/umb.c). Where the blocks are and
+    # how many there are differ; what the calls do does not.
+    s.begin("umb")
+    s.run(UMB, ("link: CF, linked", 2), ("high only: CF, above A000h", 2), ("it keeps what is written", 2),
+          ("grown: CF, kept", 2), ("a second one: CF, above the first", 2), ("over the first: CF, error", 2),
+          ("freed, freed twice", 2), ("last fit high: CF, above A000h", 2), ("too much, high only: CF, error", 2),
+          ("unlink: CF, linked", 2), ("high only, not linked: CF, above A000h", 2),
+          ("high then low, not linked: CF, above A000h", 2), ("linked again: CF, linked", 2),
+          ("unlinked twice: CF, linked", 2), ("5803h BX=2: CF", 1), ("strategy as left", 2))
 
 
 CHILD = 121                             # bytes compchil.asm writes
