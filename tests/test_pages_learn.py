@@ -83,17 +83,19 @@ def main():
                 drew = wait(lambda: rd("core_ready") == 1, 40) and wait(
                     lambda: guest_read(b, S, 0x4F0, 1)[0] == says and rd("x86_vga_modey_lost_drawn") >= LEARN, 30)
                 lost = rd("x86_vga_modey_lost_drawn")
-                # The lesson waits PAGES_WAIT (360) pictures for a mode set before it speaks.
+                # The lesson waits PAGES_WAIT (360) pictures for a mode set before it speaks, and the
+                # new start takes some more. PICTURES are what is waited for: a busy PC draws 8 a second
+                # and 45 seconds ran out at the 361st (2026-12-30). The seconds only end a dead core.
                 at = rd("frames_rendered")
-                if says == 1:
-                    wait(lambda: rd("x86_vga_modey_flat") != 0, 45)
-                else:
-                    wait(lambda: rd("frames_rendered") - at > 420, 45)
+                want = 900 if says == 1 else 420
+                wait(lambda: rd("frames_rendered") - at > want
+                     or (says == 1 and rd("x86_vga_modey_flat") != 0), 150)
                 flat, said, n = rd("x86_vga_modey_flat"), rd("x86_pages_said"), rd("frames_rendered") - at
                 kept = t.sdcard.listing("data/dos/dosat").upper().count("PAGESLRN.DOSSET")
             finally:
                 t.stop()
-            ok = drew and ((flat and said and kept) if says == 1 else not (flat or said or kept))
+            ok = drew and ((flat and said and kept) if says == 1
+                           else n > want and not (flat or said or kept))
             print(f"  {name}  drew {lost} bytes off its pages; {n} pictures later: whole card {flat}, "
                   f"notices {said}, settings kept {kept}" + ("" if ok else "   <-- FAIL"), flush=True)
             if not ok:
