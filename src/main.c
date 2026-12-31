@@ -4746,7 +4746,7 @@ X86_UC_TEXT(vsync_lock_apply) static void vsync_lock_apply(void)
 
 static void sound_cards_apply(void)
 {
-    x86_vga_set_hz((unsigned)x86_settings_get(X86_SET_VGA_HZ));
+    x86_vga_set_hz(x86_settings_base_is_set(X86_SET_VGA_HZ) ? (unsigned)x86_settings_get(X86_SET_VGA_HZ) : 0u);
     /* 2 = the exact `cycles` (cpu profile code below) without the lock */
     vsync_lock_apply();
     x86_retrace_skip = (uint32_t)x86_settings_get(X86_SET_RETRACE_SKIP);

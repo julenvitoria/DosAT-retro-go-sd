@@ -630,11 +630,12 @@ __attribute__((section(".itcram_hot.vga_lines"), noinline)) uint32_t x86_vga_lin
     return (uint32_t)(x86_pit_ticks() - vga_retrace_seen) / 38u;   /* VGA_LINE_TICKS */
 }
 
+static uint8_t vga_hz_own;                  /* the title's file says the rate */
 X86_UC_TEXT(x86_vga_set_hz) void x86_vga_set_hz(unsigned hz)
 {
-    if (hz < 50u || hz > 75u)
-        hz = 70u;
-    vga_frame_ticks = hz == 70u ? VGA_FRAME_TICKS_70 : 1193182u / hz;
+    vga_hz_own = hz >= 50u && hz <= 75u;
+    if (vga_hz_own)
+        vga_frame_ticks = hz == 70u ? VGA_FRAME_TICKS_70 : 1193182u / hz;
 }
 
 /* `vsync_lock` (x86_settings.h): real-time PIT ticks from now to the END of
@@ -1050,6 +1051,14 @@ static struct {
  * 0x67 is what a VGA BIOS leaves after a colour mode set, and it is the reset
  * value here so a guest that never writes 0x3C2 still sees a colour card.
  */
+/* 480 lines (Misc Output bits 6-7, 12h and the 240-line Mode X) are 525 in all: 60 Hz. */
+static void vga_misc_write(uint8_t v)
+{
+    vga_regs.misc = v;
+    if (!vga_hz_own)
+        vga_frame_ticks = v >= 0xC0u ? 19907u : VGA_FRAME_TICKS_70;
+}
+
 static int vga_mono_decoded(void) { return (vga_regs.misc & 1u) == 0u; }
 
 /*
@@ -1326,6 +1335,7 @@ X86_UC_TEXT(cga_by_hand) static void cga_by_hand(uint8_t v)
 
 X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
 {
+    vga_misc_write(mode == 0x12u ? 0xE3u : mode == 0x10u ? 0xA3u : mode > 3u ? 0x63u : 0x67u);
     vga_regs.crtc[0x0C] = 0;
     vga_regs.crtc[0x0D] = 0;
     vga_regs.crtc[0x13] = (mode == 0x13 || mode == 0x0E || mode == 0x12
@@ -4795,7 +4805,7 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         vga_regs.attr_flipflop ^= 1u;
         break;
     case 0x3C2:
-        vga_regs.misc = (uint8_t)value;
+        vga_misc_write((uint8_t)value);
         break;
     case 0x3D8:
         x86_io.cga_mode = (uint8_t)value;
