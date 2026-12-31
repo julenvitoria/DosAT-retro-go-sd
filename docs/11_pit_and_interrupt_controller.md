@@ -1,5 +1,9 @@
 # The PIT and the 8259, and what reads them
 
+> **From the port DosAT was born from** ([slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), Doug Danat,
+> August to October 2026). The design stands unless a dated note says otherwise; its numbers
+> are his, TO BE MEASURED AGAIN before deciding anything by one.
+
 Code: `x86_io.c` (ports `0x20`/`0x21`/`0x40`-`0x43`/`0x61`), the tick derivation
 in `src/main.c`.
 

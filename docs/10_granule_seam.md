@@ -1,5 +1,9 @@
 # The granule seam
 
+> **From the port DosAT was born from** ([slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), Doug Danat,
+> August to October 2026). The design stands unless a dated note says otherwise; its numbers
+> are his, TO BE MEASURED AGAIN before deciding anything by one.
+
 **An access that spans a 4 KB boundary is NOT one access.** This is the defect
 class that corrupts a guest silently, at roughly 1 address in 4,096, with
 nothing faulting and nothing counted.

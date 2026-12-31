@@ -1,5 +1,9 @@
 # gwemu Determinism — Findings and Handoff
 
+> **From the port DosAT was born from** ([slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), Doug Danat,
+> August to October 2026). The design stands unless a dated note says otherwise; its numbers
+> are his, TO BE MEASURED AGAIN before deciding anything by one.
+
 Measured 2026-08-12 on `test_core.elf`, benchmark = 1,000,001 x86 instructions
 (register-only `DEC EAX` / `JNZ` loop, no memory operands, no devices).
 Reproduce with `python3 -m scripts.common.asm_metrics --cycles --target <t>`.

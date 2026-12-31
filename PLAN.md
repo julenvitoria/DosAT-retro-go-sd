@@ -38,7 +38,6 @@ Everything that is not Dark Forces. **Done:**
 
 **Open, measured, sized:**
 
-- **Keen's intro is clipped** — the card is the arena's best CONTIGUOUS run and a claim cannot span regions, so growing it means growing the arena. 200 rows at `crtc_start=15360`/pitch 64 needs 28,160 offsets; the pan drives the start higher still (`x86_vga_planar_lost`).
 - `REP STOSW`'s per-element planar hook (~3% of wall); aperture reads (~4.5%).
 
 ### Queue B — Dark Forces. IT PLAYS, since 2026-12-04; what is left is speed.

@@ -1,5 +1,9 @@
 # Alleycat Native HLE Implementation Plan (Finalized)
 
+> **HISTORY: not how DosAT runs Alley Cat.** A plan of the port DosAT was born from
+> ([slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), Doug Danat, August 2026). The game runs in the
+> interpreter as any other, from a folder.
+
 ## Goal Description
 We will execute Alleycat (1984) natively on the STM32 by bypassing traditional x86 DOS emulation. Our C-based host code will mount the `ALLEYCAT.dsk` FAT12 floppy image, load the executable into guest memory, build the PSP, and our Thumb2 dispatcher will intercept basic BIOS/DOS interrupts (`INT 10h`, `16h`, `1Ah`, `21h`) to provide Native HLE. 
 
