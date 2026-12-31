@@ -198,7 +198,11 @@ The batch converted from `.dsk` with `dsk2dir.py`:
 - **Gabriel Knight** stops at boot now and then with SCI's "Fatal: Not an
   object: $6eb / Script 64908/$4b" -- 1 in 20 launches on c15, and seen on
   c10 too, before the one-shot floor: not new. It boots through ~90,000
-  pager evictions in its first 50 s; unexplained.
+  pager evictions in its first 50 s; unexplained. Since 2026-12-23 the pager
+  does not evict the page being run (d7d733d, `x86_pg_code_veto`), and that
+  works here: 32 to 47 refusals in the first 50 s. v0.7.2, 2026-12-31: 4
+  launches of 4 reach the menu on the console, 2 of 2 under gwemu. At 1 in 20
+  that proves nothing yet: count launches before calling it fixed.
 - **Gabriel Knight's other stop is fixed (2026-12-24)**: HLT and a still
   picture, one start in five under gwemu, when the mouse moved while the program
   was inside a DOS/4GW interrupt. The stub that calls a protected-mode INT 33h
