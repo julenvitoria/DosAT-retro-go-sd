@@ -55,6 +55,7 @@ Upper or lower case does not matter.
 | Arrows | `up`/`arriba`, `down`/`abajo`, `left`/`izquierda`, `right`/`derecha` |
 | Home / End | `home`/`inicio`, `end`/`fin` |
 | Page Up / Page Down | `pgup`/`repag`, `pgdn`/`avpag` |
+| Scroll Lock / Break | `break` (sent only when a button is bound to it; Goody goes back to its menu with it) |
 | Insert / Delete | `ins`, `del`/`supr` |
 | Numeric keypad | `kp0` … `kp9`, `kpplus`, `kpminus`, `kpmul` (`kp8` is the same key as the up arrow, as on an XT keyboard) |
 | Symbols | `-` `=` `[` `]` `'` `` ` `` `\` `,` `.` `/` |

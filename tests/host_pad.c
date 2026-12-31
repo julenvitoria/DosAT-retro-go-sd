@@ -60,6 +60,9 @@ int main(void)
     check(x86_pad_keys[4][0] == 0x2C && x86_pad_keys[5][0] == 0x1C, "[gamepad] ends at the next header");
 
     /* press / release order for a combo */
+    parse("[gamepad]\ntime = break\nselect = Break\n", &r);
+    check(x86_pad_keys[7][0] == 0x46 && x86_pad_keys[7][1] == 0 && x86_pad_keys[9][0] == 0x46, "break = 46h, bare");
+
     parse("[gamepad]\nb = ctrl+c\n", &r);
     n_emitted = 0;
     x86_pad_button(5, 1, emit);

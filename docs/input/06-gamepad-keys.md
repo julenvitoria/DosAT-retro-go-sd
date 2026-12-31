@@ -55,6 +55,7 @@ Da igual mayúsculas o minúsculas.
 | Flechas | `up`/`arriba`, `down`/`abajo`, `left`/`izquierda`, `right`/`derecha` |
 | Inicio / Fin | `home`/`inicio`, `end`/`fin` |
 | Re Pág / Av Pág | `pgup`/`repag`, `pgdn`/`avpag` |
+| Bloq Despl / Break | `break` (solo si un botón la lleva; Goody vuelve al menú con ella) |
 | Insert / Supr | `ins`, `del`/`supr` |
 | Teclado numérico | `kp0` … `kp9`, `kpplus`, `kpminus`, `kpmul` (`kp8` es la misma tecla que la flecha arriba, como en un teclado XT) |
 | Signos | `-` `=` `[` `]` `'` `` ` `` `\` `,` `.` `/` |
