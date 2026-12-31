@@ -961,6 +961,9 @@ extern volatile uint32_t x86_dma_writes;
    See the engine block in x86_io.c for why this is the only driver. */
 void x86_sb_tick(uint32_t due, unsigned frames, unsigned sample_rate);
 extern uint8_t x86_sb_soft;
+extern uint8_t x86_vga_off;                  /* the guest has the screen off: x86_io.c */
+void x86_vga_screen_off(unsigned bit, int off);
+extern volatile uint16_t x86_mix_gain[2];   /* the mixer's gains: voice, FM; 256 = as they come */
 unsigned x86_sb_render_mix(int16_t *dst, unsigned frames, unsigned sample_rate,
                            int16_t amplitude);
 int x86_sb_playing(void);

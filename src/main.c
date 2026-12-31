@@ -8290,7 +8290,8 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
             x86_opl_frame_cycles = DWT_CYCCNT - t0;
         }
 #else
-        AUD_T(1, x86_opl_render_mix(abuf, audio_frames, SAMPLE_RATE, amp));
+        AUD_T(1, x86_opl_render_mix(abuf, audio_frames, SAMPLE_RATE,
+                                    (int16_t)((amp * x86_mix_gain[1]) >> 8)));
 #endif
 #endif
         /* WHAT WE ACTUALLY SUBMITTED, on every tier and every build. One
@@ -8311,7 +8312,8 @@ static void audio_pump(const gw_firmware_abi_t *abi, int frame_end)
            music is digitised. */
         x86_sb_soft = (uint8_t)x86_settings_get(X86_SET_HISS);
         if (x86_mod_sb)
-            AUD_T(3, x86_sb_render_mix(abuf, audio_frames, SAMPLE_RATE, amp));
+            AUD_T(3, x86_sb_render_mix(abuf, audio_frames, SAMPLE_RATE,
+                                       (int16_t)((amp * x86_mix_gain[0]) >> 8)));
 #endif
         if (lowcut)
             AUD_T(2, x86_audio_highpass(abuf, audio_frames));

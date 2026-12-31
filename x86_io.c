@@ -1061,6 +1061,15 @@ static int vga_mono_decoded(void) { return (vga_regs.misc & 1u) == 0u; }
  */
 void x86_vga_attr_reset_flipflop(void) { vga_regs.attr_flipflop = 0; }
 
+/* The two switches that turn a VGA's screen off: b0 Clocking Mode bit 5, b1 the
+   attribute index without bit 5. b7: a paint has already met it off
+   (video_render_body()); turning anything on takes it down. */
+uint8_t x86_vga_off;
+void x86_vga_screen_off(unsigned bit, int off)
+{
+    x86_vga_off = (uint8_t)(off ? x86_vga_off | bit : x86_vga_off & 3u & ~bit);
+}
+
 /* ---------------------------------------------------------------------------
  * WHAT THE RENDERER AND THE PLANAR ADAPTER READ OUT OF THESE FILES.
  *
@@ -3724,9 +3733,11 @@ X86_SB_TEXT(sb_stop) static void sb_stop(void)
 /* ---------------------------------------------------------------------------
  * THE CT1745 MIXER at 0x224 (index) / 0x225 (data).
  *
- * Mostly a register file, and honestly so -- the volume registers change no
- * sample here, and pretending otherwise would be inventing a gain stage. Three
- * indices are NOT a plain store and they are the three that matter:
+ * The volumes (master, voice, FM) are the gains the frame loop mixes the card
+ * and the synthesiser with, on DOSBox-X's SB16 scale: 2 dB a step of 32. A card
+ * nobody has written to plays at full, as there, whatever its registers read.
+ * Line, mic, CD and tone stay a register file. Three indices more are NOT a
+ * plain store:
  *
  *   0x80  IRQ select   -- bit 1 is IRQ 5, which is what BLASTER advertises
  *   0x81  DMA select   -- bit 1 is DMA 1, bit 5 is DMA 5; HONOURED, so a driver
@@ -3742,8 +3753,33 @@ static uint8_t mixer_regs[0x40] = {   /* as mixer_reset() leaves them: the card 
     [0x04] = 0xCC, [0x22] = 0xCC, [0x26] = 0xCC, [0x30] = 0xC0, [0x31] = 0xC0,
     [0x32] = 0xC0, [0x33] = 0xC0, [0x34] = 0xC0, [0x35] = 0xC0 };
 
+/* Voice and FM, 256 = as they come. In the core: the frame loop reads them. */
+volatile uint16_t x86_mix_gain[2] = { 256, 256 };
+static uint8_t mix_lv[6] = { 31, 31, 31, 31, 31, 31 };  /* master, voice, FM: L, R */
+
+X86_SB_TEXT(mix_vol) static uint32_t mix_vol(unsigned lv)       /* 65536 = 0 dB */
+{
+    uint32_t g = 65536u;
+    for (unsigned n = lv; n < 31u; n++)
+        g = (g * 52057u) >> 16;                   /* -2 dB */
+    return lv < 11u ? (g * 73533u) >> 16 : g;     /* +1 dB: DOSBox-X's calc_vol() */
+}
+
+/* The speaker is one: the mean of the two sides. */
+X86_SB_TEXT(mix_update) static void mix_update(void)
+{
+    for (unsigned s = 0; s < 2u; s++) {
+        uint32_t g = 0;
+        for (unsigned c = 0; c < 2u; c++)
+            g += (mix_vol(mix_lv[c]) >> 8) * (mix_vol(mix_lv[2u + 2u * s + c]) >> 8);
+        x86_mix_gain[s] = (uint16_t)(g >> 9);
+    }
+}
+
 X86_SB_TEXT(mixer_reset) static void mixer_reset(void)
 {
+    memset(mix_lv, 31, sizeof(mix_lv));
+    mix_update();
     memset(mixer_regs, 0, sizeof(mixer_regs));    /* mic, CD, line, tone: 0 */
     mixer_regs[0x04] = mixer_regs[0x22] = mixer_regs[0x26] = 0xCC;  /* voice, master, FM: the old pairs */
     memset(mixer_regs + 0x30, 0xC0, 6);           /* master, voice, MIDI, L and R */
@@ -3786,9 +3822,26 @@ X86_SB_TEXT(mixer_write) static void mixer_write(uint8_t v)
                 sbp.dma16 = (uint8_t)i;
         return;
     }
-    default:
-        mixer_regs[mixer_idx & 0x3Fu] = v;
+    default: {
+        const unsigned r = mixer_idx & 0x3Fu;
+        int p = r == 0x22u ? 0 : r == 0x04u ? 2 : r == 0x26u ? 4 : -1;
+        mixer_regs[r] = v;
+        if (p >= 0) {                              /* a pair of the SB Pro's: four bits a side */
+            mix_lv[p] = (uint8_t)(((v & 0xF0u) >> 3) | 1u);
+            mix_lv[p + 1] = (uint8_t)(((v & 0x0Fu) << 1) | 1u);
+            mixer_regs[0x30 + p] = (uint8_t)(mix_lv[p] << 3);
+            mixer_regs[0x31 + p] = (uint8_t)(mix_lv[p + 1] << 3);
+        } else if (r - 0x30u < 6u) {               /* one side of the SB16's: five */
+            static const uint8_t pair[3] = { 0x22, 0x04, 0x26 };
+            p = (int)((r - 0x30u) & ~1u);
+            mix_lv[r - 0x30u] = (uint8_t)(v >> 3);
+            mixer_regs[pair[p >> 1]] =
+                (uint8_t)(((mix_lv[p] & 0x1Eu) << 3) | (mix_lv[p + 1] >> 1));
+        } else
+            return;
+        mix_update();
         return;
+    }
     }
 }
 
@@ -4777,6 +4830,8 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         if (idx > VGA_SEQ_LAST)
             break;
         vga_regs.seq[idx] = (uint8_t)value;
+        if (idx == 1u)
+            x86_vga_screen_off(1u, value & 0x20u);
         /* Index 2 is the Map Mask and index 4 bit 3 is Chain-4. The adapter
            keeps no second copy of either -- it is fed from here. */
         if (idx == 2u || (idx == 4u && vga_in_mode13()))
@@ -4795,9 +4850,10 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         break;
     }
     case 0x3C0:
-        if (!vga_regs.attr_flipflop)
+        if (!vga_regs.attr_flipflop) {
             vga_regs.attr_idx = (uint8_t)value;
-        else if ((vga_regs.attr_idx & 0x1Fu) <= VGA_ATTR_LAST)
+            x86_vga_screen_off(2u, !(value & 0x20u));
+        } else if ((vga_regs.attr_idx & 0x1Fu) <= VGA_ATTR_LAST)
             vga_regs.attr[vga_regs.attr_idx & 0x1Fu] = (uint8_t)value;
         if (vga_regs.attr_flipflop && (vga_regs.attr_idx & 31u) == 0x14u)
             cs_split_note((uint8_t)value);

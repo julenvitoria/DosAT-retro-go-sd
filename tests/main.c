@@ -2618,6 +2618,7 @@ static void sound_test_run(void)
 
 volatile uint32_t run_sbdma_flag = 0;
 volatile uint32_t sbd_r[29];
+volatile uint32_t sbd_mix[8];      /* the mixer's gains, voice | FM << 16, after each write */
 /* The first 64 rendered samples, PACKED TWO PER WORD. This harness has a few
    hundred bytes of RAM_EMU and an int32 per sample overflows the region -- see
    TEST.ld. Low half is the even sample. */
@@ -2849,6 +2850,17 @@ static void sbdma_test_run(void)
             if (x86_port_read(0x22C, 1) & 0x80u)
                 busy++;
         sbd_r[28] = busy;
+        static const uint8_t mix[7][2] = { { 0x00, 0 }, { 0x04, 0xCC }, { 0x22, 0xCC }, { 0x00, 0 },
+                                           { 0x35, 0x00 }, { 0x26, 0x00 }, { 0x31, 0x90 } };
+        for (unsigned i = 0; i < 7u; i++) {
+            x86_port_write(0x224, mix[i][0], 1);
+            x86_port_write(0x225, mix[i][1], 1);
+            sbd_mix[i] = x86_mix_gain[0] | (uint32_t)x86_mix_gain[1] << 16;
+        }
+        x86_port_write(0x224, 0x22, 1);
+        sbd_mix[7] = x86_port_read(0x225, 1);
+        x86_port_write(0x224, 0x00, 1);
+        x86_port_write(0x225, 0, 1);
     }
 }
 
@@ -10347,6 +10359,15 @@ void Reset_Handler(void) {
         if (run_video_flag == 10) {
             /* RETRO-GO's nine colours: hud_checks() in tests/test_video.py. */
             x86_video_hud_set(vga_hud_arg & 0xFFu, (int)(vga_hud_arg >> 8));
+            run_video_flag = 0;
+        }
+        if (run_video_flag == 12) {          /* screen_off_checks(): index port, index, data port, data */
+            (void)x86_port_read(0x3DA, 1);           /* the flip-flop to the index */
+            x86_port_write(vga_hud_arg >> 24 ? 0x3C4 : 0x3C0, vga_hud_arg & 0xFFu, 1);
+            if (vga_hud_arg >> 24)
+                x86_port_write(0x3C5, (vga_hud_arg >> 8) & 0xFFu, 1);
+            else
+                (void)x86_port_read(0x3DA, 1);       /* the flip-flop back to the index */
             run_video_flag = 0;
         }
         if (run_video_flag == 11) {

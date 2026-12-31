@@ -659,6 +659,17 @@ static void video_render_body(uint8_t *dst, uint32_t stride)
     memset(dst, clear, band * stride);
     memset(dst + (band + rows) * stride, clear, (240u - rows - band) * stride);
 
+    /* A screen the guest has off is black, from the second paint in a row that
+       meets it so: a game that has it off for less than a picture, to write
+       faster, would blink here and does not on a tube. */
+    if (x86_vga_off & 3u) {
+        if (x86_vga_off & 0x80u) {
+            memset(dst + band * stride, clear, rows * stride);
+            return;
+        }
+        x86_vga_off |= 0x80u;
+    }
+
     uint8_t *top = dst + band * stride;
     /* One entry per CHANGE of renderer, not per frame: the ring is 16 deep and
        a per-frame entry would flush the causes off the end in a quarter of a
@@ -2684,6 +2695,7 @@ static void dac_load_mode(void)
 void x86_video_set_mode(uint8_t mode)
 {
     x86_vga_dac_set_mask(0xFF);     /* the BIOS's */
+    x86_vga_off = 0;                /* and the screen on */
     /* Tag 6 BEFORE anything else: a set to the mode already up adopts nothing
        (mode_select() short-circuits) and so logs no tag 1, yet it still CLEARS
        the display -- which is the loudest thing this call does. Without this

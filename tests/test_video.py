@@ -327,6 +327,49 @@ def by_hand_checks(b, syms):
     return True
 
 
+def screen_off_checks(b, syms):
+    """A guest that turns the screen off, by either of a VGA's two switches: the first paint
+    still has the picture, the next are black, and it is back at once with the switch; off and
+    on between two paints is never seen; a mode set turns it on."""
+    pattern = make_pattern()
+    pic = expected_image(pattern)
+
+    def port(arg):
+        b.write_uint32(syms["vga_hud_arg"], arg)
+        b.write_uint32(syms["run_video_flag"], 12)
+        return wait_flag(b, syms["run_video_flag"], 0, "the port write did not complete")
+
+    SEQ_OFF, SEQ_ON, ATT_OFF, ATT_ON = 0x01002101, 0x01000101, 0x00, 0x20
+    if guest_set_mode(b, syms, 4) is None:
+        return False
+    b.write_memory(syms["cga_test_vram"], pattern)
+    for what, before, want in (
+            ("on", (), "pic"), ("sequencer off, first paint", (SEQ_OFF,), "pic"), ("second", (), "off"),
+            ("on again", (SEQ_ON,), "pic"), ("attribute off, first paint", (ATT_OFF,), "pic"),
+            ("second", (), "off"), ("on and off between paints", (ATT_ON, ATT_OFF), "pic"),
+            ("on", (ATT_ON,), "pic"), ("both off", (SEQ_OFF, ATT_OFF), "pic"), ("second", (), "off"),
+            ("one of them on: still off", (SEQ_ON,), "pic"), ("second", (), "off")):
+        if not all(port(a) for a in before):
+            return False
+        got = render(b, syms)
+        if got is None:
+            return False
+        if (want == "pic") != (got == pic) or (want == "off" and len(set(got)) != 1):
+            print(f"FAIL: screen off: {what} after {[hex(a) for a in before]}: expected "
+                  f"{'the picture' if want == 'pic' else 'black'}, {len(set(got))} colours, "
+                  f"x86_vga_off {b.read_memory(syms['x86_vga_off'], 1)[0]:#x}")
+            return False
+    if guest_set_mode(b, syms, 4) is None:
+        return False
+    b.write_memory(syms["cga_test_vram"], pattern)
+    render(b, syms)
+    if render(b, syms) != pic:
+        print("FAIL: screen off: a mode set did not turn it on")
+        return False
+    print("PASS: a screen the guest turns off is black, and comes back")
+    return True
+
+
 def read_mode_log(b, syms):
     """The mode ring, oldest-to-newest, as (tag, aux, value) triples."""
     idx = b.read_uint32(syms["x86_video_mode_log_idx"])
@@ -2435,7 +2478,8 @@ def main(args):
         print(f"PASS: {px} pixels exact")
         print(f"  blit: {cycles} cycles, {cycles / px:.2f} cyc/pixel")
 
-        if not mode_switch_checks(b, syms) or not by_hand_checks(b, syms):
+        if not mode_switch_checks(b, syms) or not by_hand_checks(b, syms) or \
+                not screen_off_checks(b, syms):
             return False
         # LAST, deliberately: the planar arms remap guest 0xA0000/0xB8000 onto
         # the real aperture and VRAM for the duration, which is what the core
