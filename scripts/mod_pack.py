@@ -45,7 +45,7 @@ SLOT_BYTES = 8208          # x86_mod.h X86_MOD_SLOT_BYTES
 NUM = r"(0x[0-9A-Fa-f]+|\d+)"
 # A module laid in another's place in the slot, which is full: rare ones both, and
 # neither keeps anything between calls. The core forgets one when it loads the other.
-OVER = {"ansi": "vbios", "umb": "fcb"}
+OVER = {"ansi": "vbios", "umb": "fcb", "mux": "sys15"}
 
 KEY_RE = re.compile(r"^X86_MOD_KEY(_RANGE)?\(\s*" + NUM + r"\s*,\s*" + NUM
                     + r"\s*,\s*(ANY|0x[0-9A-Fa-f]+|\d+)\s*\)", re.M)

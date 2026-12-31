@@ -219,7 +219,6 @@ render, because between two calls the pager may move any page.
 | `x86_sb_adpcm_silenced` | a block that ran but could not be decoded. **Expected 0** now that ADPCM decodes; only `0x2C` (A/D, no input source) can raise it |
 | `x86_sb_dma_refused` | **narrowed**: only what this model CANNOT run (record, direct DAC). It is no longer "asked for audio and got silence" |
 | `x86_dos_env_seg` | whether `BLASTER` was reachable at all |
-| `x86_opl_t1_gap` vs 96 | **the AdLib probe's delay, in ticks.** Under 96 means the guest's wait was too short for our clock, not that the card refused -- 4e |
 | `x86_io_isa_ticks` | ISA bus time charged to FM-port accesses (0 = the negative control is built) |
 
 All of them are in `probe_report.py`'s health table.
@@ -281,7 +280,7 @@ that loop is ~135 us and the flag is up. That is why the code is written as
 port reads and not as a counted NOP loop: it is calibrated in BUS cycles.
 
 Our clock converted those 135 accesses at the INSTRUCTION rate, so they bought
-24 us. The instrument that says so is `x86_opl_t1_gap`, the longest wait ever
+24 us. The instrument that said so (`x86_opl_t1_gap`, gone 2026-12-31) was the longest wait ever
 observed for timer 1: **56 ticks against the 96 needed**, on hardware.
 
 **The fix is to charge the bus.** `x86_io.c` gives the FM card its own clock --
@@ -338,7 +337,7 @@ keeping because they are the cheap ones anyone would reach for:
   when `SoundBlasterPresent` is false, which is what was happening.
 
 **WOLF3D still does not start a transfer, and the reason is now NAMED rather
-than suspected.** `x86_sb_cmd_hist_lo`/`_hi` record the last eight DSP command
+than suspected.** `x86_sb_cmd_hist_lo`/`_hi` (gone 2026-12-31) recorded the last eight DSP command
 bytes, and across a full gameplay run WOLF3D's ENTIRE conversation with the
 card is **`D1 40`** -- speaker on, then a time constant that comes back out as
 `x86_sb_rate` = **7042 Hz**, i.e. `256 - 1000000/7000`, which is `SDL_StartSB()`

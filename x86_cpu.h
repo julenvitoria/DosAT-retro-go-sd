@@ -883,7 +883,7 @@ void     x86_pit_counter_forced(uint32_t v);  /* host write to pit_counter  */
 extern const volatile uint32_t *x86_run_clock;
 extern uint32_t x86_run_clock_seen;
 void     x86_run_cut(void);
-void     x86_pit_advance_us(uint32_t us); /* INT 15h AH=86h: the wait passes */
+uint32_t x86_pit_advance_us(uint32_t us); /* INT 15h AH=86h: the wait passes */
 uint32_t x86_pit_ticks(void);         /* reporting and tier-1 assertions    */
 uint32_t x86_speaker_divisor(void);   /* the signal path's pitch source */
 uint32_t x86_speaker_hz(void);        /* reporting only */
@@ -929,7 +929,6 @@ extern volatile uint32_t x86_kbd_read_log_idx;
 extern volatile uint32_t x86_opl_writes;
 extern volatile uint32_t x86_opl_status_reads;
 extern volatile uint32_t x86_opl_timer_expiry;
-extern volatile uint32_t x86_opl_t1_gap;
 extern volatile uint32_t x86_io_isa_ticks;
 /* Game port (0x200/0x201). Reads are the number that matters: WOLF3D issues
    2.35 M of them, more than everything sound-related combined. */
@@ -939,8 +938,6 @@ extern volatile uint32_t x86_pic_imr_now;
 extern volatile uint32_t x86_pic_imr_ever;
 extern volatile uint32_t x86_pic_imr_writes;
 extern volatile uint32_t x86_sb_irq_requests;
-extern volatile uint32_t x86_sb_cmd_hist_lo;
-extern volatile uint32_t x86_sb_cmd_hist_hi;
 extern volatile uint32_t x86_sb_cmds_unknown;
 extern volatile uint32_t x86_sb_dma_refused;
 extern volatile uint32_t x86_sb_reads_empty;

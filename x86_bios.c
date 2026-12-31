@@ -1100,16 +1100,17 @@ int x86_bios_system(uint8_t func)
         x86_set_ax(EXT_MEM_KB);
         x86_hle_set_cf(0);
         return 1;
-    case 0x86:                      /* wait CX:DX microseconds */
-        /* ANSWERED, as an AT BIOS does: the wait is a jump of the guest clock
-           (x86_pit_advance_us), not a host stall. "Unsupported" was honest
-           for an XT, but this machine is a 386 and Monkey Island (VGA) does not
-           check CF -- it times its AdLib detection with three of these, saw
-           no time pass, and concluded there was no card. */
-        x86_pit_advance_us(((uint32_t)(cpu_state_ptr->regs[1] & 0xFFFF) << 16)
-                           | (cpu_state_ptr->regs[2] & 0xFFFF));
+    case 0x86: {                    /* wait CX:DX microseconds */
+        /* A SHORT ONE is a jump of the guest clock (x86_pit_advance_us): Monkey Island
+           (VGA) times its AdLib detection with three of 976 us. A LONG one is a wait,
+           with the timer, the music and the picture going on: mods/sys15.c. */
+        const uint32_t us = (cpu_state_ptr->regs[1] & 0xFFFFu) << 16 | (cpu_state_ptr->regs[2] & 0xFFFFu);
+        if (us >= 4000u)
+            goto rare;
+        x86_pit_advance_us(us);
         x86_hle_set_cf(0);
         return 1;
+    }
     case 0x89:                      /* switch to protected mode */
         return bios_pm_switch();
     case 0x4F:                      /* keyboard intercept: process the key, AL */
@@ -1160,9 +1161,13 @@ int x86_bios_system(uint8_t func)
         x86_hle_set_cf(1);
         return 1;
     default:
-        /* The rarer ones (joystick 84h, 8Ah) are the SYS15 module. */
-        if (x86_mod_call(0x15, func, cpu_state_ptr->regs[0] & 0xFFu) >= 0)
-            return 1;
+    rare:
+        /* The rarer ones (joystick 84h, a long wait, 8Ah) are the SYS15 module. */
+        {
+            const int r = x86_mod_call(0x15, func, cpu_state_ptr->regs[0] & 0xFFu);
+            if (r >= 0)
+                return r;
+        }
         /* Same answer, but counted, so an unknown INT 15h function is visible
            in x86_hle_log rather than silently absorbed. */
         x86_hle_unhandled_vector = 0x15;

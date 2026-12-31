@@ -549,7 +549,7 @@ loop and say nothing. Read `x86_frame_phase` instead.
 | `x86_dos_sysvars_calls` / `x86_dos_parse_calls` | `AH=52h` (list of lists) and `AH=29h` (parse filename into FCB). Call counts ONLY, and deliberately so: the SysVars block is ordinary guest memory reached through the fold table, so **which OFFSETS a title reads cannot be seen without faulting the granule**, and the pager has no read-side mechanism for that -- the seam machinery is write-side and code-side. Knowing which fields matter is worth more than implementing all of them, so if a title ever needs that answer the way to get it is to put the block on its own granule and fault it, which is a pager change. What the counts DO settle is whether the call happened at all: Dark Forces reads 2 and 2 |
 | `cpu_state_ptr` (the guest CPU) | **`probe.py --cpu`**: the last `exit_reason` and `exit_info` (the OPCODE when the reason is 4, unimplemented), CS:EIP with its linear address, the registers and segment selectors, and the 24 code bytes from EIP-8 read through the fold table. In protected mode also the IDT, GDT and LDT, and the IRQ 0 and IRQ 1 gates (through the guest's moved 8259 base) with each handler's first 48 bytes -- what a stopped guest clock or a game deaf to its keys is read from. What a latched `guest_halted` needs before anyone guesses. Offsets come from the generated `x86_offsets.inc`, so it must be the tree the ELF was built from; before the core runs it says so instead of printing the uninitialised RAM there. |
 | `x86_dos_file_log` / `x86_dos_path_log` | The **first 7** (16 until 2026-12-02: the other 144 B of RAM_UC went to the mouse driver's protected-mode call and `mouse = on` with a bound d-pad) file-family INT 21h calls, four words each -- `(func << 8) \| AL`, `(CF << 16) \| AX`, `BX`, `CX:DX` -- plus the last four paths. Read it with **`probe.py --dos-log`**, which decodes it to one line per call. It **SATURATES rather than wrapping**, and that is the point: a guest stuck in a loop overwrote a 32-slot ring with the loop body in milliseconds, so the call that ISSUED the handle the loop was failing on was always gone -- WOLF3D's 32 identical AH=42h slots said nothing, and with 96 saturating slots the answer was in entry 2. The old two-word form also could not say WHICH handle, which is the only question a failing seek raises. `x86_dos_file_calls` counts every call whether recorded or not; write 0 to `x86_dos_file_log_idx` to re-arm for a later phase. `x86_hle_log` cannot answer a file question at all: a guest polling the keyboard fills all 16 of its slots between one open and the next. **The MEMORY calls `48h`/`49h`/`4Ah` also take a slot** -- an arena that refuses an allocation is unreadable as a bare count, which is exactly how Dark Forces' 15 `4Ah` calls sat unexplained -- but they are NOT counted in `x86_dos_file_calls`, and for them slot+3 is `(ES << 16) \| DX`, since ES is the block for `49h`/`4Ah` and DX means nothing there. `--dos-log` prints those as `BX=... paras ES=...` |
-| `x86_opl_t1_gap` | **the AdLib probe's delay, in PIT ticks** -- the longest wait ever observed for OPL timer 1, read against the 96 that preset FFh needs. It is what separates "the card refused" from "the guest's wait was too short for our clock", and it is what named the Sound Blaster non-detection (`docs/03` §4e). `x86_io_isa_ticks` beside it is the ISA bus time charged to FM-port accesses; 0 means the negative control is built |
+| `x86_io_isa_ticks` | the ISA bus time charged to FM-port accesses; 0 means the negative control is built |
 | `x86_io_log` | **OFF by default since 2026-12-03** (its 132 bytes on every IN/OUT paid for `[video] vga_stride`); build with `EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512` to use it, and `probe.py --io-log` says "symbols not in this build" otherwise. Every port access, **coalesced by (direction, port)** into **2** runs by default until then (32 until 2026-10-24, then 16, 8, 4, 2 as RAM_EMU was needed), decoded by **`probe.py --io-log`**. A diagnostic build can lengthen it (`make -f Makefile.core pack EXTRA_CFLAGS=-DX86_IO_LOG_SLOTS=512`); the decoder reads the length from `x86_io_log_slots`, which `dos_core.ld` KEEPs (`.keep.*`) -- `--gc-sections` used to drop it and the decoder then assumed 16 and printed 14 runs of unrelated memory. Without the symbol it now shows only the newest run. Coalescing is what makes it useful: a mode-13h palette upload is 768 consecutive writes to 0x3C9 and would flush every other port out of a raw ring. What it shows is the SHAPE of a guest's hardware conversation -- which register files it programs, in what order -- and that named WOLF3D's wall in one run: `OUT 3D4,0F / OUT 3D5,66 / IN 3D5` reading back 0xFF, i.e. a CRTC write-then-read-back probe against a register file that did not exist. It also caught the FIX overshooting -- answering the 0x3B4/0x3B5 mono alias too made the guest conclude MONO and poll 0x3BA 32,000 times |
 | `x86_vga_planar_stores` / `_cls_plane` / `_cls_copy` / `_cls_general` | Guest stores that took the planar hook, split by WRITE CLASS -- the class is decided at `OUT` time, not per store. `_plane` is the CPU byte straight into the enabled planes (write mode 0, no Set/Reset, Bit Mask 0xFF, no rotate, no ALU); `_copy` is the write-mode-1 latched page copy; `_general` is everything else and is the only class still paying the full pipeline. **The MIX is the number that says whether a fast path is earning its risk**, and `_general` is the one to watch: WOLF3D in Mode Y gameplay reads 0 there, so the fast paths cover its whole frame. The class counters count PER BYTE while `_stores` counts per store, so a guest doing word stores makes them exceed it -- that is not a discrepancy. Read the set with `probe.py --watch planar` |
 | `x86_vga_planar_leaf_checked` / `_leaf_bad` / `_fill_runs` / `_fill_elems` | **diagnostic build only** (`EXTRA_CFLAGS=-DX86_PLANAR_LEAF_CHECK=1`): every cell the Mode Y store leaf and the `REP STOS` run fill resolve is compared with `vga_cell()`, the reference for where a plane byte lives. `_leaf_bad` must stay 0; `_fill_runs`/`_fill_elems` say the fill actually ran. `-DX86_PLANAR_FILL_NEGCTL=1` turns the fill off (back to one store call per element) for an A/B |
@@ -1164,6 +1164,13 @@ group's settings are in `CFG`): without the line a read there is the wrong plane
 `leave12` goes from 640x480 to 13h, cleared and not, and fails if 13h then holds more of the
 guest's frames than it did before.
 
+`trace`, `times` and `blaster` measure how long things take, read by the guest itself off
+timer 0 (or timer 2, when timer 0 is what is measured): the retrace and the lines of every
+mode, the FM timers, the clock chip, the BIOS waits, the keyboard's answers, the Sound
+Blaster's transfers and its interrupts. They end in one table, DOSBox-X and DosAT side by
+side, with a `*` on what is apart by more than its allowance (`--all` prints the rest too).
+gwemu's pace does not enter: every time is one chip of the guest against another.
+
 `cpu` and `fpu` run short pieces of code (`cpu_list()`, `fpu_list()`) from random registers,
 flags, memory and stack, and compare all of it folded in two numbers: with the flags the
 processor defines, and with all six («all flags»: shown by `--all` only). `--cases N` and
@@ -1733,14 +1740,14 @@ make -f Makefile.core clean && make -f Makefile.core pack X86_ISA_IO_TICKS=0
 python3 scripts/deploy_device.py --no-firmware --preselect WOLF3D.dos
 python3 scripts/probe.py --retrogo --target hardware --hard-reset \
     --timeline timelines/wolf3d-hw.tl --interval 6 --samples 3 \
-    --watch x86_opl_t1_gap,x86_opl_timer_expiry,x86_opl_writes,\
+    --watch x86_opl_timer_expiry,x86_opl_writes,\
 x86_io_isa_ticks,x86_sb_resets,x86_sb_cmds
 ```
 
 The shipping value is 1: one ~0.84 us PIT tick charged to every FM-port access,
 which is what an 8-bit ISA I/O cycle costs on a real machine **whatever the CPU
 is**. `0` charges nothing, so the OPL timer measures a bus-calibrated delay loop
-in instructions again. SEEN TO FAIL on hardware: `x86_opl_t1_gap` **200 -> 56**
+in instructions again. SEEN TO FAIL on hardware: the longest wait for timer 1 **200 -> 56**
 against the 96 an 80 us timer needs, `expiry` 1 -> 0, `opl_writes` 253 -> 6,
 and `x86_sb_resets`/`_cmds` **1/2 -> 0/0** — i.e. WOLF3D stops probing the
 Sound Blaster entirely, which is the owner-reported symptom, reproduced on
@@ -1786,10 +1793,7 @@ disk read, an interpreter call over `GUEST_ASM_MS_MAX`).
 
 #### Sound Blaster: which commands, and did the guest unmask its IRQ?
 
-`x86_sb_cmd_hist_lo` / `_hi` are the last EIGHT DSP command bytes, newest in
-the low byte of `_lo`. "`x86_sb_cmds`=2" says the guest stopped after the
-probe; only this says WHICH two. WOLF3D reads `0xD140` (speaker on, time
-constant) and PRINCE OF PERSIA `0xD1D14014` once it is playing.
+`x86_sb_cmds` counts the DSP commands; `dsp.cmd` is the last one.
 
 `x86_pic_imr_now` / `_ever` / `_writes` are the 8259 mask: `_ever` is every
 value written to port 0x21 ANDed together, so a ZERO bit there means that line

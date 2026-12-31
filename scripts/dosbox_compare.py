@@ -18,7 +18,9 @@ hardware's documentation. The ones looked at and left are listed in tests/compar
 (`--known`), with OUR answer: a third answer is a new difference. tests/test_compare.py runs that.
 `--save FILE` keeps DOSBox-X's answers and `--ref FILE` uses them again without it.
 
-Nothing here measures speed.
+Nothing here measures speed. `trace`, `times` and `blaster` measure TIME: how long the
+retrace, the timers, the waits and the Sound Blaster take, in counts of the interval
+timer read by the guest itself, so that gwemu's own pace does not enter.
 """
 import argparse
 import atexit
@@ -45,6 +47,8 @@ CF, ZF = 1, 0x40
 # (group, step's text) -> why the difference is accepted
 # (group, step, our answer), from --known: a difference looked at and left as it is.
 KNOWN = set()
+TABLE = []            # the times: group, step, DOSBox-X, DosAT, near enough
+SLOW = {"trace": 200, "times": 300, "blaster": 300}      # seconds a group may need in gwemu
 
 
 class Steps:
@@ -893,6 +897,232 @@ def hard(s):
     s.dos(0x5803, bx=1, see="", text="link upper memory")
     s.dos(0x5800, text="memory strategy")
     s.dos(0x5803, bx=0, see="", text="unlink")
+
+
+# --- how long things take ------------------------------------------------------------
+# Every time is in counts of the interval timer (1,193,182 a second), read inside the
+# guest: gwemu does not model how fast the CPU runs, and this does not ask. It asks
+# whether the chips agree with EACH OTHER: retrace, FM timers, Sound Blaster, clock
+# chip, BIOS waits, all against the timer. Each one is taken three times; the middle one counts.
+
+# The clock is timer 2, free running, its turns counted by whoever waits (`call .tick`
+# at least every 54 ms). NOT the BIOS tick with timer 0's count under it: DosAT keeps the
+# two from different clocks, and a time taken across them is off by a whole turn at random.
+def _now(ch, high):
+    return f"""jmp .go
+.now: push cx
+ mov al,{ch << 6}
+ out 43h,al
+ in al,{0x40 + ch}
+ mov cl,al
+ in al,{0x40 + ch}
+ mov ch,al
+ neg cx
+ movzx eax,cx
+""" + (""" cmp cx,[cs:701Ch]
+ jae .now1
+ inc word [cs:701Eh]
+.now1: mov [cs:701Ch],cx
+ mov ax,[cs:701Eh]
+ shl eax,16
+ mov ax,cx
+""" if high else "") + """ pop cx
+ ret
+.tick: push eax
+ call .now
+ pop eax
+ ret
+"""
+
+
+NOW = _now(2, 1)
+NOW0 = _now(0, 0)                         # when timer 2 is what is measured: under 54 ms
+NOW2 = _now(2, 0)                         # when timer 0 is
+FREE = "in al,61h\n and al,0FCh\n or al,1\n out 61h,al\n mov al,0B4h\n out 43h,al\n xor al,al\n out 42h,al\n out 42h,al\n"
+WAIT_IRQ = "sti\n mov ecx,%d\n.wi: call .tick\n cmp word [cs:7010h],%d\n jae .wo\n a32 loop .wi\n.wo:"
+
+
+def took(s, t, action, before="", after="", tol=3, slack=60, clock=NOW, wrap=0xFFFFFFFF):
+    """How long `action` takes; `before` and `after` are not counted. Off by more than `tol` % and `slack` counts: different."""
+    s.run(clock + f""".go: mov bp,3
+.again: push bp
+ push di
+ push es
+ {FREE if clock is NOW else ""}
+ {before}
+ call .now
+ mov [cs:7000h],eax
+ {action}
+ call .now
+ sub eax,[cs:7000h]
+ and eax,{wrap}
+ mov [cs:7004h],eax
+ {after}
+ pop es
+ pop di
+ mov eax,[cs:7004h]
+ cld
+ stosd
+ pop bp
+ dec bp
+ jnz .again""", )
+    s._add(t, "time", 12, (tol, slack))
+
+
+def hook(v, inh, slave="nop"):
+    """Vector `v` to a routine that counts in [cs:7010h]; undone by UNHOOK."""
+    return f"""xor ax,ax
+ mov fs,ax
+ cli
+ mov eax,[fs:{v}*4]
+ mov [cs:7014h],eax
+ mov ax,cs
+ shl eax,16
+ call .here
+.here: pop ax
+ add ax,.h-.here
+ mov [fs:{v}*4],eax
+ mov word [cs:7010h],0
+ in al,21h
+ mov [cs:7018h],al
+ in al,0A1h
+ mov [cs:7019h],al
+ jmp .hooked
+.h: push ax
+ push dx
+ inc word [cs:7010h]
+ {inh}
+ mov al,20h
+ {slave}
+ out 20h,al
+ pop dx
+ pop ax
+ iret
+.hooked:
+"""
+
+
+def unhook(v):
+    return f"cli\n mov al,[cs:7018h]\n out 21h,al\n mov al,[cs:7019h]\n out 0A1h,al\n xor ax,ax\n mov fs,ax\n mov eax,[cs:7014h]\n mov [fs:{v}*4],eax\n sti\n"
+
+
+def timer0(mode, count):
+    return f"mov al,{0x30 | mode << 1}\n out 43h,al\n mov al,{count & 255}\n out 40h,al\n mov al,{count >> 8 & 255}\n out 40h,al\n"
+
+
+MODE2 = timer0(2, 0)                      # one count at a time: mode 3 goes down two by two
+
+
+def trace(s):
+    """The picture's timing: port 3DAh against the timer."""
+    s.begin("trace")
+    s.run(MODE2 + "nop")
+    edge = lambda n, bit, first, then, l: f"mov cx,{n}\n mov dx,3DAh\n.{l}: in al,dx\n test al,{bit}\n {first} .{l}\n.{l}b: in al,dx\n test al,{bit}\n {then} .{l}b\n loop .{l}\n"
+    x240 = "mov dx,3C2h\n mov al,0E3h\n out dx,al\n mov dx,3D4h\n" + "".join(f" mov ax,{v}\n out dx,ax\n" for v in
+            (0x2C11, 0x0D06, 0x3E07, 0x4109, 0xEA10, 0xAC11, 0xDF12, 0xE715, 0x0616))
+    x400 = "mov dx,3D4h\n mov ax,4009h\n out dx,ax\n"
+    for name, m, more in (("03h", 3, ""), ("04h", 4, ""), ("06h", 6, ""), ("07h", 7, ""), ("0Dh", 0x0D, ""), ("0Eh", 0x0E, ""), ("10h", 0x10, ""), ("12h", 0x12, ""), ("13h", 0x13, ""),
+                          ("13h, 240 lines", 0x13, x240), ("13h, 400 lines", 0x13, x400)):
+        s.begin("trace")
+        s.int(0x10, m, see="", text=f"mode {name}")
+        if more:
+            s.run(more)
+        port = "3BAh" if m == 7 else "3DAh"
+        e = lambda *a: edge(*a).replace("3DAh", port)
+        took(s, f"mode {name}: 3 pictures", e(3, 8, "jnz", "jz", "b"), e(1, 8, "jnz", "jz", "a"), clock=NOW0, wrap=0xFFFF)
+        took(s, f"mode {name}: the retrace itself", e(1, 8, "jz", "jnz", "b"), e(1, 8, "jnz", "jz", "a"), tol=30, slack=40, clock=NOW0, wrap=0xFFFF)
+        took(s, f"mode {name}: retrace to the first line", f"mov dx,{port}\n.z: in al,dx\n test al,1\n jnz .z\n", e(1, 8, "jnz", "jz", "a"), tol=15, slack=80, clock=NOW0, wrap=0xFFFF)
+        took(s, f"mode {name}: 100 lines", e(100, 1, "jnz", "jz", "b"), e(1, 8, "jnz", "jz", "a") + e(1, 8, "jz", "jnz", "c") + e(20, 1, "jnz", "jz", "d"), clock=NOW0, wrap=0xFFFF)
+    s.int(0x10, 3, see="", text="mode 03h")
+    s.run(timer0(3, 0))
+
+
+def times(s):
+    """FM timers, clock chip, BIOS waits, timer 2, keyboard: against timer 2."""
+    s.begin("times")
+    s.run(MODE2 + "nop")
+    fm = lambda r, v: f"mov dx,388h\n mov al,{r}\n out dx,al\n times 6 in al,dx\n inc dx\n mov al,{v}\n out dx,al\n dec dx\n times 30 in al,dx\n"
+    until = lambda bit, l: f"mov dx,388h\n mov ecx,2000000\n.{l}: call .tick\n in al,dx\n test al,{bit}\n jnz .{l}o\n a32 loop .{l}\n.{l}o:\n"
+    for t, r, v, on, bit in (("1 at FFh", 2, 0xFF, 0x21, 0x40), ("1 at F0h", 2, 0xF0, 0x21, 0x40), ("1 at 00h", 2, 0, 0x21, 0x40), ("2 at FFh", 3, 0xFF, 0x42, 0x20), ("2 at 00h", 3, 0, 0x42, 0x20)):
+        took(s, f"FM timer {t}", fm(4, on) + until(bit, "u"), fm(4, 0x60) + fm(4, 0x80) + fm(r, v), fm(4, 0x60) + fm(4, 0x80), slack=120)
+    took(s, "FM timer 1 at C0h, ten times over", "mov bx,10\n.t:" + until(0x40, "u") + fm(4, 0x80) + "dec bx\n jnz .t\n", fm(4, 0x60) + fm(4, 0x80) + fm(2, 0xC0) + fm(4, 0x21), fm(4, 0x60) + fm(4, 0x80), slack=200)
+    s.begin("times")
+    for us in (1000, 10000, 50000):
+        took(s, f"INT 15h AH=86, {us} us", f"mov cx,{us >> 16}\n mov dx,{us & 0xFFFF}\n mov ah,86h\n int 15h", slack=1200)
+    took(s, "INT 15h AH=83, 50000 us", "push cs\n pop es\n mov bx,7020h\n mov byte [cs:7020h],0\n xor cx,cx\n mov dx,50000\n mov ax,8300h\n int 15h\n mov ecx,3000000\n.f: call .tick\n test byte [cs:7020h],80h\n jnz .g\n a32 loop .f\n.g:", slack=1200)
+    took(s, "BIOS ticks: ten", "push ds\n mov ax,40h\n mov ds,ax\n mov bx,[6Ch]\n.t: call .tick\n mov ax,[6Ch]\n sub ax,bx\n cmp ax,10\n jb .t\n pop ds",
+         "push ds\n mov ax,40h\n mov ds,ax\n mov bx,[6Ch]\n.s: cmp bx,[6Ch]\n je .s\n pop ds", slack=500)
+    sec = lambda l: f"mov al,0\n out 70h,al\n in al,71h\n mov ah,al\n.{l}: call .tick\n mov al,0\n out 70h,al\n in al,71h\n cmp al,ah\n je .{l}\n"
+    took(s, "clock chip: one second", sec("b"), sec("a"))
+    sec = lambda l: f"mov ah,2Ch\n int 21h\n mov bh,dh\n.{l}: call .tick\n mov ah,2Ch\n int 21h\n cmp dh,bh\n je .{l}\n"
+    took(s, "DOS clock: one second", sec("b"), sec("a"), slack=66000)
+    sec = lambda l: f"mov ah,2Ch\n int 21h\n mov bl,dl\n.{l}: call .tick\n mov ah,2Ch\n int 21h\n cmp dl,bl\n je .{l}\n"
+    took(s, "DOS clock: its step", sec("b"), sec("a"), slack=1500)
+    s.begin("times")
+    rtc = lambda a: hook(0x70, "mov al,0Ch\n out 70h,al\n in al,71h", "out 0A0h,al") + f"mov al,0Ah\n out 70h,al\n mov al,{a}\n out 71h,al\n in al,0A1h\n and al,0FEh\n out 0A1h,al\n in al,21h\n and al,0FBh\n out 21h,al\n mov al,0Bh\n out 70h,al\n mov al,42h\n out 71h,al\n mov al,0Ch\n out 70h,al\n in al,71h\n" + WAIT_IRQ.replace(".w", ".v") % (4000000, 1) + "\nmov word [cs:7010h],0"
+    off = "mov al,0Bh\n out 70h,al\n mov al,2\n out 71h,al\n mov al,0Ah\n out 70h,al\n mov al,26h\n out 71h,al\n" + unhook(0x70)
+    for a, hz, n in ((0x26, 1024, 100), (0x2A, 64, 8), (0x23, 8192, 200)):
+        took(s, f"clock chip at {hz} Hz: {n} interrupts", WAIT_IRQ % (4000000, n), rtc(a), off, slack=300)
+    s.begin("times")
+    t2 = lambda m, n: f"in al,61h\n and al,0FCh\n or al,1\n out 61h,al\n mov al,{0xB0 | m << 1}\n out 43h,al\n mov al,{n & 255}\n out 42h,al\n mov al,{n >> 8}\n out 42h,al\n"
+    flip = lambda bit, n, l: f"mov cx,{n}\n.{l}: in al,61h\n test al,{bit}\n jnz .{l}\n.{l}b: in al,61h\n test al,{bit}\n jz .{l}b\n loop .{l}\n"
+    took(s, "port 61h: memory refresh, 100 turns", flip(0x10, 100, "b"), flip(0x10, 1, "a"), slack=100)
+    took(s, "timer 2 mode 3 at 2000: 20 turns", flip(0x20, 20, "b"), t2(3, 2000) + flip(0x20, 1, "a"), slack=150, clock=NOW0, wrap=0xFFFF)
+    took(s, "timer 2 mode 0 at 20000: its end", "mov ecx,400000\n.z: in al,61h\n test al,20h\n jnz .y\n a32 loop .z\n.y:", t2(0, 20000), slack=150, clock=NOW0, wrap=0xFFFF)
+    took(s, "timer 2 mode 2: counts in 10 ms", "mov cx,0\n mov dx,10000\n mov ah,86h\n int 15h", t2(2, 0) + "", slack=1200, clock=NOW0, wrap=0xFFFF)
+    s.begin("times")
+    key = lambda v, l: f"mov al,{v}\n out 60h,al\n mov ecx,300000\n.{l}: call .tick\n in al,64h\n test al,1\n jnz .{l}o\n a32 loop .{l}\n.{l}o:\n"
+    quiet = "in al,21h\n mov [cs:7018h],al\n or al,2\n out 21h,al\n times 3 in al,60h\n"
+    loud = "in al,60h\n mov cx,2000\n.q: in al,64h\n loop .q\n in al,60h\n mov al,[cs:7018h]\n out 21h,al\n"
+    took(s, "keyboard: echo", key(0xEE, "b"), quiet, loud, tol=40, slack=1500)
+    took(s, "keyboard: reset, first answer", key(0xFF, "b"), quiet, loud, tol=40, slack=1500)
+    took(s, "keyboard: reset, AAh after it", "mov ecx,900000\n.r: call .tick\n in al,64h\n test al,1\n jnz .ro\n a32 loop .r\n.ro:", quiet + key(0xFF, "b") + "in al,60h\n", loud, tol=40, slack=1500)
+    took(s, "keyboard: a byte put back", "mov al,0D2h\n out 64h,al\n mov al,1Eh\n out 60h,al\n mov ecx,300000\n.r: call .tick\n in al,64h\n test al,1\n jnz .ro\n a32 loop .r\n.ro:", quiet, loud, tol=40, slack=1500)
+    # Timer 0 itself, against timer 2.
+    s.begin("times")
+    for m, n, k in ((3, 4096, 8), (2, 4096, 8), (3, 1193, 30), (2, 298, 100), (3, 149, 200), (2, 100, 300)):
+        took(s, f"timer 0 mode {m} at {n}: {k} interrupts", WAIT_IRQ % (900000, k), t2(2, 0) + hook(8, "nop") + timer0(m, n) + WAIT_IRQ.replace(".w", ".v") % (900000, 1) + "\nmov word [cs:7010h],0",
+             unhook(8) + MODE2, clock=NOW2, wrap=0xFFFF, slack=150)
+    took(s, "timer 0 mode 0 at 5000: its interrupt", WAIT_IRQ % (900000, 1), t2(2, 0) + hook(8, "nop") + timer0(0, 5000), unhook(8) + MODE2, clock=NOW2, wrap=0xFFFF, slack=150)
+    took(s, "timer 0 rewritten while it counts", WAIT_IRQ % (900000, 1), t2(2, 0) + hook(8, "nop") + timer0(2, 20000) + "mov cx,2000\n.k: loop .k\n mov al,34h\n out 43h,al\n mov al,88h\n out 40h,al\n mov al,13h\n out 40h,al\n", unhook(8) + MODE2, clock=NOW2, wrap=0xFFFF, slack=150)
+    s.run(timer0(3, 0))
+
+
+def blaster(s):
+    """How long the Sound Blaster plays: its interrupts against timer 2."""
+    s.begin("blaster")
+    s.run(MODE2 + "nop")
+    P = 0x220
+    s.fill(0x8000, 0, 0x4000, 0x80)
+    def put(seq, l):
+        return "".join(f"mov dx,{P + 0xC}\n mov cx,3000\n.{l}{i}: in al,dx\n test al,80h\n loopnz .{l}{i}\n mov al,{v}\n out dx,al\n" for i, v in enumerate(seq))
+    reset = lambda l: f"mov dx,{P + 6}\n mov al,1\n out dx,al\n mov cx,200\n.{l}1: in al,dx\n loop .{l}1\n xor al,al\n out dx,al\n mov ecx,60000\n.{l}2: mov dx,{P + 0xE}\n in al,dx\n test al,80h\n jnz .{l}3\n a32 loop .{l}2\n.{l}3: mov dx,{P + 0xA}\n in al,dx\n"
+    def dma(n, auto=0, rec=0):
+        m = (0x45 if rec else 0x49) | auto << 4
+        return (f"mov al,5\n out 0Ah,al\n mov al,{m}\n out 0Bh,al\n xor al,al\n out 0Ch,al\n out 2,al\n out 2,al\n mov al,{n - 1 & 255}\n out 3,al\n mov al,{n - 1 >> 8}\n out 3,al\n mov al,8\n out 83h,al\n mov al,1\n out 0Ah,al\n"
+                f"mov al,5\n out 0D4h,al\n mov al,{m}\n out 0D6h,al\n xor al,al\n out 0D8h,al\n out 0C4h,al\n out 0C4h,al\n mov al,{n - 1 & 255}\n out 0C6h,al\n mov al,{n - 1 >> 8}\n out 0C6h,al\n mov al,8\n out 8Bh,al\n mov al,1\n out 0D4h,al\n")
+    ack = f"mov dx,{P + 0xE}\n in al,dx\n mov dx,{P + 0xF}\n in al,dx"
+    took(s, "reset: until AAh", f"mov dx,{P + 6}\n mov al,1\n out dx,al\n times 10 in al,dx\n xor al,al\n out dx,al\n mov ecx,60000\n.r: mov dx,{P + 0xE}\n in al,dx\n test al,80h\n jnz .q\n a32 loop .r\n.q: mov dx,{P + 0xA}\n in al,dx", tol=50, slack=300)
+    took(s, "10h: 200 samples by hand", "mov bx,200\n.n: call .tick\n" + put((0x10, 0x80), "p") + "dec bx\n jnz .n", reset("z") + put((0xD1,), "s"), reset("y"), tol=60, slack=3000)
+    for t, n, auto, seq, k in (
+            ("14h, 1000 bytes at 11111 Hz", 1000, 0, (0x40, 0xA6, 0x14, 0xE7, 3), 1), ("14h, 2000 bytes at 22222 Hz", 2000, 0, (0x40, 0xD3, 0x14, 0xCF, 7), 1),
+            ("14h, 500 bytes at 4000 Hz", 500, 0, (0x40, 0x06, 0x14, 0xF3, 1), 1), ("14h, 10 bytes at 11111 Hz", 10, 0, (0x40, 0xA6, 0x14, 9, 0), 1),
+            ("1Ch, four blocks of 500 at 11111 Hz", 1000, 1, (0x40, 0xA6, 0x48, 0xF3, 1, 0x1C), 4), ("91h, 4000 bytes at 43478 Hz", 4000, 0, (0x40, 0xE9, 0x48, 0x9F, 0x0F, 0x91), 1),
+            ("90h, three blocks of 1000 at 43478 Hz", 2000, 1, (0x40, 0xE9, 0x48, 0xE7, 3, 0x90), 3),
+            ("80h, 1000 of silence at 11111 Hz", 1000, 0, (0x40, 0xA6, 0x80, 0xE7, 3), 1), ("74h, 500 bytes of 4-bit ADPCM at 8000 Hz", 500, 0, (0x40, 0x83, 0x74, 0xF3, 1), 1),
+            ("76h, 400 bytes of 2.6-bit ADPCM", 400, 0, (0x40, 0x83, 0x76, 0x8F, 1), 1), ("16h, 300 bytes of 2-bit ADPCM", 300, 0, (0x40, 0x83, 0x16, 0x2B, 1), 1),
+            ("C0h, 1000 bytes at 11025 Hz", 1000, 0, (0x41, 0x2B, 0x11, 0xC0, 0, 0xE7, 3), 1), ("C0h stereo, 1000 bytes at 11025 Hz", 1000, 0, (0x41, 0x2B, 0x11, 0xC0, 0x20, 0xE7, 3), 1),
+            ("C6h, four blocks of 500 at 22050 Hz", 1000, 1, (0x41, 0x56, 0x22, 0xC6, 0, 0xF3, 1), 4),
+            ("B0h, 1000 words at 11025 Hz", 1000, 0, (0x41, 0x2B, 0x11, 0xB0, 0x10, 0xE7, 3), 1), ("B0h stereo, 2000 words at 22050 Hz", 2000, 0, (0x41, 0x56, 0x22, 0xB0, 0x30, 0xCF, 7), 1),
+            ("24h, 500 bytes in at 11111 Hz", 500, 0, (0x40, 0xA6, 0x24, 0xF3, 1), 1)):
+        s.begin("blaster")
+        took(s, t, put(seq, "p") + WAIT_IRQ % (2500000, k), reset("z") + hook(0x0D, ack) + "in al,21h\n and al,0DFh\n out 21h,al\n sti\n" + dma(n, auto, "in at" in t) + put((0xD1,), "s"), reset("y") + unhook(0x0D), slack=250)
+    s.begin("blaster")
+    count = "out 0Ch,al\n in al,3\n mov bl,al\n in al,3\n mov bh,al\n"
+    took(s, "14h: until 500 bytes have gone", put((0x40, 0xA6, 0x14, 0xE7, 3), "p") + "mov ecx,900000\n.g: call .tick\n" + count + "cmp bx,499\n jbe .o\n a32 loop .g\n.o:", reset("z") + dma(1000), reset("y"), slack=900, tol=5)
+    took(s, "D0h, 30 ms, D4h: 1000 bytes at 11111 Hz", put((0x40, 0xA6, 0x14, 0xE7, 3), "p") + "xor cx,cx\n mov dx,20000\n mov ah,86h\n int 15h\n call .tick\n" + put((0xD0,), "q") + "xor cx,cx\n mov dx,30000\n mov ah,86h\n int 15h\n call .tick\n" + put((0xD4,), "r") + WAIT_IRQ % (2500000, 1),
+         reset("z") + hook(0x0D, ack) + "in al,21h\n and al,0DFh\n out 21h,al\n sti\n" + dma(1000), reset("y") + unhook(0x0D), slack=2500)
+    s.run(timer0(3, 0))
 
 
 def dos(s):
@@ -1784,7 +2014,8 @@ FUZZ = {"cpu": cpu_list, "fpu": fpu_list, "cpu32": cpu32_list, "seg16": lambda: 
 
 GROUPS = {"cpu": cpu, "fpu": fpu, "cpu32": fuzz_group(cpu32_list), "seg16": fuzz_group(FUZZ["seg16"]), "seg32": fuzz_group(FUZZ["seg32"]),
           "video": video, "planar": planar, "modex": modex, "leave12": leave12, "text": text, "pixels": pixels, "palette": palette,
-          "keyboard": keyboard, "mouse": mouse, "chips": chips, "hard": hard, "sound": sound, "dos": dos, "memory": memory, "program": program, "console": console}
+          "keyboard": keyboard, "mouse": mouse, "chips": chips, "hard": hard, "sound": sound, "dos": dos, "memory": memory, "program": program, "console": console,
+          "trace": trace, "times": times, "blaster": blaster}
 
 
 CFG = {"modex": "[video]\nvga_pages = 3\n"}      # a group's settings in its .dos
@@ -1827,6 +2058,9 @@ def in_dosbox(exe, tmp, name, steps):
         return f.read()
 
 
+START = "timelines/start-preselected-game.tl"
+
+
 def in_dosat(args, tmp, name, steps, log=()):
     from scripts.common import tier2_media
     from scripts.common.elf import get_symbols
@@ -1845,12 +2079,17 @@ def in_dosat(args, tmp, name, steps, log=()):
     subprocess.run([sys.executable, "scripts/sdcard.py", "--image", sd, "--core", args.core, "--rom", rom,
                     "--content", content], check=True, stdout=subprocess.DEVNULL, cwd=ROOT)
     syms = get_symbols(args.elf)
+    if name in SLOW and args.timeline == START:         # its `quit` stops the emulator at 35 s
+        args = argparse.Namespace(**vars(args))
+        args.timeline = os.path.join(work, "start.tl")
+        with open(os.path.join(ROOT, START)) as f, open(args.timeline, "w") as g:
+            g.writelines(x for x in f if "quit" not in x)
     runner = open_target(args, Image(bank1=os.path.join(fw, "qemu_bank1.bin"), bank2=os.path.join(fw, "qemu_bank2.bin"),
                                      extflash=os.path.join(fw, "extflash.bin"), sdcard=sd, elf=args.elf, intflash_bank=1))
     try:
         runner.start()
         why = []
-        b, ax, end, lent = runner.backend, 0, time.time() + (25 if CPU_PART else 55), []
+        b, ax, end, lent = runner.backend, 0, time.time() + SLOW.get(name, 25 if CPU_PART else 55), []
         while time.time() < end and ax != 0xC0DE:
             time.sleep(0.5)
             try:
@@ -1912,6 +2151,8 @@ def show(kind, raw, detail):
         o += [f"{n}={v:08X}" for n, v in zip(("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"), w[3:])]
         o.append("fl=" + "".join(c if w[2] & b else "." for c, b in zip("CPAZSO", (1, 4, 16, 64, 128, 2048)) if detail & b))
         return " ".join(o) + " " + raw[40:].hex()
+    if kind == "time":
+        return str(sorted(struct.unpack("<3I", raw))[1])
     if kind == "mem":
         off, skip = detail
         return " ".join("--" if off + i in skip else f"{b:02X}" for i, b in enumerate(raw))
@@ -1935,6 +2176,10 @@ def compare(s, dbx, at, everything):
         if t.endswith("(all flags)") and not everything:
             at_["steps"] -= 1               # what the processor leaves undefined: --all shows it
             continue
+        if kind == "time":
+            near = abs(int(x) - int(y)) <= max(detail[1], int(x) * detail[0] / 100)
+            TABLE.append((group, t, int(x), int(y), near))
+            y = x if near else y
         if x == y:
             at_["same"] += 1
             if everything:
@@ -1975,7 +2220,7 @@ def main():
     if not args.dosbox and not args.ref:
         p.error("--dosbox PROGRAM or --ref FOLDER")
     if args.timeline is None:
-        args.timeline = "timelines/start-preselected-game.tl"
+        args.timeline = START
     os.makedirs(os.path.join(ROOT, "build", "run"), exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="compare-", dir=os.path.join(ROOT, "build", "run"))
 
@@ -2008,7 +2253,14 @@ def main():
         found += [(g, t, y) for g, t, x, y in diffs]
         print(f"== {name}: {n['steps']} answers, {n['same']} the same, {n['known']} known, {len(diffs)} different", flush=True)
         for g, t, x, y in diffs:
+            if any(g == r[0] and t == r[1] for r in TABLE):
+                continue                        # in the table of times, at the end
             print(f"   {t}\n      DOSBox-X {x}\n      DosAT    {y}")
+    if TABLE:
+        print(f"== times, in counts of the timer: {len(TABLE)}, {sum(not r[4] for r in TABLE)} apart\n   {'DOSBox-X':>9} {'DosAT':>9}   DosAT/DOSBox-X")
+        for g, t, x, y, near in TABLE:
+            if not near or args.all:
+                print(f"   {x:9} {y:9}   {y / x if x else 0:6.3f} {' ' if near else '*'} {g}: {t}")
     if args.write_known:
         with open(args.write_known, "w", encoding="utf-8") as f:
             f.write("# dosbox_compare.py: group, step, DosAT's answer where it is not DOSBox-X's\n")

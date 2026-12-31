@@ -191,7 +191,8 @@ void x86_pit_counter_forced(uint32_t v)
  * three of these (976 us each); answered "unsupported" with no time passing,
  * timer 1 never expired, the card was "absent" and the game ran silent.
  */
-void x86_pit_advance_us(uint32_t us)
+/* Returns the real-time clock, in PIT counts. */
+uint32_t x86_pit_advance_us(uint32_t us)
 {
     if (us > 1000000u)
         us = 1000000u;                /* a second; nobody waits longer here */
@@ -201,6 +202,7 @@ void x86_pit_advance_us(uint32_t us)
         pit_now += t;
         pit_rt += t;
     }
+    return pit_rt;
 }
 
 uint32_t x86_pit_ticks(void)
@@ -322,6 +324,16 @@ static uint16_t pit_count(unsigned ch)
         return (uint16_t)((R - 1u) - el);
     }
     return (uint16_t)((R - 1u) - (el % R));
+}
+
+/* The channel's output pin: high for the first half in mode 3, low until the end in
+   modes 0 and 1, high in the others (their low pulse is one clock long). */
+X86_UC_TEXT(pit_out) static unsigned pit_out(unsigned ch)
+{
+    const unsigned mode = x86_pit_ch_mode[ch];
+    if (mode == 3u)
+        return pit_count(ch) >= (pit_ch_reload(ch) >> 1);
+    return mode > 1u || pit_rt - pit_ch_start[ch] >= pit_ch_reload(ch);
 }
 
 /* A completed count load restarts the channel. */
@@ -604,7 +616,7 @@ static uint32_t vga_frame_ticks = VGA_FRAME_TICKS_70;
 /* Lines of guest time since 0x3DA last read "in vertical retrace": on the same
    clock the hblank bit runs on, so it is what a guest counting hblanks counts. */
 X86_UC_BSS(vga_retrace_seen) static uint32_t vga_retrace_seen;
-X86_UC_TEXT(x86_vga_lines_since_retrace) uint32_t x86_vga_lines_since_retrace(void)
+__attribute__((section(".itcram_hot.vga_lines"), noinline)) uint32_t x86_vga_lines_since_retrace(void)
 {
     return (uint32_t)(x86_pit_ticks() - vga_retrace_seen) / 38u;   /* VGA_LINE_TICKS */
 }
@@ -1441,11 +1453,7 @@ X86_UC_TEXT(pit_read_back) __attribute__((cold)) static void pit_read_back(uint8
         if (!(v & 0x10u) && !pit_ch_status[ch]) {
             const uint8_t acc = ch == 1u ? 1u : ch ? x86_io.pit2_access : x86_io.pit0_access;
             const unsigned mode = ch == 1u ? 2u : x86_pit_ch_mode[ch];
-            unsigned out = 1;
-            if (ch != 1u && mode == 3u)
-                out = pit_count(ch) >= (pit_ch_reload(ch) >> 1);
-            else if (mode < 2u)
-                out = pit_rt - pit_ch_start[ch] >= pit_ch_reload(ch);
+            const unsigned out = ch == 1u || pit_out(ch);
             pit_ch_status[ch] = (uint8_t)(out << 7 | (acc ? acc : 3u) << 4 | mode << 1);
         }
         if (!(v & 0x20u) && ch != 1u && !pit_ch_latched[ch]) {
@@ -2222,15 +2230,12 @@ static uint8_t kbd_read_data(void)
 volatile uint32_t x86_opl_writes;        /* register writes accepted        */
 volatile uint32_t x86_opl_status_reads;  /* status-port reads answered      */
 volatile uint32_t x86_opl_timer_expiry;  /* times a timer flag came up set  */
-volatile uint32_t x86_opl_t1_gap;        /* longest wait seen for timer 1   */
 volatile uint32_t x86_sb_resets;         /* completed 1-then-0 handshakes   */
 volatile uint32_t x86_sb_cmds;           /* DSP command bytes accepted      */
 volatile uint32_t x86_pic_imr_now = 0xB8u;
 volatile uint32_t x86_pic_imr_ever = 0xFFu;
 volatile uint32_t x86_pic_imr_writes;
 volatile uint32_t x86_sb_irq_requests;   /* 0xF2/0xF3: IRQ with no transfer */
-volatile uint32_t x86_sb_cmd_hist_lo;    /* last 4 command bytes, newest low */
-volatile uint32_t x86_sb_cmd_hist_hi;    /* the 4 before those              */
 volatile uint32_t x86_sb_cmds_unknown;   /* accepted, no reply, no effect   */
 volatile uint32_t x86_sb_dma_refused;    /* transfers we CANNOT run at all  */
 volatile uint32_t x86_sb_reads_empty;    /* data reads with nothing queued  */
@@ -2261,7 +2266,8 @@ static struct {
     uint8_t  t1_preset, t2_preset;
     uint8_t  ctrl;            /* register 4 as last written (minus 0x80)  */
     uint8_t  t1_run, t2_run;
-    uint32_t t1_start, t2_start;   /* x86_pit_ticks() when started        */
+    uint32_t t1_start;             /* opl_now() when started: preset FFh  */
+    uint32_t t1_rt, t2_rt;         /* pit_rt when this period began       */
     uint8_t  status_sticky;   /* flags latched until an IRQ-reset write   */
 } opl;
 
@@ -2500,25 +2506,16 @@ static void opl_push_status(void)
        drivers (Terminator 2) wait on channel 2 of the PIT, and the bus time that wait
        is mostly made of is not charged: 35 ticks here, never 96, so a title set to
        Sound Blaster or AdLib found "no card" and was silent (2026-12-30). */
+    /* ANY OTHER PRESET IS A CLOCK, not a probe: it runs in real time, like the counters
+       of the timer (scripts/dosbox_compare.py, `times`: on the card's own clock 20 ms
+       were anything from 7 to 60, with the title's mix of instructions and reads). */
     if (opl.t1_run && !(opl.ctrl & 0x40u) &&
-        (uint32_t)(now - opl.t1_start) >=
-            (opl.t1_preset == 0xFFu ? OPL_T1_STEP / 4u
-                                    : (uint32_t)(256u - opl.t1_preset) * OPL_T1_STEP))
+        (opl.t1_preset == 0xFFu ? now - opl.t1_start >= OPL_T1_STEP / 4u
+                                : pit_rt - opl.t1_rt >= (256u - opl.t1_preset) * OPL_T1_STEP))
         f |= 0x40u;
     if (opl.t2_run && !(opl.ctrl & 0x20u) &&
-        (uint32_t)(now - opl.t2_start) >=
-            (uint32_t)(256u - opl.t2_preset) * OPL_T2_STEP)
+        pit_rt - opl.t2_rt >= (256u - opl.t2_preset) * OPL_T2_STEP)
         f |= 0x20u;
-    /* THE NUMBER THAT SETTLES "IS THE PROBE'S DELAY LONG ENOUGH". The flag
-       needs 96 ticks at preset FFh; this is the longest a guest was ever
-       observed to have waited for it. A run that ends with expiry=0 and a gap
-       well under 96 is a CLOCK result, not a device one -- see the ISA bus
-       time block above, which is what moved it from ~24 to ~160. */
-    if (opl.t1_run) {
-        uint32_t gap = now - opl.t1_start;
-        if (gap > x86_opl_t1_gap)
-            x86_opl_t1_gap = gap;
-    }
     if (f && !(opl.status_sticky & f))
         x86_opl_timer_expiry++;
     opl.status_sticky |= f;
@@ -2535,6 +2532,12 @@ static uint32_t opl_read_status(void)
     return (opl.status_sticky ? (0x80u | opl.status_sticky) : 0u) | 0x06u;
 }
 
+/* The timers go on: a flag comes up again when the NEXT period ends. */
+__attribute__((section(".itcram_hot.opl_period"), noinline)) static uint32_t opl_period(uint32_t at, uint32_t preset, uint32_t step)
+{
+    return pit_rt - (pit_rt - at) % ((256u - preset) * step);
+}
+
 static void opl_write(uint32_t port, uint8_t v)
 {
     opl_bus_cycle();
@@ -2548,12 +2551,16 @@ static void opl_write(uint32_t port, uint8_t v)
     case 0x03: opl.t2_preset = v; break;
     case 0x04:
         if (v & 0x80u) {             /* IRQ RESET: clears the flags, only  */
+            x86_pit_sync();
             opl.status_sticky = 0;
+            opl.t1_rt = opl_period(opl.t1_rt, opl.t1_preset, OPL_T1_STEP);
+            opl.t2_rt = opl_period(opl.t2_rt, opl.t2_preset, OPL_T2_STEP);
             return;
         }
+        x86_pit_sync();
         opl.ctrl = v;
-        if ((v & 0x01u) && !opl.t1_run) opl.t1_start = opl_now();
-        if ((v & 0x02u) && !opl.t2_run) opl.t2_start = opl_now();
+        if ((v & 0x01u) && !opl.t1_run) { opl.t1_start = opl_now(); opl.t1_rt = pit_rt; }
+        if ((v & 0x02u) && !opl.t2_run) { opl.t2_rt = pit_rt; }
         opl.t1_run = (uint8_t)(v & 0x01u);
         opl.t2_run = (uint8_t)((v >> 1) & 0x01u);
         break;
@@ -4090,13 +4097,6 @@ X86_SB_TEXT(dsp_write_cmd) static void dsp_write_cmd(uint8_t v)
         return;
     }
     x86_sb_cmds++;
-    /* WHICH commands, not just how many. Eight bytes in two words: a shift
-       register, oldest byte falling out of the top of _hi. "cmds=2" says the
-       guest stopped after the probe; only this says WHICH two, and that is the
-       difference between "never asked to play" and "asked in a shape we
-       refused". Two stores on a path that runs a few dozen times a title. */
-    x86_sb_cmd_hist_hi = (x86_sb_cmd_hist_hi << 8) | (x86_sb_cmd_hist_lo >> 24);
-    x86_sb_cmd_hist_lo = (x86_sb_cmd_hist_lo << 8) | v;
     dsp.cmd = v;
     dsp.nargs = dsp.args_left = dsp_cmd_args(v);
     if (!dsp.args_left) {
@@ -4326,29 +4326,18 @@ static uint32_t port_read_inner(uint32_t port)
          *   by a great deal of DOS code ("read 0x61, wait for bit 4 to flip").
          *   Stuck, that loop never leaves.
          *
-         * Both are derived from the SAME slice counter the 0x3DA retrace bit
-         * comes from, for the same reason: the frame loop only advances while
-         * the guest is stopped, so anything it pokes reads as a constant from
-         * inside the guest. Bit 5 is gated on the speaker actually being
-         * enabled and programmed -- an ungated channel 2 holds its output
-         * high, which is what a real 8253 does in mode 3.
+         * Both come from the real-time clock, as the counters do. Bit 5 needs the
+         * gate and a count: an ungated channel 2 holds its output high.
          */
         uint32_t v = x86_io.port61 & (uint32_t)~0x30u;
-        uint32_t reload = cpu_state_ptr->pit_reload;
-        uint32_t elapsed = reload ? (reload - cpu_state_ptr->pit_counter)
-                                  : ++x86_io.cga_status_reads;
-        if (elapsed & 0x10u)
-            v |= 0x10u;                    /* refresh toggle */
+        x86_pit_sync();
+        if (pit_rt / 18u & 1u)
+            v |= 0x10u;                    /* refresh toggle, every 15 us */
         if ((x86_io.port61 & 1u) && x86_io.pit2_reload) {
-            /* Now taken from the CHANNEL 2 COUNTER rather than from a shape
-               fitted to the instruction budget: OUT is high for the first half
-               of the period in mode 3, and the counter that decides which half
-               we are in is the same one the guest can read back on 0x42. A
-               detection routine that ungates the channel and waits for bit 5
-               to toggle is therefore watching the real thing. */
-            x86_pit_sync();
-            uint32_t R = pit_ch_reload(2);
-            if (pit_count(2) > (R >> 1))
+            /* CHANNEL 2's own output: in mode 3 a routine that waits for the bit to
+               turn is watching the counter it can read on 42h; in mode 0 the bit is
+               the end of the count, which a delay loop waits for. */
+            if (pit_out(2))
                 v |= 0x20u;
         } else {
             v |= 0x20u;                    /* gate low: OUT idles high */
