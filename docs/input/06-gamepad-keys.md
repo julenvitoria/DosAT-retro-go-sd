@@ -18,6 +18,7 @@ select = none           ; none / nada = el botón no hace nada
 time   = up up          ; con ESPACIOS: una detrás de otra, y la última queda pulsada
 repeat = on             ; repetición al mantener pulsado (por defecto on)
 mouse  = on             ; ratón: la cruceta mueve el puntero, A/B son los botones
+                        ; (both: el puntero y las flechas a la vez)
 ```
 
 **Toques seguidos**: con espacios entre las teclas (hasta 3, sin mezclar con

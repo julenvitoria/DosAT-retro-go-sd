@@ -6936,7 +6936,7 @@ static void poll_input(const gw_firmware_abi_t *abi)
        driven like the OSK's mouse mode (same ramp, same code), so it runs every
        frame -- before the early return, because a held direction changes
        nothing. x86_pad_button() skips buttons 0..3 for the same reason. */
-    if (x86_pad_mouse_on)
+    if (x86_pad_mouse_driver & 2u)
         x86_osk_mouse_drive(keys);
 
     if (!changed && !repeated)

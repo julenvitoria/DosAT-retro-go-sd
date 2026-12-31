@@ -18,6 +18,7 @@ select = none           ; none / nada = the button does nothing
 time   = up up          ; with SPACES: one after another, and the last one stays down
 repeat = on             ; repeat while held (default on)
 mouse  = on             ; mouse: the d-pad moves the pointer, A/B are the buttons
+                        ; (both: the pointer and the arrows at once)
 ```
 
 **Taps**: keys with spaces between them (up to 3, not mixed with `+`) are

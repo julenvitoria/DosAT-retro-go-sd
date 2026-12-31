@@ -96,7 +96,10 @@ extern uint8_t x86_pad_repeat_on;
    buttons 0..3) -- src/main.c steers the pointer with them instead */
 extern uint8_t x86_pad_mouse_on;
 /* `mouse = on` at all: the INT 33h driver is installed. Differs from
-   x86_pad_mouse_on when the section also binds the d-pad (x86_pad_parse). */
+   x86_pad_mouse_on when the section also binds the d-pad (x86_pad_parse).
+   Bit 1: the d-pad moves the pointer (src/main.c). `mouse = both` is that with the
+   d-pad still the keys, for a game that reads the mouse in its menus and the arrows
+   while playing (Supaplex). */
 extern uint8_t x86_pad_mouse_driver;
 
 /* the compiled-in table: one make code per button (0 = unbound) */

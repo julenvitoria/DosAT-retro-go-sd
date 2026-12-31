@@ -208,8 +208,16 @@ int main(void)
     x86_pad_button(0, 1, emit);
     x86_pad_button(0, 0, emit);
     check(n_emitted == 4, "mouse + bound d-pad: UP sends its grey-key make and break");
+    /* mouse = both: the d-pad stays the keys, the driver is there and 2 says that
+       src/main.c moves the pointer with the d-pad as well */
+    parse("[gamepad]\nmouse = both\na = click\nb = space\n", &r);
+    check(r.applied == 3 && x86_pad_mouse_driver == 2 && !x86_pad_mouse_on, "mouse = both: driver 2, the d-pad is keys");
+    n_emitted = 0;
+    x86_pad_button(0, 1, emit); x86_pad_button(0, 0, emit);
+    check(n_emitted == 2, "mouse = both: UP still sends its key");
+    check(x86_pad_keys[4][0] == X86_PAD_CLICK_L && x86_pad_keys[5][0] == 0x39, "mouse = both: A clicks, B is its key");
     parse("[gamepad]\nmouse = on\n", &r);
-    check(x86_pad_mouse_driver && x86_pad_mouse_on, "mouse = on alone: driver and d-pad pointer");
+    check(x86_pad_mouse_driver == 3 && x86_pad_mouse_on, "mouse = on alone: driver and d-pad pointer");
 
     /* x86_cfg.c skips [gamepad]: its keys are not "unknown" there */
     {

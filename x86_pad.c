@@ -129,6 +129,11 @@ static int key_lookup(const unsigned char *s, const unsigned char *e)
     return 0;
 }
 
+static inline __attribute__((always_inline)) int is_off(const unsigned char *v, const unsigned char *ve)
+{
+    return eq(v, ve, "off") || eq(v, ve, "false") || eq(v, ve, "no") || eq(v, ve, "0");
+}
+
 /* never repeated: modifiers, as on a keyboard, and mouse buttons -- a held
    click is a drag, not a stream of clicks */
 static int is_modifier(uint8_t sc)
@@ -236,12 +241,12 @@ void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t
         while (v < ve && is_space(*v)) v++;
 
         if (eq(k, ke, "mouse") || eq(k, ke, "raton")) {
-            x86_pad_mouse_on = !(eq(v, ve, "off") || eq(v, ve, "false") || eq(v, ve, "no") || eq(v, ve, "0"));
+            x86_pad_mouse_on = v < ve && (*v | 32) == 'b' ? 2u : !is_off(v, ve);
             r.applied++;
             continue;
         }
         if (eq(k, ke, "repeat") || eq(k, ke, "repetir")) {
-            x86_pad_repeat_on = !(eq(v, ve, "off") || eq(v, ve, "false") || eq(v, ve, "no") || eq(v, ve, "0"));
+            x86_pad_repeat_on = !is_off(v, ve);
             r.applied++;
             continue;
         }
@@ -266,8 +271,10 @@ void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t
        arrows and clicks in its menus (Dark Forces) takes the pointer from the
        on-screen keyboard's mouse mode (GAME twice) instead. */
     x86_pad_mouse_driver = x86_pad_mouse_on;
-    if (explicit_bits & 0xFu)
-        x86_pad_mouse_on = 0;
+    if ((explicit_bits & 0xFu) || x86_pad_mouse_on == 2u)
+        x86_pad_mouse_on = 0;       /* `both`: the keys, and the pointer too */
+    else if (x86_pad_mouse_on)
+        x86_pad_mouse_driver = 3;
     /* mouse = on: A and B become the two mouse buttons unless the section
        bound them itself -- the d-pad is the pointer, so without this the
        pointer would have nothing to click with */

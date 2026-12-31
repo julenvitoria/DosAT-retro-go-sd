@@ -65,4 +65,9 @@ the D-pad that uses the mouse only in its menus, set `mouse = on` and bind the
 D-pad too (`up = up`, `down = down`, `left = left`, `right = right`): the D-pad
 stays the arrows and the mouse is used from the on-screen keyboard.
 
+With `mouse = both` the D-pad does both at once: it sends the arrows and moves
+the pointer. It is for games that read the mouse in the menu and the arrows while
+playing, never both together (Supaplex): add `a = click` and there is nothing to
+open.
+
 More detail: [input/03-onscreen-keyboard.md](input/03-onscreen-keyboard.md).

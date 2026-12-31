@@ -66,4 +66,9 @@ también la cruceta (`up = up`, `down = down`, `left = left`, `right = right`):
 la cruceta sigue siendo las flechas y el ratón se usa desde el teclado en
 pantalla.
 
+Con `mouse = both` la cruceta hace las dos cosas a la vez: manda las flechas y
+mueve el puntero. Es para los juegos que miran el ratón en el menú y las flechas
+al jugar, y no mezclan las dos cosas (Supaplex): añade `a = click` y no hace falta
+abrir nada.
+
 Más detalle: [input/03-onscreen-keyboard.md](input/03-onscreen-keyboard.md).
