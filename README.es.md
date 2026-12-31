@@ -2,9 +2,10 @@
 
 *[Read in English](README.md)*
 
-Un PC con MS-DOS como núcleo externo del firmware **retro-go SD**. Es el
-[TinyEMU de Fabrice Bellard](docs/tinyemu-original.md) con la CPU x86 reescrita
-en ensamblador para la consola.
+Un PC con MS-DOS como núcleo externo del firmware **retro-go SD**. Nació
+de la [adaptación de TinyEMU de slash-proc](https://github.com/slash-proc/tinyemu),
+obra de Doug Danat, que reescribió en ensamblador para esta consola la CPU x86
+del [TinyEMU de Fabrice Bellard](docs/tinyemu-original.md).
 
 - **No hace falta instalar MS-DOS**: el núcleo trae su propio DOS y cada juego
   arranca directamente.
@@ -164,7 +165,17 @@ Qué se guarda, cuánto tarda y qué conviene evitar:
 
 ## Créditos
 
-Parte del [TinyEMU de Fabrice Bellard](docs/tinyemu-original.md). El sonido
+- **[slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), de Doug Danat**:
+  DosAT nació de esta adaptación de TinyEMU a la Game & Watch y la continúa desde
+  el 14 de octubre de 2026. La CPU en ensamblador, el DOS, la paginación de la
+  memoria, el vídeo y el sonido empezaron allí, y buena parte de ese código sigue
+  en el núcleo. Sus commits están en el historial de este repositorio.
+- [gwemu](https://github.com/slash-proc/gwemu), también de slash-proc: el
+  emulador de la consola con el que se prueba DosAT.
+- [TinyEMU de Fabrice Bellard](docs/tinyemu-original.md), del que parte esa
+  adaptación.
+
+El sonido
 AdLib es emu8950, de Mitsutaka Okazaki, y las tarjetas se leen con FatFs, de
 ChaN. [DOSBox-X](https://dosbox-x.com) es la referencia con la que se comparan
 sus respuestas.
@@ -172,5 +183,6 @@ sus respuestas.
 ## Licencia
 
 GPL v2 ([COPYING](COPYING)), la misma que retro-go, para poder usar código de
-DOSBox. Las partes heredadas del TinyEMU original conservan su licencia MIT
+DOSBox. Las partes heredadas de TinyEMU y de la adaptación de slash-proc conservan su
+licencia MIT
 ([MIT-LICENSE.txt](MIT-LICENSE.txt)), compatible con la GPL.
