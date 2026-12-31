@@ -15,7 +15,6 @@
 
 uint8_t x86_mouse_enabled;
 volatile uint32_t x86_mouse_calls;
-volatile uint32_t x86_mouse_resets;
 
 static int16_t mx, my, xmin, xmax, ymin, ymax;
 static int16_t shown = -1;
@@ -114,7 +113,6 @@ int x86_mouse_int33(void)
     case 0x21:                 /* software reset */
         defaults();
         in_use = 1;
-        x86_mouse_resets++;
         x86_set_ax(0xFFFF);
         x86_set_bx(2);
         break;

@@ -45,7 +45,6 @@ extern "C" {
 
 extern uint8_t x86_mouse_enabled;      /* set from the .cfg, before boot      */
 extern volatile uint32_t x86_mouse_calls;   /* INT 33h services answered      */
-extern volatile uint32_t x86_mouse_resets;  /* AX=0000h/0021h: a guest found us */
 
 void x86_mouse_reset_state(void);
 int  x86_mouse_int33(void);            /* x86_hle.c dispatch; 1 = handled     */

@@ -610,12 +610,17 @@ static uint32_t vga_frame_ticks = VGA_FRAME_TICKS_70;
 /* How long the retrace BIT stays up. On a VGA it is two lines, 64 us, and the rest of
    the blanking shows in bit 0 alone. A loop that waits only for "bit up" and does its
    turn in less than the bit lasts runs several times a frame: Supaplex's menu pointer
-   went 3.6 times too fast with the whole blanking for a retrace. */
+   went 3.6 times too fast with the whole blanking for a retrace.
+   THE 64 us COUNT FROM THE GUEST'S FIRST LOOK IN THE BLANKING. An interrupt that mixes
+   sound can last longer than the bit, and a loop waiting for it would lose a whole frame.
+   Console, Epic Pinball, pictures in 10 s: 604, 660, 647 without this, 660, 660, 661, 648
+   with it, 661, 667, 658 in v0.7.1. The 604 was seen once; its cause was not proved. */
 #define VGA_VRETRACE_TICKS  76u
+static uint32_t vga_vr_frame, vga_vr_from;  /* the frame of that look, and how far into the blanking */
 
 /* Lines of guest time since 0x3DA last read "in vertical retrace": on the same
    clock the hblank bit runs on, so it is what a guest counting hblanks counts. */
-X86_UC_BSS(vga_retrace_seen) static uint32_t vga_retrace_seen;
+static uint32_t vga_retrace_seen;
 __attribute__((section(".itcram_hot.vga_lines"), noinline)) uint32_t x86_vga_lines_since_retrace(void)
 {
     return (uint32_t)(x86_pit_ticks() - vga_retrace_seen) / 38u;   /* VGA_LINE_TICKS */
@@ -672,14 +677,12 @@ X86_UC_BSS(ega_held) static uint8_t ega_held;
 X86_UC_BSS(ega_same) static uint8_t ega_same;                /* paints since the start moved */
 X86_UC_BSS(ega_before) static uint16_t ega_before;           /* the start before this one */
 X86_UC_BSS(ega_now) static uint16_t ega_now;
-X86_UC_BSS(x86_vga_ega_holds) volatile uint32_t x86_vga_ega_holds;
 
 int x86_vga_ega_unfinished(void)
 {
     if (x86_vga_hold_0d && x86_video_mode_byte == 0x0Du && x86_retrace_skip
         && x86_vga_drawing && ega_held < 3u) {
         ega_held++;
-        x86_vga_ega_holds++;
         return 1;
     }
     ega_held = 0;
@@ -757,9 +760,12 @@ X86_UC_TEXT(retrace_skip_run) static void retrace_skip_run(void)
     uint32_t frame = VGA_FRAME_TICKS;
     uint32_t vr0 = frame - VGA_VBLANK_TICKS;
     uint32_t pos = pit_rt % frame;
-    if ((pos - vr0 < VGA_VRETRACE_TICKS) == starts)
+    uint32_t up = vr0 + vga_vr_from;
+    if (pos >= vr0 && pit_rt / frame != vga_vr_frame)
+        return;                                   /* this read is the first look: the bit is up */
+    if ((pos - up < VGA_VRETRACE_TICKS) == starts)
         return;                                   /* what it waits for is here */
-    int32_t ticks = (int32_t)(vr0 + (starts ? 0u : VGA_VRETRACE_TICKS) - pos);
+    int32_t ticks = (int32_t)((starts ? vr0 : up + VGA_VRETRACE_TICKS) - pos);
     if (ticks < 0)
         ticks += (int32_t)frame;
     /* pit_rt runs 1193 ticks per x86_pit_rt_kips instructions; rounded UP so
@@ -4450,8 +4456,13 @@ static uint32_t port_read_inner(uint32_t port)
             uint32_t t = x86_pit_ticks();       /* also syncs pit_rt */
             const uint32_t left = VGA_FRAME_TICKS - pit_rt % VGA_FRAME_TICKS;
             if (left <= VGA_VBLANK_TICKS) {
+                const uint32_t in = VGA_VBLANK_TICKS - left, frame = pit_rt / VGA_FRAME_TICKS;
                 vga_retrace_seen = t;
-                if (VGA_VBLANK_TICKS - left >= VGA_VRETRACE_TICKS)
+                if (frame != vga_vr_frame) {
+                    vga_vr_frame = frame;
+                    vga_vr_from = in;
+                }
+                if (in - vga_vr_from >= VGA_VRETRACE_TICKS)
                     return 0x01u;               /* blank, the retrace over */
                 x86_vga_drawing = 1;            /* its wait is over: x86_vga_ega_unfinished() */
                 return 0x08u | 0x01u;           /* vertical retrace */
