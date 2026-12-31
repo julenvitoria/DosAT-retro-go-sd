@@ -77,7 +77,7 @@ It forces a real re-link, refuses a stale ELF, and exits non-zero when ITCM, `__
 
 | | where |
 |---|---|
-| **A copy to the flash stops the game**: 24 s with a box up in the first 100 s of Doom's first launch (four stops: 2, 10, 9 and 2 s; console, v0.7.2, 2026-12-31), 1 to 3 s now and then after; no sound, and the buttons are not read | `ft_capture()`, `src/main.c` |
+| **A copy to the flash stops the game** (how it works, not a fault; shorter would be better): 24 s with a box up in the first 100 s of Doom's first launch (four stops: 2, 10, 9 and 2 s; console, v0.7.2, 2026-12-31), 1 to 3 s now and then after; no sound, and the buttons are not read | `ft_capture()`, `src/main.c` |
 | Gabriel Knight stopped at its start, one launch in 20, with SCI's "Not an object": not seen since the pager keeps the page being run (2026-12-23), in too few launches to call it fixed (4 of 4 good on the console, v0.7.2) | [`docs/13`](docs/13_title_status.md) |
 | Interpreter: every one-byte opcode has a handler; 190 of the 256 `0F` slots leave it, nearly all of later processors | [`docs/07`](docs/07_opcode_coverage.md), [`docs/16`](docs/16_translator.md) §4 |
 
