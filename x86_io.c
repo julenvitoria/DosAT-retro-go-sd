@@ -518,12 +518,6 @@ static uint32_t pic_read_irr(void)
     return r;
 }
 
-/* The last 32 writes that can move the tone, as (port << 24) | value, so a
-   guest whose beeps come out at the wrong pitch can be read rather than
-   guessed at. scripts/probe.py --dump x86_spk_log:8x4 (32 -> 8, 2026-10-22: RAM_EMU) */
-X86_UC_BSS(x86_spk_log) volatile uint32_t x86_spk_log[8];
-volatile uint32_t x86_spk_log_idx = 0;
-
 /*
  * Every port access, as (dir << 28) | (port << 12) | count, with the byte in
  * the low 12 bits of the NEXT word. dir 1 = IN, 2 = OUT.
@@ -616,11 +610,8 @@ static uint32_t vga_frame_ticks = VGA_FRAME_TICKS_70;
 /* How long the retrace BIT stays up. On a VGA it is two lines, 64 us, and the rest of
    the blanking shows in bit 0 alone. A loop that waits only for "bit up" and does its
    turn in less than the bit lasts runs several times a frame: Supaplex's menu pointer
-   went 3.6 times too fast with the whole blanking for a retrace. 0 = that, the old way. */
-#ifndef X86_VGA_VR_TICKS
-#define X86_VGA_VR_TICKS 76u
-#endif
-volatile uint32_t x86_vga_vr_ticks = X86_VGA_VR_TICKS;
+   went 3.6 times too fast with the whole blanking for a retrace. */
+#define VGA_VRETRACE_TICKS  76u
 
 /* Lines of guest time since 0x3DA last read "in vertical retrace": on the same
    clock the hblank bit runs on, so it is what a guest counting hblanks counts. */
@@ -631,7 +622,7 @@ __attribute__((section(".itcram_hot.vga_lines"), noinline)) uint32_t x86_vga_lin
 }
 
 static uint8_t vga_hz_own;                  /* the title's file says the rate */
-X86_UC_TEXT(x86_vga_set_hz) void x86_vga_set_hz(unsigned hz)
+void x86_vga_set_hz(unsigned hz)
 {
     vga_hz_own = hz >= 50u && hz <= 75u;
     if (vga_hz_own)
@@ -745,19 +736,19 @@ uint32_t x86_vga_ticks_to_frame_end(uint32_t *frame)
  * were never run would inflate it.
  */
 X86_UC_BSS(x86_retrace_skip) volatile uint32_t x86_retrace_skip;
-X86_UC_BSS(x86_retrace_skips) volatile uint32_t x86_retrace_skips;
-X86_UC_BSS(x86_retrace_skip_insns) volatile uint32_t x86_retrace_skip_insns;
 
-__attribute__((noinline)) static void retrace_skip_run(void)
+X86_UC_TEXT(retrace_skip_run) static void retrace_skip_run(void)
 {
     if (!x86_pit_kips || !x86_pit_rt_kips)
         return;                                   /* Max: see above */
     const uint8_t *p = (const uint8_t *)x86_fold_ptr(cpu_state_ptr->io_eip,
                                                      cpu_state_ptr->code_k);
-    if (!((p[0] == 0xA8u || p[0] == 0x24u) && p[1] == 0x08u &&
-          (p[2] == 0x74u || p[2] == 0x75u) && p[3] == 0xFBu))
+    uint32_t loop;
+    __builtin_memcpy(&loop, p + 1, 4);            /* 08 74|75 FB */
+    if ((p[0] != 0xA8u && p[0] != 0x24u) || ((loop ^ 0xFB7408u) & 0xFFFEFFu))
         return;                                   /* not THE retrace spin */
-    if (p[2] == 0x74u)
+    const uint32_t starts = !(loop & 0x100u);     /* jz waits for the START, jnz for the END */
+    if (starts)
         x86_vga_drawing = 0;                      /* x86_vga_ega_unfinished() */
     uint32_t cnt = cpu_state_ptr->pit_counter;
     if (cnt <= 1u)
@@ -765,24 +756,19 @@ __attribute__((noinline)) static void retrace_skip_run(void)
     x86_pit_sync();
     uint32_t frame = VGA_FRAME_TICKS;
     uint32_t vr0 = frame - VGA_VBLANK_TICKS;
-    uint32_t vr1 = x86_vga_vr_ticks ? vr0 + x86_vga_vr_ticks : frame;
     uint32_t pos = pit_rt % frame;
-    uint32_t ticks;
-    if (p[2] == 0x74u)                            /* jz: waits for the START */
-        ticks = pos < vr0 ? vr0 - pos : pos >= vr1 ? frame - pos + vr0 : 0u;
-    else                                          /* jnz: waits for the END  */
-        ticks = pos >= vr0 && pos < vr1 ? vr1 - pos : 0u;
-    if (!ticks)
-        return;
+    if ((pos - vr0 < VGA_VRETRACE_TICKS) == starts)
+        return;                                   /* what it waits for is here */
+    int32_t ticks = (int32_t)(vr0 + (starts ? 0u : VGA_VRETRACE_TICKS) - pos);
+    if (ticks < 0)
+        ticks += (int32_t)frame;
     /* pit_rt runs 1193 ticks per x86_pit_rt_kips instructions; rounded UP so
        the next read is past the edge. ticks <= 23,864 and kips <= 100,000
        keep this in 32 bits. */
-    uint32_t k = (ticks * x86_pit_rt_kips + 1192u) / 1193u;
+    uint32_t k = ((uint32_t)ticks * x86_pit_rt_kips + 1192u) / 1193u;
     if (k > cnt - 1u)
         k = cnt - 1u;
     cpu_state_ptr->pit_counter = cnt - k;
-    x86_retrace_skips++;
-    x86_retrace_skip_insns += k;
 }
 /*
  * THE WAIT-FOR-AN-INTERRUPT SPIN (2026-11-20), retrace_skip's sibling.
@@ -862,7 +848,6 @@ void x86_idle_spin(uint32_t lin)
  * at that body with nothing of it done, and the interpreter goes on from there.
  */
 volatile uint32_t x86_unrolled_off;     /* the tests': 1 = the interpreter does it all */
-X86_UC_BSS(x86_unrolled_calls) volatile uint32_t x86_unrolled_calls;
 X86_UC_BSS(x86_unrolled_insns) volatile uint32_t x86_unrolled_insns;
 
 typedef struct { uint32_t tag, k; } unr_win_t;      /* one page, resolved */
@@ -1005,7 +990,6 @@ out:
     r[0] = ax; r[1] = cx; r[3] = bx; r[6] = si; r[7] = di;
     n = i * unr_insns[kind];
     cpu->pit_counter -= n;
-    x86_unrolled_calls++;
     x86_unrolled_insns += n;
     return lin + i * len;
 }
@@ -1052,7 +1036,7 @@ static struct {
  * value here so a guest that never writes 0x3C2 still sees a colour card.
  */
 /* 480 lines (Misc Output bits 6-7, 12h and the 240-line Mode X) are 525 in all: 60 Hz. */
-static void vga_misc_write(uint8_t v)
+X86_UC_TEXT(vga_misc_write) static void vga_misc_write(uint8_t v)
 {
     vga_regs.misc = v;
     if (!vga_hz_own)
@@ -1335,7 +1319,7 @@ X86_UC_TEXT(cga_by_hand) static void cga_by_hand(uint8_t v)
 
 X86_UC_TEXT(x86_vga_crtc_preset) void x86_vga_crtc_preset(uint8_t mode)
 {
-    vga_misc_write(mode == 0x12u ? 0xE3u : mode == 0x10u ? 0xA3u : mode > 3u ? 0x63u : 0x67u);
+    vga_misc_write(mode == 0x12u ? 0xE7u : 0x67u);
     vga_regs.crtc[0x0C] = 0;
     vga_regs.crtc[0x0D] = 0;
     vga_regs.crtc[0x13] = (mode == 0x13 || mode == 0x0E || mode == 0x12
@@ -1798,10 +1782,8 @@ volatile uint32_t x86_spk_clicks = 0;    /* data-bit clicks actually rendered */
  * Called after every write that can move it (0x42, 0x43, 0x61). Only CHANGES
  * are recorded, so a guest that rewrites the same divisor costs nothing.
  */
-static void spk_event(uint32_t port, uint32_t value)
+static void spk_event(void)
 {
-    x86_spk_log[x86_spk_log_idx & 7] = (port << 24) | (value & 0xFFu);
-    x86_spk_log_idx++;
 
     uint32_t div = x86_speaker_divisor();
     if (div == x86_io.spk_last_div)
@@ -4175,13 +4157,6 @@ static int sound_port_on(uint32_t p)
 
 /* 0x388/0x389 is the AdLib pair; 0x2x0/0x2x1 and 0x2x8/0x2x9 are its aliases
    at the SB base, which is why POP probes 0x220, 0x221, 0x228 and 0x229. */
-static int opl_port(uint32_t p)
-{
-    return p == 0x388u || p == 0x389u ||
-           p == SB_BASE || p == SB_BASE + 1u ||
-           p == SB_BASE + 8u || p == SB_BASE + 9u;
-}
-
 /* --------------------------------------------------------------------------- */
 
 static uint32_t port_read_inner(uint32_t port);
@@ -4473,15 +4448,15 @@ static uint32_t port_read_inner(uint32_t port)
             if (x86_retrace_skip)
                 retrace_skip_run();
             uint32_t t = x86_pit_ticks();       /* also syncs pit_rt */
-            const uint32_t vr = x86_vga_vr_ticks, left = VGA_FRAME_TICKS - pit_rt % VGA_FRAME_TICKS;
+            const uint32_t left = VGA_FRAME_TICKS - pit_rt % VGA_FRAME_TICKS;
             if (left <= VGA_VBLANK_TICKS) {
                 vga_retrace_seen = t;
-                if (vr && VGA_VBLANK_TICKS - left >= vr)
+                if (VGA_VBLANK_TICKS - left >= VGA_VRETRACE_TICKS)
                     return 0x01u;               /* blank, the retrace over */
                 x86_vga_drawing = 1;            /* its wait is over: x86_vga_ega_unfinished() */
                 return 0x08u | 0x01u;           /* vertical retrace */
             }
-            if (vr && left <= VGA_VBLANK_TICKS + VGA_FRONT_TICKS)
+            if (left <= VGA_VBLANK_TICKS + VGA_FRONT_TICKS)
                 return 0x01u;                   /* blank, the retrace to come */
             if (t % VGA_LINE_TICKS >= VGA_LINE_TICKS - VGA_HBLANK_TICKS)
                 v |= 0x01u;                     /* horizontal retrace */
@@ -4602,7 +4577,7 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         break;
     case 0x42:
         pit_write_ch2((uint8_t)value);
-        spk_event(port, value);
+        spk_event();
         break;
     case 0x70:
         x86_cmos_index = (uint8_t)value;
@@ -4616,12 +4591,12 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
         break;
     case 0x43:
         pit_write_control((uint8_t)value);
-        spk_event(port, value);
+        spk_event();
         break;
     case 0x61:
         x86_io.port61 = (uint8_t)value;
         pit_ch2_gate(value & 1u);    /* bit 0 IS channel 2's gate */
-        spk_event(port, value);
+        spk_event();
         spk_lv_put((uint8_t)value);
         break;
     case 0x20:

@@ -874,21 +874,11 @@ static const uint8_t no_guest[] = { 0xF4, 0xEB, 0xFD };     /* hlt ; jmp $-1 */
 #define CORE_MAGIC 0x54494E59u   /* 'TINY' */
 volatile uint32_t core_magic = 0;
 
-/* ITCM integrity checkpoints.
- *
- * One byte of our loaded interpreter (offset 0x120, inside MEM_GET_PTR's BFI)
- * differs from the ELF on the target, and the CPU dies on UNDEFINSTR. These
- * bracket the suspects so the answer is measured rather than argued: if the
- * sum changes across init, our own startup did it; across the benchmark, the
- * interpreter did it to itself. */
+/* The sum of the loaded interpreter, taken at entry: a savestate carries it, so one
+   made by another build is refused. */
 #define ITCM_BASE   ((const volatile uint32_t *)0x00000000u)
 #define ITCM_WORDS  (21832u / 4u)
 volatile uint32_t itcm_sum_entry = 0;
-volatile uint32_t itcm_sum_pre_bench = 0;
-volatile uint32_t itcm_sum_post_bench = 0;
-volatile uint32_t itcm_byte_120_entry = 0;
-volatile uint32_t itcm_byte_120_pre = 0;
-volatile uint32_t itcm_byte_120_post = 0;
 
 static uint32_t itcm_sum(void)
 {
@@ -899,10 +889,6 @@ static uint32_t itcm_sum(void)
     return sum;
 }
 
-static uint32_t itcm_byte_120(void)
-{
-    return *(const volatile uint8_t *)0x00000120u;
-}
 volatile uint32_t core_ready = 0;
 volatile uint32_t core_dtcm_ok = 0;
 volatile uint32_t bonus_pool_base = 0;   /* AXI reclaimed by running LUT8 */
@@ -1247,7 +1233,6 @@ X86_ONCE_TEXT static void app_init_once(uint8_t load_state, int8_t save_slot)
     ram_start = (uint32_t)&__CORE_BSS_END__;
     core_magic = CORE_MAGIC;      /* we are alive and this is our RAM_EMU */
     itcm_sum_entry = itcm_sum();
-    itcm_byte_120_entry = itcm_byte_120();
     odroid_system_init(APP_ID, SAMPLE_RATE);
     ss_init(load_state, save_slot);
 
@@ -1678,8 +1663,6 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
     x86_opl_bench_all_on();
 #endif
 
-    itcm_sum_pre_bench = itcm_sum();
-    itcm_byte_120_pre = itcm_byte_120();
 
     /* The benchmark is NOT run automatically. It faults, the device reboots,
      * and the reboot wipes the very globals we need to read -- so polling from
@@ -8447,8 +8430,6 @@ static void emulator_loop(const gw_firmware_abi_t *abi)
          * state, so put the guest back afterwards. */
         if (run_benchmark_flag && core_ready) {
             run_benchmark();
-            itcm_sum_post_bench = itcm_sum();
-            itcm_byte_120_post = itcm_byte_120();
             run_benchmark_flag = 0;
             guest_reset();
             /* The benchmark is seconds of wall clock the guest did not live

@@ -905,8 +905,6 @@ extern volatile uint32_t x86_vga_modey_flat;
 void x86_vga_ega_ss_loaded(void);
 extern volatile uint32_t x86_spk_events;          /* frequency changes logged */
 extern volatile uint32_t x86_spk_events_dropped;  /* ring overflows           */
-extern volatile uint32_t x86_spk_log[8];          /* (port<<24)|value, last 8 */
-extern volatile uint32_t x86_spk_log_idx;
 /* Port 0x60: how often the guest asked, and the last 32 bytes it was given. */
 extern volatile uint32_t x86_kb_pushes;
 extern volatile uint32_t x86_kb_pops;
