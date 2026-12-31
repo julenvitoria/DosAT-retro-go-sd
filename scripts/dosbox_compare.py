@@ -1021,18 +1021,17 @@ def trace(s):
     x240 = "mov dx,3C2h\n mov al,0E3h\n out dx,al\n mov dx,3D4h\n" + "".join(f" mov ax,{v}\n out dx,ax\n" for v in
             (0x2C11, 0x0D06, 0x3E07, 0x4109, 0xEA10, 0xAC11, 0xDF12, 0xE715, 0x0616))
     x400 = "mov dx,3D4h\n mov ax,4009h\n out dx,ax\n"
-    for name, m, more in (("03h", 3, ""), ("04h", 4, ""), ("06h", 6, ""), ("07h", 7, ""), ("0Dh", 0x0D, ""), ("0Eh", 0x0E, ""), ("10h", 0x10, ""), ("12h", 0x12, ""), ("13h", 0x13, ""),
+    # Not 07h: DosAT is a colour card always, and 3BAh does not answer.
+    for name, m, more in (("03h", 3, ""), ("04h", 4, ""), ("06h", 6, ""), ("0Dh", 0x0D, ""), ("0Eh", 0x0E, ""), ("10h", 0x10, ""), ("12h", 0x12, ""), ("13h", 0x13, ""),
                           ("13h, 240 lines", 0x13, x240), ("13h, 400 lines", 0x13, x400)):
         s.begin("trace")
         s.int(0x10, m, see="", text=f"mode {name}")
         if more:
             s.run(more)
-        port = "3BAh" if m == 7 else "3DAh"
-        e = lambda *a: edge(*a).replace("3DAh", port)
-        took(s, f"mode {name}: 3 pictures", e(3, 8, "jnz", "jz", "b"), e(1, 8, "jnz", "jz", "a"), clock=NOW0, wrap=0xFFFF)
-        took(s, f"mode {name}: the retrace itself", e(1, 8, "jz", "jnz", "b"), e(1, 8, "jnz", "jz", "a"), tol=30, slack=40, clock=NOW0, wrap=0xFFFF)
-        took(s, f"mode {name}: retrace to the first line", f"mov dx,{port}\n.z: in al,dx\n test al,1\n jnz .z\n", e(1, 8, "jnz", "jz", "a"), tol=15, slack=80, clock=NOW0, wrap=0xFFFF)
-        took(s, f"mode {name}: 100 lines", e(100, 1, "jnz", "jz", "b"), e(1, 8, "jnz", "jz", "a") + e(1, 8, "jz", "jnz", "c") + e(20, 1, "jnz", "jz", "d"), clock=NOW0, wrap=0xFFFF)
+        took(s, f"mode {name}: 3 pictures", edge(3, 8, "jnz", "jz", "b"), edge(1, 8, "jnz", "jz", "a"), clock=NOW0, wrap=0xFFFF)
+        took(s, f"mode {name}: the retrace itself", edge(1, 8, "jz", "jnz", "b"), edge(1, 8, "jnz", "jz", "a"), tol=30, slack=40, clock=NOW0, wrap=0xFFFF)
+        took(s, f"mode {name}: retrace to the first line", f"mov dx,3DAh\n.z: in al,dx\n test al,1\n jnz .z\n", edge(1, 8, "jnz", "jz", "a"), tol=15, slack=80, clock=NOW0, wrap=0xFFFF)
+        took(s, f"mode {name}: 100 lines", edge(100, 1, "jnz", "jz", "b"), edge(1, 8, "jnz", "jz", "a") + edge(1, 8, "jz", "jnz", "c") + edge(20, 1, "jnz", "jz", "d"), clock=NOW0, wrap=0xFFFF)
     s.int(0x10, 3, see="", text="mode 03h")
     s.run(timer0(3, 0))
 
