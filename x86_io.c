@@ -2271,6 +2271,7 @@ static struct {
     uint8_t  cmd, args_left, nargs;
     uint8_t  args[3];         /* 0xBx/0xCx take THREE: mode, len lo, hi   */
     uint8_t  test_reg, speaker_on;
+    uint8_t  e2_add, e2_xor;  /* command E2h                             */
 } dsp;
 
 /* ---------------------------------------------------------------------------
@@ -3840,6 +3841,23 @@ X86_SB_TEXT(dsp_len) static uint32_t dsp_len(void)
     return (uint32_t)dsp.args[0] | ((uint32_t)dsp.args[1] << 8);
 }
 
+X86_UC_TEXT(dsp_e2) static void dsp_e2(void)
+{
+    /* The card works out a byte from the argument and what came before and
+       writes it to memory by DMA (DOSBox-X's sblaster.cpp, The DOSBox Team, GPL
+       v2 or later). It is a LOCK: Creative's CT-VOICE driver keeps the address of
+       its "play" routine scrambled and this puts it right. Left out, Supaplex's
+       first effect jumped to nowhere (2026-12-30). */
+    const dma_chan_t *d = &dma_ch[sbp.dma8];
+    uint8_t *p = (uint8_t *)x86_guest_ptr((uint32_t)d->page << 16 | d->cur_addr, 1);
+    const uint32_t x = dsp.e2_xor;
+    dsp.e2_add += dsp.args[0] ^ x;
+    dsp.e2_xor = (uint8_t)((x * 0x101u) >> 2);
+    sbp.bits16 = 0;
+    if (p && sb_dma_unit() != SB_DMA_END)
+        *p = dsp.e2_add;
+}
+
 X86_SB_TEXT(dsp_exec) static void dsp_exec(uint8_t c)
 {
     /*
@@ -3882,8 +3900,7 @@ X86_SB_TEXT(dsp_exec) static void dsp_exec(uint8_t c)
     case 0xE0:                        /* identify: the argument, inverted  */
         dsp_push((uint8_t)~dsp.args[0]);
         break;
-    case 0xE2:                        /* DMA identification: a bus test    */
-        break;
+    case 0xE2: dsp_e2(); break;       /* DMA identification */
     case 0xE4: dsp.test_reg = dsp.args[0]; break;
     case 0xE8: dsp_push(dsp.test_reg); break;
     case 0xE3:
@@ -4097,6 +4114,8 @@ X86_SB_TEXT(dsp_write_reset) static void dsp_write_reset(uint8_t v)
     if (!dsp.reset_armed)
         return;                       /* a lone 0 is not a reset           */
     dsp.reset_armed = 0;
+    dsp.e2_add = 0xAAu;
+    dsp.e2_xor = 0x96u;
     dsp.out_head = dsp.out_tail = 0;
     dsp.args_left = dsp.nargs = 0;
     dsp.speaker_on = 0;

@@ -593,6 +593,14 @@ def sound(s):
     ask((0xD8,), 1, "speaker state")
     ask((0xD3,), 0, "speaker off")
     ask((0xD8,), 1, "speaker state")
+    # E2h: a byte worked out from the argument, written to memory by DMA (CT-VOICE's lock).
+    s.fill(0x8000, 0, 8, 0x11)
+    for port, v in ((0x0A, 5), (0x0B, 0x45), (0x0C, 0), (2, 0), (2, 0), (3, 5), (3, 0), (0x83, 8), (0x0A, 1)):
+        s.out(port, v)
+    for v in (0x00, 0x5A, 0xFF, 0x01, 0x80, 0x37):
+        ask((0xE2, v), 0, "DSP E2h")
+    s.out(0x0A, 5)
+    s.peek(0x8000, 0, 8, "DSP E2h: the bytes it left in memory")
     s.out(P + 4, 0)
     s.out(P + 5, 0)
     for r_ in (0x04, 0x0A, 0x0C, 0x0E, 0x22, 0x26, 0x28, 0x2E, 0x80, 0x81, 0x82):
