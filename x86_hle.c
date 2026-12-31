@@ -266,6 +266,11 @@ _Static_assert(X86_EMS_HDR_LIN + 0x12u <= X86_EMS_ENTRY_LIN,
 #define CON16_STAT_SEL  0xF4u
 #define CON16_GETC_OFF  0x0090u
 #define CON16_STAT_OFF  0x0094u
+/* IRQ 5 with nobody on its vector: masked and ENDED, as a BIOS does (DOSBox's default
+   handler too). Supaplex's driver takes its vector back after every effect; an
+   interrupt handed over just then ran our bare IRET and stayed in service for good:
+   no other for the rest of the game (console, 2026-12-31). */
+#define SB_IRQ_OFF      0x00A0u
 /* INT 09h asks INT 15h AH=4Fh first: x86_hle_kb15(). */
 #define KB15_SEL        0xF3u
 #define KB15_OFF        0x00E4u
@@ -538,15 +543,19 @@ X86_UC_TEXT(x86_hle_install) int x86_hle_install(const uint8_t *vectors, unsigne
         memcpy(stubs + MOUSE_STUB_OFF, ms, sizeof(ms));
     }
     {
-        static const uint8_t con[14] = {
+        static const uint8_t con[29] = {
             0x0F, 0x0B, CON16_GETC_SEL, 0xCF,       /* 0090: key -> AL, IRET */
             0xB0, 0xFF, 0x75, 0x02, 0xB0, 0x00,     /* 0094: AL = ZF ? 0 : FFh */
-            0x0F, 0x0B, CON16_STAT_SEL, 0xCF
+            0x0F, 0x0B, CON16_STAT_SEL, 0xCF, 0, 0,
+            /* 00A0 (SB_IRQ_OFF): push ax / in al,21h / or al,20h / out 21h,al /
+               mov al,20h / out 20h,al / pop ax / iret */
+            0x50, 0xE4, 0x21, 0x0C, 0x20, 0xE6, 0x21, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF
         };
         static const uint8_t kb15[10] = {
             0xF9, 0xCD, 0x15, 0x73, 0x03, 0x0F, 0x0B, KB15_SEL, 0x58, 0xCF
         };
         memcpy(stubs + CON16_GETC_OFF, con, sizeof(con));
+        ivt[0x0D * 4] = (uint8_t)SB_IRQ_OFF;
         memcpy(stubs + KB15_OFF, kb15, sizeof(kb15));
         ms_mask = 0;
         ms_busy = 0;
