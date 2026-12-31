@@ -555,7 +555,12 @@ instructions with `writes=253, keyons=0`, and the cause was the device's own
 OFF from before the AdLib timer worked. The owner enabled sound in the title's
 own setup and it now plays. **A title's stored config is part of the machine.**
 
-**KEEN4: NO MUSIC, and the cause is NOT the synthesiser.** Tier 2, 338 M guest
+**KEEN4 HAS MUSIC (2026-12-31, v0.7.2 under gwemu)**: no note on the title and the menus,
+the first with the world map, 249 notes 20 s later, and its tick at 560 Hz
+(`guest_tick_divisor` 2,128). The run below stayed on the title: its 264 writes are the
+same today, and its conclusion was wrong. Kept as what a run that stops short looks like.
+
+**(Retracted) KEEN4: NO MUSIC, and the cause is NOT the synthesiser.** Tier 2, 338 M guest
 instructions: `x86_opl_writes` **264**, `x86_opl_keyons` **0**,
 `x86_opl_chip_steps` **0**. 264 is the AdLib detect plus id's 245-register zero
 pass and nothing after it -- the music driver never writes a note, so there is

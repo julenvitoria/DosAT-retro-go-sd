@@ -14,6 +14,11 @@ screen's *shading* with `--attr`, never `--text`.
 > now is unknown" was written then, and three of the walls it names have been built
 > since (protected-mode gates and same-privilege `IRET`; PUSH/POP FS, GS). What each
 > entry measured on its day is still right.
+>
+> **Anything dated before 2026-10-14 was written before this port was taken over**: it
+> comes with the TinyEMU port this repository was started from (its commits run from
+> 2026-08-12 to 2026-10-14; the dates are git's own). The core, the firmware and gwemu
+> were others then. Take it as background, never as today's state.
 
 ## The heavy titles today (console, 2026-12-27, the version after v0.5.0)
 
@@ -106,15 +111,15 @@ same-privilege far JMP all ran against a guest's own table for the first time.
 also run on a 286, so it uses the 286 entry sequence, and `MOV CR0` (0F 22) —
 which we have had all along — is never issued.
 
-### Where all three stop NOW
+### Where all three stopped in August (history: none of them stops there)
 
 **These measurements are SOUND — 2026-08-15, before the tier-2 break — but all
 three blockers have since been BUILT.** `INT imm8` with `CR0.PE` set is now
 delivered through an IDT gate with a same-privilege `IRET` (`45c1710`,
 `cb8a41a`), and `0F A0`/`A1`/`A8`/`A9` PUSH/POP FS,GS are in (`5834864`). So
 none of these three titles stops where this table says any more, and **where
-each stops NOW IS UNMEASURED** — it is the next measurement on the list and it
-is blocked on tier 2. Kept for the `CR0`/`CS:EIP` evidence that the descriptor
+each stops was not measured then**. Dark Forces and Epic Pinball play now (tables
+above and below); Mortal Kombat is not on the card and has not been tried since. Kept for the `CR0`/`CS:EIP` evidence that the descriptor
 walk held, not as a current verdict.
 
 | title | insns | `CR0` | `CS:EIP` | stopped on (SUPERSEDED) | needed |
@@ -179,13 +184,17 @@ video:
 executed 64.7 M instructions "and still running" while printing rubbish, and was
 merged on that basis.
 
-## Wolfenstein 3-D — runs, with two live rendering defects
+## Wolfenstein 3-D — plays; the two drawing defects below are GONE
+
+**2026-12-31, v0.7.1**: on the console, in the first level, the weapon, the walls and
+the status bar are whole, and under gwemu the six episode pictures are drawn right.
+The rest of this section is what was measured before 2026-10-14.
 
 Reaches gameplay. Mode Y arms, the page stride is **learned as 16,640** from the
 guest's own display-start writes (the id Galaxy engine's `SCREENSIZE`), and the
 signon, title, Options and difficulty screens render correctly.
 
-Live defects, both measured on hardware:
+Defects then, both measured on hardware:
 
 1. **Cached pictures are noise.** The episode-select screen has perfect text and
    six thumbnails of garbage. Wolf3D caches pictures in off-screen VRAM and
@@ -208,7 +217,13 @@ Live defects, both measured on hardware:
 **Performance:** ~1.4 M ips in Mode Y against ~3.0 M in text, PC samples in
 `x86_vga_planar_store`. The planar store path, not the interpreter, is the limit.
 
-## Commander Keen 4 — banner and menus render; levels need more card
+## Commander Keen 4 — plays, with music
+
+**2026-12-31, v0.7.2 under gwemu**: the title and the menus write 264 OPL registers and
+no note; the first note comes with the world map, and 20 s later there are 249
+(`x86_opl_keyons`), the tick at 560 Hz. "No music" was measured on the title screen
+and never got to the map. The levels play on the console (table above). What follows is
+the way there, from before 2026-10-14.
 
 Mode 0Dh is **adopted**, not refused, and the arena claim succeeds. The startup
 banner detects correctly — `--attr` at 2 s shows the bright runs are **values**:
@@ -967,9 +982,10 @@ measured, so no further claim about this title is supported.
 *(Superseded — see the UPDATE at the top of this section. The prediction in the
 row above was right: SB probing is exactly what showed up once EXEC landed.)*
 
-## Protected mode — SIZED, not started
+## Protected mode — how it was sized before it was built (history)
 
-`CR0` has never been non-zero on this tree. Sized against
+**Built since: [`docs/14`](14_protected_mode.md)**; Doom, Doom II, Heretic, Hexen and
+Dark Forces run in it. `CR0` had never been non-zero when this was written. Sized against
 `references/tiny386/i386.c` (C line counts; ours is higher, being Thumb-2):
 
 | piece | tiny386 | ~lines |
@@ -992,8 +1008,6 @@ that is the intended backing.
 Deluxe's sound setup): see `docs/14` §1. No game needs it; DOS/4GW titles
 never enter it (Dark Forces: 0 V86 entries).
 
-**Do not start without a title that needs it AND fits in 640 KB.** DF does not
-fit, and nothing else in `roms/dos` sets `CR0` at all.
 
 ## TOPBENCH — the interpreter benchmark
 
@@ -1002,7 +1016,7 @@ reflects none of the graphics work. Its six sub-timings read `65535` until port
 `0x20` answered — see
 [`11_pit_and_interrupt_controller.md`](11_pit_and_interrupt_controller.md) §3.
 
-## Mortal Kombat — BLOCKED on the HMA, after four walls in the first 200 instructions (SUPERSEDED: the HMA is backed, see the entry above)
+## Mortal Kombat — was blocked on the HMA (SUPERSEDED: the HMA is backed, see the entry above; not tried since)
 
 First measured 2026-08-15, gwemu tier 2, `timelines/start-preselected-game.tl`.
 The `.dsk` mounts, the program LOADS (`dsk_startup_ok=1`, `dsk_exec_rc=0`), the
