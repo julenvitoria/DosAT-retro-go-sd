@@ -1,6 +1,6 @@
 # Status
 
-Last truth-pass 2026-12-29 (v0.6.1). Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
+Last truth-pass 2026-12-31 (v0.7.1). Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
 
 **This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale. How each number was taken lives in `docs/`; what was tried and rejected, in [`CLAUDE.md`](CLAUDE.md).
 
@@ -16,6 +16,7 @@ Last truth-pass 2026-12-29 (v0.6.1). Running: [`TOOLING.md`](TOOLING.md). Roadma
   - a run that meets the card ends at its next instruction, so that the sound is refilled in time ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §12).
 - **New in v0.6.0**: Doom's engine draws its loops written out and no longer sleeps a refresh away with one buffer; DOS answers more like DOSBox-X (`tests/compare/`, `scripts/dosbox_trace.py`); a title that needs all of video memory is found out, told and started again by itself (`vga_pages`, [`docs/cfg.en.md`](docs/cfg.en.md)).
 - **New in v0.6.1**: the 386's instructions, the x87 and protected mode answer as DOSBox-X does in 2,544 cases of `dosbox_compare.py`, or the difference is written down ([`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md)); a fault in protected mode goes to the program's handler; a title that stops because it needs SVGA, VCPI or paging says so on the screen; a one-shot timer interrupt is never lost, which is what START did to Pinball Fantasies while it loaded ([`docs/13`](docs/13_title_status.md)). Dark Forces against v0.6.0 on the console, 2026-12-29: walking the start corridor 4.28 frames/s against 4.08 (8 stretches each), turning 6.20 against 6.09, load 27 s in both.
+- **New in v0.7.0 and v0.7.1**: keyboard, clocks, sound card, picture and DOS memory compared with DOSBox-X; the Sound Blaster of Creative's own driver (Supaplex); `mouse = both`, the D-pad as arrows and pointer at once ([`docs/controles.en.md`](docs/controles.en.md)).
 
 ## Verification state
 

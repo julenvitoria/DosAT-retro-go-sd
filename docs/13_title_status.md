@@ -34,6 +34,7 @@ was heard or played on the console, Alone in the Dark apart.
 |---|---|---|
 | Alone in the Dark (with a loader that skips the manual's question) | plays, console too: attic, fights, its own saves | a core with 29e130b: the loader makes the game's process itself (AH=55h) |
 | Lode Runner | plays; it was drawn green and red on white until a mode set gave the BIOS's CGA colours back (fa628fe) | |
+| Supaplex (SPFIX63) | plays, console too, menu and levels; the owner heard its Sound Blaster effects on 2026-12-31 | `SUPAPLEX.CFG` = `bkmx` for the Sound Blaster (it wants the `E2h` command and an IRQ 5 nobody claims ended, both since v0.7.1); `mouse = both`: its own pointer runs by the retrace and is too fast from the keyboard |
 | Batman The Movie | plays | `4` (VGA) and then `1` (keyboard) |
 | Ms. Pac PC, IBM Centipede, Carmen Sandiego | play | `1`; `1` and a skill letter; a name on the on-screen keyboard |
 | 3D Pool | reaches its table menu; it has sound for the PC speaker only | `1` (EGA), `1` (normal sound) |
