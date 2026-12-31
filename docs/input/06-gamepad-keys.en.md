@@ -61,6 +61,7 @@ Upper or lower case does not matter.
 | Symbols | `-` `=` `[` `]` `'` `` ` `` `\` `,` `.` `/` |
 | Semicolon | **only `semicolon`**: a `;` after a space starts a comment |
 | Mouse (with `mouse = on`) | `click`/`clic` (left), `click2`/`clic2` (right) |
+| Joystick (with `joystick = on`) | `joy1`, `joy2`: its two buttons |
 
 A name that is not in the table counts as an error and that button keeps its
 default key; the rest of the section still applies.

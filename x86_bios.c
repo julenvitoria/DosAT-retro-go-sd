@@ -14,6 +14,7 @@
 #include "x86_cpu.h"
 #include "x86_mod.h"
 #include "x86_video_planar.h"
+#include "x86_pad.h"
 
 #define BDA          0x400u
 #define BDA_KB_HEAD  (BDA + 0x1A)
@@ -46,9 +47,9 @@
  *              colour adapter" is actually reported; 11b would claim mono,
  *              and we deliberately do not decode the 3B4h mono alias
  *   bits 6-7   00b, one floppy drive
- *   bit 12     no game adapter -- port 0x201 floats high and there is no
- *              joystick behind it, and a program told otherwise waits on an
- *              axis timer that never fires
+ *   bit 12     a game adapter, only with `joystick = on` (x86_pad.h): without
+ *              it port 0x201 floats high, and a program told otherwise waits
+ *              on an axis timer that never fires
  *   rest       no serial, no parallel, no DMA claims
  */
 #define EQUIP_WORD   0x0021u
@@ -215,7 +216,7 @@ void x86_bios_init(void)
      * table). Every field below is read back by tests/test_sysinfo.py through
      * both routes a program has to it.
      */
-    bda_w16(BDA_EQUIP, EQUIP_WORD);
+    bda_w16(BDA_EQUIP, EQUIP_WORD | (x86_joy ? 0x1000u : 0u));
     bda_w8(BDA + 0x96, 0x10);       /* a 101-key keyboard: AH=10h is there */
     bda_w16(BDA_MEMSIZE, (uint16_t)x86_bios_conv_kb);
     /* Where the display adapter lives. 3D4h is the colour pair, which is the

@@ -8,6 +8,8 @@
 #include "x86_pad.h"
 #include "x86_cfg.h"
 
+uint8_t x86_joy;                /* x86_io.c's */
+
 static int checks, failures;
 static void check(int ok, const char *what)
 {
@@ -213,6 +215,19 @@ int main(void)
     check(n_emitted == 4, "mouse + bound d-pad: UP sends its grey-key make and break");
     /* mouse = both: the d-pad stays the keys, the driver is there and 2 says that
        src/main.c moves the pointer with the d-pad as well */
+    /* joystick = on: the d-pad and B, A are the stick; a binding of the section wins */
+    parse("[gamepad]\njoystick = on\ndown = s\ntime = joy2\n", &r);
+    check(r.applied == 3 && r.bad == 0 && x86_joy == X86_PAD_JOY_ON, "joystick = on: there is a stick, at rest");
+    check(x86_pad_keys[0][0] == X86_PAD_JOY && x86_pad_keys[2][0] == X86_PAD_JOY + 2 && x86_pad_keys[3][0] == X86_PAD_JOY + 3,
+          "joystick = on: up, left and right are its directions");
+    check(x86_pad_keys[1][0] == 0x1F, "joystick = on: a bound direction keeps its key");
+    check(x86_pad_keys[5][0] == X86_PAD_JOY_B1 && x86_pad_keys[4][0] == X86_PAD_JOY_B1 + 1 && x86_pad_keys[7][0] == X86_PAD_JOY_B1 + 1,
+          "joystick = on: B is button 1, A button 2, and any button can be one");
+    n_emitted = 0;
+    x86_pad_button(5, 1, emit); x86_pad_button(5, 0, emit);
+    check(n_emitted == 2 && emitted[0] == X86_PAD_JOY_B1 && emitted[1] == (X86_PAD_JOY_B1 | 0x80), "a joystick button: make, then break");
+    parse("[gamepad]\nmando = off\na = x\n", &r);
+    check(x86_joy == 0 && x86_pad_keys[0][0] == 0x48, "no joystick: the d-pad is keys");
     parse("[gamepad]\nmouse = both\na = click\nb = space\n", &r);
     check(r.applied == 3 && x86_pad_mouse_driver == 2 && !x86_pad_mouse_on, "mouse = both: driver 2, the d-pad is keys");
     n_emitted = 0;

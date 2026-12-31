@@ -576,10 +576,8 @@ not FM synthesis, is the next thing to grade.**
 
 **Also unmodelled and larger than everything sound-related combined:** WOLF3D
 issues **2.3 M reads of the game port `IN 0x201`** (measured, tier 2), which
-floats 0xFF -- read as "present but stuck". It is trivially answerable in
-`x86_io.c` (buttons up, axis timers never firing) and is deliberately NOT done
-here: it changes a 2.3-million-times-per-run path and belongs in a change that
-grades it on its own.
+floats 0xFF: no stick. With `[gamepad] joystick = on` the d-pad is one (`x86_io.c`,
+`x86_pad.h`).
 
 Reference for the SB16 register set: the Linux driver,
 https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/sound/isa/sb/sb16.c

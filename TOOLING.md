@@ -1265,7 +1265,7 @@ VBIOS (INT 10h 0Dh, 101Bh, 1Ch video state), MOUSE2 (INT 33h
 11h, 16h/17h, 1Ah-20h, 22h/23h, 25h-27h, 2Ah, 31h), MUX (INT 2Fh 1680h,
 1A00h, 4A01h/4A02h), SYS15 (INT 15h 84h, 8Ah), ANSI (`ESC [` sequences in
 DOS's console output), UMB (INT 21h 5803h, upper memory linked into DOS's
-chain). All of them share the 8,208 B slot, and fill 8,200 B of it. A new
+chain). All of them share the 8,208 B slot, and fill 8,104 B of it. A new
 module takes the PLACE of another (`OVER` in `mod_pack.py`: ANSI over VBIOS,
 UMB over FCB), for two that keep nothing between calls and that no title
 alternates; the one that loads puts the other out. A bigger slot would be a

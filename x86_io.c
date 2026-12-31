@@ -17,6 +17,7 @@
 #include "x86_video_planar.h"
 #include "x86_opl.h"
 #include "x86_audio_wave.h"   /* the generator; <stdint.h> only, host-testable */
+#include "x86_pad.h"
 
 /* ---------------------------------------------------------------------------
  * PIT (8253) channel 2 and the PC speaker.
@@ -4188,6 +4189,14 @@ uint32_t x86_port_read(uint32_t port, uint32_t size)
     return v;
 }
 
+uint8_t x86_joy;                    /* the stick, X86_PAD_JOY_ON and its bits (x86_pad.h) */
+static uint32_t joy_at;             /* pit_rt of the last write to 201h */
+/* An axis's pulse in PIT ticks, from its two bits: 1 = up or left, 2 = down or right. */
+static uint32_t joy_width(unsigned d)
+{
+    return (d & 3u) == 1u ? 29u : (d & 3u) == 2u ? 1604u : 817u;
+}
+
 static uint32_t port_read_inner(uint32_t port)
 {
     switch (port) {
@@ -4216,21 +4225,19 @@ static uint32_t port_read_inner(uint32_t port)
      *   | +-------------- B button 1
      *   +---------------- B button 2
      *
-     * We report NO JOYSTICK PRESENT, which is a constant 0xFF, and that is the
-     * correct answer for both ways of having no joystick:
+     * Without `joystick = on` in the title's file there is NO STICK, a constant
+     * 0xFF, and that is the correct answer for both ways of having none: no card
+     * (the bus floats high), and a card with nothing plugged in (the four axis
+     * lines are 558 one-shots whose width is the stick's resistance, infinite, so
+     * a triggering write starts a pulse that never ends). DOSBox-X's `read_p201`
+     * (src/hardware/joystick.cpp) starts from 0xff too and only clears the bits of
+     * a stick that is enabled.
      *
-     *   - no game port card at all: the bus floats high, 0xFF.
-     *   - a card with nothing plugged in: the four axis lines are 558 one-shots
-     *     whose pulse width is set by the stick's potentiometer. With nothing
-     *     attached the resistance is infinite, so a triggering write to 0x201
-     *     starts a pulse that NEVER ends and the axis bits stay 1 forever.
-     *
-     * Both give 0xFF, so the one-shot state machine would be dead weight on a
-     * 2.35 M-read path: there is no sequence of writes and reads that could
-     * make an unattached axis bit read 0. DOSBox-X's `read_p201`
-     * (src/hardware/joystick.cpp) agrees exactly -- it starts from `ret=0xff`
-     * and only ever clears bits inside `if (stick[n].enabled)`, so with no
-     * stick enabled it returns 0xFF unconditionally.
+     * With it, stick A is the d-pad and two buttons, and B is not there. An axis's
+     * bit stays up from the write for 24.2 us + 11 ns an ohm of a 120 kohm stick
+     * (DOSBox-X's figures): 29, 817 or 1604 ticks of the PIT for left or up, the
+     * middle, right or down. In the guest's time, as the retrace: a title counts
+     * its own loops, or timer 0.
      *
      * The active-low layout is why this must be 0xFF and not 0x00. A zero here
      * would read as ALL FOUR BUTTONS HELD DOWN on both sticks, permanently --
@@ -4239,8 +4246,15 @@ static uint32_t port_read_inner(uint32_t port)
      * exactly what a constant 0xFF produces.
      */
     case 0x200:
-    case 0x201:
-        return 0xFFu;
+    case 0x201: {
+        const unsigned j = x86_joy;
+        if (!j)
+            return 0xFFu;
+        (void)x86_pit_ticks();                      /* syncs pit_rt */
+        const uint32_t el = pit_rt - joy_at;
+        return (0xFCu ^ (j & 0x30u))
+             | (el < joy_width(j >> 2) ? 1u : 0u) | (el < joy_width(j) ? 2u : 0u);
+    }
     case 0x71:
         return x86_cmos_read();
     /* The counters. Not the reload value: see the PIT clock block above. */
@@ -4578,10 +4592,9 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
     switch (port) {
     case 0x200:
     case 0x201:
-        /* The trigger write. On real hardware it fires the four axis one-shots;
-           with nothing attached they never time out, so there is no state to
-           keep -- see the read side. Decoded so the write is not reported as
-           unmodelled, and so a calibration loop's writes are counted. */
+        /* The trigger write: it fires the four axis one-shots (the read side). */
+        (void)x86_pit_ticks();
+        joy_at = pit_rt;
         break;
     case 0x40:
         pit_write_ch0((uint8_t)value);

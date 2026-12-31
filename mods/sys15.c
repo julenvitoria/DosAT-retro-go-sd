@@ -12,6 +12,7 @@
 #include "cutils.h"
 #include "x86_cpu.h"
 #include "x86_mod.h"
+#include "x86_pad.h"
 
 /* Only these: a key on the whole vector would load the module (and take the
    slot's two frames from the guest) for every unknown INT 15h probe. */
@@ -19,26 +20,34 @@ X86_MOD_KEY(0x15, 0x84, ANY)
 X86_MOD_KEY(0x15, 0x86, ANY)
 X86_MOD_KEY(0x15, 0x8A, ANY)
 
+static __attribute__((noinline)) uint16_t joy_pos(unsigned j, unsigned d)
+{
+    static const uint8_t at[4] = { 128, 1, 255, 128 };
+    return j ? at[d & 3u] : 0u;
+}
+
 X86_MOD_ENTRY int sys15_entry(unsigned vec, unsigned ah, unsigned al)
 {
     uint32_t *r = cpu_state_ptr->regs;
     (void)vec; (void)al;
 
     switch (ah) {
-    case 0x84:                  /* BIOS joystick: there is none (port 201h) */
-        if ((uint16_t)r[2] == 0) {              /* DX=0: buttons */
-            /* DOSBox-X's answer with no joystick: AL=F0h, all four buttons
-               up (they read active low), DX=201h, CF set. Leaving AL alone
-               handed a caller its own garbage as pressed buttons. */
-            x86_set_ax(0x00F0);
-            x86_set_dx(0x0201);
-        } else if ((uint16_t)r[2] == 1) {       /* DX=1: positions */
-            x86_set_ax(0); x86_set_bx(0); x86_set_cx(0); x86_set_dx(0);
-        } else {
+    case 0x84: {                /* BIOS joystick (port 201h), as DOSBox-X */
+        const unsigned j = x86_joy;             /* 0: there is none */
+        const unsigned what = (uint16_t)r[2];
+        if (what > 1u)
             return -1;
+        if (!what) {                            /* DX=0: buttons, AL bits 4-7, up = 1 */
+            x86_set_ax((uint16_t)(0xF0u ^ (j & 0x30u)));
+            x86_set_dx(0x0201);
+        } else {                                /* DX=1: positions, 1, 128 or 255 */
+            x86_set_ax(joy_pos(j, j >> 2));
+            x86_set_bx(joy_pos(j, j));
+            x86_set_cx(0); x86_set_dx(0);
         }
-        x86_hle_set_cf(1);
+        x86_hle_set_cf(!j);
         return 1;
+    }
     case 0x86: {                /* wait CX:DX microseconds */
         /* The INT runs again until the real-time clock says so, and the timer, the
            music and the picture go on. Answered at once, a program that paces itself

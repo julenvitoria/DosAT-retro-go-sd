@@ -61,6 +61,7 @@ Da igual mayúsculas o minúsculas.
 | Signos | `-` `=` `[` `]` `'` `` ` `` `\` `,` `.` `/` |
 | Punto y coma | **solo `semicolon`**: un `;` detrás de un espacio empieza un comentario |
 | Ratón (con `mouse = on`) | `click`/`clic` (izquierdo), `click2`/`clic2` (derecho) |
+| Joystick (con `joystick = on`) | `joy1`, `joy2`: sus dos botones |
 
 Un nombre que no esté en la tabla cuenta como error y ese botón se queda con su
 tecla por defecto; el resto de la sección se aplica igual.

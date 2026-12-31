@@ -15,6 +15,16 @@
 #define X86_PAD_CTL_ALLOWGAME 0
 #endif
 
+/* What only the parser reads goes with it: given to the guest once the file is read
+   (dos_core.ld, .mods_once). A string literal would stay behind in .rodata. */
+#if defined(__arm__)     /* the host test (tests/host_pad.c) builds it too */
+#define PAD_ONCE    __attribute__((section(".mods_once.x86_pad_parse"), noinline))
+#define PAD_ONCE_RO __attribute__((section(".mods_once_ro")))
+#else
+#define PAD_ONCE
+#define PAD_ONCE_RO
+#endif
+
 uint8_t x86_pad_keys[X86_PAD_BUTTONS][X86_PAD_KEYS];
 uint8_t x86_pad_repeat_on = 1;
 uint8_t x86_pad_mouse_on;
@@ -42,10 +52,10 @@ static uint16_t down_now;
  * table would cost -- every byte here is guest pager memory). The rest is one
  * packed string, NAME\0 per entry, with the make codes in a parallel array.
  */
-static const char key_rows[4][11] = { "1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm" };
-static const uint8_t key_row_base[4] = { 0x02, 0x10, 0x1E, 0x2C };
+PAD_ONCE_RO static const char key_rows[4][11] = { "1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm" };
+PAD_ONCE_RO static const uint8_t key_row_base[4] = { 0x02, 0x10, 0x1E, 0x2C };
 
-static const char key_names[] =
+PAD_ONCE_RO static const char key_names[] =
     "esc\0-\0=\0backspace\0tab\0[\0]\0enter\0ctrl\0;\0'\0`\0shift\0\\\0"
     ",\0.\0/\0rshift\0alt\0space\0capslock\0home\0up\0pgup\0left\0right\0"
     "end\0down\0pgdn\0ins\0del\0kp0\0kp1\0kp2\0kp3\0kp4\0kp5\0kp6\0kp7\0kp8\0"
@@ -54,14 +64,16 @@ static const char key_names[] =
     "intro\0espacio\0mayus\0retroceso\0supr\0arriba\0abajo\0izquierda\0derecha\0"
     "inicio\0fin\0repag\0avpag\0"
     /* mouse buttons (x86_mouse.h), not keys */
-    "click\0click2\0clic\0clic2\0";
+    "click\0click2\0clic\0clic2\0"
+    /* the joystick's buttons (`joystick = on`) */
+    "joy1\0joy2\0";
 /* E marks the GREY keys -- the arrows and the six above them. A 101-key
    keyboard sends those with an 0xE0 prefix, and a handler may accept nothing
    else: Pinball Fantasies pulls its plunger on E0 50 and ignores a bare 50, so
    the ball could not be launched (2026-11-23). kp0..kp9 are the same codes
    WITHOUT the prefix, which is what the numeric pad sends. */
 #define E X86_PAD_EXT
-static const uint8_t key_codes[] = {
+PAD_ONCE_RO static const uint8_t key_codes[] = {
     0x01, 0x0C, 0x0D, 0x0E, 0x0F, 0x1A, 0x1B, 0x1C, 0x1D, 0x27, 0x28, 0x29, 0x2A, 0x2B,
     0x33, 0x34, 0x35, 0x36, 0x38, 0x39, 0x3A, E|0x47, E|0x48, E|0x49, E|0x4B, E|0x4D,
     E|0x4F, E|0x50, E|0x51, E|0x52, E|0x53, 0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48,
@@ -69,23 +81,22 @@ static const uint8_t key_codes[] = {
     0x1C, 0x39, 0x2A, 0x0E, E|0x53, E|0x48, E|0x50, E|0x4B, E|0x4D,
     E|0x47, E|0x4F, E|0x49, E|0x51,
     X86_PAD_CLICK_L, X86_PAD_CLICK_R, X86_PAD_CLICK_L, X86_PAD_CLICK_R,
+    X86_PAD_JOY_B1, X86_PAD_JOY_B1 + 1,
 };
 
 #undef E
 
 /* button names -> poll_input() bit; aliases share a bit */
-static const struct { const char *name; uint8_t bit; } button_names[] = {
-    {"up",0},{"arriba",0},{"down",1},{"abajo",1},{"left",2},{"izquierda",2},
-    {"right",3},{"derecha",3},{"a",4},{"b",5},{"game",X86_PAD_GAME},
-    {"time",7},{"start",8},{"x",8},{"select",9},{"y",9},
-    {0,0}
-};
+PAD_ONCE_RO static const char button_names[] =
+    "up\0arriba\0down\0abajo\0left\0izquierda\0right\0derecha\0a\0b\0game\0"
+    "time\0start\0x\0select\0y\0";
+PAD_ONCE_RO static const uint8_t button_bits[] = { 0, 0, 1, 1, 2, 2, 3, 3, 4, 5, X86_PAD_GAME, 7, 8, 8, 9, 9 };
 
 static unsigned char lower(unsigned char c) { return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + 32) : c; }
 static int is_space(unsigned char c) { return c == ' ' || c == '\t' || c == '\r'; }
 
 /* case-insensitive compare of [s,e) with a NUL-terminated lower-case name */
-static int eq(const unsigned char *s, const unsigned char *e, const char *name)
+PAD_ONCE static int eq(const unsigned char *s, const unsigned char *e, const char *name)
 {
     while (s < e && *name) {
         if (lower(*s) != (unsigned char)*name)
@@ -96,7 +107,7 @@ static int eq(const unsigned char *s, const unsigned char *e, const char *name)
 }
 
 /* make code for a key name, or 0 */
-static int key_lookup(const unsigned char *s, const unsigned char *e)
+PAD_ONCE static int key_lookup(const unsigned char *s, const unsigned char *e)
 {
     unsigned r, k = 0;
     const char *p = key_names;
@@ -134,12 +145,12 @@ static inline __attribute__((always_inline)) int is_off(const unsigned char *v, 
     return eq(v, ve, "off") || eq(v, ve, "false") || eq(v, ve, "no") || eq(v, ve, "0");
 }
 
-/* never repeated: modifiers, as on a keyboard, and mouse buttons -- a held
-   click is a drag, not a stream of clicks */
+/* never repeated: modifiers, as on a keyboard, mouse buttons -- a held click is a
+   drag, not a stream of clicks -- and the joystick, a level and no stream at all */
 static int is_modifier(uint8_t sc)
 {
     return sc == 0x1D || sc == 0x2A || sc == 0x36 || sc == 0x38
-        || sc == X86_PAD_CLICK_L || sc == X86_PAD_CLICK_R;
+        || (sc >= X86_PAD_CLICK_L && sc <= X86_PAD_JOY_B1 + 1);
 }
 
 void x86_pad_defaults(const uint8_t single[X86_PAD_BUTTONS])
@@ -150,6 +161,7 @@ void x86_pad_defaults(const uint8_t single[X86_PAD_BUTTONS])
         x86_pad_keys[i][0] = single[i];
     x86_pad_repeat_on = 1;
     x86_pad_mouse_on = 0;
+    x86_joy = 0;
     held_prev = 0;
     seq_bits = down_now = 0;
     seq_btn = 0xFF;
@@ -157,7 +169,7 @@ void x86_pad_defaults(const uint8_t single[X86_PAD_BUTTONS])
 
 /* "ctrl+c" -> {0x1D, 0x2E, 0}; "up up" -> the same table and *seq = 1; "none"
    -> {0}. 0 on a bad name, or on '+' and a space between keys in one value. */
-static int parse_keys(const unsigned char *v, const unsigned char *ve, uint8_t out[X86_PAD_KEYS], int *seq)
+PAD_ONCE static int parse_keys(const unsigned char *v, const unsigned char *ve, uint8_t out[X86_PAD_KEYS], int *seq)
 {
     unsigned n = 0, plus = 0, taps = 0;
     uint8_t tmp[X86_PAD_KEYS] = {0, 0, 0};
@@ -194,10 +206,7 @@ static int parse_keys(const unsigned char *v, const unsigned char *ve, uint8_t o
 
 /* RAM_UC: run once per settings load, never in the frame loop -- and the Sound
    Blaster module's split cost RAM_EMU the bytes this frees (modules branch). */
-#if defined(__arm__)     /* the host test (tests/host_pad.c) builds it too */
-__attribute__((section(".mods_once.x86_pad_parse"), noinline))
-#endif
-void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t *out)
+PAD_ONCE void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t *out)
 {
     x86_pad_result_t r = {0, 0};
     unsigned long i = 0;
@@ -245,16 +254,21 @@ void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t
             r.applied++;
             continue;
         }
+        if (eq(k, ke, "joystick") || eq(k, ke, "mando")) {
+            x86_joy = is_off(v, ve) ? 0u : X86_PAD_JOY_ON;
+            r.applied++;
+            continue;
+        }
         if (eq(k, ke, "repeat") || eq(k, ke, "repetir")) {
             x86_pad_repeat_on = !is_off(v, ve);
             r.applied++;
             continue;
         }
         {
-            unsigned b;
+            unsigned b = 0;
             int found = -1;
-            for (b = 0; button_names[b].name; b++)
-                if (eq(k, ke, button_names[b].name)) { found = button_names[b].bit; break; }
+            for (const char *q = button_names; *q; q += strlen(q) + 1, b++)
+                if (eq(k, ke, q)) { found = button_bits[b]; break; }
             if (found < 0 || (found == X86_PAD_GAME && !X86_PAD_CTL_ALLOWGAME)) { r.bad++; continue; }
             int seq;
             if (parse_keys(v, ve, x86_pad_keys[found], &seq)) {
@@ -282,6 +296,14 @@ void x86_pad_parse(const unsigned char *buf, unsigned long len, x86_pad_result_t
         if (!(explicit_bits & (1u << 4))) { memset(x86_pad_keys[4], 0, X86_PAD_KEYS); x86_pad_keys[4][0] = X86_PAD_CLICK_L; }
         if (!(explicit_bits & (1u << 5))) { memset(x86_pad_keys[5], 0, X86_PAD_KEYS); x86_pad_keys[5][0] = X86_PAD_CLICK_R; }
     }
+    /* joystick = on: the d-pad is the stick, B its first button and A its second,
+       each unless the section bound it itself */
+    if (x86_joy)
+        for (i = 0; i < 6; i++)
+            if (!((explicit_bits >> i) & 1u)) {
+                memset(x86_pad_keys[i], 0, X86_PAD_KEYS);
+                x86_pad_keys[i][0] = (uint8_t)(X86_PAD_JOY + (i < 4 ? i : 9u - i));
+            }
     if (out)
         *out = r;
 }

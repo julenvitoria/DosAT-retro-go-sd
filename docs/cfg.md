@@ -207,6 +207,7 @@ INSTALL
 | `up` `down` `left` `right` (o `arriba` `abajo` `izquierda` `derecha`), `a`, `b`, `time`, `start` (o `x`), `select` (o `y`) | nombre de tecla, o hasta 3 con `+` | Qué tecla del PC manda cada botón. `game` no se puede cambiar: abre el teclado en pantalla. Lista de nombres: [`input/06-gamepad-keys.md`](input/06-gamepad-keys.md). |
 | `repeat` | `on` / `off` | Repetición al mantener un botón pulsado (por defecto `on`). |
 | `mouse` | `on` / `off` | Ratón: la cruceta mueve el puntero y A/B son los botones izquierdo y derecho (salvo que los cambies). Si además asignas la cruceta (`up`, `down`, `left`, `right`), la cruceta sigue siendo esas teclas y el ratón se maneja desde el teclado en pantalla (GAME dos veces): para juegos que se juegan con teclado y usan el ratón en los menús, como **Dark Forces**. |
+| `joystick` | `on` / `off` | Un joystick en el puerto de juegos: la cruceta es la palanca, B su primer botón y A el segundo (salvo que les pongas otra cosa; `joy1` y `joy2` ponen un botón suyo donde quieras). Apagado, los programas no encuentran ninguno. Si el juego pide calibrarlo, mantén la cruceta en la esquina que diga y pulsa el botón. |
 
 **Flechas y teclas grises.** `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `ins` y `del` (y sus nombres en español) se envían como las teclas grises de un teclado de 101 teclas, con su prefijo `E0`, que es lo que algunos juegos exigen (Pinball Fantasies solo tira del muelle así). `kp0`…`kp9` son las mismas teclas del teclado numérico, sin prefijo, por si un juego antiguo las quiere así.
 

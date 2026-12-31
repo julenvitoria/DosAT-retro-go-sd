@@ -227,7 +227,7 @@ def main(args):
         if "idle_r" not in syms:
             fail("missing symbol idle_r -- rebuild tests/main.c")
         else:
-            g = [b.read_uint32(syms["idle_r"] + 4 * i) for i in range(6)]
+            g = [b.read_uint32(syms["idle_r"] + 4 * i) for i in range(7)]
             print(f"\nphase G -- test byte [m],ff / jz $-5, nothing ever sets it")
             print(f"  skip ON : slice ended on the timer {g[0]}, skips {g[1]}, "
                   f"instructions taken off {g[2]} of 20000")
@@ -246,6 +246,11 @@ def main(args):
                      "(wrong jump distance, another opcode, another addressing "
                      "form, another condition, Max speed, the switch off, or a "
                      "stop already due)")
+
+            print(f"  joystick, port 201h: right answers {g[6]:09b} of 111111111")
+            if g[6] != 0x1FF:
+                fail("port 201h: the stick's axes or buttons do not read as DOSBox-X's "
+                     "(tests/main.c, table J; bit n = its row n)")
 
         # ---- phase H: a mixer's unrolled loop, all but its last copy at once
         if "unr_r" not in syms:

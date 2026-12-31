@@ -849,6 +849,12 @@ static void pad_emit(uint8_t sc)
         x86_mouse_button((sc & 0x7F) == X86_PAD_CLICK_L ? 0u : 1u, !(sc & 0x80));
         return;
     }
+    /* ... and so do the joystick's directions and buttons (port 201h). */
+    const unsigned joy = (sc & 0x7Fu) - X86_PAD_JOY;
+    if (joy < 6u) {
+        x86_joy = (uint8_t)(sc & 0x80u ? x86_joy & ~(1u << joy) : x86_joy | 1u << joy);
+        return;
+    }
     x86_kbd_scancode(sc);
     input_scancodes++;
 }

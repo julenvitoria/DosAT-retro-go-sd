@@ -76,6 +76,11 @@ extern "C" {
 #define X86_PAD_EXT     0x80
 #define X86_PAD_CLICK_L 0x71
 #define X86_PAD_CLICK_R 0x72
+/* The joystick's four directions and two buttons (`joystick = on`), the same way:
+   bit n of x86_joy (x86_io.c) for code X86_PAD_JOY + n. */
+#define X86_PAD_JOY     0x73    /* up, down, left, right, button 1, button 2 */
+#define X86_PAD_JOY_B1  (X86_PAD_JOY + 4)
+#define X86_PAD_JOY_ON  0x80u   /* x86_joy: there is a stick in port 201h */
 
 #define X86_PAD_REPEAT_DELAY_MS 500
 #define X86_PAD_REPEAT_RATE_MS  50
@@ -101,6 +106,9 @@ extern uint8_t x86_pad_mouse_on;
    d-pad still the keys, for a game that reads the mouse in its menus and the arrows
    while playing (Supaplex). */
 extern uint8_t x86_pad_mouse_driver;
+
+/* The stick, and whether there is one: the port's (x86_io.c), set by the section. */
+extern uint8_t x86_joy;
 
 /* the compiled-in table: one make code per button (0 = unbound) */
 void x86_pad_defaults(const uint8_t single[X86_PAD_BUTTONS]);
