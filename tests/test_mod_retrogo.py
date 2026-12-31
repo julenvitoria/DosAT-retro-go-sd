@@ -78,6 +78,12 @@ def run_card(args, fw, fw_root, tmp, core, label, syms):
                     if eax == 0xC0DE or (eax & 0xFFF0) == 0xBAD0:
                         break
             time.sleep(0.5)
+        # The start looks for a savestate to resume, and has the AHB block back
+        # while it does (src/main.c, ss_load): under a third of a second in
+        # which nothing of it is lent, and the guest may have parked by then.
+        deadline = time.time() + 5
+        while time.time() < deadline and not b.read_uint32(syms["x86_pg_lent"]):
+            time.sleep(0.2)
         r = {n: b.read_uint32(syms[n]) for n in
              ("x86_mod_loads", "x86_mod_calls", "x86_mod_refused",
               "x86_mod_resident", "x86_pg_lent", "guest_ram_pages")}
