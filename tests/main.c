@@ -10513,6 +10513,22 @@ void Reset_Handler(void) {
             run_video_flag = 0;
         }
         if (run_video_flag == 12) {          /* screen_off_checks(): index port, index, data port, data */
+            if (vga_hud_arg >> 24 == 3u) {           /* read 3C0h, off, and what it read back */
+                const uint32_t was = x86_port_read(0x3C0, 1);
+                x86_port_write(0x3C0, 0, 1);
+                (void)x86_port_read(0x3DA, 1);
+                x86_port_write(0x3C0, was, 1);
+                (void)x86_port_read(0x3DA, 1);
+                run_video_flag = 0;
+                continue;
+            }
+            if (vga_hud_arg >> 24 == 2u) {           /* INT 10h AX=10xxh, BX=0011h */
+                cpu_state_dtcm.regs[0] = vga_hud_arg & 0xFFFFu;
+                cpu_state_dtcm.regs[3] = 0x0011u;
+                (void)x86_hle_dispatch(0x10);
+                run_video_flag = 0;
+                continue;
+            }
             (void)x86_port_read(0x3DA, 1);           /* the flip-flop to the index */
             x86_port_write(vga_hud_arg >> 24 ? 0x3C4 : 0x3C0, vga_hud_arg & 0xFFu, 1);
             if (vga_hud_arg >> 24)

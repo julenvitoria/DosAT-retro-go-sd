@@ -330,7 +330,9 @@ def by_hand_checks(b, syms):
 def screen_off_checks(b, syms):
     """A guest that turns the screen off, by either of a VGA's two switches: the first paint
     still has the picture, the next are black, and it is back at once with the switch; off and
-    on between two paints is never seen; a mode set turns it on."""
+    on between two paints is never seen; a mode set turns it on, and so does a palette register
+    set through the BIOS. Port 3C0h reads whether it is on: The Incredible Machine reads it
+    after a mode set, turns the screen off and writes back what it read."""
     pattern = make_pattern()
     pic = expected_image(pattern)
 
@@ -340,14 +342,19 @@ def screen_off_checks(b, syms):
         return wait_flag(b, syms["run_video_flag"], 0, "the port write did not complete")
 
     SEQ_OFF, SEQ_ON, ATT_OFF, ATT_ON = 0x01002101, 0x01000101, 0x00, 0x20
+    PAL_SET, PAL_GET = 0x02001000, 0x02001007       # INT 10h AX=1000h and 1007h
+    PUT_BACK = 0x03000000                           # IN 3C0h, off, and OUT of what it read
     if guest_set_mode(b, syms, 4) is None:
         return False
     b.write_memory(syms["cga_test_vram"], pattern)
     for what, before, want in (
-            ("on", (), "pic"), ("sequencer off, first paint", (SEQ_OFF,), "pic"), ("second", (), "off"),
+            ("on", (), "pic"), ("off and put back", (PUT_BACK,), "pic"), ("second", (), "pic"),
+            ("sequencer off, first paint", (SEQ_OFF,), "pic"), ("second", (), "off"),
             ("on again", (SEQ_ON,), "pic"), ("attribute off, first paint", (ATT_OFF,), "pic"),
             ("second", (), "off"), ("on and off between paints", (ATT_ON, ATT_OFF), "pic"),
-            ("on", (ATT_ON,), "pic"), ("both off", (SEQ_OFF, ATT_OFF), "pic"), ("second", (), "off"),
+            ("on", (ATT_ON,), "pic"), ("attribute off, first paint", (ATT_OFF,), "pic"),
+            ("a palette register read by the BIOS", (PAL_GET,), "off"),
+            ("one set by the BIOS, which turns it on", (PAL_SET,), "pic"), ("both off", (SEQ_OFF, ATT_OFF), "pic"), ("second", (), "off"),
             ("one of them on: still off", (SEQ_ON,), "pic"), ("second", (), "off")):
         if not all(port(a) for a in before):
             return False

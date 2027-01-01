@@ -4572,8 +4572,9 @@ static uint32_t port_read_inner(uint32_t port)
         return vga_regs.gc_idx;
     case 0x3CF:
         return vga_regs.gc_idx > VGA_GC_LAST ? 0u : vga_regs.gc[vga_regs.gc_idx];
-    case 0x3C0:
-        return vga_regs.attr_idx;
+    case 0x3C0:             /* bit 5 is whether the screen is on, also after a mode set: The
+                               Incredible Machine reads it, turns it off and puts it back */
+        return (vga_regs.attr_idx & 0x1Fu) | (x86_vga_off & 2u ? 0u : 0x20u);
     case 0x3C1:
         return (vga_regs.attr_idx & 0x1Fu) > VGA_ATTR_LAST
              ? 0u : vga_regs.attr[vga_regs.attr_idx & 0x1Fu];

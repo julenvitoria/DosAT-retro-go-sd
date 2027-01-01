@@ -722,6 +722,10 @@ static int bios_video(uint8_t func)
                 (void)x86_guest_copy_in(lin, t, 17);
                 break;
             }
+            /* Setting one ends with the BIOS's `OUT 3C0h,20h`, and that turns the
+               screen on (DOSBox-X's int10_pal.cpp). */
+            if (al <= 0x03)
+                x86_vga_screen_off(2u, 0);
         }
         return 1;
     }
