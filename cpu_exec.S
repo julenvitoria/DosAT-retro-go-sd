@@ -476,7 +476,7 @@
        the SITE, exactly as read-vs-write is, so it is a separate macro rather
        than a runtime test. Use these ONLY where the access through the returned
        pointer is a single LDRB/STRB; anything wider needs the checked form or
-       it is silently wrong at one address in 2,048 (CLAUDE.md, the granule
+       it is silently wrong at one address in 2,048 (docs/10, the granule
        seam). */
     .macro MEM_GET_PTR_RB dest_ptr, vaddr
         UBFX \dest_ptr, \vaddr, #12, #12
@@ -688,7 +688,7 @@
  * insert, which is the part with a register contract to respect.
  *
  * Registers: this macro takes every register it touches as a parameter and
- * uses NOTHING else. R2/R6/R8/R9/R10/R11 are reserved (CLAUDE.md) and are
+ * uses NOTHING else. R2/R6/R8/R9/R10/R11 are reserved (the register contract) and are
  * never passed to it -- the callers hand it only registers that are dead at
  * that exact point. The ARM PSR is clobbered (ADDS/ADC for the 64-bit
  * accumulate), which is safe because the fetch's own `ADDS Rd,Rd,R10` already

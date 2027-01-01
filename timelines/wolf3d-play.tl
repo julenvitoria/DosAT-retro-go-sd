@@ -15,7 +15,7 @@
 # deliberate -- a fired weapon is real work (sprite blit, sound, state) and a
 # profile of a player who never shoots is not a profile of playing.
 #
-# Capped at 58 s against the 60 s limit in CLAUDE.md. Movement starts at 28 s;
+# Capped at 58 s against the 60 s limit of every timeline. Movement starts at 28 s;
 # if a slower tier has not reached gameplay by then the presses are harmless
 # and the run simply profiles menus -- check x86_vga_modey_armed before
 # trusting any number this produces.

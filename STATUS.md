@@ -4,7 +4,7 @@ Last truth-pass 2026-12-31; v0.7.2 published 2027-01-01. Running: [`TOOLING.md`]
 
 **Whose numbers.** DosAT was born on 2026-10-14 from [slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), by Doug Danat: what is dated before that day is his, and is not measured again unless it says so.
 
-**This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale. How each number was taken lives in `docs/`; what was tried and rejected, in [`CLAUDE.md`](CLAUDE.md).
+**This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale. How each number was taken lives in `docs/`; what was tried and rejected, in the project's rules.
 
 ## What there is
 

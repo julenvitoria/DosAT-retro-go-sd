@@ -4,7 +4,7 @@
 # not for a guest that is doing real work: TOPBENCH benchmarks the CPU and only
 # prints its score at the end. This is the one legitimate reason to sit through
 # a longer window -- the wait IS the result, not a symptom to chase with
-# probe.py. Still capped: 58 s, inside the 60 s limit in CLAUDE.md.
+# probe.py. Still capped: 58 s, inside the 60 s limit of every timeline.
 #
 # No screenshots: gwemu's headless screendump is black anyway, and
 # scripts/screenshot.py recovers the real frame from the LTDC registers.

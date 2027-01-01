@@ -46,7 +46,7 @@ def run_benchmark(args):
 
         # MIPS from what the core REPORTS it executed, not an assumed count.
         # Under gwemu this number means nothing (it does not model timing,
-        # CLAUDE.md: a number without a tier is not a measurement); it is
+        # docs/04: a number without a tier is not a measurement); it is
         # printed, never graded. What IS graded holds on every tier.
         duration = cycles / 280000000.0 if cycles else 0.0
         mips = (insns / duration) / 1000000 if duration else 0.0

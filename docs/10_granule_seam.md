@@ -23,7 +23,7 @@ pointer from the LOW granule's `k` and then reads or writes straight past the
 top of that host frame, into unrelated memory.
 
 The prior DOS port named this "the seam"
-(`references/dos_port_prior/CLAUDE.md`, "The memory map"), where a straddling
+(`references/dos_port_prior`, "The memory map"), where a straddling
 16-bit **data** read is what made KEEN4 and TOPBENCH diverge.
 
 ## 2. The mechanism: pull, then push
@@ -152,7 +152,7 @@ was the seam and not the program.
 
 **Nothing prevents it.** SP is not aligned on x86 and nothing in the
 interpreter aligns it: a 16-bit push at offset 0xFFF straddles, a 32-bit one at
-0xFFD-0xFFF straddles. One stack address in 2,048, exactly as CLAUDE.md's rule
+0xFFD-0xFFF straddles. One stack address in 2,048, exactly as the seam's rule
 predicts for a fold site without the check.
 
 **Why it never showed, and why that was the dangerous part.** The matching

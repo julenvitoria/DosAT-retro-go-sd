@@ -264,8 +264,8 @@ def run_opcode_check():
 
     `--check` covers BOTH halves of that question since the prose checker
     landed: the generated block must match the dispatch tables, and the
-    hand-written reachability claims in docs/07, STATUS.md, PLAN.md and
-    CLAUDE.md must not contradict it. The second half exists because the rot
+    hand-written reachability claims in docs/07, STATUS.md and
+    PLAN.md must not contradict it. The second half exists because the rot
     came back into docs/07's PROSE while the generated table twenty lines above
     it was correct and green.
     """

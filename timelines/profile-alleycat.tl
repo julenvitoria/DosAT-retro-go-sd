@@ -36,5 +36,5 @@
 # Nothing after this: a profile window must contain the steady state and
 # nothing else, so no screenshots and no further presses. The last press is at
 # 24 s, which is why the preset settles 28 -- room for a 10 s window and the
-# 3 s margin timeline_quit_time() wants, inside the 60 s cap in CLAUDE.md.
+# 3 s margin timeline_quit_time() wants, inside the 60 s cap of every timeline.
 50.0 quit

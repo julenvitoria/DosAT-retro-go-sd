@@ -262,7 +262,7 @@ The safe side of that result is that setting `BLASTER` left WOLF3D bit-identical
   arm of the switch so the hot ports (0x3DA, 0x60, 0x40) pay nothing for them.
   The render early-outs on `sbp.active` when nothing is playing.
 * **NOT MEASURED: cycles on silicon.** gwemu must not be trusted for timing
-  (CLAUDE.md), so the per-frame cost of the render is a tier-3 question and is
+  (docs/04), so the per-frame cost of the render is a tier-3 question and is
   stated here as unmeasured rather than estimated.
 
 ### 4e. SOLVED: the delay loop is calibrated in BUS CYCLES, not instructions

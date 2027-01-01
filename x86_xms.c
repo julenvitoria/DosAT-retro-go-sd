@@ -295,7 +295,7 @@ static void xms_store_end(void)
  * Move one contiguous run between the store and GUEST memory.
  *
  * PAGE-RUN AT A TIME, and that is not an optimisation, it is the granule seam
- * (CLAUDE.md, docs/10). `host = lin + k` with one k per 4 KB granule and frames
+ * (docs/10). `host = lin + k` with one k per 4 KB granule and frames
  * handed out in FAULT order, so guest page N+1 is almost never the host memory
  * after page N -- one memcpy over `x86_guest_ptr(lin, bytes)` for a range that
  * spans a boundary runs off the top of a frame into an unrelated page. That is

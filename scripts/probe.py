@@ -16,7 +16,7 @@ Examples:
     # Bare-metal harness, on silicon
     python3 scripts/probe.py --target hardware --watch run_flag,benchmark_cycles
 
-Timelines used here must stay short -- see CLAUDE.md. If you need a long window
+Timelines used here must stay short (60 s at most). If you need a long window
 to observe something, that is a bug to find, not a wait to sit through.
 """
 

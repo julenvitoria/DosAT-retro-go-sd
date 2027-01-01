@@ -30,6 +30,5 @@ falta, los scripts y las pruebas: [TOOLING.md](../TOOLING.md).
 - [TOOLING.md](../TOOLING.md): los scripts y los tres niveles de prueba
   (gwemu, gwemu + retro-go, consola).
 - [docs/](.): el diseño de cada parte (memoria, CPU, vídeo, temporizador…).
-- [CLAUDE.md](../CLAUDE.md): las reglas del proyecto.
 - [tinyemu-original.md](tinyemu-original.md): el TinyEMU de Fabrice Bellard
   del que parte.

@@ -3320,7 +3320,7 @@ static void fm_test_run(void)
     /* THE COST, IN CYCLES, ON WHATEVER THIS IS RUNNING ON. Bracketing the
        render with DWT->CYCCNT is the only way to get a cycles-per-operator
        number that is the DEVICE's rather than the host's: gwemu will report
-       something here and it must not be quoted (CLAUDE.md). Divided by the
+       something here and it must not be quoted (docs/04). Divided by the
        operator updates the same call performed, it is the one number the FM
        rate decision rests on -- see docs/03 4g. */
     {
@@ -4127,7 +4127,7 @@ static void norwd_test_run(void)
 
     /* 3. A NULL hook is the tier-1 default and must be a no-op, not a branch
      * to zero -- the exact shape that has cost this project days elsewhere
-     * (retro-go's unguarded repaint callback, CLAUDE.md). The counter still
+     * (retro-go's unguarded repaint callback, docs/04). The counter still
      * advances, which is what lets coverage be asserted with no hook at all. */
     x86_nor_heartbeat = NULL;
     x86_nor_attached = 0;                   /* allow one more attach */
@@ -8484,7 +8484,7 @@ static void seam_test_run(void)
      *
      * PUSH_V and POP_V (cpu_exec_handlers.S) carry NO SEAM_CHECK. There are
      * ZERO occurrences, and they are multi-byte fold sites -- the same shape
-     * CLAUDE.md says is silently wrong at one address in 2,048.
+     * docs/10 says is silently wrong at one address in 2,048.
      *
      * Nothing aligns SP on x86. SS.base + SP can land on 0xFFF with a 16-bit
      * push, or 0xFFD-0xFFF with a 32-bit one, and this arm does exactly that:

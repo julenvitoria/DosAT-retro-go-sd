@@ -2,7 +2,7 @@
 
 **What this file is worth (2026-12-25).** §8 on is measured. §1 to §4 are the
 general rules; §2's "8KB page table" and §5 to §7 are the plan of August 2026,
-not the code. The registers are the contract in [`CLAUDE.md`](../CLAUDE.md) (R10
+not the code. The registers are the contract in the project's rules (R10
 is a HOST pointer, not the EIP), the loop is `.fetch_decode_loop` in
 `cpu_exec.S`, and a title with `[cpu] jit` runs translated code instead
 ([`docs/16`](16_translator.md)).
@@ -150,7 +150,7 @@ bodies). If ITCM runs out, `cga_mode4_blit` (1,508 B, per frame) leaves first,
 then `font8x8` (2,048 B). **To measure a step:** `guest_ips_achieved` and
 `x86_modey_presents`/s over `timelines/wolf3d-hw.tl`, oc level 0, base core
 `7ebc85d` against the step's commit. A step that gains nothing measurable is
-reverted and listed under REJECTED in `CLAUDE.md` with its number.
+reverted and listed under REJECTED in the project's rules with its number.
 
 ### Tier 3 profile of WOLF3D GAMEPLAY (2026-11-20) -- it reorders the plan
 

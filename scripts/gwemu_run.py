@@ -13,7 +13,7 @@ not a hypothetical: it ate two Commander Keen sessions.
 
 So this script owns the process for as long as the WINDOW is open. It resumes
 the CPU once and then blocks on the gwemu process itself, and the run directory
-is removed in a `finally` (build/run/, never /tmp -- see CLAUDE.md).
+is removed in a `finally` (build/run/, never /tmp -- the project's rule).
 
 With --watch it also samples counters while you play, which is the part probe.py
 could not give you here: halting to read a symbol is fine, but owning the
