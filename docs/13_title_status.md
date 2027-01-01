@@ -270,7 +270,8 @@ One launch each, volume 1; what was seen, not a full play:
   frame. Its pages are 16,384 offsets apart and it draws before its first flip, while the core still
   assumes 16,640; only 256 bytes fall outside the fitted memory, so nothing is learnt. With
   `[video] vga_pages = 3` every screen up to the first map is the one DOSBox-X shows (gwemu,
-  2027-01-01); the console is still to be seen.
+  2027-01-01) and on the console, where the first map went from 585 to 641 pictures in 10 s.
+  Settings: `examples/cfg/HISTORY LINE.cfg`.
 
 ## The Legend of Kyrandia — a black band across the intro (2026-12-17)
 
