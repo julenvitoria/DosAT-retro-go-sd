@@ -4248,11 +4248,11 @@ uint32_t x86_port_read(uint32_t port, uint32_t size)
 }
 
 uint8_t x86_joy;                    /* the stick, X86_PAD_JOY_ON and its bits (x86_pad.h) */
-static uint32_t joy_at;             /* pit_rt of the last write to 201h */
-/* An axis's pulse in PIT ticks, from its two bits: 1 = up or left, 2 = down or right. */
+static uint8_t joy_n;               /* reads of 201h since the last write, up to 255 */
+/* An axis's pulse in reads, from its two bits: 1 = up or left, 2 = down or right. */
 static uint32_t joy_width(unsigned d)
 {
-    return (d & 3u) == 1u ? 29u : (d & 3u) == 2u ? 1604u : 817u;
+    return (d & 3u) == 1u ? 8u : (d & 3u) == 2u ? 248u : 128u;
 }
 
 static uint32_t port_read_inner(uint32_t port)
@@ -4292,10 +4292,11 @@ static uint32_t port_read_inner(uint32_t port)
      * a stick that is enabled.
      *
      * With it, stick A is the d-pad and two buttons, and B is not there. An axis's
-     * bit stays up from the write for 24.2 us + 11 ns an ohm of a 120 kohm stick
-     * (DOSBox-X's figures): 29, 817 or 1604 ticks of the PIT for left or up, the
-     * middle, right or down. In the guest's time, as the retrace: a title counts
-     * its own loops, or timer 0.
+     * bit stays up from the write for 8, 128 or 248 READS: left or up, the middle,
+     * right or down. Not for a time, which is what a real one does: a title counts
+     * its own loops, and those the core spends on sound in the middle of a pulse
+     * are missing from the count -- Wolfenstein's player walked up and left by
+     * himself. DOSBox's `timed = false` counts reads too. It is also shorter.
      *
      * The active-low layout is why this must be 0xFF and not 0x00. A zero here
      * would read as ALL FOUR BUTTONS HELD DOWN on both sticks, permanently --
@@ -4308,8 +4309,9 @@ static uint32_t port_read_inner(uint32_t port)
         const unsigned j = x86_joy;
         if (!j)
             return 0xFFu;
-        (void)x86_pit_ticks();                      /* syncs pit_rt */
-        const uint32_t el = pit_rt - joy_at;
+        const uint32_t el = joy_n;
+        if (el < 255u)
+            joy_n = (uint8_t)(el + 1u);
         return (0xFCu ^ (j & 0x30u))
              | (el < joy_width(j >> 2) ? 1u : 0u) | (el < joy_width(j) ? 2u : 0u);
     }
@@ -4651,8 +4653,7 @@ void x86_port_write(uint32_t port, uint32_t value, uint32_t size)
     case 0x200:
     case 0x201:
         /* The trigger write: it fires the four axis one-shots (the read side). */
-        (void)x86_pit_ticks();
-        joy_at = pit_rt;
+        joy_n = 0;
         break;
     case 0x40:
         pit_write_ch0((uint8_t)value);

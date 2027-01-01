@@ -402,7 +402,9 @@ extensores (`AH=52h`, `33h`, `34h`: DOS/4GW, o sea Doom, Heretic y Dark Forces),
 les costaría dos páginas durante toda la partida.
 
 **Tanda 5, joystick** (2026-12-31, `[gamepad] joystick = on`, apagado de fábrica). La cruceta es la
-palanca A y B y A sus botones: puerto 201h con los tiempos de DOSBox-X (24,2 µs más 11 ns por ohmio),
+palanca A y B y A sus botones: puerto 201h, donde cada eje dura un número de lecturas (8, 128 o 248) y no un tiempo, como `timed = false`
+en DOSBox: por tiempo, el sonido que se hace en medio de un pulso le quita vueltas al juego, que lee
+«arriba e izquierda» (2027-01-01: en Wolfenstein el jugador andaba solo; así no),
 INT 15h `84h` y el bit 12 de la lista de equipo. Sin él todo contesta como antes: no hay joystick.
 Los nombres de las teclas y su lector pasan a la memoria que se devuelve al juego al arrancar, y
 con eso el núcleo ocupa 430 B menos que antes. `SYS15` comparte sitio con `FCB`, y `MUX` tiene el suyo.

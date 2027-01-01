@@ -249,7 +249,7 @@ def main(args):
 
             print(f"  joystick, port 201h: right answers {g[6]:09b} of 111111111")
             if g[6] != 0x1FF:
-                fail("port 201h: the stick's axes or buttons do not read as DOSBox-X's "
+                fail("port 201h: the stick's axes or buttons do not read right "
                      "(tests/main.c, table J; bit n = its row n)")
 
         # ---- phase H: a mixer's unrolled loop, all but its last copy at once

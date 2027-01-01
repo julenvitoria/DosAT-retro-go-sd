@@ -2325,26 +2325,29 @@ static void pit_test_run(void)
         if (cpu_state_dtcm.pit_counter != 3) untouched = 0;
         idle_r[5] = untouched;                  /* 1 */
 
-        /* The joystick, port 201h (x86_pad.h): what the axes and the buttons read,
-           by the guest's clock. Bit n = the n-th answer is right. */
+        /* The joystick, port 201h (x86_pad.h): what the axes and the buttons read, by
+           the number of reads since the trigger and whatever the time. Bit n = the n-th
+           answer is right. */
         {
             extern uint8_t x86_joy;
-            static const struct { uint8_t joy, fire; uint16_t us; uint8_t want; } J[] = {
-                { 0x00, 1, 0, 0xFF },           /* no stick: nothing ever ends */
-                { 0x00, 0, 5000, 0xFF },
-                { 0x80, 1, 0, 0xFF },           /* the middle: 685 us each */
-                { 0x80, 0, 600, 0xFF },
-                { 0x80, 0, 150, 0xFC },
-                { 0x96, 1, 0, 0xEF },           /* left, down and button 1 */
-                { 0x96, 0, 40, 0xEE },          /* left: 24 us */
-                { 0x96, 0, 1200, 0xEE },
-                { 0x96, 0, 150, 0xEC },         /* down: 1,344 us */
+            static const struct { uint8_t joy, fire, skip; uint16_t us; uint8_t want; } J[] = {
+                { 0x00, 1, 0, 0, 0xFF },        /* no stick: nothing ever ends */
+                { 0x00, 0, 255, 5000, 0xFF },
+                { 0x80, 1, 0, 0, 0xFF },        /* the middle: 128 reads each */
+                { 0x80, 0, 126, 5000, 0xFF },   /* the 128th, 5 ms later: still up */
+                { 0x80, 0, 0, 0, 0xFC },
+                { 0x96, 1, 7, 0, 0xEF },        /* left, down and button 1: the 8th */
+                { 0x96, 0, 0, 0, 0xEE },        /* left: 8 reads */
+                { 0x96, 0, 238, 5000, 0xEE },   /* the 248th */
+                { 0x96, 0, 0, 0, 0xEC },        /* down: 248 */
             };
             idle_r[6] = 0;
             for (unsigned i = 0; i < sizeof J / sizeof J[0]; i++) {
                 x86_joy = J[i].joy;
                 if (J[i].fire)
                     x86_port_write(0x201, 0, 1);
+                for (unsigned k = J[i].skip; k; k--)
+                    (void)x86_port_read(0x201, 1);
                 x86_pit_advance_us(J[i].us);
                 if ((x86_port_read(0x201, 1) & 0xFFu) == J[i].want)
                     idle_r[6] |= 1u << i;
