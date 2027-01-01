@@ -16,7 +16,7 @@
 #define DOS_MAX_FILES 16
 #define DOS_SLOT_FAT  1u
 enum { DOS_DEV_NONE = 0, DOS_DEV_CON, DOS_DEV_NUL, DOS_DEV_EMS };
-#define DOS_DEV_HANDLE(d)  ((uint16_t)(0x00F0 + (d)))   /* a device's handle */
+#define DOS_DEV_HANDLE(d)  ((uint16_t)(0x00F0 + (d)))   /* a device's own number */
 extern FIL    *dos_files;                               /* DOS_MAX_FILES, x86_hostfs.c */
 extern uint8_t dos_file_used[DOS_MAX_FILES];
 
@@ -30,6 +30,7 @@ void     x86_dos_ok(void);                     /* CF=0                        */
 int      x86_dos_handle_alloc(void);           /* slot or -1                  */
 FIL     *x86_dos_handle_get(uint16_t h);       /* FatFs file or NULL          */
 int      x86_dos_handle_device(uint16_t h);    /* device id or 0              */
+int      x86_dos_dev_open(int dev);             /* AX = a handle on it, or CF=1 */
 int      x86_dos_name_is_device(const char *p);
 void     x86_dos_path_from_guest(uint32_t lin, char *out, unsigned max);
 void     x86_dos_guest_str(uint32_t lin, char *out, unsigned max);

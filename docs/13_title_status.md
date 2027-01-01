@@ -253,6 +253,28 @@ closing one let go of the page's frame while the other still pointed at it
 laboratory 3 launches of 3 with v0.7.2, closed 2 of 2 with v0.7.1. gwemu: 8 of
 8, against 9 failures of 11 from v0.7.1 on and 1 of 6 from v0.5.1 to v0.7.0.
 
+## The card of games against DOSBox-X, call by call (2027-01-01)
+
+`scripts/dosbox_trace.py` on the 118 titles of the owner's card, 40 s each with the
+same buttons, v0.8.0 under gwemu. 113 gave a comparison (Indy 4 CD, Monkey 2 Talkie
+and PINBALLD do not run in the tool, Pinball Illusions and Terminator 2 do not run
+under it in DOSBox-X). What was answered differently is almost all the machine: other
+pointers, two mouse buttons and not three, an 8-line font, more free memory. Two were ours:
+
+- **A device's handle was 00F3h.** DOS gives the lowest free number, and a C library
+  keeps a table of twenty indexed by it. `HOF.EXE` of Kyrandia 2 does
+  `mov [bx+4A1Ch], ax` with BX twice the handle: two bytes of its data, 486 past the
+  start of that table, were overwritten each time it looked for the EMS driver (eight
+  times in 40 s), and its `close()` refused the number. Nobody saw it do harm. Nine titles
+  of the card open `EMMXXXX0`. The handle is now the lowest free one, and a program
+  that ends gives back the ones it left open. Kyrandia 2's run matches DOSBox-X's for
+  1,604 calls; it parted at the 20th.
+- **IOCTL 4408h said that D: to Z: exist.** Now error 0Fh, unless the CD is there.
+  Wing Commander asks for every letter.
+
+Ugh, Scorched Earth, Red Baron and Xenon 2 stop at once with the logger in front and
+run without it: packed programs loaded low, the logger's doing.
+
 ## Console pass, the core of v0.8.0 (2027-01-01)
 
 One launch each, volume 1; what was seen, not a full play:

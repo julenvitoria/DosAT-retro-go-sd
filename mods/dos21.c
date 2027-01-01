@@ -228,6 +228,7 @@ static int dos21_ioctl(unsigned al)
         }
         case 0x08:                              /* block device removable? */
             /* AX=0 removable, 1 fixed: the floppy letters are removable. */
+            if ((uint8_t)bx > 3u) { x86_dos_fail(0x0F); return 1; }  /* no such drive */
             x86_set_ax(((uint8_t)bx == 1 || (uint8_t)bx == 2
                         || ((uint8_t)bx == 0 && x86_dos_cur_drive < 2u)) ? 0 : 1);
             x86_dos_ok();
@@ -321,8 +322,8 @@ X86_MOD_ENTRY int dos21_entry(unsigned vec, unsigned func, unsigned al)
         x86_dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path, sizeof(path));
         x86_dos_log_path(path);
         int dev = x86_dos_name_is_device(path);
-        int h = dev ? DOS_DEV_HANDLE(dev)
-                    : dos_open_new(path, FA_CREATE_NEW | FA_READ | FA_WRITE, 0x50);
+        if (dev) { (void)x86_dos_dev_open(dev); return 1; }
+        int h = dos_open_new(path, FA_CREATE_NEW | FA_READ | FA_WRITE, 0x50);
         if (h < 0) return 1;
         x86_set_ax((uint16_t)h);
         x86_dos_ok();
@@ -370,9 +371,8 @@ X86_MOD_ENTRY int dos21_entry(unsigned vec, unsigned func, unsigned al)
         strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
         int dev = x86_dos_name_is_device(path);
         if (dev) {
-            x86_set_ax(DOS_DEV_HANDLE(dev));
             x86_set_cx(1);
-            x86_dos_ok();
+            (void)x86_dos_dev_open(dev);
             return 1;
         }
         FILINFO fno;

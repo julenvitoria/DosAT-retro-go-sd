@@ -45,12 +45,14 @@ static uint8_t  cf_attr, cf_open, cf_serial;
 extern uint8_t dos_file_used[DOS_MAX_FILES];
 extern FIL *dos_files;
 extern uint32_t dta_lin;
+int x86_dos_handle_alloc(void);
 
 static int x86_dos_slot_alloc_cd(void)
 {
-    for (int i = 0; i < DOS_MAX_FILES; i++)
-        if (!dos_file_used[i]) { dos_file_used[i] = DOS_SLOT_CD; return i; }
-    return -1;
+    int i = x86_dos_handle_alloc();     /* skips the numbers duplicates hold */
+    if (i >= 0)
+        dos_file_used[i] = DOS_SLOT_CD;
+    return i;
 }
 
 static void x86_dos_slot_free(int slot)

@@ -66,7 +66,7 @@ from scripts.common.elf import get_symbols
 PAGES = 6           # what the harness advertises
 ALLOC = 4           # what the guest allocates
 FRAME = 0xE000      # the page frame segment
-DEV_HANDLE = 0x00F3  # DOS_DEV_HANDLE(DOS_DEV_EMS)
+DEV_HANDLE = 5       # the lowest free one, as in DOS
 HANDLES = 40        # x86_ems.h X86_EMS_HANDLES
 
 

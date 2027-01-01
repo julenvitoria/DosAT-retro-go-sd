@@ -1206,7 +1206,7 @@ sheet with both and the points that differ. LOOK at the sheet: fine modes lose d
 
 ```bash
 python3 scripts/dosbox_trace.py CARD/roms/dos/TITLE.dos --dosbox DIR/usr/bin/dosbox-x \
-    --core dosat.bin --elf dos_core.elf [--keys 12:start,18:a] [--cmd "game /x"] [--secs 40]
+    --core dosat.bin --elf dos_core.elf [--keys 12:start,18:a] [--cmd "game /x"] [--secs 40] [--loadfix]
 ```
 
 Puts `tests/guest/calltrace.asm` in front of the title on both sides: it stays resident and
@@ -1214,7 +1214,9 @@ writes every DOS/BIOS call, with its answer and a sum of the data read or writte
 the calls answered differently, the first places where the two runs part, and how each
 ended. For a title that does not start, or does something it should not, run this before
 anything else. What comes from the clock or the keyboard parts without a fault. A DOSBox-X
-that outlives its time limit is stopped, and what it logged is still used.
+that outlives its time limit is stopped, and what it logged is still used. `--loadfix`
+puts DOSBox-X's LOADFIX in front: a title packed with EXEPACK quits there with "Packed file
+is corrupt" when it is loaded low (ten of ours did; the log ends after a handful of calls).
 
 ### `dosbox_coverage.py` — which DOS/BIOS functions DOSBox-X has and we do not
 

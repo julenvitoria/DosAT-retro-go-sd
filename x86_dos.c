@@ -588,8 +588,12 @@ static FIL *handle_get(uint16_t h)
  * DOS programs open devices by name -- a full-screen UI typically does
  * Rewrite() on 'CON' and then writes through AH=40h rather than AH=02h, and a
  * report writer opens 'PRN' or 'NUL' the same way. There is no directory entry
- * to find, so these can never come from FatFs; they get handles out of a
- * reserved range instead, which cannot collide with the FatFs slots at 5..20.
+ * to find, so these can never come from FatFs; each has a number of its own in
+ * a reserved range (DOS_DEV_HANDLE). The guest never sees that number: an open
+ * hands out the lowest free handle and makes it an alias of the device
+ * (dos_dev_open). Until 2027-01-01 it was handed 00F3h, and a C library keeps a
+ * table of twenty: Kyrandia 2's close() refused it, and its open() had already
+ * written that handle's flags 486 bytes past the start of the table.
  *
  * The standard handles are the same devices under their inherited numbers:
  * 0/1/2 are CON, 3 (AUX) and 4 (PRN) are sinks. Reads and writes on handle 1
@@ -1728,13 +1732,14 @@ static uint16_t dos_file_mask(void)
 {
     uint16_t m = 0;
     for (int i = 0; i < DOS_MAX_FILES; i++)
-        if (dos_file_used[i])
+        if (dos_file_used[i] || dos_alias[i + 5])
             m |= (uint16_t)(1u << i);
     return m;
 }
 #endif
 
 static void alias_reset(void);
+static int alias_close(uint16_t h);
 /* AH=0Ah buffered input. The call blocks until Enter, which here means it is
    retried (return 2) slice after slice; the line typed so far lives between
    the retries, and a program that ends mid-line takes it with it. */
@@ -1829,6 +1834,9 @@ static int dos_terminate(uint16_t code, int keep)
            are still its own, and closing them here is the failure that would
            surface as the parent's next read returning "invalid handle" long
            after the EXEC. */
+        for (int i = 0; i < DOS_MAX_FILES && !keep; i++)  /* its duplicates and devices first */
+            if (dos_alias[i + 5] && !(fr->files & (1u << i)))
+                (void)alias_close((uint16_t)(i + 5));
         for (int i = 0; i < DOS_MAX_FILES; i++)
             if (dos_file_used[i] && !(fr->files & (1u << i))) {
                 if (dos_file_used[i] == DOS_SLOT_FAT)
@@ -3209,10 +3217,33 @@ static int alias_add(uint16_t n, uint16_t t)
     return 1;
 }
 
+/* The lowest free number, now standing for `t`; -1 when there is none. */
+static int alias_new(uint16_t t)
+{
+    for (uint16_t n = 5; n < DOS_ALIAS_N; n++)
+        if (!dos_alias[n] && !handle_is_slot(n)) {
+            alias_add(n, t);
+            return n;
+        }
+    fail(0x04);                         /* too many open */
+    return -1;
+}
+
+/* Open device `dev` (DOS_DEV_*): its handle in AX, or CF=1. */
+int x86_dos_dev_open(int dev)
+{
+    int n = alias_new(DOS_DEV_HANDLE(dev));
+    if (n >= 0) {
+        x86_set_ax((uint16_t)n);
+        ok_clear_cf();
+    }
+    return n;
+}
+
 static int dos_func_takes_handle(uint8_t f)
 {
     return f == 0x3E || f == 0x3F || f == 0x40 || f == 0x42 || f == 0x44
-        || f == 0x45 || f == 0x46 || f == 0x57 || f == 0x5C || f == 0x68;
+        || f == 0x45 || f == 0x46 || f == 0x57 || f == 0x5C || f == 0x68 || f == 0x6A;
 }
 
 static int dos_int21_dispatch(uint8_t func)
@@ -3244,18 +3275,16 @@ static int dos_int21_dispatch(uint8_t func)
         }
         uint16_t n = (uint16_t)r[1];
         if (func == 0x45) {
-            for (n = 5; n < DOS_ALIAS_N && (dos_alias[n] || handle_is_slot(n)); n++)
-                ;
-            if (n >= DOS_ALIAS_N) { fail(0x04); return 1; }   /* too many open */
+            int d = alias_new(t);
+            if (d < 0) return 1;
+            x86_set_ax((uint16_t)d);
         } else {
             if (n == t || n == h) { ok_clear_cf(); return 1; }
             if (n >= DOS_ALIAS_N) { fail(0x06); return 1; }
             if (!alias_close(n) && handle_is_slot(n))
                 close_real(n);          /* CX was open: DOS closes it first */
+            alias_add(n, t);
         }
-        alias_add(n, t);
-        if (func == 0x45)
-            x86_set_ax(n);
         ok_clear_cf();
         return 1;
     }
@@ -3633,11 +3662,7 @@ static int dos_int21_raw(uint8_t func)
     case 0x3D: {                                /* open */
         char path[64];
         int dev = dos_name_at_dx(path);
-        if (dev) {
-            x86_set_ax(DOS_DEV_HANDLE(dev));
-            ok_clear_cf();
-            return 1;
-        }
+        if (dev) { (void)x86_dos_dev_open(dev); return 1; }
         int slot = handle_alloc();
         if (slot < 0) { fail(0x04); return 1; }
         BYTE mode = func == 0x3C ? FA_CREATE_ALWAYS | FA_READ | FA_WRITE

@@ -382,9 +382,10 @@ def file_test(b, syms):
              f"DX:AX = 0x{r[29]:04x}:0x{r[28]:04x} CF={r[30] & CF}; DOS "
              f"succeeds with 0:0. Failing it makes a retry loop immortal")
 
-    if (r[32] & CF) or r[31] != 0x00F2:
+    if (r[32] & CF) or not 5 <= r[31] < 20:
         fail(f"opening 'NUL' returned AX=0x{r[31]:04x} CF={r[32] & CF}; a "
-             f"device open hands back its device handle (0x00F2)")
+             f"device gets the lowest free handle, as a file does: a C library "
+             f"keeps a table of 20 and writes past it with a higher one")
 
     fcb_al = [r[38] & 0xFF, r[38] >> 8, r[39] & 0xFF, r[39] >> 8]
     if fcb_al != [0, 0, 0xFF, 0xFF]:
