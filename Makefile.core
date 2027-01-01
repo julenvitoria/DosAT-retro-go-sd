@@ -155,9 +155,8 @@ X86_ZONES ?= 0
 X86_VPROF ?= 0
 
 # EGA read-shadow rebuild instrument (x86_video_planar.c). Off by default, and
-# SEPARATE from X86_VPROF because X86_VPROF=1 no longer fits: it adds ~1,080 B
-# to RAM_EMU, guest_ram comes back NULL and core_ready stays 0 with no message
-# (reproduced on stock master, KEEN4, tier 2). Five words of bss and one DWT
+# SEPARATE from X86_VPROF, which takes one of the guest's page frames (v0.7.2:
+# the pool starts 592 B over the budget; KEEN4 starts, tier 2, 147 frames). Five words of bss and one DWT
 # bracket around ega_shadow_rebuild(), which is the KEEN4-wedge suspect.
 X86_EGA_SHPROF ?= 0
 

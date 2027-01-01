@@ -156,11 +156,11 @@ Left, by expected gain:
    instructions and eight bytes less per access, blocks a quarter smaller.
 2. Doom's column and span drawers by hand (11-35 % of its instructions; helps the
    four titles of that engine).
-3. A loop written out, translated as a loop: BUILT, §5a; not on the console yet.
+3. A loop written out, translated as a loop: BUILT, §5a, and in since v0.5.0 (console: end of §7).
 4. Go on through a direct JMP or CALL inside a block.
 5. 16-bit code, for Wolf3D and the pinballs: another translator in practice.
 
-### 5a. Loops written out: a ROLL (2026-12-24, branch `bucles-escritos`; the console: end of §7)
+### 5a. Loops written out: a ROLL (2026-12-24; the console: end of §7)
 
 What Heretic, Hexen and Dark Forces draw with (§7): the same 5 to 28 instructions 80 to
 200 times in a row, the same bytes but for one displacement that goes up or down by a
@@ -343,7 +343,8 @@ points or more), and a Doom demo goes astray at the first wrong sum. "Picture 1,
 is not the same picture in every arm: the melt that opens the demo is timed by the
 clock, so a faster machine spends more pictures on it (35 here). What does differ, in
 the three: 16 x 5 points in the bottom right corner of the status bar, black here --
-where Doom puts back what its disk icon covered; not the translator, not looked at.
+where Doom puts back what its disk icon covered; not the translator. FIXED since (5807f1e,
+2026-12-24; console, v0.7.1, 2026-12-31: none of the 80 points is black in six pictures of play).
 
 Save, play on, reload and quit from the RETRO-GO menu are right with it on
 (`menu_tour.py DOOM --set cpu.jit=on --set cpu.jit_kb=96`): 9.6 s to save, 7.4 to load.

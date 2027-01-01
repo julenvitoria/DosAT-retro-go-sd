@@ -69,7 +69,13 @@ flagged below.
 stack width. Thirteen handlers still open-code the stack with `LDR R4,[R8,#24]` /
 `SUB #4` and are listed as defects.
 
-### Defects by category (implemented but wrong — these fail *silently*)
+### Defects by category — HISTORY, from before 2026-10-14
+
+**Not today's state.** Most rows name what the sections below record as repaired (`60`,
+`61`, `68`, `84`, `85`, the near `Jcc`, `LOOP`), and all 256 one-byte slots reach a handler
+now. The table was not gone over slot by slot. What grades the instructions today is
+`tests/test_opcodes.py` and the comparison with DOSBox-X ([`auditoria-dosbox.md`](auditoria-dosbox.md),
+"Procesador y coprocesador", 2026-12-29).
 
 | Category | Count of affected opcode slots | Examples |
 |---|---|---|
@@ -819,10 +825,10 @@ and ignored the prefix; that is fixed.)
 | /reg | Op | Status |
 |---|---|---|
 | /0../3 | (invalid) | n/a |
-| /4 | BT Ev,Ib | **unimplemented** (table slot is `.exit_loop`) |
-| /5 | BTS Ev,Ib | **unimplemented** |
-| /6 | BTR Ev,Ib | **unimplemented** |
-| /7 | BTC Ev,Ib | **unimplemented** |
+| /4 | BT Ev,Ib | implemented (`.op_0f_ba`) |
+| /5 | BTS Ev,Ib | implemented |
+| /6 | BTR Ev,Ib | implemented |
+| /7 | BTC Ev,Ib | implemented |
 
 ---
 
@@ -858,7 +864,7 @@ GENERATED TABLE WINS and this section is the thing to fix.
 | `D8`-`DF` x87 escapes | 8 | **IMPLEMENTED to the depth the library demands** — `.op_esc_x87` now folds the operand and calls `x86_x87_exec()` (`x86_x87.c`). See the section below for exactly what is in and what still counts into `x86_x87_escapes`. |
 | `0F 20`-`0F 27` control/debug regs | varies | `0F 20`/`0F 22` (`MOV r32,CR` / `MOV CR,r32`) are implemented — the protected-mode walk needs them. The debug-register slots are not. |
 | 486/Pentium+ (`0F 31` RDTSC, `0F A2` CPUID, `0F C8`-`CF` BSWAP, CMPXCHG, XADD, MMX/SSE) | 158 | **Out of scope** for a 386-class target — not gaps. |
-| `63` ARPL | 1 | **The only one-byte slot still dispatching to `.exit_loop`.** |
+| `63` ARPL | 1 | Implemented (`.op_arpl_63`); in REAL mode it leaves the loop, where it is not an instruction. |
 
 <!-- coverage-check: historical -->
 *(The list below is deliberately HISTORICAL — it records what these slots were
@@ -975,7 +981,10 @@ Since 2026-12-29 the handler is assembled once and the instructions themselves r
 from ITCM (`dos_core.ld`, `.core_itcm`): 5 KB there. The rare half (FNSAVE and kin, m80,
 FPREM, FSIN/FCOS) is in RAM_EMU, ~2 KB; `[cpu] fpu = false` gives that back.
 
-## Defects, prioritised
+## Defects, prioritised — HISTORY, from before 2026-10-14 unless an item has its own date
+
+See the note over "Defects by category": read an item here as a place to look, not as a
+fault the core has.
 
 Ordered by likely impact on real DOS software. These matter more than the unimplemented
 opcodes because an unimplemented opcode stops the interpreter loudly with
@@ -1116,7 +1125,10 @@ prints `cpu_exit_info` alongside `cpu_cs_sel`/`cpu_eip`/`cpu_cr0` — the report
     worth a look is the CR0/CPL `#GP` check, which the handler does not perform.
 31. **`0xF0` LOCK clears a preceding segment override** and double-decrements the PIT.
 
-## What a real DOS game or utility actually needs
+## What a real DOS game or utility actually needs — HISTORY
+
+Written when no title ran. Every instruction named as stopping the interpreter is
+implemented now (the generated table).
 
 Ordered by what will bite first when a real binary is pointed at this core.
 

@@ -1,5 +1,9 @@
 # Library-wide static opcode demand — findings
 
+> **From the port DosAT was born from** ([slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), Doug Danat,
+> August to October 2026). The design stands unless a dated note says otherwise; its numbers
+> are his, TO BE MEASURED AGAIN before deciding anything by one.
+
 Lane D, branch `agent/demand-scan`. Pure static analysis; no tier 2, no
 hardware. Generated data: [`build/artifacts/opcode_demand_library.md`] and
 `.json`, reproduced by

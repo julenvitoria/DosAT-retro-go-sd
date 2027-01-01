@@ -38,9 +38,6 @@ Everything that is not Dark Forces. **Done:**
 
 **Open, measured, sized:**
 
-- **Keen 4 has no music, and it is NOT the synthesiser.** `opl_writes`=264, `keyons`=**0** — its driver never writes a note. Config right, detection works, Wolf3D drives the identical path and sounds. **Lead: `INT 08h` reaches our stub ~16/s = the 18.2 Hz chained BIOS rate, not the 140 Hz music tick.** Grade the ISR rate, not FM. *(tier 2, post-Aug-14: re-run first.)*
-- **Keen's intro is clipped** — the card is the arena's best CONTIGUOUS run and a claim cannot span regions, so growing it means growing the arena. 200 rows at `crtc_start=15360`/pitch 64 needs 28,160 offsets; the pan drives the start higher still (`x86_vga_planar_lost`).
-- **Wolf3D's weapon sprite** is corrupt — deterministic, byte-identical across captures, so gradeable.
 - `REP STOSW`'s per-element planar hook (~3% of wall); aperture reads (~4.5%).
 
 ### Queue B — Dark Forces. IT PLAYS, since 2026-12-04; what is left is speed.
@@ -67,8 +64,8 @@ instructions — never the thing that was predicted.
    stands without tier 2. Do not re-open it without a title that changes
    ring.
 10. ~~**Where does Dark Forces stop now?**~~ — nowhere: mission 1 loads in 84 s and
-   walks at 2.8 frames/s ([`docs/16`](docs/16_translator.md) §7). NEXT: ways into the
-   middle of a translated block for its unrolled loops (branch `bucles-escritos`).
+   walks at 4 to 5 frames/s ([`docs/13`](docs/13_title_status.md), 2026-12-27). Its loops
+   written out are translated as loops ([`docs/16`](docs/16_translator.md) §5a).
 11. Only on measured demand: paging, and per-access segment limit
    enforcement (the predicate is written and tested; making it free needs a
    protected-mode mode-record axis — the same trick `66`/`67` already uses).
@@ -86,4 +83,3 @@ instructions — never the thing that was predicted.
 
 - **VBE 320x240** — the only mode that fills the panel and reduces the blit to one `memcpy`. Custom mode number, so little period software asks for it.
 - An **adapter-advertisement Options entry** (CGA / EGA+VGA / VGA-only).
-- **`x86_vga_planar_store` in assembly** — gated on re-profiling first; the case rested on pre-optimisation data. **If the path is a single-digit share of frame time, the answer is no.**

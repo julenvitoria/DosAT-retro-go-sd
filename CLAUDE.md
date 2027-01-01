@@ -15,8 +15,11 @@ This project relies on strict documentation organization to manage extreme archi
 
 ## Where the cycles actually go — READ BEFORE OPTIMISING ANYTHING
 
-Measured on HARDWARE, Wolf3D in Mode Y, as % of wall. Full table and method:
-[`STATUS.md`](STATUS.md) and [`docs/09`](docs/09_frame_pacing_and_clocks.md) §8.
+Measured on HARDWARE, Wolf3D in Mode Y, as % of wall, **on 2026-08-15 by the port
+DosAT was born from (slash-proc/tinyemu), with its core. TO BE MEASURED AGAIN: the
+store path, the vblank wait and the sound have changed since; decide nothing by a
+number here without a new one.** Table and method: [`STATUS.md`](STATUS.md) and
+[`docs/09`](docs/09_frame_pacing_and_clocks.md) §8.
 
 - **29.4%** ordinary opcodes — the guest's own work, **~57 cyc/insn**. The
   largest single block, and the one nobody has attacked.
@@ -34,7 +37,8 @@ cheaper port I/O for Wolf3D (ports are 3.3% of its guest cycles); the store
 leaf for the flat card / `PL_COPY` (PD2 +0 fps, Wolf3D -6% ips); a tick-spacing
 floor for Another World (7 fps -- the cost was `ega_shadow_rebuild`); raising
 Pinball Dreams 2's `cycles` (ADLIB.SDR's IRQ rate scales with it).
-Each was plausible and each measured to nothing.
+Each was plausible and each measured to nothing, on its day: up to the disk reads
+in August by slash-proc, the rest here since 2026-11. A new reason needs a new measurement.
 
 **A number without a tier is not a measurement.** gwemu does not model timing;
 cycle claims are tier 3 only.

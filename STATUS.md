@@ -1,6 +1,8 @@
 # Status
 
-Last truth-pass 2026-12-31 (v0.7.1). Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
+Last truth-pass 2026-12-31; v0.7.2 published 2027-01-01. Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
+
+**Whose numbers.** DosAT was born on 2026-10-14 from [slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), by Doug Danat: what is dated before that day is his, and is not measured again unless it says so.
 
 **This file is state, not history.** Under 100 lines — a status doc nobody reads is where numbers go stale. How each number was taken lives in `docs/`; what was tried and rejected, in [`CLAUDE.md`](CLAUDE.md).
 
@@ -16,14 +18,14 @@ Last truth-pass 2026-12-31 (v0.7.1). Running: [`TOOLING.md`](TOOLING.md). Roadma
   - a run that meets the card ends at its next instruction, so that the sound is refilled in time ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §12).
 - **New in v0.6.0**: Doom's engine draws its loops written out and no longer sleeps a refresh away with one buffer; DOS answers more like DOSBox-X (`tests/compare/`, `scripts/dosbox_trace.py`); a title that needs all of video memory is found out, told and started again by itself (`vga_pages`, [`docs/cfg.en.md`](docs/cfg.en.md)).
 - **New in v0.6.1**: the 386's instructions, the x87 and protected mode answer as DOSBox-X does in 2,544 cases of `dosbox_compare.py`, or the difference is written down ([`docs/auditoria-dosbox.md`](docs/auditoria-dosbox.md)); a fault in protected mode goes to the program's handler; a title that stops because it needs SVGA, VCPI or paging says so on the screen; a one-shot timer interrupt is never lost, which is what START did to Pinball Fantasies while it loaded ([`docs/13`](docs/13_title_status.md)). Dark Forces against v0.6.0 on the console, 2026-12-29: walking the start corridor 4.28 frames/s against 4.08 (8 stretches each), turning 6.20 against 6.09, load 27 s in both.
-- **New in v0.7**: keyboard, clocks, sound card, picture and DOS memory compared with DOSBox-X; the Sound Blaster of Creative's own driver (Supaplex); `mouse = both`, the D-pad as arrows and pointer at once ([`docs/controles.en.md`](docs/controles.en.md)). **v0.7.2**: long BIOS waits, port 61h and the AdLib's timers run in real time; the retrace bit is up for a VGA's 64 us and 480-line modes are 60 pictures a second; the key `break` for a button (Goody's way back to its menu). Kyrandia 2 no longer closes at the start of a game: an EMS page shown in two windows lost its pin when one closed ([`docs/12`](docs/12_memory_tiers.md) 9i; gwemu 6 of 6, 9 failures of 11 before). Same speed as v0.7.1 on the console, 2026-12-31: Epic Pinball 66 pictures/s, Pinball Dreams 2 and Pinball Fantasies 70, Supaplex 60, F1 59.
+- **New in v0.7**: keyboard, clocks, sound card, picture and DOS memory compared with DOSBox-X; the Sound Blaster of Creative's own driver (Supaplex); `mouse = both`, the D-pad as arrows and pointer at once ([`docs/controles.en.md`](docs/controles.en.md)). **v0.7.2**: long BIOS waits, port 61h and the AdLib's timers run in real time; the retrace bit is up for a VGA's 64 us and 480-line modes are 60 pictures a second; the key `break` for a button (Goody's way back to its menu). Kyrandia 2 no longer closes at the start of a game: an EMS page shown in two windows lost its pin when one closed ([`docs/12`](docs/12_memory_tiers.md) 9i; console, 2027-01-01: into the game 3 of 3, v0.7.1 closed 2 of 2). Same speed as v0.7.1 on the console, 2026-12-31: Epic Pinball 66 pictures/s, Pinball Dreams 2 and Pinball Fantasies 70, Supaplex 60, F1 59.
 
 ## Verification state
 
 | Tier | State |
 |---|---|
 | 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **44 of 44** on 2026-12-31, in about 20 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
-| 3: the console | the numbers below, stock clock, volume 0, firmware of 2026-12-22. The official RETRO-GO 2.0.0: under gwemu only so far (Doom's bars, menu, save, reload: right) |
+| 3: the console | the numbers below, stock clock. The official RETRO-GO 2.0.0 is on it since 2026-12-25; what is dated before was taken with the firmware of 2026-12-22 |
 
 gwemu does not model timing: a speed without the console is not a measurement. It has to read TIME on PC5 (`GwemuTarget` refuses one that holds it low; never change either project's pin mapping).
 
@@ -49,7 +51,7 @@ Playing, first level, v0.5.0 -> v0.6.0, frames/s (2026-12-29; still, walking, tu
 
 **Doom with the translator** ([`docs/16`](docs/16_translator.md) §7): the guest's own code a quarter of the time, bringing pages back out of the flash as much (`memcpy` 19 %, `file_hash` 3.8 %, the fault 3.5 %), the FM synthesis an eighth. The next limit is the external flash's bus.
 
-**Wolfenstein 3D, Mode Y**, gated gameplay window, % of WALL ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §8). The baseline of 2026-08; what changed since is said in the row:
+**Wolfenstein 3D, Mode Y**, gated gameplay window, % of WALL ([`docs/09`](docs/09_frame_pacing_and_clocks.md) §8). **Measured on 2026-08-15 by the port DosAT was born from, with its core: TO BE MEASURED AGAIN.** What changed since is said in the row:
 
 | block | % wall |
 |---|---|
@@ -75,13 +77,9 @@ It forces a real re-link, refuses a stale ELF, and exits non-zero when ITCM, `__
 
 | | where |
 |---|---|
-| **A copy to the flash stops the game**: ~20 s with a box up the first time Doom is launched, 1 to 3 s now and then after; no sound, and the buttons are not read | `ft_capture()`, `src/main.c` |
-| **The version after** (branches `traductor-retoques` and `bucles-escritos`, nothing of it on the console yet): two waits for the panel given to the guest, shorter paths in the pager and the translator, the flash at 80 or 93 MHz and the clock by title, ways into the middle of a translated block (Dark Forces: 46 -> 90 % of its instructions translated, on the PC) | their `docs/09`, `docs/12`, `docs/16` |
-| Doom: 16 x 5 black points at the bottom right of the status bar. Old, and not the translator; fixed in `traductor-retoques` | [`docs/16`](docs/16_translator.md) §7 |
-| Gabriel Knight stops at its start, one launch in 20, with SCI's "Not an object" | [`docs/13`](docs/13_title_status.md) |
-| Keen 4 had no music when it was last looked at (August: 264 FM writes, no note, `INT 08h` at 16 a second): look again before anything else | [`docs/13`](docs/13_title_status.md) |
-| `X86_VPROF=1` does not fit (~1,080 B of RAM_EMU) and fails in silence: `guest_ram` NULL, `core_ready` 0. `X86_ZONES` does | `Makefile.core` |
-| Interpreter: 1 of 256 one-byte slots leaves it (`63` ARPL), 190 of 256 `0F` slots, 158 of them of later processors; the semantic gaps are listed there | [`docs/07`](docs/07_opcode_coverage.md), [`docs/16`](docs/16_translator.md) §4 |
+| **A copy to the flash stops the game** (how it works, not a fault; shorter would be better): 24 s with a box up in the first 100 s of Doom's first launch (four stops: 2, 10, 9 and 2 s; console, v0.7.2, 2026-12-31), 1 to 3 s now and then after; no sound, and the buttons are not read | `ft_capture()`, `src/main.c` |
+| Gabriel Knight stopped at its start, one launch in 20, with SCI's "Not an object": not seen since the pager keeps the page being run (2026-12-23), in too few launches to call it fixed (4 of 4 good on the console, v0.7.2) | [`docs/13`](docs/13_title_status.md) |
+| Interpreter: every one-byte opcode has a handler; 190 of the 256 `0F` slots leave it, nearly all of later processors | [`docs/07`](docs/07_opcode_coverage.md), [`docs/16`](docs/16_translator.md) §4 |
 
 ## Retractions worth keeping
 
@@ -96,4 +94,4 @@ It forces a real re-link, refuses a stale ELF, and exits non-zero when ITCM, `__
 
 ## Where the design lives
 
-[`docs/01`](docs/01_memory_architecture.md) fold table; [`docs/02`](docs/02_cpu_pipeline_optimization.md) interpreter; [`docs/03`](docs/03_devices_and_hle.md) devices, DOS HLE; [`docs/04`](docs/04_retro_go_and_gwemu.md) firmware ABI, gwemu's limits; [`docs/06`](docs/06_gwemu_determinism.md) determinism; [`docs/07`](docs/07_opcode_coverage.md) opcode coverage (GENERATED); [`docs/08`](docs/08_vga_mode13h.md) video modes; [`docs/09`](docs/09_frame_pacing_and_clocks.md) pacing and the three clocks; [`docs/10`](docs/10_granule_seam.md) the granule seam; [`docs/11`](docs/11_pit_and_interrupt_controller.md) PIT and 8259; [`docs/12`](docs/12_memory_tiers.md) pager tiers, arena, donation; [`docs/13`](docs/13_title_status.md) per-title state; [`docs/14`](docs/14_protected_mode.md) protected mode; [`docs/16`](docs/16_translator.md) the translator.
+[`docs/01`](docs/01_memory_architecture.md) fold table; [`docs/02`](docs/02_cpu_pipeline_optimization.md) interpreter; [`docs/03`](docs/03_devices_and_hle.md) devices, DOS HLE; [`docs/04`](docs/04_retro_go_and_gwemu.md) firmware ABI, gwemu's limits; [`docs/06`](docs/06_gwemu_determinism.md) determinism; [`docs/07`](docs/07_opcode_coverage.md) opcode coverage (GENERATED); [`docs/08`](docs/08_vga_mode13h.md) video modes; [`docs/09`](docs/09_frame_pacing_and_clocks.md) pacing and the three clocks; [`docs/10`](docs/10_granule_seam.md) the granule seam; [`docs/11`](docs/11_pit_and_interrupt_controller.md) PIT and 8259; [`docs/12`](docs/12_memory_tiers.md) pager tiers, arena, donation; [`docs/13`](docs/13_title_status.md) per-title state, [`docs/13a`](docs/13a_title_history.md) its history; [`docs/14`](docs/14_protected_mode.md) protected mode; [`docs/16`](docs/16_translator.md) the translator.
