@@ -243,6 +243,16 @@ frozen launch read "run-time error R6003 - integer divide by 0".
   2,314; the cap acted in 11 of them. Loom and Indiana Jones load the same 09D9h
   at their start and the cap acts there too; neither had been seen to fail.
 
+## The Legend of Kyrandia: Hand of Fate — closed at the start of a game (2027-01-01)
+
+"Lib error 1", "Lib error 3" or a black screen after "Start a new game". The
+game's own heap check was right: one 4 KB page of its conventional memory held
+another page's shapes. It maps an expanded-memory page in two windows, and
+closing one let go of the page's frame while the other still pointed at it
+([`12`](12_memory_tiers.md) 9i). Fixed in v0.7.2. Console: into Zanthia's
+laboratory 3 launches of 3 with v0.7.2, closed 2 of 2 with v0.7.1. gwemu: 8 of
+8, against 9 failures of 11 from v0.7.1 on and 1 of 6 from v0.5.1 to v0.7.0.
+
 ## The Legend of Kyrandia — a black band across the intro (2026-12-17)
 
 The owner asked whether the horizontal black band at the start was normal. It
