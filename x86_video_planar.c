@@ -1046,7 +1046,7 @@ static uint8_t *modey_page_base(uint32_t pg)
  *
  * MEASURED on hardware, Wolf3D in Mode Y: six of twenty-four PC samples landed
  * in x86_vga_planar_store / vga_cell / x86_vga_planar_active, all executing
- * from 0x2405xxxx -- AXI. CLAUDE.md says hot loops MUST be pinned to ITCM; the
+ * from 0x2405xxxx -- AXI. Hot loops MUST be pinned to ITCM; the
  * interpreter is, and this path never was.
  *
  * The two move TOGETHER on purpose. ITCM is at 0x00000000 and AXI at

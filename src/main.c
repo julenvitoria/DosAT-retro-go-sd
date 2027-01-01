@@ -5840,7 +5840,7 @@ static void swap_wait(const gw_firmware_abi_t *abi)
  * tier 2 can prove the PIXELS. It runs the transfer SYNCHRONOUSLY (:307), so
  * tier 2 can prove neither the timing nor that the wait below is correctly
  * placed: a missing poll would tear on silicon and be invisible under gwemu.
- * And CLAUDE.md's rule applies in full -- peripheral setup is not modelled.
+ * And docs/04's rule applies in full -- peripheral setup is not modelled.
  * Hence default 0. Flip it to 1 to measure on hardware; nothing else changes.
  *
  * RGB565 IS A LIE WE ARE ALLOWED TO TELL. The firmware's op hardcodes RGB565

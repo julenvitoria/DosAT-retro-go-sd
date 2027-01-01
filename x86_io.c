@@ -2216,7 +2216,7 @@ static uint8_t kbd_read_data(void)
  * no per-instruction DMA tick anywhere: x86_sb_render_mix() pulls exactly the
  * bytes it needs for the samples it emits, once per rendered frame, out of the
  * audio phase in src/main.c. That is both the cheap arrangement (a port handler
- * here already costs 1,242 cycles on the VGA path -- see CLAUDE.md -- and an
+ * here already costs 1,242 cycles on the VGA path -- and an
  * engine that ran per instruction would dwarf it) and the physically honest
  * one: on real hardware the transfer advances at the sample clock, which is
  * precisely what "the bytes this frame's audio needed" means.
@@ -2784,7 +2784,7 @@ void x86_rtc_raise_irq(X86CPUState *cpu)
  * The source window.
  *
  * A DMA transfer is a walk up guest LINEAR memory, and the granule seam
- * (CLAUDE.md) says a host pointer is only good for the 4 KB page it was
+ * (docs/10) says a host pointer is only good for the 4 KB page it was
  * resolved in -- guest page N+1 is almost never the host memory after page N.
  * So the walk caches ONE granule and re-resolves at each boundary: at 11 kHz
  * mono that is one x86_guest_ptr() call per 4,096 samples, about one every

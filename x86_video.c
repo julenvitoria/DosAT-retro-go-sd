@@ -2449,7 +2449,7 @@ __attribute__((weak)) unsigned x86_video_modey_extra_pages(void)
  *
  *  - Once per FRAME, from the top of the render, BEFORE anything has read the
  *    card this frame and before mode_sync_from_bda() can adopt a new mode.
- *    Never mid-frame, never per access -- the cycle budget in CLAUDE.md is not
+ *    Never mid-frame, never per access -- the cycle budget is not
  *    negotiable and a placement walk is not a per-store cost.
  *  - A shrink RELEASES THE EGA CLAIM FIRST and only then reclaims. A reclaim
  *    while the arena still holds a page inside the donated extent is refused

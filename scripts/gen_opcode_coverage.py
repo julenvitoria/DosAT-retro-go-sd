@@ -64,10 +64,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOC = os.path.join(ROOT, "docs", "07_opcode_coverage.md")
 
 # Files whose hand-written text is checked against the generated status
-# column. docs/07 is where the rot happened twice; the other three are the
-# documents every agent reads FIRST, and CLAUDE.md is binding.
-DEFAULT_PROSE_FILES = ("docs/07_opcode_coverage.md", "STATUS.md", "PLAN.md",
-                       "CLAUDE.md")
+# column. docs/07 is where the rot happened twice; the other two are the
+# documents read FIRST.
+DEFAULT_PROSE_FILES = ("docs/07_opcode_coverage.md", "STATUS.md", "PLAN.md")
 
 WIDTH_PRIMS = ("LD_V", "ST_V", "LDS_V", "LDREG_V", "STREG_V", "EIP_ADV_V",
                "EIP_WRAP", "PUSH_V", "POP_V", "SP_DEC", "SP_INC", "SP_WRAP",
@@ -675,7 +674,7 @@ def main():
     ap.add_argument("--prose-file", action="append", default=[],
                     metavar="PATH",
                     help="extra file to prose-check (repeatable). Default is "
-                         "docs/07 plus STATUS.md, PLAN.md and CLAUDE.md.")
+                         "docs/07 plus STATUS.md and PLAN.md.")
     ap.add_argument("-v", "--verbose", action="store_true",
                     help="with a prose check, also list the units skipped as "
                          "history")

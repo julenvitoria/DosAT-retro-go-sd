@@ -310,7 +310,7 @@ python3 scripts/demo_ab.py DOOM --first 60 --last 460 --arm "core=NEW" \
 ```
 
 Still wanted: a test that fails when one of the calls to `x86_jit_wrote()` is taken
-out (the rule is in `CLAUDE.md`).
+out (it is one of the project's rules).
 
 ## 7. What the console said (2026-12-24, its firmware of 22 December)
 

@@ -96,7 +96,7 @@ Now: `0x20` answers IRR/ISR per OCW3, and `0x21` stores and returns the IMR (not
 enforced). Measured mid-benchmark: `0x20 IN` ×1,640, **all 0** — no overflow
 claimed on any measurement, where previously all 1,640 read `0xFF`.
 
-**The honest claim is "no longer the sentinel", not "correct µsec"** — `CLAUDE.md`
+**The honest claim is "no longer the sentinel", not "correct µsec"** — `docs/04`
 says gwemu must not be trusted for timing, so real microseconds need hardware.
 All six values come from that one path, so they change together; any that still
 read 65535 are a genuine >54.9 ms overflow, not the port bug.

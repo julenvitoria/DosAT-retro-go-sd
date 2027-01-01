@@ -28,6 +28,5 @@ needs, the scripts and the tests: [TOOLING.md](../TOOLING.md).
 - [TOOLING.md](../TOOLING.md): the scripts and the three test tiers (gwemu,
   gwemu + retro-go, console).
 - [docs/](.): the design of each part (memory, CPU, video, timer…).
-- [CLAUDE.md](../CLAUDE.md): the project's rules.
 - [tinyemu-original.md](tinyemu-original.md): Fabrice Bellard's TinyEMU it
   started from.

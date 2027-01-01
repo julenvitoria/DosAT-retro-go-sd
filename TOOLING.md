@@ -75,7 +75,7 @@ change**, and read what it prints even when it passes.
 | `__CORE_BSS_END__` | `core_bss_end_max` — RAM_EMU overshoot is SILENT (`guest_ram` NULL, `core_ready` 0, a black frame loop). Three instrumented builds have died of it. Measured at `__MOD_CD_START__`: the pool start of every title that keeps all modules but has no `[cd] image`. The CD module (x86_cd.h) is reported on its own line as what a CD title pays on top |
 | pager frames implied by `__CORE_BSS_END__` | `frames_implied_min` |
 | `docs/07`'s generated block | `gen_opcode_coverage.py --check`, so the table cannot rot again |
-| `docs/07`/`STATUS`/`PLAN`/`CLAUDE` PROSE | same `--check`: a hand-written "`8D` is unimplemented" next to a generated "reached" now FAILS |
+| `docs/07`/`STATUS`/`PLAN` PROSE | same `--check`: a hand-written "`8D` is unimplemented" next to a generated "reached" now FAILS |
 
 It also prints ITCM bytes free of 65,536, RAM_EMU headroom, and how many
 **4,104**-byte frames that headroom implies (stride is 4,104, not 4,096 — the
@@ -1472,7 +1472,7 @@ generated status column, in both directions:
 | "unimplemented" / "missing" / "falls to `.exit_loop`" | reached | **FAIL** |
 | "implemented" / "reached" | `.exit_loop` | **FAIL** |
 
-It checks `docs/07_opcode_coverage.md`, `STATUS.md`, `PLAN.md` and `CLAUDE.md`
+It checks `docs/07_opcode_coverage.md`, `STATUS.md` and `PLAN.md`
 (`--prose-file PATH`, repeatable, overrides that list; `--skip-prose` turns the
 arm off inside `--check`; `-v` lists what it skipped and why).
 

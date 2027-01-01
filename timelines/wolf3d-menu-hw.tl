@@ -16,7 +16,7 @@
 #   guest_insns_total          -- must climb, or the guest is not running at
 #                                 all and "no Mode Y" is trivially true.
 #
-# Nothing here is a wait for something to happen (CLAUDE.md): the window is
+# Nothing here is a wait for something to happen: the window is
 # short and the state it measures is present from the first second.
 
 40.0 quit

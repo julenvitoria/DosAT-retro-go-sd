@@ -117,7 +117,7 @@ L(OP_STORE_SEL):
     B.W .fetch_decode_loop
 L(OP_STORE_SEL_MEM):
     /* R5 is the selector and must survive DECODE_MODRM, which clobbers R2-R5
-       (CLAUDE.md). It does not, so it is re-read after the walk -- and it is
+       (the register contract). It does not, so it is re-read after the walk -- and it is
        re-read from the same place the dispatch chose, carried in R4, because
        R1 alone cannot say whether /0 or /1 got here. */
     MODRM_CALL
@@ -252,7 +252,7 @@ L(OP_LAR_MEM):
     MODRM_CALL
     /* A HALFWORD load is a multi-byte fold site and needs SEAM_CHECK: two
        bytes can straddle a 4 KB granule whose neighbour is not the host memory
-       after it (CLAUDE.md, docs/10). */
+       after it (docs/10). */
     SEAM_CHECK R3, R7
     UBFX R3, R7, #12, #12
     LDR.W R3, [R9, R3, LSL #2]
@@ -413,7 +413,7 @@ L(OP_LMSW):
 L(OP_LMSW_MEM):
     MODRM_CALL
     /* A HALFWORD load is a multi-byte fold site, so it needs SEAM_CHECK --
-       CLAUDE.md's rule, and the reason is that the two bytes can straddle a
+       docs/10's rule, and the reason is that the two bytes can straddle a
        4 KB granule whose neighbour is not the host memory after it. */
     SEAM_CHECK R2, R7
     UBFX R2, R7, #12, #12
@@ -495,7 +495,7 @@ L(OP_SXDT):
    these are unprivileged. Returns, or branches away to the fault.
    R12 ONLY. This is called from LLDT *before* its ModRM is decoded, so R2 is
    still the live MODE RECORD and R1 the ModRM byte -- the register contract in
-   CLAUDE.md makes clobbering R2 there a real bug, not a style point. */
+   the project's rules make clobbering R2 there a real bug, not a style point. */
 L(LXXX_CPL_CHECK):
     LDR.W R12, [R8, #CPU_CR0]
     TST.W R12, #1
@@ -1005,7 +1005,7 @@ L(BTGRP_MEM):
  * The moved address is a NEW FOLD SITE and the access is 2 or 4 bytes wide, so
  * it goes through MEM_GET_PTR_R / MEM_GET_PTR_RMW, both of which carry
  * SEAM_CHECK. Doing the fold by hand off R7 would be silently wrong at one
- * address in 2,048 (CLAUDE.md, the granule seam).
+ * address in 2,048 (docs/10, the granule seam).
  *
  * The address is formed LINEARLY, on the post-segment R7. A 16-bit address size
  * should wrap the offset within the segment before adding the base; that costs

@@ -5,7 +5,7 @@ One function, both targets. gwemu and the device boot the SAME image -- that is
 retro-go's own guiding rule for its emulator integration -- so building is a
 single operation and the target only decides where the bytes go afterwards.
 
-Defaults mirror the documented release build (retro-go's CLAUDE.md):
+Defaults mirror the documented release build (retro-go's own notes):
 
     COVERFLOW=1 CHEAT_CODES=1 SHARED_HIBERNATE_SAVESTATE=1
     DISABLE_SPLASH_SCREEN=1 ZH_CN=1 ZH_TW=1 KO_KR=1 JA_JP=1
@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 # tree we build from. Nothing links against it.
 DEFAULT_FIRMWARE_PATH = "references/game-and-watch-retro-go-sd"
 
-# From retro-go's CLAUDE.md: "The Docker release build enables ...".
+# From retro-go's own notes: "The Docker release build enables ...".
 RELEASE_DEFAULTS = {
     "COVERFLOW": 1,
     "CHEAT_CODES": 1,

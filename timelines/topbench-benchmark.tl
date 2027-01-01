@@ -8,7 +8,7 @@
 # floated open-bus and port 0x20 answered 0xFF, because the Precision Zen Timer
 # then took its overflow path (ZTIMER11/PZTIMER.ASM:488-493).
 #
-# Capped at 58 s, inside the 60 s limit in CLAUDE.md.
+# Capped at 58 s, inside the 60 s limit of every timeline.
 4.0  press a
 5.0  press a
 14.0 press down

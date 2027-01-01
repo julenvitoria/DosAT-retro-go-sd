@@ -18,7 +18,7 @@ The point is the ENVIRONMENT, set once here instead of by hand per test:
   * the tier-2 tests find the firmware and build their SD image themselves
     (scripts/common/tier2_media.py), so none of them needs an argument.
 
-Tests run SEQUENTIALLY: they share build/ and gwemu ports, and CLAUDE.md
+Tests run SEQUENTIALLY: they share build/ and gwemu ports, and docs/04
 forbids concurrent builds in one folder. gwemu does not model timing, so a
 test's wall time here says nothing about the device.
 """

@@ -14,7 +14,7 @@
  * It is silent. Nothing faults, nothing is counted, the guest simply gets bytes
  * that are not its own. The prior DOS port hit exactly this and named it "the
  * seam": a straddling 16-bit DATA read is what made KEEN4 and TOPBENCH diverge
- * there (references/dos_port_prior/CLAUDE.md, "The memory map";
+ * there (references/dos_port_prior, "The memory map";
  * references/8086tiny/8086tiny.c:7176-7183). Here it is what breaks
  * Wolfenstein 3-D at any PSP that is not 4 KB aligned: shift the load address
  * by a whole granule and every structure keeps its offset within its page, so
@@ -433,7 +433,7 @@ void *x86_code_reloc(uint32_t lin)
            MEM_TRAP_R_CODE (cpu_exec.S) already handles for the opcode byte
            before handing the REST of the instruction to this function. The
            two sister walks below/above use x86_fold_ptr for this reason and
-           this one was missed. CLAUDE.md's rule, and the pager's slack prime
+           this one was missed. docs/10's rule, and the pager's slack prime
            is the incident that produced it. */
         memcpy(buf + i, x86_fold_ptr(a, k), run);
     }
