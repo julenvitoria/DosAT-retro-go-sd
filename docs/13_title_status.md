@@ -253,6 +253,22 @@ closing one let go of the page's frame while the other still pointed at it
 laboratory 3 launches of 3 with v0.7.2, closed 2 of 2 with v0.7.1. gwemu: 8 of
 8, against 9 failures of 11 from v0.7.1 on and 1 of 6 from v0.5.1 to v0.7.0.
 
+## Console pass, the core of v0.8.0 (2027-01-01)
+
+One launch each, volume 1; what was seen, not a full play:
+
+- **The Incredible Machine**: a draft of v0.8 left it black for good. It reads port 3C0h, turns the
+  screen off to load the 16 colours and writes back what it read, and our answer lacked bit 5.
+- **Kyrandia 2**: out of the laboratory and into the second screen, 60 pictures/s.
+  **The Legend of Kyrandia**: to the first scene, 60 pictures/s.
+- **Duke Nukem 2**: "Get Ready" stays about 22 s (35 under gwemu), then 55 pictures/s in the first level.
+- **Gabriel Knight**: 2 launches of 2. **Dune II**, **Jazz Jackrabbit**, **Heretic**, **Pinball
+  Illusions**: into the game, no sound block missed while playing.
+- **DOS Rally**: black for a minute, then its title, drawn very slowly: too much for us, as before.
+- **Simon the Sorcerer 2**: stops at the question out of its manual.
+- **History Line, open**: stray horizontal lines on the Blue Byte logo and in the main menu, also in
+  v0.7.1 and v0.7.2. To be compared with DOSBox-X.
+
 ## The Legend of Kyrandia — a black band across the intro (2026-12-17)
 
 The owner asked whether the horizontal black band at the start was normal. It
