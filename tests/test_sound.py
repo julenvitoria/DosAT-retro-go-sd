@@ -99,10 +99,10 @@ def playback(args, runner):
         return False
     print(f"PASS: 0x22C reads busy {wbusy}/32 times (bit 7 comes and goes)")
 
-    # The mixer's volumes: DOSBox-X's calc_vol() for an SB16, the mean of the two sides.
+    # The mixer's volumes: 2 dB a step under the card's own default (24 of 31), the mean of
+    # the two sides.
     def vol(lv):
-        n = 31 - lv
-        return 10 ** (-0.05 * (2 * n - (1 if n > 20 else 0)))
+        return 10 ** (-0.05 * 2 * max(0, 24 - lv))
 
     def gain(m, s):
         return 128 * (vol(m[0]) * vol(s[0]) + vol(m[1]) * vol(s[1]))
@@ -120,7 +120,7 @@ def playback(args, runner):
     if back != 0xF9:
         print(f"FAIL: the old master pair reads {back:#04x} after the new right side was written")
         return False
-    print(f"PASS: the mixer's volumes are gains, as DOSBox-X's (master pair reads {back:#04x})")
+    print(f"PASS: the mixer's volumes are gains, full from the card's default up (master pair reads {back:#04x})")
     (aa, major, minor, polls_left, isr_count, dma_status, dsp_stat,
      mix82, mix80, mix81, starts, blocks, dma_bytes, samples, irqs,
      delivered, acked, eois, underruns, rate, maps, guard, captured,

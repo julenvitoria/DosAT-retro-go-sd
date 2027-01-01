@@ -3734,8 +3734,11 @@ X86_SB_TEXT(sb_stop) static void sb_stop(void)
  * THE CT1745 MIXER at 0x224 (index) / 0x225 (data).
  *
  * The volumes (master, voice, FM) are the gains the frame loop mixes the card
- * and the synthesiser with, on DOSBox-X's SB16 scale: 2 dB a step of 32. A card
- * nobody has written to plays at full, as there, whatever its registers read.
+ * and the synthesiser with: 2 dB a step of 32, as DOSBox-X's SB16, but counted
+ * from the level a card has when it is switched on (24, which is the old pairs'
+ * 0xCC) and not from 31. Down from 31, a driver that writes the card's own
+ * default in master and voice plays 24 dB down, and this console's speaker has
+ * nothing to make up for it. At that level or over it, sound is as it comes.
  * Line, mic, CD and tone stay a register file. Three indices more are NOT a
  * plain store:
  *
@@ -3760,9 +3763,9 @@ static uint8_t mix_lv[6] = { 31, 31, 31, 31, 31, 31 };  /* master, voice, FM: L,
 X86_SB_TEXT(mix_vol) static uint32_t mix_vol(unsigned lv)       /* 65536 = 0 dB */
 {
     uint32_t g = 65536u;
-    for (unsigned n = lv; n < 31u; n++)
+    for (unsigned n = lv; n < 24u; n++)
         g = (g * 52057u) >> 16;                   /* -2 dB */
-    return lv < 11u ? (g * 73533u) >> 16 : g;     /* +1 dB: DOSBox-X's calc_vol() */
+    return g;
 }
 
 /* The speaker is one: the mean of the two sides. */
