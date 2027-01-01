@@ -71,7 +71,7 @@ It is avoided **structurally, not carefully**:
 - Nothing in `x86_pmode.c` is reached from a memory **access**. The descriptor
   is decoded once, on load, into the `segs[]` cache the interpreter already
   reads for its base. That is `references/tiny386`'s shape too (i386.c:1076),
-  and it is what the `R6` contract in the project's rules is for: R6 carries a POINTER
+  and it is what the `R6` contract in [`02`](02_cpu_pipeline_optimization.md) §5 is for: R6 carries a POINTER
   to the active descriptor, so limit and rights are one load from any site that
   eventually wants them.
 

@@ -1320,7 +1320,7 @@ OP .op_scasd_AF
  * They are ordinary string ops with the memory operand on one side and a PORT
  * on the other, so they get .str_exit and REP for free. The one thing that is
  * NOT free is R2: `x86_port_read`/`x86_port_write` are C calls and R2 is
- * caller-saved, but R2 is the MODE RECORD (register contract) and .str_exit needs it
+ * caller-saved, but R2 is the MODE RECORD (docs/02 5) and .str_exit needs it
  * for the address-size test and for the batched re-entry. R4 carries it across
  * the call -- R4-R11 are callee-saved, so the C side cannot touch it -- and
  * every use of R2 for the index advance happens BEFORE the call, never after.

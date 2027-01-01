@@ -1,8 +1,8 @@
 # Cortex-M7 Pipeline & CPU Optimization Strategy
 
 **What this file is worth (2026-12-25).** §8 on is measured. §1 to §4 are the
-general rules; §2's "8KB page table" and §5 to §7 are the plan of August 2026,
-not the code. The registers are the contract in the project's rules (R10
+general rules; §2's "8KB page table", §6 and §7 are the plan of August 2026,
+not the code. The registers are the contract in §5 (R10
 is a HOST pointer, not the EIP), the loop is `.fetch_decode_loop` in
 `cpu_exec.S`, and a title with `[cpu] jit` runs translated code instead
 ([`docs/16`](16_translator.md)).
@@ -39,13 +39,27 @@ The M7 has sophisticated static and dynamic branch prediction.
 - Avoid using `IT` (If-Then) blocks for anything other than extremely short 1-2 instruction conditionals. On the M7, `IT` blocks can sometimes perform worse than standard branches because they serialize execution.
 - Order conditional branches such that the most common path (e.g., no page fault, no interrupt pending) falls through without branching.
 
-## 5. Register Mapping
-Given ARM's limited register file compared to the heavy state of an x86 CPU, we will permanently map the most accessed x86 state variables to high ARM registers (`R8`-`R11`) within the main execution loop:
-- `R8`: Pointer to the x86 CPU context in DTCM.
-- `R9`: Pointer to the DTCM Page Table.
-- `R10`: Current x86 Instruction Pointer (EIP).
-- `R11`: Current x86 EFLAGS cache.
-This reduces memory loads/stores dramatically during tight loops.
+## 5. The register contract
+What `cpu_exec*.S` and everything it calls must keep (this replaces the plan of
+August 2026: R10 was the EIP there and R9 a page table).
+
+| Reg | Holds |
+|---|---|
+| `R2` | The active MODE RECORD, from the dispatch until the ModRM call; free after it. The dispatch table, with the 0F table at `[R2,#-8]` and the ModRM decoder of the address size at `[R2,#-4]`. The prefixes `66` and `67` are one `EOR` on it. |
+| `R6` | A POINTER to the active segment's descriptor, not a base. `R8` in it means "no override". Reset at `.fetch_decode_loop`; an override prefix sets it and comes back in at `.fetch_next_byte_no_reset`, so it lasts one instruction. |
+| `R8` | The CPU context (DTCM) |
+| `R9` | The fold table (DTCM) |
+| `R10` | The HOST POINTER of the next instruction byte. The linear EIP is `R10 - cpu->code_k`: read it with `EIP_GET`, convert with `EIP_LIN`, and leave through `.fetch_new_eip` after assigning one. |
+| `R11` | The flags |
+
+- Scratch: `R0` to `R5` and `R12`. Through a handler `R0` is the opcode, `R1` the
+  ModRM byte, and `R7` the effective address that `DECODE_MODRM` returns.
+- `DECODE_MODRM` clobbers `R2` to `R5`. What is live across it is worked out again
+  from `R1`, which survives, or spilled.
+- Handlers are emitted twice, once per operand size. They differ only through the
+  width macros (`LD_V`, `ST_V`, `LDREG_V`, `STREG_V`, `LDS_V`, `EIP_ADV_V`, `SP_*`,
+  `NSH`, `OPSZ`); a bare `LDR` or `STR` is 32-bit in both passes. One that must be
+  per pass is declared with `OP`, not `OP_AGNOSTIC`.
 
 ## 6. CPU State Structure (DTCM)
 To enforce this architecture, the entire CPU context struct (which holds EAX, EBX, EIP, EFLAGS, segment descriptors, etc.) must be explicitly mapped to the `.dtcm_bss` section in C:

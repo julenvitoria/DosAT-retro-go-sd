@@ -10,7 +10,7 @@ and measured history belong in `docs/`, not here.
 ## Phases
 
 1. **Memory** ([`docs/01`](docs/01_memory_architecture.md), [`docs/10`](docs/10_granule_seam.md), [`docs/12`](docs/12_memory_tiers.md)) — DONE: checked translation (`host = lin + k`, `FOLD_INVALID` costs one `ADDS`+`BMI`), the granule seam, eviction, the SD pagefile, frame donation. **Dead, measured**: NOR backing. Eviction *policy* is not the lever — LRU caps at 2.1x over FIFO while the pool-size cliff is 350x.
-2. **Interpreter** ([`docs/02`](docs/02_cpu_pipeline_optimization.md)) — hot loop in ITCM, `R8`-`R11` reserved (the project's rules, binding). `LEA` is the decode floor to watch.
+2. **Interpreter** ([`docs/02`](docs/02_cpu_pipeline_optimization.md)) — hot loop in ITCM, `R8`-`R11` reserved (its §5, binding). `LEA` is the decode floor to watch.
 3. **Devices and HLE** ([`docs/03`](docs/03_devices_and_hle.md)) — DOS file I/O straight to FatFs. 13h, Mode Y and EGA 0Dh are pixel-exact ([`docs/08`](docs/08_vga_mode13h.md)); timing in [`docs/11`](docs/11_pit_and_interrupt_controller.md).
 
 ## Validation hierarchy

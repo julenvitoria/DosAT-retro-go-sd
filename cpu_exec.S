@@ -9,8 +9,8 @@
     /* 
      * Register Mapping:
      * R8 : CPU Context in DTCM (cpu_state_dtcm)
-     * R9 : Page Table in DTCM (guest_page_table)
-     * R10: Current x86 Instruction Pointer (EIP)
+     * R9 : Fold table in DTCM
+     * R10: HOST POINTER of the next instruction byte (docs/02 5), not the EIP
      * R11: Current x86 EFLAGS cache
      *
      * R12 is NOT reserved. It is the ARM intra-procedure scratch register and
@@ -688,7 +688,7 @@
  * insert, which is the part with a register contract to respect.
  *
  * Registers: this macro takes every register it touches as a parameter and
- * uses NOTHING else. R2/R6/R8/R9/R10/R11 are reserved (the register contract) and are
+ * uses NOTHING else. R2/R6/R8/R9/R10/R11 are reserved (docs/02 5) and are
  * never passed to it -- the callers hand it only registers that are dead at
  * that exact point. The ARM PSR is clobbered (ADDS/ADC for the 64-bit
  * accumulate), which is safe because the fetch's own `ADDS Rd,Rd,R10` already
