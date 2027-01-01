@@ -109,14 +109,14 @@ def playback(args, runner):
 
     full, cc = (31, 31), (25, 25)
     want = [(full, full, full), (full, cc, full), (cc, cc, full), (full, full, full),
-            (full, full, (31, 0)), (full, full, (1, 1)), ((31, 18), full, (1, 1))]
+            (full, full, (31, 0)), (full, full, (1, 1)), ((31, 18), full, (1, 1)), ((31, 18), full, (1, 1))]
     for i, (m, voice, fm) in enumerate(want):
         w = b.read_uint32(syms["sbd_mix"] + 4 * i)
         for name, got, exp in (("voice", w & 0xFFFF, gain(m, voice)), ("FM", w >> 16, gain(m, fm))):
             if abs(got - exp) > 2:
                 print(f"FAIL: mixer write {i}: {name} gain {got}, expected {exp:.1f} of 256")
                 return False
-    back = b.read_uint32(syms["sbd_mix"] + 28)
+    back = b.read_uint32(syms["sbd_mix"] + 32)
     if back != 0xF9:
         print(f"FAIL: the old master pair reads {back:#04x} after the new right side was written")
         return False

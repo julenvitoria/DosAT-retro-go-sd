@@ -3752,7 +3752,7 @@ X86_SB_TEXT(sb_stop) static void sb_stop(void)
  *                         and the interrupt is never dropped.
  */
 static uint8_t mixer_idx;
-static uint8_t mixer_regs[0x40] = {   /* as mixer_reset() leaves them: the card is on before anybody asks */
+static uint8_t mixer_regs[0x48] = {   /* as mixer_reset() leaves them: the card is on before anybody asks */
     [0x04] = 0xCC, [0x22] = 0xCC, [0x26] = 0xCC, [0x30] = 0xC0, [0x31] = 0xC0,
     [0x32] = 0xC0, [0x33] = 0xC0, [0x34] = 0xC0, [0x35] = 0xC0 };
 
@@ -3803,7 +3803,7 @@ X86_SB_TEXT(mixer_read) static uint32_t mixer_read(void)
            UART that is not there. */
         return sb_irq_kind;
     default:
-        return mixer_regs[mixer_idx & 0x3Fu];
+        return mixer_idx < sizeof(mixer_regs) ? mixer_regs[mixer_idx] : 0u;
     }
 }
 
@@ -3826,8 +3826,10 @@ X86_SB_TEXT(mixer_write) static void mixer_write(uint8_t v)
         return;
     }
     default: {
-        const unsigned r = mixer_idx & 0x3Fu;
+        const unsigned r = mixer_idx;
         int p = r == 0x22u ? 0 : r == 0x04u ? 2 : r == 0x26u ? 4 : -1;
+        if (r >= sizeof(mixer_regs))               /* never folded: 44h, the treble, is not 04h, the voice */
+            return;
         mixer_regs[r] = v;
         if (p >= 0) {                              /* a pair of the SB Pro's: four bits a side */
             mix_lv[p] = (uint8_t)(((v & 0xF0u) >> 3) | 1u);

@@ -266,7 +266,6 @@ hard	mixer 36h after FFh	FF
 hard	mixer 38h after FFh	FF
 hard	mixer 3Ah after FFh	FF
 hard	mixer 3Eh after FFh	FF
-hard	mixer 44h	CC
 hard	FM status on 388h	06
 hard	MPU-401 answers FEh to a reset	80 FF
 hard	MPU-401 status	C0
