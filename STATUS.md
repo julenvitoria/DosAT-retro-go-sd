@@ -25,7 +25,7 @@ Last truth-pass 2026-12-31; v0.7.2 and v0.8.0 published 2027-01-01. Running: [`T
 
 | Tier | State |
 |---|---|
-| 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **44 of 44** on 2026-12-31, in about 20 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
+| 1 and 2: gwemu, alone and with RETRO-GO | `python3 scripts/run_tests.py`: **45 of 45** on 2027-01-01, in about 20 minutes. "The core never ran", or a menu that does not open, can be a PC that gives gwemu too little time: [`docs/04`](docs/04_retro_go_and_gwemu.md) §2 |
 | 3: the console | the numbers below, stock clock. The official RETRO-GO 2.0.0 is on it since 2026-12-25; what is dated before was taken with the firmware of 2026-12-22 |
 
 gwemu does not model timing: a speed without the console is not a measurement. It has to read TIME on PC5 (`GwemuTarget` refuses one that holds it low; never change either project's pin mapping).

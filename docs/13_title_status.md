@@ -261,7 +261,13 @@ One launch each, volume 1; what was seen, not a full play:
   screen off to load the 16 colours and writes back what it read, and our answer lacked bit 5.
 - **Kyrandia 2**: out of the laboratory and into the second screen, 60 pictures/s.
   **The Legend of Kyrandia**: to the first scene, 60 pictures/s.
-- **Duke Nukem 2**: "Get Ready" stays about 22 s (35 under gwemu), then 55 pictures/s in the first level.
+- **Duke Nukem 2**: "Get Ready" stayed about 22 s (35 under gwemu), then 55 pictures/s in the first level.
+  It asks for the same files over and over -- 1,332 lookups, 1,282 of them repeated -- and each one walked
+  the card. With the folder remembering its last lookups (`x86_hostfs.c`; console, 2027-01-01, the same
+  keys on both cores) the first level is there about 26 s sooner, and the load loses 1 audio block
+  instead of 32. **Dune II**, 2,442 lookups, ends its introduction's load at second 13 instead of 19-20.
+  Wolfenstein saves, survives a reset and loads; the longest stretch between two watchdog refreshes while
+  it loads a game is 50-52 ms, against 63-64 in v0.8.0.
 - **Gabriel Knight**: 2 launches of 2. **Dune II**, **Jazz Jackrabbit**, **Heretic**, **Pinball
   Illusions**: into the game, no sound block missed while playing.
 - **DOS Rally**: black for a minute, then its title, drawn very slowly: too much for us, as before.
