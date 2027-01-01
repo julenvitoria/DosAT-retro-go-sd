@@ -97,6 +97,12 @@ CFLAGS += -DX86_PG_SWEEP_CHECK=1
 X86_JIT ?= 0
 CFLAGS += -DX86_JIT=$(X86_JIT)
 
+# 0 builds EMS with the unconditional unpin, which drops the pin of a page
+# another window still shows: tests/test_ems.py --negative only (x86_ems.c,
+# ems_shown_elsewhere).
+X86_EMS_PIN_SHARED ?= 1
+CFLAGS += -DX86_EMS_PIN_SHARED=$(X86_EMS_PIN_SHARED)
+
 X86_PROFILE ?= 0
 CFLAGS += -DX86_PROFILE=$(X86_PROFILE)
 
