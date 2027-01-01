@@ -140,7 +140,11 @@ when the port floats: it runs to its bound every time.
   `0xB0`-`0xCF` block (16-/8-bit, auto-init, signed, stereo, length in SAMPLES
   minus one, left and right counted apart, THREE argument bytes). Claiming 4.05 with a 2.x command
   table is the specific way this device desynchronises a driver.
-* **The CT1745 mixer** at 0x224/0x225. A register file, plus three that are not:
+* **The CT1745 mixer** at 0x224/0x225. Master, voice and FM volumes are gains
+  (`x86_mix_gain`), 2 dB a step counted DOWN FROM THE CARD'S OWN DEFAULT (24 of
+  31, 0xCC in the old pairs): at it or over it, sound is as it comes. DOSBox-X
+  counts from 31, where a driver that writes the default in master and voice
+  plays 24 dB down. Line, mic, CD and tone are a register file. Three more:
   0x80 IRQ select, 0x81 DMA select (**honoured** -- a driver may move the
   channel), and 0x82 IRQ status, read-only and derived from the live line.
 * **`BLASTER=A220 I5 D1 H5 T6`** in the environment. Every field is checkable
