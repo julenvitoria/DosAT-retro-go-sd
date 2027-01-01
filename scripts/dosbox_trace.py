@@ -18,7 +18,7 @@ What it prints: (1) calls that match and were ANSWERED differently, (2) the firs
 places where one side made calls the other did not, (3) how each run ended. The two
 machines never run at the same speed, so calls that come from the clock or the keyboard
 part without anybody being wrong: read (1) first. EMS (INT 67h) is not logged. Nothing
-here measures speed.
+here measures speed. A packed title that quits in DOSBox-X after three calls wants --loadfix.
 """
 import argparse
 import atexit
@@ -212,7 +212,7 @@ def in_dosbox(args, tmp, src, auto, keys, pad):
         f.write(f"[dosbox]\nmachine={args.machine}\nmemsize=8\nstartbanner=false\nquit warning=false\n"
                 f"[cpu]\ncputype=386\ncore=normal\ncycles=fixed {args.cycles}\n[sblaster]\nsbtype=sb16\n"
                 "[dos]\nver=5.0\n[log]\nlogfile=/dev/null\n[autoexec]\n"
-                + "\n".join(lines + ["\\CALLTRC.COM"] + auto + ["exit"]) + "\n")
+                + "\n".join(lines + ["\\CALLTRC.COM"] + (["loadfix"] if args.loadfix else []) + auto + ["exit"]) + "\n")
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     top = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(args.dosbox))))
     for r, _, _ in os.walk(top):
@@ -284,6 +284,8 @@ def main():
     p.add_argument("--save", help="run DOSBox-X alone and keep its log in this file")
     p.add_argument("--ref", help="a log kept by --save, in place of DOSBox-X; DosAT's goes beside it (.at)")
     p.add_argument("--keys", default="", help="SECONDS:button,...")
+    p.add_argument("--loadfix", action="store_true",
+                   help="DOSBox-X loads the title above 64 KB ('Packed file is corrupt': a log of 7 records)")
     p.add_argument("--cmd", help="what to run, in place of the title's autoexec")
     p.add_argument("--secs", type=int, default=30, help="seconds of the title, up to 50")
     p.add_argument("--cycles", type=int, default=20000, help="DOSBox-X's speed")
