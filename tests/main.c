@@ -682,8 +682,8 @@ static void kbd_test_reset_cpu(uint32_t eip)
 static uint32_t kbd_test_run_to_halt(void)
 {
     /* Bounded: a guest that never halts must FAIL the test, not hang the
-       harness. 200 x 20,000 instructions is far more than any phase needs. */
-    for (int guard = 0; guard < 200; guard++) {
+       harness. Every service is a round too, and test_lookups asks for 230. */
+    for (int guard = 0; guard < 400; guard++) {
         x86_cpu_interp_asm();
         if (cpu_state_dtcm.exit_reason == X86_EXIT_HLE_INT) {
             /* CLEARED FIRST, exactly as the shipping frame loop does it

@@ -24,6 +24,7 @@
 static FIL     card_fil[CARD_FILES];
 static uint8_t card_used[CARD_FILES];
 static DIR     card_dir[HOSTIO_DIRS];
+volatile uint32_t hostio_card_walks;    /* folders read for a name (tests/test_lookups.py) */
 
 /* "/FOO" and "FOO" are the same file on a one-volume FatFs without RPATH;
    the root itself is "". */
@@ -46,6 +47,7 @@ void *hostio_open(const char *path, const char *mode)
     }
     for (unsigned i = 0; i < CARD_FILES; i++)
         if (!card_used[i]) {
+            hostio_card_walks++;
             if (f_open(&card_fil[i], card_path(path), m) != FR_OK)
                 return NULL;
             card_used[i] = 1;
@@ -122,6 +124,7 @@ int hostio_stat(const char *path, uint32_t *size)
     const char *p = card_path(path);
     if (!p[0])
         return 2;                       /* the root: f_stat refuses it */
+    hostio_card_walks++;
     if (f_stat(p, &fi) != FR_OK)
         return 0;
     if (size)
@@ -151,6 +154,7 @@ int hostio_opendir(unsigned s, const char *path)
 {
     if (s >= HOSTIO_DIRS)
         return -1;
+    hostio_card_walks++;
     return f_opendir(&card_dir[s], card_path(path)) == FR_OK ? 0 : -1;
 }
 
@@ -181,11 +185,11 @@ int hostio_readdir(unsigned s, hostio_ent_t *e)
 
 void hostio_ss_keep(void) { }           /* no savestates in the harness */
 
-/* x86_hostfs.c takes its handle table (HOSTFS_FILES paths, ~3.2 KB) from the
+/* x86_hostfs.c takes its handle table (HOSTFS_FILES paths and the rest, ~4 KB) from the
    host's allocator once, the AHB heap on the console; here, a static block. */
 void *hostio_card_alloc(uint32_t bytes)
 {
-    static uint32_t heap[1024];
+    static uint64_t heap[540];
     static int taken;
     if (taken || bytes > sizeof heap)
         return NULL;

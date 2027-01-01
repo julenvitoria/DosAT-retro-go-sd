@@ -43,7 +43,7 @@ static uint8_t  cf_attr, cf_open, cf_serial;
 #define DOS_MAX_FILES 16
 #define DOS_SLOT_CD   2u
 extern uint8_t dos_file_used[DOS_MAX_FILES];
-extern FIL dos_files[DOS_MAX_FILES];
+extern FIL *dos_files;
 extern uint32_t dta_lin;
 
 static int x86_dos_slot_alloc_cd(void)

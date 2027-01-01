@@ -192,6 +192,8 @@ x86_video.o x86_pager.o x86_pmode.o: CFLAGS += -Os
 x86_opl.o emu8950.o: CFLAGS += -Os
 # ... and x86_io.o, 2026-12-29: the console, the clock's interrupt and one more module.
 x86_io.o: CFLAGS += -Os
+# ...and those, when the folder learned to remember what it was asked (2027-01-01).
+x86_cpu.o x86_mem.o x86_pgfile.o x86_seam.o x86_mod.o: CFLAGS += -Os
 build/gen_test/x86_mod_table.c: $(MOD_SOURCES) scripts/mod_pack.py
 	mkdir -p $(dir $@)
 	python3 scripts/mod_pack.py table --static --extra TESTMOD:0x21:0xEE:ANY \

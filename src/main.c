@@ -3522,6 +3522,8 @@ static void resolve_program_ext(char *full, size_t cap)
     full[n] = 0;
 }
 
+static void *io_alloc_ahb(uint32_t bytes);
+
 static int mount_guest_disk(void)
 {
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0])
@@ -3547,6 +3549,7 @@ static int mount_guest_disk(void)
         hostio_mkdir(X86_DATA_DIR);
         snprintf(side_path, sizeof(side_path), X86_DATA_DIR "/%s", b0);
     }
+    x86_io_alloc = io_alloc_ahb;        /* the folder's tables (hf_make), before the loop runs */
     if (f_mount(&dsk_fs, "", 1) != FR_OK)
         return -1;
     /* A partitioned image is a hard disk: the guest runs from C:. */

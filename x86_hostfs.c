@@ -16,6 +16,18 @@
  * reopened and sought (x86_hostfs_reopens counts that; it is THE number to
  * watch for a title that is slower from a folder than from a .dsk).
  *
+ * ---- ONE LOOKUP IS A WALK OF THE CARD ----------------------------------------
+ * Asking for a name reads the card's root, /dos with every title in it, and the
+ * title's folder, sector by sector. Duke Nukem 2 loads a level as 430 pictures,
+ * and for EACH asks for a loose file that is not there (AH=43h, 3Dh), then for
+ * its pack (43h, 3Dh), reads 1 KB of it and closes it: eight walks a picture,
+ * 22 s of "Get Ready" against DOSBox-X's 6 (2027-01-01). So:
+ *   - the last SEEN answers are kept (seen[]), "no such file" among them, and
+ *     forgotten by anything that changes the card: seen_forget();
+ *   - the last file closed keeps its firmware FILE (GHOST), if the guest wrote
+ *     nothing to it and it is the ONLY one, until another file is opened: no
+ *     more firmware files are ever open than a moment before the close.
+ *
  * ---- NAMES ------------------------------------------------------------------
  * The guest sees each entry's 8.3 alias (x86_hostio.c dos_name), and opens by
  * it: FatFs resolves an alias in a path as well as the long name. An exFAT
@@ -37,10 +49,15 @@ extern void *(*x86_io_alloc)(uint32_t bytes);
 #define HOSTFS_FILES 24         /* FIL objects alive at once (DOS 16 + FCB + loaders) */
 #define HOSTFS_POOL  3          /* of them holding a real firmware FILE */
 #define HOSTFS_PATH  128
+#define DOS_MAX_FILES 16        /* x86_dos.c's */
+#define HF_BYTES (HOSTFS_FILES * sizeof(hostfs_file_t) + DOS_MAX_FILES * sizeof(FIL))  /* a savestate's */
+#define SEEN 8                  /* names whose answer is kept */
+#define GHOST 0xFFu             /* pool owner: closed by the guest, still open */
 #define HOSTFS_CLUS  32768u     /* the invented volume's cluster */
 
 volatile uint32_t x86_hostfs_reopens;
 volatile uint32_t x86_hostfs_opens;
+volatile uint32_t x86_hostfs_ghosts;    /* an open that found its FILE still there */
 
 typedef struct {
     char    path[HOSTFS_PATH];  /* "" = free */
@@ -53,12 +70,21 @@ typedef struct {
     uint8_t  owner;             /* hf index + 1, 0 = free */
     uint8_t  wr;
     uint8_t  last;              /* 1 read, 2 write: stdio needs a seek between */
+    uint8_t  dirty;             /* written to: its close is a real one */
     uint32_t pos;
     uint32_t lru;
 } hostfs_real_t;
 
+typedef struct {
+    uint32_t     key;           /* path_key(), 0 = free */
+    uint32_t     there;         /* 0: surely no such name */
+    hostio_ent_t e;
+} hostfs_seen_t;
+
 static char root[48] = "/dos";
-static hostfs_file_t *hf;
+static hostfs_file_t *hf;       /* HOSTFS_FILES of them, then dos_files, then seen[SEEN] */
+FIL *dos_files;                 /* INT 21h's (x86_dos.c): 640 bytes the guest's frames do without */
+static uint32_t ghost_key;      /* the GHOST's path */
 static hostfs_real_t pool[HOSTFS_POOL];
 static uint32_t tick;
 static FATFS *vol;
@@ -141,6 +167,98 @@ static int full_path(const TCHAR *p, char *out)
     return 0;
 }
 
+/* ---- what the card answered ------------------------------------------------ */
+
+static int dir_take(DIR *dp);
+
+static int hf_make(void)
+{
+    const uint32_t n = HF_BYTES + SEEN * sizeof(hostfs_seen_t);
+    if (!hf && x86_io_alloc) {
+        hf = (hostfs_file_t *)x86_io_alloc(n);
+        if (hf)
+            memset(hf, 0, n);
+    }
+    dos_files = (FIL *)(hf + HOSTFS_FILES);
+    return hf != NULL;
+}
+
+/* FNV-1a. Every path here is upper case but the title's own root, a constant. */
+static uint32_t path_key(const char *p)
+{
+    uint32_t h = 0x811C9DC5u;
+    while (*p)
+        h = (h ^ (uint8_t)*p++) * 0x01000193u;
+    return h | 1u;
+}
+
+static hostfs_seen_t *seen_tab(void)
+{
+    return (hostfs_seen_t *)((char *)hf + HF_BYTES);
+}
+
+static void seen_forget(void)
+{
+    if (hf)
+        memset(seen_tab(), 0, SEEN * sizeof(hostfs_seen_t));
+}
+
+/* A name that can only be the directory entry's own: no long name stands
+   behind it under another alias, which the card finds and a scan does not. */
+static int plain_83(const char *n)
+{
+    unsigned run = 0, max = 8;
+    for (; *n; n++) {
+        if (*n == '.' && max == 8u)
+            run = 0, max = 3;
+        else if (((uint8_t)(*n - 'A') > 25u && (uint8_t)(*n - '0') > 9u && *n != '_') || ++run > max)
+            return 0;
+    }
+    return 1;
+}
+
+/* What `p` is: 1 there, and *e is its entry; 0 no such name; -1 the scan did
+   not see it, or could not. By scanning the parent: the firmware's stat has
+   no date and no attributes, and a DOS program reads both (AH=43h, 4Eh's first
+   match, FCB open). Only what is certain is kept. `p` comes back as it was. */
+static int look(char *p, hostio_ent_t *e)
+{
+    static uint8_t turn;
+    hostfs_seen_t *t;
+    uint32_t key = path_key(p);
+    char *slash = strrchr(p, '/');
+    int r = -1;
+    if (!hf_make() || !slash || strlen(slash) > 13u)
+        return -1;
+    t = seen_tab();
+    for (unsigned i = 0; i < SEEN; i++)
+        if (t[i].key == key) {
+            *e = t[i].e;
+            return (int)t[i].there;
+        }
+    DIR scan;
+    int s = dir_take(&scan);
+    if (s < 0)
+        return -1;
+    *slash = 0;
+    if (hostio_opendir((unsigned)s, p[0] ? p : "/") == 0) {
+        while ((r = hostio_readdir((unsigned)s, e)) == 1 && strcasecmp(e->name, slash + 1))
+            ;
+        hostio_closedir((unsigned)s);
+        if (r == 0 && !plain_83(slash + 1))
+            r = -1;
+    }
+    *slash = '/';
+    dir_owner[s] = 0;
+    if (r >= 0) {
+        t += turn++ % SEEN;
+        t->key = key;
+        t->there = (uint32_t)r;
+        t->e = *e;
+    }
+    return r;
+}
+
 /* ---- the real-FILE pool --------------------------------------------------- */
 
 static void pool_drop(unsigned s)
@@ -148,8 +266,41 @@ static void pool_drop(unsigned s)
     if (!pool[s].owner)
         return;
     hostio_close(pool[s].fp);
-    hf[pool[s].owner - 1].slot = -1;
+    if (pool[s].owner != GHOST)
+        hf[pool[s].owner - 1].slot = -1;
+    if (pool[s].dirty)
+        seen_forget();                  /* its entry changes as it closes */
     pool[s].owner = 0;
+}
+
+static void ghost_drop(void)
+{
+    for (unsigned s = 0; s < HOSTFS_POOL; s++)
+        if (pool[s].owner == GHOST)
+            pool_drop(s);
+}
+
+/* The card is about to change under a name. */
+static void card_changes(void)
+{
+    ghost_drop();
+    seen_forget();
+}
+
+/* The guest closed the handle in slot `s`. */
+static void pool_close(unsigned s)
+{
+    unsigned live = 0;
+    for (unsigned i = 0; i < HOSTFS_POOL; i++)
+        live += pool[i].owner != 0;
+    if (pool[s].dirty || live != 1) {
+        pool_drop(s);
+        return;
+    }
+    hostfs_file_t *h = &hf[pool[s].owner - 1];
+    ghost_key = path_key(h->path);
+    h->slot = -1;
+    pool[s].owner = GHOST;
 }
 
 static unsigned pool_victim(void)
@@ -190,13 +341,10 @@ __attribute__((section(".text.__uc.x86_hostfs_ss_block"), noinline))
 void *x86_hostfs_ss_block(uint32_t *bytes, int alloc)
 {
     *bytes = 0;
-    if (!hf && alloc && x86_io_alloc) {
-        hf = (hostfs_file_t *)x86_io_alloc(HOSTFS_FILES * sizeof(hostfs_file_t));
-        if (hf)
-            memset(hf, 0, HOSTFS_FILES * sizeof(hostfs_file_t));
-    }
+    if (alloc)
+        hf_make();
     if (hf)
-        *bytes = HOSTFS_FILES * sizeof(hostfs_file_t);
+        *bytes = HF_BYTES;
     return hf;
 }
 
@@ -208,6 +356,8 @@ void x86_hostfs_ss_loaded(void)
             hostio_close(pool[s].fp);
             pool[s].owner = 0;
         }
+    hf_make();                          /* dos_files is this session's again */
+    seen_forget();
     if (hf)
         for (unsigned i = 0; i < HOSTFS_FILES; i++)
             hf[i].slot = -1;
@@ -231,6 +381,7 @@ void x86_hostfs_wake(void)
 {
     for (unsigned s = 0; s < HOSTFS_POOL; s++)
         pool_drop(s);
+    seen_forget();                      /* the card may have been elsewhere */
 }
 
 /* The firmware FILE behind `fp`, positioned at fp->fptr for an `op` (1 read,
@@ -243,26 +394,40 @@ static void *real(FIL *fp, unsigned op)
     if (s < 0) {
         unsigned wr = (fp->flag & FA_WRITE) != 0;
         void *f = NULL;
-        for (unsigned tries = 0; tries <= HOSTFS_POOL && !f; tries++) {
-            s = (int)pool_victim();
-            pool_drop((unsigned)s);
-            f = hostio_open(h->path, wr ? "r+b" : "rb");
-            /* another stdio user may hold a firmware slot for a moment:
-               give back one more of ours and try again */
+        for (unsigned g = 0; g < HOSTFS_POOL; g++)
+            if (pool[g].owner == GHOST && pool[g].wr >= wr && ghost_key == path_key(h->path)) {
+                s = (int)g;             /* the one just closed: as it was */
+                f = pool[g].fp;
+                x86_hostfs_ghosts++;
+            }
+        if (!f) {
+            ghost_drop();
+            for (unsigned tries = 0; tries <= HOSTFS_POOL && !f; tries++) {
+                s = (int)pool_victim();
+                pool_drop((unsigned)s);
+                f = hostio_open(h->path, wr ? "r+b" : "rb");
+                /* another stdio user may hold a firmware slot for a moment:
+                   give back one more of ours and try again */
+            }
+            if (!f)
+                return NULL;
+            pool[s].fp = f;
+            pool[s].wr = (uint8_t)wr;
+            pool[s].pos = 0;
+            pool[s].last = 1;
+            pool[s].dirty = 0;
         }
-        if (!f)
-            return NULL;
         if (h->was_open)
             x86_hostfs_reopens++;
         h->was_open = 1;
         h->slot = (int8_t)s;
-        pool[s].fp = f;
         pool[s].owner = (uint8_t)(id + 1u);
-        pool[s].wr = (uint8_t)wr;
-        pool[s].pos = 0;
-        pool[s].last = 1;
     }
     pool[s].lru = ++tick;
+    if (op == 2) {
+        pool[s].dirty = 1;
+        seen_forget();
+    }
     if (pool[s].pos != fp->fptr || pool[s].last != op) {
         if (hostio_seek(pool[s].fp, (uint32_t)fp->fptr, op == 1) != 0)
             return NULL;
@@ -280,12 +445,8 @@ FRESULT f_open(FIL *fp, const TCHAR *path, BYTE mode)
     uint32_t size = 0;
     unsigned id;
     fp->obj.fs = 0;
-    if (!hf) {
-        hf = (hostfs_file_t *)x86_io_alloc(HOSTFS_FILES * sizeof(hostfs_file_t));
-        if (!hf)
-            return FR_NOT_ENOUGH_CORE;
-        memset(hf, 0, HOSTFS_FILES * sizeof(hostfs_file_t));
-    }
+    if (!hf_make())
+        return FR_NOT_ENOUGH_CORE;
     for (id = 0; id < HOSTFS_FILES && hf[id].path[0]; id++)
         ;
     if (id == HOSTFS_FILES)
@@ -310,7 +471,14 @@ FRESULT f_open(FIL *fp, const TCHAR *path, BYTE mode)
     if (full_path(path, p))
         return FR_INVALID_NAME;
 
-    int kind = hostio_stat(p, &size);
+    hostio_ent_t e;
+    int kind = look(p, &e);
+    if (kind > 0) {
+        size = e.size;
+        kind += (e.attr & AM_DIR) != 0;
+    } else if (kind < 0) {
+        kind = hostio_stat(p, &size);
+    }
     if (kind == 2)
         return FR_NO_FILE;
     if (kind && (mode & FA_CREATE_NEW))
@@ -319,6 +487,7 @@ FRESULT f_open(FIL *fp, const TCHAR *path, BYTE mode)
         return FR_NO_FILE;
     if (!kind || (mode & FA_CREATE_ALWAYS)) {
         /* create / truncate: needs a firmware slot for a moment */
+        card_changes();
         void *f = hostio_open(p, "wb");
         if (!f) {
             pool_drop(pool_victim());
@@ -354,7 +523,7 @@ FRESULT f_close(FIL *fp)
         return FR_INVALID_OBJECT;
     hostfs_file_t *h = &hf[fp->obj.id - 1];
     if (h->slot >= 0)
-        pool_drop((unsigned)h->slot);
+        pool_close((unsigned)h->slot);
     h->path[0] = 0;
     fp->obj.fs = 0;
     return FR_OK;
@@ -439,6 +608,8 @@ FRESULT f_sync(FIL *fp)
     int s = hf[fp->obj.id - 1].slot;
     if (s >= 0)
         hostio_flush(pool[s].fp);
+    if (fp->flag & FA_WRITE)
+        seen_forget();
     return FR_OK;
 }
 
@@ -458,6 +629,7 @@ FRESULT f_truncate(FIL *fp)
     uint8_t buf[512];
     for (unsigned s = 0; s < HOSTFS_POOL; s++)
         pool_drop(s);
+    seen_forget();
     if (full_path("$TRUNC$.TMP", tmp))
         return FR_INVALID_NAME;
     void *src = hostio_open(h->path, "rb");
@@ -494,6 +666,7 @@ FRESULT f_unlink(const TCHAR *path)
     char p[HOSTFS_PATH];
     if (full_path(path, p) || !*path)
         return FR_INVALID_NAME;
+    card_changes();
     if (!hostio_stat(p, NULL))
         return FR_NO_FILE;
     return hostio_remove(p) == 0 ? FR_OK : FR_DENIED;
@@ -504,6 +677,7 @@ FRESULT f_rename(const TCHAR *path_old, const TCHAR *path_new)
     char a[HOSTFS_PATH], b[HOSTFS_PATH];
     if (full_path(path_old, a) || full_path(path_new, b))
         return FR_INVALID_NAME;
+    card_changes();
     if (!hostio_stat(a, NULL))
         return FR_NO_FILE;
     if (hostio_stat(b, NULL))           /* the firmware's rename replaces */
@@ -516,6 +690,7 @@ FRESULT f_mkdir(const TCHAR *path)
     char p[HOSTFS_PATH];
     if (full_path(path, p) || !*path)
         return FR_INVALID_NAME;
+    card_changes();
     if (hostio_stat(p, NULL))
         return FR_EXIST;
     return hostio_mkdir(p) == 0 ? FR_OK : FR_NO_PATH;
@@ -594,42 +769,14 @@ FRESULT f_readdir(DIR *dp, FILINFO *fno)
     return FR_OK;
 }
 
-/* By scanning the parent: the firmware's stat has no date and no attributes,
-   and a DOS program reads both (AH=43h, 4Eh's first match, FCB open). `p` is
-   a full path, and is cut at its last '/'. */
 static FRESULT stat_full(char *p, FILINFO *fno)
 {
-    char want[13];
     hostio_ent_t e;
-    DIR scan;
-    char *slash = strrchr(p, '/');
-    if (!slash)
-        return FR_INVALID_NAME;
-    const char *name = slash + 1;
-    unsigned n = strlen(name);
-    if (n == 0 || n > 12)
+    if (look(p, &e) <= 0)
         return FR_NO_FILE;
-    for (unsigned i = 0; i <= n; i++)
-        want[i] = (name[i] >= 'a' && name[i] <= 'z') ? (char)(name[i] - 32) : name[i];
-    *slash = 0;
-    int s = dir_take(&scan);
-    if (s < 0)
-        return FR_TOO_MANY_OPEN_FILES;
-    FRESULT r = FR_NO_FILE;
-    if (hostio_opendir((unsigned)s, p[0] ? p : "/") == 0) {
-        while (hostio_readdir((unsigned)s, &e) == 1)
-            if (!strcmp(e.name, want)) {
-                if (fno)
-                    ent_to_fno(&e, fno);
-                r = FR_OK;
-                break;
-            }
-        hostio_closedir((unsigned)s);
-    } else {
-        r = FR_NO_PATH;
-    }
-    dir_owner[s] = 0;
-    return r;
+    if (fno)
+        ent_to_fno(&e, fno);
+    return FR_OK;
 }
 
 FRESULT f_stat(const TCHAR *path, FILINFO *fno)
@@ -702,9 +849,12 @@ FRESULT f_mount(FATFS *fs, const TCHAR *path, BYTE opt)
     for (unsigned s = 0; s < HOSTFS_POOL; s++)
         if (pool[s].owner)
             pool_drop(s);
+    seen_forget();
     vol = fs;
     if (!fs)
         return FR_OK;
+    if (!hf_make())
+        return FR_NOT_ENOUGH_CORE;
     memset(fs, 0, offsetof(FATFS, win));    /* the caller may keep no more of it */
     vol_fill(fs);
     return hostio_stat(root, NULL) == 2 ? FR_OK : FR_NO_FILESYSTEM;

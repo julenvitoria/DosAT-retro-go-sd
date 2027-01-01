@@ -538,9 +538,9 @@ uint16_t x86_dos_psp(void) { return psp_seg; }
  * 5 and index the table below.
  */
 #define DOS_MAX_FILES 16
-/* Not static: the CD drive's handles live in these slots too, and its glue
-   (x86_cd.c) is module code that only a title with a disc pays for. */
-FIL dos_files[DOS_MAX_FILES];
+/* In the AHB heap, beside the folder's own table (x86_hostfs.c hf_make). Not
+   static: the CD drive's handles live in these slots too (x86_cd.c). */
+extern FIL *dos_files;
 uint8_t dos_file_used[DOS_MAX_FILES];
 static uint16_t dos_fcb_slots;          /* bit i: slot i was opened by an FCB call */
 /* A slot is 1 for a FatFs file on the hard disk, 2 for a file on the CD
@@ -3304,6 +3304,16 @@ static uint16_t dos_open_why(const char *path, FRESULT fr)
     return fr == FR_NO_FILE ? 0x02 : 0x05;
 }
 
+/* The name at DS:DX, as the FatFs layer takes it and noted for the probe; its
+   device, 0 when it is a file's. */
+__attribute__((noinline)) static int dos_name_at_dx(char path[64])
+{
+    dos_path_from_guest(cpu_state_ptr->segs[3].base + (uint16_t)cpu_state_ptr->regs[2], path, 64);
+    strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
+    dos_log_path(path);
+    return dos_name_is_device(path);
+}
+
 static int dos_int21_raw(uint8_t func)
 {
     uint32_t *r = cpu_state_ptr->regs;
@@ -3619,38 +3629,10 @@ static int dos_int21_raw(uint8_t func)
      * CX carries the file attributes; nothing here has an attribute to store,
      * so it is ignored deliberately rather than by omission.
      */
-    case 0x3C: {                                /* create / truncate */
-        char path[64];
-        dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path,
-                            sizeof(path));
-        strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
-        dos_log_path(path);
-        int dev = dos_name_is_device(path);
-        if (dev) {
-            x86_set_ax(DOS_DEV_HANDLE(dev));
-            ok_clear_cf();
-            return 1;
-        }
-        int slot = handle_alloc();
-        if (slot < 0) { fail(0x04); return 1; }
-        FRESULT fr = f_open(&dos_files[slot], path,
-                            FA_CREATE_ALWAYS | FA_READ | FA_WRITE);
-        if (fr != FR_OK) {
-            dos_file_used[slot] = 0;
-            fail(dos_open_why(path, fr));
-            return 1;
-        }
-        x86_set_ax((uint16_t)(slot + 5));
-        ok_clear_cf();
-        return 1;
-    }
+    case 0x3C:                                  /* create / truncate */
     case 0x3D: {                                /* open */
         char path[64];
-        dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path,
-                            sizeof(path));
-        strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
-        dos_log_path(path);
-        int dev = dos_name_is_device(path);
+        int dev = dos_name_at_dx(path);
         if (dev) {
             x86_set_ax(DOS_DEV_HANDLE(dev));
             ok_clear_cf();
@@ -3658,7 +3640,8 @@ static int dos_int21_raw(uint8_t func)
         }
         int slot = handle_alloc();
         if (slot < 0) { fail(0x04); return 1; }
-        BYTE mode = ((uint8_t)r[0] & 3) == 0 ? FA_READ : FA_READ | FA_WRITE;
+        BYTE mode = func == 0x3C ? FA_CREATE_ALWAYS | FA_READ | FA_WRITE
+                  : ((uint8_t)r[0] & 3) == 0 ? FA_READ : FA_READ | FA_WRITE;
         FRESULT fr = f_open(&dos_files[slot], path, mode);
         if (fr != FR_OK) {
             dos_file_used[slot] = 0;
@@ -3862,11 +3845,7 @@ static int dos_int21_raw(uint8_t func)
      */
     case 0x43: {                                /* get / set file attributes */
         char path[64];
-        dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path,
-                            sizeof(path));
-        dos_log_path(path);
-        strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
-        if (dos_name_is_device(path)) {         /* devices have no directory */
+        if (dos_name_at_dx(path)) {         /* devices have no directory */
             x86_set_cx(0x0040);                 /* AM_ARC-ish: "just a file" */
             ok_clear_cf();
             return 1;
@@ -3885,9 +3864,7 @@ static int dos_int21_raw(uint8_t func)
 
     case 0x41: {                                /* delete file */
         char path[64];
-        dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path,
-                            sizeof(path));
-        dos_log_path(path);
+        (void)dos_name_at_dx(path);
         FILINFO fno;                            /* a directory is not deleted so */
         FRESULT fr = f_stat(path, &fno);
         if (fr == FR_OK)
@@ -3927,10 +3904,7 @@ static int dos_int21_raw(uint8_t func)
                 return 1;
             }
         }
-        dos_path_from_guest(cpu_state_ptr->segs[3].base + dx, path,
-                            sizeof(path));
-        dos_log_path(path);
-        strncpy(x86_dos_last_path, path, sizeof(x86_dos_last_path) - 1);
+        (void)dos_name_at_dx(path);
 
         /* Split the directory off the pattern and search THAT directory. It
            used to be the root whatever the path said, so "C:\\DARK\\*.*"

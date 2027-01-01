@@ -2555,6 +2555,12 @@ python3 tests/test_dos.py --negative     # 13 controls: rollback, largest,
                                          # x86_dos_execs stays 0 and the arena
                                          # is untouched -- an overlay is not a
                                          # process and allocates nothing.
+python3 tests/test_lookups.py            # WHAT THE FOLDER REMEMBERS (x86_hostfs.c),
+                                         # tier 1: names asked for again while
+                                         # they are made, written, renamed and
+                                         # deleted, and how often the card's
+                                         # folders are read for 20 pictures of a
+                                         # pack (Duke Nukem 2's level load).
 python3 tests/test_cd.py                 # THE CD DRIVE (x86_cd.c), tier 1. An
                                          # ISO 9660 image built by
                                          # scripts/common/iso9660.py, served as
