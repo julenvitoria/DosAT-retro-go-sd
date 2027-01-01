@@ -1,6 +1,6 @@
 # Status
 
-Last truth-pass 2026-12-31; v0.7.2 and v0.8.0 published 2027-01-01, v0.8.1 ready. Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
+Last truth-pass 2026-12-31; v0.8.0 published 2027-01-01, v0.8.1 on 2027-01-02. Running: [`TOOLING.md`](TOOLING.md). Roadmap: [`PLAN.md`](PLAN.md). Design: [`docs/`](docs/).
 
 **Whose numbers.** DosAT was born on 2026-10-14 from [slash-proc/tinyemu](https://github.com/slash-proc/tinyemu), by Doug Danat: what is dated before that day is his, and is not measured again unless it says so.
 

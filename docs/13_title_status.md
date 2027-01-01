@@ -275,6 +275,22 @@ pointers, two mouse buttons and not three, an 8-line font, more free memory. Two
 Ugh, Scorched Earth, Red Baron and Xenon 2 stop at once with the logger in front and
 run without it: packed programs loaded low, the logger's doing.
 
+## Console pass, the core of v0.8.1 (2027-01-02)
+
+One run each, stock clock, 10 s playing, seen in the captures; v0.8.0 in the same turn
+unless it says so.
+
+| Title | v0.8.1 | v0.8.0 |
+|---|---:|---:|
+| Pinball Fantasies, table 1, ball in play | 701 pictures | 702 |
+| Doom, E1M1, standing | 128.2 M instructions | 129.4 M |
+| Wolfenstein 3D, standing | 681 pictures | 680 or so (v0.8.0's own turn) |
+| Wolfenstein 3D, longest time between refreshes, saving a game | 78 ms | 124 ms (2027-01-01) |
+| the same, loading it | 46 ms | 63-64 ms (2027-01-01) |
+| Duke Nukem 2 | playing at 60 s, 54 pictures/s | about 26 s later (2027-01-01) |
+
+No audio block missed while playing in any of them.
+
 ## Console pass, the core of v0.8.0 (2027-01-01)
 
 One launch each, volume 1; what was seen, not a full play:
